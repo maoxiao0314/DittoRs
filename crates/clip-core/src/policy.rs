@@ -51,15 +51,20 @@ fn contains(names: &[String], name: &str) -> bool {
     names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// Presence alone forbids all reads, including a delayed history flag.
+pub fn excludes_capture(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing")
+        || name.eq_ignore_ascii_case("Clipboard Viewer Ignore")
+}
+
 impl CapturePolicy {
     /// Check marker metadata before requesting any clipboard payload.
     /// An unreadable history flag is treated as a denial.
     pub fn capture_delay(&self, app: &str, markers: &[(&str, Option<u32>)]) -> Option<Duration> {
         if contains(&self.blocked_apps, app)
             || markers.iter().any(|&(name, value)| {
-                name.eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing")
-                    || name.eq_ignore_ascii_case("Clipboard Viewer Ignore")
-                    || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value.unwrap_or(0) == 0)
+                excludes_capture(name)
+                    || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value != Some(1))
             })
         {
             return None;
@@ -168,6 +173,9 @@ const RULES: &[(SensitiveKind, &str)] = &[
 ];
 
 pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
+    if text.is_empty() {
+        return None;
+    }
     static PATTERNS: LazyLock<Result<RegexSet, regex::Error>> =
         LazyLock::new(|| RegexSet::new(RULES.iter().map(|&(_, pattern)| pattern)));
     let Ok(patterns) = &*PATTERNS else {
@@ -221,6 +229,7 @@ mod tests {
             ("ExcludeClipboardContentFromMonitorProcessing", Some(0)),
             ("Clipboard Viewer Ignore", None),
             ("CanIncludeInClipboardHistory", Some(0)),
+            ("CanIncludeInClipboardHistory", Some(2)),
             ("CanIncludeInClipboardHistory", None),
         ] {
             assert_eq!(policy.capture_delay("excel.exe", &[marker]), None);

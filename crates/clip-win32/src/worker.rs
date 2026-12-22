@@ -32,6 +32,22 @@ impl CaptureGate {
         (value & 1 == 0).then_some(value)
     }
 
+    // Classifying a large clip may span a complete pause/resume cycle.
+    fn current(
+        &self,
+        generation: u32,
+        stopping: &AtomicBool,
+        mut clip: Captured,
+    ) -> Option<Captured> {
+        if !stopping.load(Ordering::Acquire) && self.generation() == Some(generation) {
+            return Some(clip);
+        }
+        if let Captured::Regular(item) = &mut clip {
+            privacy::wipe(item);
+        }
+        None
+    }
+
     pub fn toggle(&self) -> bool {
         self.0.fetch_add(1, Ordering::AcqRel) & 1 == 0
     }
@@ -97,9 +113,8 @@ impl Debounce {
 }
 
 fn paste_formats(item: &ClipItem, mode: PasteMode, default_plain: bool) -> &[ClipFormat] {
-    let plain = mode == PasteMode::PlainText || (mode == PasteMode::Original && default_plain);
-    if plain && item.primary_kind.is_text() {
-        for name in ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"] {
+    if mode.resolve(default_plain) == PasteMode::PlainText && item.primary_kind.is_text() {
+        for name in clip_core::formats::PLAIN_TEXT {
             if let Some(text) = item
                 .formats
                 .iter()
@@ -212,15 +227,18 @@ pub(crate) fn run(
                 }
                 match capture {
                     Ok(Capture::Item(item)) => {
-                        match (&sink, privacy::classify(item, config.sensitive_policy)) {
-                            (None, Ok(item)) => Event::Captured { sequence, item },
-                            (None, Err(_)) => Event::Ignored,
-                            (Some(submit), clip) => {
-                                let clip = match clip {
-                                    Ok(item) => Captured::Regular(item),
-                                    Err(Some(secret)) => Captured::Sensitive(secret),
-                                    Err(None) => continue,
-                                };
+                        let clip = match privacy::classify(item, config.sensitive_policy) {
+                            Ok(item) => Some(Captured::Regular(item)),
+                            Err(secret) => secret.map(Captured::Sensitive),
+                        }
+                        .and_then(|clip| gate.current(generation, stopping, clip));
+                        match (&sink, clip) {
+                            (None, Some(Captured::Regular(item))) => {
+                                Event::Captured { sequence, item }
+                            }
+                            (None, _) => Event::Ignored,
+                            (Some(_), None) => continue,
+                            (Some(submit), Some(clip)) => {
                                 if !submit(clip) {
                                     let _ = events.send(Event::Stopped);
                                     break;
@@ -338,6 +356,27 @@ mod tests {
         assert!(!gate.toggle());
         assert_ne!(reader.generation(), pending);
         assert_eq!(reader.generation(), Some(2));
+    }
+
+    #[test]
+    fn pause_during_classification_discards_public_and_private_results() {
+        let gate = CaptureGate::default();
+        let stopped = AtomicBool::new(false);
+        let public = || Captured::Regular(Box::new(ClipItem::text("public")));
+        let private = || {
+            Captured::Sensitive(privacy::Secret::new(
+                "synthetic".into(),
+                privacy::SensitivePolicy::Ephemeral,
+            ))
+        };
+        assert!(gate.current(0, &stopped, public()).is_some());
+        gate.toggle();
+        gate.toggle();
+        assert!(gate.current(0, &stopped, public()).is_none());
+        assert!(gate.current(0, &stopped, private()).is_none());
+        assert!(gate.current(2, &stopped, private()).is_some());
+        stopped.store(true, Ordering::Release);
+        assert!(gate.current(2, &stopped, public()).is_none());
     }
 
     #[test]

@@ -58,6 +58,17 @@ pub enum PasteMode {
     CopyOnly,
 }
 
+impl PasteMode {
+    /// Freeze the user's default when a paste starts, before loading any blobs.
+    pub fn resolve(self, plain_text: bool) -> Self {
+        match self {
+            Self::Original if plain_text => Self::PlainText,
+            Self::Original => Self::AllFormats,
+            explicit => explicit,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
     Sent,

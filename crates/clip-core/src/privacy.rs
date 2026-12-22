@@ -1,9 +1,9 @@
-use std::time::Instant;
+use std::{borrow::Cow, time::Instant};
 
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{formats::wide, model::ClipItem, policy::detect_sensitive};
+use crate::{formats::decoded_wide, model::ClipItem, policy::detect_sensitive};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -42,12 +42,47 @@ pub fn wipe(item: &mut ClipItem) {
     }
 }
 
+// The store preserves the entire allocation, including bytes after a text terminator.
+// Scan every nonempty segment, but never copy padding or unrelated segments into the vault.
+fn sensitive_bytes(bytes: &[u8], unicode: bool) -> Option<Zeroizing<String>> {
+    if unicode {
+        for units in bytes.as_chunks::<2>().0.split(|pair| *pair == [0, 0]) {
+            if units.is_empty() {
+                continue;
+            }
+            let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
+            text.extend(decoded_wide(units.as_flattened()));
+            if detect_sensitive(&text).is_some() {
+                return Some(text);
+            }
+        }
+        return None;
+    }
+    for segment in bytes.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        match String::from_utf8_lossy(segment) {
+            Cow::Borrowed(text) => {
+                if detect_sensitive(text).is_some() {
+                    return Some(Zeroizing::new(text.to_owned()));
+                }
+            }
+            Cow::Owned(text) => {
+                let text = Zeroizing::new(text);
+                if detect_sensitive(&text).is_some() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
     // Prefer Unicode, but do not assume the different representations agree.
     for name in [
         "CF_UNICODETEXT",
         "CF_TEXT",
         "CF_OEMTEXT",
+        "CF_DSPTEXT",
         "HTML Format",
         "Rich Text Format",
         "text/html",
@@ -59,19 +94,7 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
             .iter()
             .filter(|f| f.name.eq_ignore_ascii_case(name))
         {
-            let bytes = &format.data;
-            let text = if name == "CF_UNICODETEXT" {
-                let mut text = Zeroizing::new(String::with_capacity(bytes.len() / 2 * 3));
-                text.extend(
-                    char::decode_utf16(wide(bytes).take_while(|&c| c != 0))
-                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
-                );
-                text
-            } else {
-                let bytes = bytes.split(|b| *b == 0).next().unwrap_or_default();
-                Zeroizing::new(String::from_utf8_lossy(bytes).into_owned())
-            };
-            if detect_sensitive(&text).is_some() {
+            if let Some(text) = sensitive_bytes(&format.data, name == "CF_UNICODETEXT") {
                 return Some(text);
             }
         }
@@ -125,6 +148,28 @@ mod tests {
         }
         wipe(&mut item);
         assert!(item.preview_text.is_empty() && item.formats[0].data.is_empty());
+    }
+
+    #[test]
+    fn scans_all_stored_text_but_returns_only_the_sensitive_segment() {
+        let text = "public\0password=synthetic;\0ignored";
+        for name in ["CF_UNICODETEXT", "CF_DSPTEXT", "text/plain", "HTML Format"] {
+            let mut item = ClipItem::text("public");
+            let mut format = ClipItem::text(text).formats.remove(0);
+            if name != "CF_UNICODETEXT" {
+                format.data = text.as_bytes().to_vec();
+                format.name = name.into();
+                format.win_format_id = None;
+            }
+            item.formats.push(format);
+            let Err(Some(secret)) = classify(Box::new(item), SensitivePolicy::Ephemeral) else {
+                panic!("missing credential in {name}");
+            };
+            assert_eq!(*secret.text, "password=synthetic;");
+        }
+        let mut padded = ClipItem::text("public");
+        padded.formats[0].data.extend([0; 31]);
+        assert!(classify(Box::new(padded), SensitivePolicy::Skip).is_ok());
     }
 
     #[test]
