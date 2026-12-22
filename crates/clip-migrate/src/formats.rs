@@ -1,0 +1,225 @@
+use clip_core::model::{ClipItem, FormatKind, PREVIEW_CHARS};
+
+pub(crate) fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
+    use FormatKind::*;
+
+    let name = name.to_ascii_uppercase();
+    let (kind, id) = match name.as_str() {
+        "CF_TEXT" => (Text, Some(1)),
+        "CF_BITMAP" => (Image, Some(2)),
+        "CF_METAFILEPICT" => (Image, Some(3)),
+        "CF_SYLK" => (Custom, Some(4)),
+        "CF_DIF" => (Custom, Some(5)),
+        "CF_TIFF" => (Image, Some(6)),
+        "CF_OEMTEXT" => (Text, Some(7)),
+        "CF_DIB" => (Image, Some(8)),
+        "CF_PALETTE" => (Custom, Some(9)),
+        "CF_PENDATA" => (Custom, Some(10)),
+        "CF_RIFF" => (Custom, Some(11)),
+        "CF_WAVE" => (Custom, Some(12)),
+        "CF_UNICODETEXT" => (Text, Some(13)),
+        "CF_ENHMETAFILE" => (Image, Some(14)),
+        "CF_HDROP" => (Files, Some(15)),
+        "CF_LOCALE" => (Custom, Some(16)),
+        "CF_DIBV5" => (Image, Some(17)),
+        "CF_OWNERDISPLAY" => (Custom, Some(0x80)),
+        "CF_DSPTEXT" => (Text, Some(0x81)),
+        "CF_DSPBITMAP" => (Image, Some(0x82)),
+        "CF_DSPMETAFILEPICT" => (Image, Some(0x83)),
+        "CF_DSPENHMETAFILE" => (Image, Some(0x8e)),
+        "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "GIF" | "IMAGE/GIF" => (Image, None),
+        "HTML FORMAT" | "TEXT/HTML" => (Html, None),
+        "RICH TEXT FORMAT" | "TEXT/RTF" => (Rtf, None),
+        _ => (Custom, None),
+    };
+    let priority = |kind| match kind {
+        Custom => 0,
+        Text => 1,
+        Rtf => 2,
+        Html => 3,
+        Image => 4,
+        Files => 5,
+    };
+    if priority(kind) > priority(item.primary_kind) {
+        item.primary_kind = kind;
+    }
+
+    match kind {
+        Files => {
+            if let Some(paths) = drop_paths(prefix) {
+                item.file_paths.extend(paths);
+            }
+        }
+        Image if item.image_width.is_none() => {
+            if let Some((width, height)) = dimensions(&name, prefix) {
+                item.image_width = Some(width);
+                item.image_height = Some(height);
+            }
+        }
+        _ => {}
+    }
+    id
+}
+
+pub(crate) fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
+    let candidate: String = match id {
+        Some(13) => char::decode_utf16(wide(prefix).take_while(|&c| c != 0))
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .take(PREVIEW_CHARS)
+            .collect(),
+        Some(1 | 7 | 0x81) if text.is_empty() => {
+            let bytes = prefix.split(|&b| b == 0).next().unwrap_or_default();
+            String::from_utf8_lossy(bytes)
+                .chars()
+                .take(PREVIEW_CHARS)
+                .collect()
+        }
+        _ => return,
+    };
+    if !candidate.is_empty() {
+        *text = candidate;
+    }
+}
+
+fn wide(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+}
+
+fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
+    let header = bytes.get(..20)?;
+    let offset = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
+    if offset < 20 {
+        return None;
+    }
+    let names = bytes.get(offset..)?;
+    let list = if header[16..20] == [0; 4] {
+        String::from_utf8_lossy(names)
+    } else {
+        String::from_utf16_lossy(&wide(names).collect::<Vec<_>>()).into()
+    };
+    // A bounded prefix can end in the middle of a path.
+    let (complete, _) = list.rsplit_once('\0')?;
+    Some(
+        complete
+            .split('\0')
+            .take_while(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn dimensions(name: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = match name {
+        "CF_DIB" | "CF_DIBV5" => {
+            let size = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+            let header = bytes.get(..size)?;
+            match size {
+                12 => (
+                    u16::from_le_bytes(header[4..6].try_into().ok()?) as u32,
+                    u16::from_le_bytes(header[6..8].try_into().ok()?) as u32,
+                ),
+                40 | 52 | 56 | 108 | 124 => (
+                    u32::from_le_bytes(header[4..8].try_into().ok()?),
+                    i32::from_le_bytes(header[8..12].try_into().ok()?).unsigned_abs(),
+                ),
+                _ => return None,
+            }
+        }
+        "PNG" | "IMAGE/PNG" if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") => (
+            u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+            u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+        ),
+        _ => return None,
+    };
+    let valid = 1..=i32::MAX as u32;
+    (valid.contains(&width) && valid.contains(&height)).then_some((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item() -> ClipItem {
+        ClipItem {
+            primary_kind: FormatKind::Custom,
+            ..Default::default()
+        }
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn unicode_fallback_wins_in_either_order_and_stays_bounded() {
+        let mut text = String::new();
+        fallback_text(&mut text, Some(1), b"test\0tail");
+        assert_eq!(text, "test");
+        let bytes = utf16("测试😀\0ignored");
+        fallback_text(&mut text, Some(13), &bytes);
+        assert_eq!(text, "测试😀");
+        fallback_text(&mut text, Some(1), b"other");
+        assert_eq!(text, "测试😀");
+        fallback_text(&mut text, Some(13), &utf16(&"汉".repeat(3000)));
+        assert_eq!(text.chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn mixed_formats_keep_the_highest_priority() {
+        let mut clip = item();
+        for (name, kind) in [
+            ("Vendor", FormatKind::Custom),
+            ("Rich Text Format", FormatKind::Rtf),
+            ("HTML Format", FormatKind::Html),
+            ("PNG", FormatKind::Image),
+            ("HTML Format", FormatKind::Image),
+        ] {
+            assert_eq!(describe(&mut clip, name, &[]), None);
+            assert_eq!(clip.primary_kind, kind);
+        }
+        assert_eq!(describe(&mut clip, "CF_HDROP", &[]), Some(15));
+        describe(&mut clip, "CF_DIB", &[]);
+        assert_eq!(clip.primary_kind, FormatKind::Files);
+    }
+
+    #[test]
+    fn extracts_complete_drop_paths_only() {
+        let mut bytes = vec![0; 24];
+        bytes[0] = 24;
+        bytes[16] = 1;
+        bytes.extend(utf16("C:\\项目.rs\0D:\\图.png\0\0garbage\0"));
+        let mut clip = item();
+        describe(&mut clip, "CF_HDROP", &bytes);
+        assert_eq!(clip.file_paths, [r"C:\项目.rs", r"D:\图.png"]);
+        bytes.truncate(24);
+        bytes[16] = 0;
+        bytes.extend(b"one\0partial");
+        assert_eq!(drop_paths(&bytes).unwrap(), ["one"]);
+        bytes[0] = 255;
+        assert!(drop_paths(&bytes).is_none());
+        bytes[0] = 0;
+        assert!(drop_paths(&bytes).is_none());
+    }
+
+    #[test]
+    fn image_dimensions_handle_top_down_headers_and_truncation() {
+        let mut dib = [0; 40];
+        dib[0] = 40;
+        dib[4] = 21;
+        dib[8..12].copy_from_slice(&(-12i32).to_le_bytes());
+        let mut clip = item();
+        assert_eq!(describe(&mut clip, "CF_DIB", &dib), Some(8));
+        assert_eq!((clip.image_width, clip.image_height), (Some(21), Some(12)));
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03";
+        assert_eq!(dimensions("PNG", png), Some((2, 3)));
+        assert_eq!(dimensions("PNG", &png[..23]), None);
+        assert_eq!(dimensions("CF_DIB", &dib[..39]), None);
+        dib[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
+        assert_eq!(dimensions("CF_DIB", &dib), None);
+    }
+}

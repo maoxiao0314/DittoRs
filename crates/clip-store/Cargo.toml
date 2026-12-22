@@ -11,6 +11,7 @@ blake3.workspace = true
 chacha20poly1305.workspace = true
 clip-core.workspace = true
 getrandom.workspace = true
+image.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true

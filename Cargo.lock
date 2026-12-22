@@ -1084,7 +1084,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clip-core",
+ "clip-migrate",
  "clip-store",
+ "rusqlite",
  "tempfile",
 ]
 
@@ -1103,6 +1105,17 @@ dependencies = [
 [[package]]
 name = "clip-migrate"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "clip-core",
+ "clip-store",
+ "rusqlite",
+ "same-file",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+]
 
 [[package]]
 name = "clip-store"
@@ -1113,6 +1126,7 @@ dependencies = [
  "chacha20poly1305",
  "clip-core",
  "getrandom 0.4.4",
+ "image",
  "jiff 1.1.1",
  "rusqlite",
  "tempfile",

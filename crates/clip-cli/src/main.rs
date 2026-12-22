@@ -10,6 +10,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use clip_core::{model::ClipItem, query::Query};
+use clip_migrate::{Progress, import_ditto};
 use clip_store::{Reader, Store};
 
 #[derive(Parser)]
@@ -23,6 +24,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Import a read-only Ditto database, newest clips first.
+    ImportDitto {
+        path: PathBuf,
+        /// Destination directory, overriding --data-dir.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Sample at most this many clips, excluding group rows.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Append synthetic records and time two searches.
     Bench {
         #[arg(long, default_value = "10000")]
@@ -33,6 +44,9 @@ enum Command {
         query: String,
         #[arg(long, default_value = "20")]
         limit: NonZeroUsize,
+        /// Report the number returned up to --limit without printing previews.
+        #[arg(long)]
+        count_only: bool,
     },
     /// Show history and blob statistics.
     Stats,
@@ -51,31 +65,77 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
-    let mut store = Store::open(&cli.data_dir)?;
     match cli.command {
-        Command::Bench { count } => bench(&mut store, count.get())?,
-        Command::Search { query, limit } => {
-            let (result, elapsed) = search(&store.reader()?, &query, limit.get())?;
+        Command::ImportDitto { path, out, limit } => {
+            let start = Instant::now();
+            let dir = out.as_deref().unwrap_or(&cli.data_dir);
+            let report = import_ditto(&path, dir, limit, |p| {
+                eprintln!("progress {}", import_stats(p, start.elapsed()));
+            })?;
+            println!("complete {}", import_stats(&report, start.elapsed()));
+        }
+        Command::Bench { count } => bench(&mut Store::open(&cli.data_dir)?, count.get())?,
+        Command::Search {
+            query,
+            limit,
+            count_only,
+        } => {
+            let reader = Store::open(&cli.data_dir)?.reader()?;
+            let (result, elapsed) = search(&reader, &query, limit.get())?;
             println!(
                 "plan={} returned={} elapsed_ms={:.3}",
                 result.plan,
                 result.hits.len(),
                 elapsed.as_secs_f64() * 1000.0
             );
-            for hit in result.hits {
-                println!("{}\t{}", hit.id, hit.preview_text);
+            if !count_only {
+                for hit in result.hits {
+                    println!("{}\t{}", hit.id, hit.preview_text);
+                }
             }
         }
         Command::Stats => {
-            let s = store.reader()?.stats()?;
+            let s = Store::open(&cli.data_dir)?.reader()?.stats()?;
             println!(
                 "clips={} blobs={} references={} raw_bytes={} stored_bytes={}",
                 s.clips, s.blobs, s.references, s.raw_bytes, s.stored_bytes
             );
         }
-        Command::Gc => println!("removed={}", store.gc()?),
+        Command::Gc => println!("removed={}", Store::open(&cli.data_dir)?.gc()?),
     }
     Ok(())
+}
+
+fn import_stats(p: &Progress, elapsed: Duration) -> String {
+    fn saved(before: u64, after: u64) -> f64 {
+        if before == 0 {
+            0.0
+        } else {
+            (1.0 - after as f64 / before as f64) * 100.0
+        }
+    }
+    format!(
+        "batches={} scanned={} imported={} skipped={} existing={} groups={} formats={} \
+         skipped_groups={} raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} \
+         dedup_saved={:.2}% compression_saved={:.2}% total_saved={:.2}% elapsed_ms={:.3}",
+        p.batches,
+        p.scanned,
+        p.imported,
+        p.skipped,
+        p.existing,
+        p.groups,
+        p.formats,
+        p.skipped_groups,
+        p.raw_bytes,
+        p.unique_bytes,
+        p.stored_bytes,
+        p.stored_bytes - p.webp_bytes,
+        p.webp_bytes,
+        saved(p.raw_bytes, p.unique_bytes),
+        saved(p.unique_bytes, p.stored_bytes),
+        saved(p.raw_bytes, p.stored_bytes),
+        elapsed.as_secs_f64() * 1000.0,
+    )
 }
 
 fn search(

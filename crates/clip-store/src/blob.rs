@@ -1,22 +1,31 @@
 use std::{
-    fs,
-    io::Write,
+    fs::{self, File},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 use blake3::Hash;
-use clip_core::model::ClipFormat;
-use rusqlite::{Connection, params};
-use tempfile::NamedTempFile;
+use rusqlite::{Connection, OptionalExtension, params};
+use tempfile::{NamedTempFile, TempPath};
 
-use crate::{Result, StoreError};
+use crate::{Result, StoreError, dib, import::ImportBytes};
 
-pub(crate) fn content_hash(formats: &[ClipFormat], hashes: &[Hash]) -> Hash {
-    // Format enumeration order and priority are not part of the clipboard content.
+/// Until all formats of a record are readable, the files remain private and auto-deleting.
+pub struct StagedFormat {
+    pub(crate) name: String,
+    pub(crate) win_format_id: Option<u32>,
+    pub(crate) priority: i32,
+    pub(crate) hash: Hash,
+    pub(crate) raw_size: usize,
+    codec: &'static str,
+    path: TempPath,
+}
+
+pub(crate) fn content_hash(formats: &[StagedFormat]) -> Hash {
+    // The order in which formats were enumerated is not part of the clip identity.
     let mut parts: Vec<_> = formats
         .iter()
-        .zip(hashes)
-        .map(|(f, hash)| (f.name.as_str(), hash.as_bytes()))
+        .map(|f| (f.name.as_str(), f.hash.as_bytes()))
         .collect();
     parts.sort_unstable();
     let mut combined = blake3::Hasher::new();
@@ -28,64 +37,152 @@ pub(crate) fn content_hash(formats: &[ClipFormat], hashes: &[Hash]) -> Hash {
     combined.finalize()
 }
 
-fn shard_dir(root: &Path, hex: &str) -> PathBuf {
-    root.join(&hex[..2]).join(&hex[2..4])
+fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
+    let hex = hash.to_hex();
+    let ext = if codec == "webp" { "webp" } else { "zst" };
+    root.join(&hex[..2])
+        .join(&hex[2..4])
+        .join(format!("{hex}.{ext}"))
 }
 
-fn path(root: &Path, hash: &Hash) -> PathBuf {
-    let hex = hash.to_hex();
-    shard_dir(root, &hex).join(format!("{hex}.zst"))
-}
-
-pub(crate) fn put(db: &Connection, root: &Path, hash: &Hash, data: &[u8], now: i64) -> Result<()> {
-    let hex = hash.to_hex();
-    let known = db
-        .prepare_cached("SELECT 1 FROM blobs WHERE hash = ?")?
-        .exists([hex.as_str()])?;
-    if known && read(root, &hex, data.len() as i64).is_ok() {
-        return Ok(());
+impl StagedFormat {
+    pub(crate) fn stage(
+        root: &Path,
+        name: String,
+        win_format_id: Option<u32>,
+        priority: i32,
+        raw_size: usize,
+        mut input: impl Read,
+    ) -> Result<Self> {
+        let mut temp = NamedTempFile::new_in(root)?;
+        let mut hash = blake3::Hasher::new();
+        let mut codec = "zstd";
+        let dib = matches!(win_format_id, Some(8 | 17)) && raw_size <= dib::MAX_DIB_BYTES;
+        if raw_size <= 64 * 1024 || dib {
+            let mut raw = vec![0; raw_size];
+            input.read_exact(&mut raw).map_err(StoreError::SourceRead)?;
+            hash.update(&raw);
+            if dib && let Some(webp) = dib::encode(&raw) {
+                temp.write_all(&webp)?;
+                codec = "webp";
+            } else {
+                temp.write_all(&zstd::bulk::compress(&raw, 3)?)?;
+            }
+        } else {
+            let mut encoder = zstd::stream::write::Encoder::new(&mut temp, 3)?;
+            let mut buffer = [0; 64 * 1024];
+            let mut remaining = raw_size;
+            while remaining > 0 {
+                let n = remaining.min(buffer.len());
+                input
+                    .read_exact(&mut buffer[..n])
+                    .map_err(StoreError::SourceRead)?;
+                hash.update(&buffer[..n]);
+                encoder.write_all(&buffer[..n])?;
+                remaining -= n;
+            }
+            encoder.finish()?;
+        }
+        Ok(Self {
+            name,
+            win_format_id,
+            priority,
+            hash: hash.finalize(),
+            raw_size,
+            codec,
+            path: temp.into_temp_path(),
+        })
     }
 
-    let compressed = zstd::bulk::compress(data, 3)?;
-    let dir = shard_dir(root, &hex);
-    fs::create_dir_all(&dir)?;
-    let mut temp = NamedTempFile::new_in(dir)?;
-    temp.write_all(&compressed)?;
-    temp.persist(path(root, hash)).map_err(|err| err.error)?;
-    db.prepare_cached(
-        "INSERT INTO blobs(hash, raw_size, stored_size, created_at_ms) VALUES (?, ?, ?, ?)
-         ON CONFLICT(hash) DO UPDATE SET raw_size = excluded.raw_size, stored_size = excluded.stored_size",
-    )?
-    .execute(params![
-        hex.as_str(),
-        data.len() as i64,
-        compressed.len() as i64,
-        now
-    ])?;
+    pub(crate) fn publish(
+        self,
+        db: &Connection,
+        root: &Path,
+        now: i64,
+        sizes: &mut ImportBytes,
+    ) -> Result<()> {
+        let hex = self.hash.to_hex();
+        sizes.raw_bytes += self.raw_size as u64;
+        let known: Option<String> = db
+            .prepare_cached("SELECT compression FROM blobs WHERE hash=?")?
+            .query_row([hex.as_str()], |row| row.get(0))
+            .optional()?;
+        if let Some(codec) = &known
+            && verify(root, &self.hash, codec, self.raw_size).is_ok()
+        {
+            return Ok(());
+        }
+        let storage = path(root, &self.hash, self.codec);
+        let stored = self.path.metadata()?.len();
+        if let Some(dir) = storage.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        self.path.persist(storage).map_err(|error| error.error)?;
+        db.prepare_cached(
+            "INSERT INTO blobs(hash,raw_size,stored_size,compression,created_at_ms) VALUES (?,?,?,?,?)
+             ON CONFLICT(hash) DO UPDATE SET raw_size=excluded.raw_size, stored_size=excluded.stored_size, compression=excluded.compression"
+        )?.execute(params![hex.as_str(), self.raw_size as i64, stored as i64, self.codec, now])?;
+        if known.is_none() {
+            sizes.unique_bytes += self.raw_size as u64;
+            sizes.stored_bytes += stored;
+            if self.codec == "webp" {
+                sizes.webp_bytes += stored;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Write) -> Result<()> {
+    let file = File::open(path(root, hash, codec))?;
+    match codec {
+        "webp" if file.metadata()?.len() <= dib::MAX_DIB_BYTES as u64 => {
+            let mut encoded = Vec::new();
+            file.take(dib::MAX_DIB_BYTES as u64 + 1)
+                .read_to_end(&mut encoded)?;
+            out.write_all(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?)?;
+        }
+        "zstd" => {
+            let mut decoder = zstd::stream::read::Decoder::new(file)?.take(size as u64 + 1);
+            if io::copy(&mut decoder, &mut out)? != size as u64 {
+                return Err(StoreError::InvalidBlob);
+            }
+        }
+        _ => return Err(StoreError::InvalidBlob),
+    }
     Ok(())
 }
 
-pub(crate) fn read(root: &Path, hex: &str, size: i64) -> Result<Vec<u8>> {
+fn verify(root: &Path, hash: &Hash, codec: &str, size: usize) -> Result<()> {
+    let mut digest = blake3::Hasher::new();
+    decode(root, hash, codec, size, &mut digest)?;
+    if digest.finalize() != *hash {
+        return Err(StoreError::InvalidBlob);
+    }
+    Ok(())
+}
+
+pub(crate) fn read(root: &Path, hex: &str, size: i64, codec: &str) -> Result<Vec<u8>> {
     let hash = Hash::from_hex(hex).map_err(|_| StoreError::InvalidBlob)?;
     let size = usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?;
-    let data = zstd::bulk::decompress(&fs::read(path(root, &hash))?, size)?;
-    if data.len() != size || blake3::hash(&data) != hash {
+    let mut data = Vec::new();
+    decode(root, &hash, codec, size, &mut data)?;
+    if blake3::hash(&data) != hash {
         return Err(StoreError::InvalidBlob);
     }
     Ok(data)
 }
 
-fn shard(entry: &fs::DirEntry) -> std::io::Result<bool> {
+fn shard(entry: &fs::DirEntry) -> io::Result<bool> {
     let name = entry.file_name();
     Ok(name.len() == 2
         && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
         && entry.file_type()?.is_dir())
 }
 
-// The caller holds an IMMEDIATE transaction. This includes uncommitted files left
-// by a failed batch or a crash between atomic publication and SQLite commit.
+// Hold an IMMEDIATE transaction throughout so a concurrent writer cannot publish mid-sweep.
 pub(crate) fn sweep(db: &Connection, root: &Path) -> Result<usize> {
-    let mut known = db.prepare("SELECT 1 FROM blobs WHERE hash = ?")?;
+    let mut known = db.prepare("SELECT 1 FROM blobs WHERE hash = ? AND compression = ?")?;
     let mut removed = 0;
     for first in fs::read_dir(root)? {
         let first = first?;
@@ -100,15 +197,20 @@ pub(crate) fn sweep(db: &Connection, root: &Path) -> Result<usize> {
             for file in fs::read_dir(second.path())? {
                 let file = file?;
                 let name = file.file_name();
-                let Some(hex) = name.to_str().and_then(|n| n.strip_suffix(".zst")) else {
+                let Some((hex, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else {
                     continue;
+                };
+                let codec = match ext {
+                    "zst" => "zstd",
+                    "webp" => "webp",
+                    _ => continue,
                 };
                 let Ok(hash) = Hash::from_hex(hex) else {
                     continue;
                 };
                 if file.file_type()?.is_file()
-                    && file.path() == path(root, &hash)
-                    && !known.exists([hex])?
+                    && file.path() == path(root, &hash, codec)
+                    && !known.exists([hex, codec])?
                 {
                     fs::remove_file(file.path())?;
                     removed += 1;

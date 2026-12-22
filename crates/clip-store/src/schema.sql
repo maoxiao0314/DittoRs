@@ -117,3 +117,35 @@ CREATE TRIGGER IF NOT EXISTS thumbnail_au AFTER UPDATE OF thumbnail_hash ON clip
     UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.thumbnail_hash;
     UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.thumbnail_hash;
 END;
+
+-- The source identity and its local row are committed together.
+CREATE TABLE IF NOT EXISTS import_map (
+    source TEXT NOT NULL,
+    original_id INTEGER NOT NULL,
+    original_parent INTEGER,
+    metadata TEXT NOT NULL,
+    clip_id INTEGER REFERENCES clips(id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (source, original_id),
+    CHECK ((clip_id IS NULL) <> (group_id IS NULL))
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_import_clip ON import_map(clip_id) WHERE clip_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_import_group ON import_map(group_id) WHERE group_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_import_parent ON import_map(source,original_parent) WHERE group_id IS NOT NULL;
+
+-- Large source text is archived separately from pasteable clipboard formats.
+CREATE TABLE IF NOT EXISTS import_fields (
+    source TEXT NOT NULL,
+    original_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    blob_hash TEXT NOT NULL REFERENCES blobs(hash),
+    PRIMARY KEY (source, original_id, name),
+    FOREIGN KEY (source,original_id) REFERENCES import_map(source,original_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_import_fields_blob ON import_fields(blob_hash);
+CREATE TRIGGER IF NOT EXISTS import_fields_ai AFTER INSERT ON import_fields BEGIN
+    UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.blob_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS import_fields_ad AFTER DELETE ON import_fields BEGIN
+    UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.blob_hash;
+END;

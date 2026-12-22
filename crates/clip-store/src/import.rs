@@ -1,0 +1,131 @@
+//! Atomic import batches. Source-specific SQL and format interpretation live in clip-migrate.
+use std::{io::Read, path::PathBuf};
+
+use clip_core::model::{ClipItem, GroupNode};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+
+pub use crate::blob::StagedFormat;
+use crate::{Result, Store, insert};
+
+#[derive(Default)]
+pub struct ImportBytes {
+    pub raw_bytes: u64,
+    pub unique_bytes: u64,
+    pub stored_bytes: u64,
+    pub webp_bytes: u64,
+}
+
+pub struct SourceRow {
+    pub id: i64,
+    pub parent: Option<i64>,
+    pub metadata: String,
+    pub large_fields: Vec<StagedFormat>,
+}
+
+pub struct ImportBatch<'a> {
+    tx: Transaction<'a>,
+    root: PathBuf,
+    source: &'a str,
+}
+
+impl Store {
+    pub fn import_batch<'a>(&'a mut self, source: &'a str) -> Result<ImportBatch<'a>> {
+        Ok(ImportBatch {
+            tx: self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            root: self.dir.join("blobs"),
+            source,
+        })
+    }
+}
+
+impl ImportBatch<'_> {
+    pub fn contains(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .tx
+            .prepare_cached("SELECT 1 FROM import_map WHERE source=? AND original_id=?")?
+            .exists(params![self.source, id])?)
+    }
+
+    fn record(&self, row: SourceRow, group: Option<i64>, clip: Option<i64>) -> Result<()> {
+        self.tx.prepare_cached(
+            "INSERT INTO import_map(source,original_id,original_parent,metadata,group_id,clip_id)
+             VALUES (?,?,?,?,?,?)")?
+            .execute(params![self.source, row.id, row.parent, row.metadata, group, clip])?;
+        for field in row.large_fields {
+            let hash = field.hash.to_hex();
+            let name = field.name.clone();
+            field.publish(
+                &self.tx,
+                &self.root,
+                jiff::Timestamp::now().as_millisecond(),
+                &mut ImportBytes::default(),
+            )?;
+            self.tx
+                .prepare_cached(
+                    "INSERT INTO import_fields(source,original_id,name,blob_hash) VALUES(?,?,?,?)",
+                )?
+                .execute(params![self.source, row.id, name, hash.as_str()])?;
+        }
+        Ok(())
+    }
+
+    pub fn group(&self, row: SourceRow, group: &GroupNode, created_at_ms: i64) -> Result<()> {
+        let id = self.tx.prepare_cached(
+            "INSERT INTO groups(name, sort_order, color, hotkey, created_at_ms) VALUES (?,?,?,?,?)"
+        )?.insert(params![group.name, group.sort_order, group.color, group.hotkey, created_at_ms])?;
+        self.record(row, Some(id), None)
+    }
+
+    /// Resolve parents only after every group ID is mapped. Orphans become roots and
+    /// a corrupt cyclic component remains unattached instead of creating a cycle.
+    pub fn link_groups(&self) -> Result<()> {
+        self.tx.execute(
+            "WITH RECURSIVE tree(original_id, id, parent) AS (
+                SELECT g.original_id, g.group_id, NULL FROM import_map g
+                WHERE g.source=?1 AND g.group_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM import_map p WHERE p.source=?1 AND p.original_id=g.original_parent AND p.group_id IS NOT NULL
+                )
+                UNION ALL
+                SELECT g.original_id, g.group_id, t.id FROM tree t
+                JOIN import_map g ON g.original_parent=t.original_id
+                WHERE g.source=?1 AND g.group_id IS NOT NULL
+             )
+             UPDATE groups SET parent_id=tree.parent FROM tree
+             WHERE groups.id=tree.id AND groups.parent_id IS NOT tree.parent",
+            [self.source],
+        )?;
+        Ok(())
+    }
+
+    pub fn stage(
+        &self,
+        name: String,
+        win_id: Option<u32>,
+        size: usize,
+        data: impl Read,
+    ) -> Result<StagedFormat> {
+        StagedFormat::stage(&self.root, name, win_id, 0, size, data)
+    }
+
+    pub fn clip(
+        &self,
+        row: SourceRow,
+        mut item: ClipItem,
+        formats: Vec<StagedFormat>,
+    ) -> Result<ImportBytes> {
+        if let Some(parent) = row.parent {
+            item.group_id = self.tx.prepare_cached(
+                "SELECT group_id FROM import_map WHERE source=? AND original_id=? AND group_id IS NOT NULL"
+            )?.query_row(params![self.source, parent], |r| r.get(0)).optional()?;
+        }
+        let (id, sizes) = insert(&self.tx, &self.root, &item, formats)?;
+        self.record(row, None, Some(id))?;
+        Ok(sizes)
+    }
+
+    pub fn commit(self) -> Result<()> {
+        Ok(self.tx.commit()?)
+    }
+}

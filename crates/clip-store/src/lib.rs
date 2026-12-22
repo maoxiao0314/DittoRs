@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod blob;
+mod dib;
+pub mod import;
 mod search;
 pub mod vault;
 
@@ -9,7 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blob::StagedFormat;
 use clip_core::model::{ClipFormat, ClipItem, GroupNode, PREVIEW_CHARS};
+use import::ImportBytes;
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
@@ -26,6 +30,8 @@ pub enum StoreError {
     InvalidClip,
     #[error("blob length or BLAKE3 digest mismatch")]
     InvalidBlob,
+    #[error("could not read a source payload: {0}")]
+    SourceRead(std::io::Error),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -95,7 +101,21 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
-            ids.push(insert(&tx, &root, item)?);
+            let formats = item
+                .formats
+                .iter()
+                .map(|f| {
+                    StagedFormat::stage(
+                        &root,
+                        f.name.clone(),
+                        f.win_format_id,
+                        f.priority,
+                        f.data.len(),
+                        f.data.as_slice(),
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            ids.push(insert(&tx, &root, item, formats)?.0);
         }
         tx.commit()?;
         Ok(ids)
@@ -103,8 +123,8 @@ impl Store {
 
     pub fn formats(&self, clip_id: i64) -> Result<Vec<ClipFormat>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT format_name, win_format_id, priority, blob_hash, raw_size
-             FROM clip_formats WHERE clip_id = ? ORDER BY priority DESC, id",
+            "SELECT f.format_name, f.win_format_id, f.priority, f.blob_hash, f.raw_size, b.compression
+             FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash WHERE f.clip_id=? ORDER BY f.priority DESC, f.id",
         )?;
         let root = self.dir.join("blobs");
         let mut rows = stmt.query([clip_id])?;
@@ -114,7 +134,12 @@ impl Store {
                 name: row.get(0)?,
                 win_format_id: row.get(1)?,
                 priority: row.get(2)?,
-                data: blob::read(&root, &row.get::<_, String>(3)?, row.get::<_, i64>(4)?)?,
+                data: blob::read(
+                    &root,
+                    &row.get::<_, String>(3)?,
+                    row.get(4)?,
+                    &row.get::<_, String>(5)?,
+                )?,
             });
         }
         Ok(formats)
@@ -135,13 +160,17 @@ impl Store {
     }
 }
 
-fn insert(db: &Connection, root: &Path, item: &ClipItem) -> Result<i64> {
-    if item.formats.is_empty() || item.formats.iter().any(|f| f.name.is_empty()) {
+fn insert(
+    db: &Connection,
+    root: &Path,
+    item: &ClipItem,
+    pending: Vec<StagedFormat>,
+) -> Result<(i64, ImportBytes)> {
+    if pending.is_empty() || pending.iter().any(|f| f.name.is_empty()) {
         return Err(StoreError::InvalidClip);
     }
-    let hashes: Vec<_> = item.formats.iter().map(|f| blake3::hash(&f.data)).collect();
-    let content_hash = blob::content_hash(&item.formats, &hashes);
-    let bytes: usize = item.formats.iter().map(|f| f.data.len()).sum();
+    let content_hash = blob::content_hash(&pending);
+    let bytes: usize = pending.iter().map(|f| f.raw_size).sum();
     let preview: String = item.preview_text.chars().take(PREVIEW_CHARS).collect();
     let id = db
         .prepare_cached(
@@ -178,18 +207,22 @@ fn insert(db: &Connection, root: &Path, item: &ClipItem) -> Result<i64> {
          VALUES (?, ?, ?, ?, ?, ?)"
     )?;
     let now = Timestamp::now().as_millisecond();
-    for (format, hash) in item.formats.iter().zip(hashes) {
-        blob::put(db, root, &hash, &format.data, now)?;
+    let mut sizes = ImportBytes::default();
+    for format in pending {
+        let hash = format.hash.to_hex();
+        let name = format.name.clone();
+        let (win_id, size, priority) = (format.win_format_id, format.raw_size, format.priority);
+        format.publish(db, root, now, &mut sizes)?;
         formats.execute(params![
             id,
-            format.name,
-            format.win_format_id,
-            hash.to_hex().as_str(),
-            format.data.len() as i64,
-            format.priority
+            name,
+            win_id,
+            hash.as_str(),
+            size as i64,
+            priority
         ])?;
     }
-    Ok(id)
+    Ok((id, sizes))
 }
 
 impl Reader {

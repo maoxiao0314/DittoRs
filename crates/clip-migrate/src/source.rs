@@ -1,0 +1,299 @@
+use std::{collections::HashSet, fs, path::Path, time::UNIX_EPOCH};
+
+use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
+use clip_store::import::{ImportBatch, SourceRow};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, Row};
+use serde_json::json;
+use url::Url;
+
+use crate::{ImportError, PREFIX, Result};
+
+pub(crate) struct Source {
+    pub db: Connection,
+    pub key: String,
+    pub group_ids: String,
+    pub clip_ids: String,
+    metadata: String,
+    note: &'static str,
+    encoding: String,
+    pub formats: String,
+}
+
+fn columns(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    db.prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| Ok(row.get::<_, String>(1)?.to_ascii_lowercase()))?
+        .collect()
+}
+
+impl Source {
+    pub fn open(path: &Path, output: &Path) -> Result<Self> {
+        let path = fs::canonicalize(path)?;
+        for file in [
+            "history.db",
+            "history.db-wal",
+            "history.db-shm",
+            "history.db-journal",
+        ] {
+            let target = output.join(file);
+            if target.try_exists()? && same_file::is_same_file(&path, &target)? {
+                return Err(ImportError::SameFile);
+            }
+        }
+        // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() != 0 {
+            return Err(ImportError::PendingWal);
+        }
+        let mut uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
+        let file = fs::metadata(&path)?;
+        let modified = file
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut identity = blake3::Hasher::new();
+        identity.update(uri.as_str().as_bytes());
+        identity.update(&file.len().to_le_bytes());
+        identity.update(&modified.as_nanos().to_le_bytes());
+        let key = identity.finalize().to_hex().to_string();
+        uri.set_query(Some("mode=ro&immutable=1"));
+        let db = Connection::open_with_flags(
+            uri.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        db.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;
+             PRAGMA mmap_size=0; PRAGMA temp_store=FILE;",
+        )?;
+        let main = columns(&db, "Main")?;
+        let data = columns(&db, "Data")?;
+        if !main.contains("lid") || !data.contains("lparentid") || !data.contains("oodata") {
+            return Err(ImportError::Schema(
+                "expected Main.lID and Data(lParentID,ooData)",
+            ));
+        }
+        let col = |name: &'static str| {
+            if main.contains(&name.to_ascii_lowercase()) {
+                name
+            } else {
+                "NULL"
+            }
+        };
+        let is_group = col("bIsGroup");
+        let date = col("lDate");
+        // Only IDs and dates can enter the sort, never mText or Data.ooData.
+        let group_ids = format!("SELECT rowid FROM Main WHERE coalesce({is_group},0)<>0");
+        let clip_ids = format!(
+            "SELECT rowid FROM Main WHERE coalesce({is_group},0)=0
+            ORDER BY coalesce({date},0) DESC, lID DESC LIMIT ?"
+        );
+        let note = ["note", "mNote", "notes"]
+            .into_iter()
+            .find(|key| col(key) != "NULL")
+            .unwrap_or("NULL");
+        let fields = [
+            "lID",
+            "lParentID",
+            "lDate",
+            "lastPasteDate",
+            "lShortCut",
+            "lDontAutoDelete",
+            "clipOrder",
+            "clipGroupOrder",
+            "stickyClipOrder",
+            "stickyClipGroupOrder",
+            "globalShortCut",
+            "MoveToGroupShortCut",
+            "GlobalMoveToGroupShortCut",
+            "CRC",
+            "lDataID",
+        ];
+        let projection = fields
+            .map(|name| format!("{} AS [{name}]", col(name)))
+            .join(",");
+        // octet_length reads the record header. Leave oversized fields for incremental I/O.
+        let text = [
+            ("mText", col("mText")),
+            ("QuickPasteText", col("QuickPasteText")),
+            ("note", note),
+        ]
+        .map(|(alias, field)| {
+            format!(
+                "CASE WHEN octet_length({field})>{PREFIX} THEN NULL ELSE {field} END AS {alias},
+                 coalesce(octet_length({field})>{PREFIX},0) AS large_{alias}"
+            )
+        })
+        .join(",");
+        let metadata = format!("SELECT {projection}, {text} FROM Main WHERE rowid=?");
+        let encoding = db.query_row("PRAGMA encoding", [], |r| r.get(0))?;
+        // Ditto normally stores the registered name directly. Types is a preferences
+        // table, not a whitelist: preserve every private format even when absent there.
+        let mut names = Vec::new();
+        if data.contains("strclipboardformat") {
+            names.push("nullif(d.strClipBoardFormat,'')");
+        }
+        if data.contains("ltypeid") {
+            let types = columns(&db, "Types")?;
+            if types.contains("lid") && types.contains("typetext") {
+                names.push("(SELECT TypeText FROM Types t WHERE t.lID=d.lTypeID)");
+            }
+        }
+        if names.is_empty() {
+            return Err(ImportError::Schema("missing clipboard format name"));
+        }
+        let order = if data.contains("lid") {
+            "d.lID"
+        } else {
+            "d.rowid"
+        };
+        let formats = format!(
+            "SELECT d.rowid, coalesce({},''), typeof(d.ooData) FROM Data d
+             WHERE d.lParentID=? ORDER BY {order} DESC",
+            names.join(",")
+        );
+        Ok(Self {
+            db,
+            key,
+            group_ids,
+            clip_ids,
+            metadata,
+            note,
+            encoding,
+            formats,
+        })
+    }
+
+    pub fn entry(&self, row_id: i64, batch: &ImportBatch<'_>) -> Result<Entry> {
+        let mut stmt = self.db.prepare_cached(&self.metadata)?;
+        let mut rows = stmt.query([row_id])?;
+        let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mut entry = Entry::from_row(row, &self.encoding)?;
+        for (flag, field) in [
+            ("large_mText", "mText"),
+            ("large_QuickPasteText", "QuickPasteText"),
+            ("large_note", self.note),
+        ] {
+            if !row.get::<_, bool>(flag)? {
+                continue;
+            }
+            let blob = self.db.blob_open(MAIN_DB, "Main", field, row_id, true)?;
+            let mut prefix = [0; 4 * PREVIEW_CHARS];
+            blob.read_at_exact(&mut prefix, 0)?;
+            let text = match self.encoding.as_str() {
+                "UTF-16le" | "UTF-16be" => {
+                    let decode = if self.encoding == "UTF-16le" {
+                        u16::from_le_bytes
+                    } else {
+                        u16::from_be_bytes
+                    };
+                    char::decode_utf16(prefix.as_chunks::<2>().0.iter().copied().map(decode))
+                        .take(PREVIEW_CHARS)
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect()
+                }
+                _ => String::from_utf8_lossy(&prefix)
+                    .chars()
+                    .take(PREVIEW_CHARS)
+                    .collect(),
+            };
+            match field {
+                "mText" => entry.item.preview_text = text,
+                "QuickPasteText" => entry.item.quick_paste_key = Some(text),
+                _ => entry.item.note = text,
+            }
+            entry.source.large_fields.push(batch.stage(
+                field.to_owned(),
+                None,
+                blob.len(),
+                blob,
+            )?);
+        }
+        Ok(entry)
+    }
+}
+
+pub(crate) struct Entry {
+    pub source: SourceRow,
+    pub item: ClipItem,
+    pub order: f64,
+    pub data_id: Option<i64>,
+}
+
+fn millis(seconds: i64) -> rusqlite::Result<i64> {
+    seconds
+        .checked_mul(1000)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, seconds))
+}
+
+fn sticky(value: Option<f64>) -> Option<f64> {
+    value.filter(|&n| n.is_finite() && n != -2147483647.0 && n != 0.0)
+}
+
+impl Entry {
+    fn from_row(r: &Row<'_>, encoding: &str) -> rusqlite::Result<Self> {
+        let id = r.get("lID")?;
+        let parent = r.get::<_, Option<i64>>("lParentID")?.filter(|&id| id > 0);
+        let created_at_ms = millis(r.get::<_, Option<i64>>("lDate")?.unwrap_or(0))?;
+        let last_used_at_ms = r
+            .get::<_, Option<i64>>("lastPasteDate")?
+            .filter(|&n| n > 0)
+            .map(millis)
+            .transpose()?
+            .unwrap_or(created_at_ms);
+        let global = r.get::<_, Option<f64>>("stickyClipOrder")?;
+        let grouped = r.get::<_, Option<f64>>("stickyClipGroupOrder")?;
+        let pin = parent.and(sticky(grouped)).or_else(|| sticky(global));
+        let order = r.get::<_, Option<f64>>("clipOrder")?;
+        let group_order = r.get::<_, Option<f64>>("clipGroupOrder")?;
+        let shortcut = r.get::<_, Option<i64>>("lShortCut")?;
+        let text = r.get::<_, Option<String>>("mText")?.unwrap_or_default();
+        let quick = r.get::<_, Option<String>>("QuickPasteText")?;
+        let note = r.get::<_, Option<String>>("note")?.unwrap_or_default();
+        let metadata = json!({
+            "clipOrder": order, "clipGroupOrder": group_order,
+            "stickyClipOrder": global, "stickyClipGroupOrder": grouped,
+            "lShortCut": shortcut, "globalShortCut": r.get::<_, Option<i64>>("globalShortCut")?,
+            "MoveToGroupShortCut": r.get::<_, Option<i64>>("MoveToGroupShortCut")?,
+            "GlobalMoveToGroupShortCut": r.get::<_, Option<i64>>("GlobalMoveToGroupShortCut")?,
+            "CRC": r.get::<_, Option<i64>>("CRC")?,
+            "encoding": encoding,
+            "mText": text, "QuickPasteText": quick, "note": note,
+        })
+        .to_string();
+        Ok(Self {
+            source: SourceRow {
+                id,
+                parent,
+                metadata,
+                large_fields: Vec::new(),
+            },
+            data_id: r.get::<_, Option<i64>>("lDataID")?.filter(|&n| n > 0),
+            order: parent.and(group_order).or(order).unwrap_or(0.0),
+            item: ClipItem {
+                primary_kind: FormatKind::Custom,
+                preview_text: text,
+                note,
+                quick_paste_key: quick.filter(|s| !s.is_empty()),
+                custom_hotkey: shortcut.filter(|&n| n != 0).map(|n| n.to_string()),
+                is_sticky: pin.is_some(),
+                sticky_order: pin.unwrap_or(0.0),
+                dont_auto_delete: r.get::<_, Option<i64>>("lDontAutoDelete")?.unwrap_or(0) != 0,
+                created_at_ms,
+                last_used_at_ms,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn group(self) -> (SourceRow, GroupNode) {
+        (
+            self.source,
+            GroupNode {
+                name: self.item.preview_text,
+                sort_order: self.order,
+                hotkey: self.item.custom_hotkey,
+                ..Default::default()
+            },
+        )
+    }
+}

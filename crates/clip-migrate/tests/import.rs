@@ -1,0 +1,362 @@
+use std::{error::Error, path::Path};
+
+use clip_migrate::import_ditto;
+use clip_store::Store;
+use rusqlite::Connection;
+
+fn fixture(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.execute_batch(
+        "CREATE TABLE Main(
+            lID INTEGER PRIMARY KEY, lDate INTEGER, mText TEXT, bIsGroup INTEGER DEFAULT 0,
+            lParentID INTEGER DEFAULT -1, lDontAutoDelete INTEGER DEFAULT 0,
+            QuickPasteText TEXT, lastPasteDate INTEGER,
+            clipOrder REAL, clipGroupOrder REAL,
+            stickyClipOrder REAL DEFAULT -2147483647,
+            stickyClipGroupOrder REAL DEFAULT -2147483647
+         );
+         CREATE TABLE Data(
+            lID INTEGER PRIMARY KEY, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB
+         );
+         CREATE TABLE Types(lID INTEGER PRIMARY KEY, TypeText TEXT);
+         INSERT INTO Types VALUES (1, 'CF_UNICODETEXT');",
+    )?;
+    Ok(db)
+}
+
+#[test]
+fn latest_first_restores_groups_and_formats_idempotently() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID, mText, bIsGroup, lParentID, lDate) VALUES
+            (2, '子组', 1, 7, 1700000010), (7, '父组', 1, -1, 1700000020);
+         INSERT INTO Main(lID, lDate, mText, lParentID, stickyClipOrder, stickyClipGroupOrder)
+         VALUES (21, 1700000000, '组内条目', 2, 1.5, 8.25),
+                (20, 1700000000, '根条目', -1, 3.75, -2147483647),
+                (99, 1699999999, '更早的条目', -1, -2147483647, -2147483647);
+         UPDATE Main SET lDontAutoDelete=1, QuickPasteText='alias', lastPasteDate=1700000004
+            WHERE lID=21;
+         INSERT INTO Data VALUES
+            (101, 21, 'CF_UNICODETEXT', X'2D4E0000'),
+            (108, 21, 'Vendor Format', X'00FF001700'),
+            (102, 20, 'CF_UNICODETEXT', X'2D4E0000'),
+            (103, 99, 'CF_TEXT', X'4100');",
+    )?;
+
+    let first = import_ditto(&source, &output, Some(1), |_| {})?;
+    assert_eq!((first.scanned, first.imported, first.formats), (1, 1, 2));
+    let db = Connection::open(output.join("history.db"))?;
+    let id: i64 = db.query_row(
+        "SELECT c.id FROM clips c JOIN groups child ON child.id=c.group_id
+         JOIN groups parent ON parent.id=child.parent_id
+         WHERE child.name='子组' AND parent.name='父组' AND parent.parent_id IS NULL
+         AND c.quick_paste_key='alias' AND c.dont_auto_delete=1
+         AND c.created_at_ms=1700000000000 AND c.last_used_at_ms=1700000004000
+         AND c.is_sticky=1 AND c.sticky_order=8.25",
+        [],
+        |r| r.get(0),
+    )?;
+    let formats = Store::open(&output)?.formats(id)?;
+    assert_eq!(formats.len(), 2);
+    assert_eq!(formats[0].name, "Vendor Format");
+    assert_eq!(formats[0].win_format_id, None);
+    assert_eq!(formats[0].data, [0, 255, 0, 23, 0]);
+    assert_eq!(formats[1].name, "CF_UNICODETEXT");
+    assert_eq!(formats[1].win_format_id, Some(13));
+    assert_eq!(formats[1].data, [0x2d, 0x4e, 0, 0]);
+
+    let next = import_ditto(&source, &output, Some(2), |_| {})?;
+    assert_eq!((next.existing, next.imported), (1, 1));
+    let again = import_ditto(&source, &output, Some(2), |_| {})?;
+    assert_eq!((again.existing, again.imported), (2, 0));
+    assert_eq!(db.query_row(
+        "SELECT count(*) FROM clips WHERE group_id IS NULL AND is_sticky=1 AND sticky_order=3.75",
+        [], |r| r.get::<_, i64>(0))?, 1);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM groups", [], |r| r.get::<_, i64>(0))?,
+        2
+    );
+    let stats = Store::open(&output)?.reader()?.stats()?;
+    assert_eq!(
+        (stats.clips, stats.blobs, stats.references, stats.raw_bytes),
+        (2, 2, 3, 9)
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_or_null_payload_skips_the_entire_row_and_continues() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID, lDate, mText) VALUES
+            (1, 1700000003, 'no formats'), (2, 1700000002, 'broken'), (3, 1700000001, 'ok');
+         INSERT INTO Data VALUES (1, 2, 'bad', NULL), (2, 2, 'CF_TEXT', X'4200'),
+                                 (3, 3, 'CF_TEXT', X'4300');",
+    )?;
+    let report = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((report.scanned, report.skipped, report.imported), (3, 2, 1));
+    assert_eq!(
+        (report.formats, report.raw_bytes, report.unique_bytes),
+        (1, 2, 2)
+    );
+    let db = Connection::open(output.join("history.db"))?;
+    let record = db.query_row(
+        "SELECT count(*), sum(is_sticky), sum(total_bytes) FROM clips",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
+    assert_eq!(record, (1, 0, 2));
+    let stats = Store::open(&output)?.reader()?.stats()?;
+    assert_eq!(
+        (stats.blobs, stats.references, stats.stored_bytes as u64),
+        (1, 1, report.stored_bytes)
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_fields_and_unicode_fallback_survive_uri_escaping() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("剪贴板 #20%.db");
+    let output = dir.path().join("out");
+    Connection::open(&source)?.execute_batch(
+        "CREATE TABLE Main(lID INTEGER PRIMARY KEY, lDataID INTEGER, lDate INTEGER,
+                           lShortCut INTEGER, stickyClipOrder REAL, mNote TEXT);
+         CREATE TABLE Data(lParentID INTEGER, lTypeID INTEGER, ooData BLOB);
+         CREATE TABLE Types(lID INTEGER PRIMARY KEY, TypeText TEXT);
+         INSERT INTO Types VALUES (1,'CF_TEXT'), (13,'CF_UNICODETEXT');
+         INSERT INTO Main VALUES (7, 42, 1700000001, 65, -2.5, '笔记'), (8, 43, 0, 0, 0, NULL);
+         INSERT INTO Data VALUES (42, 13, X'2D4E87650000'), (42, 1, X'D6D0CEC400'),
+                                 (43, 1, X'4100');",
+    )?;
+    let before = std::fs::read(&source)?;
+    let p = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((p.imported, p.formats), (2, 3));
+    let db = Connection::open(output.join("history.db"))?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM clips WHERE preview_text='中文' AND note='笔记'
+         AND custom_hotkey='65' AND is_sticky=1 AND sticky_order=-2.5
+         AND created_at_ms=1700000001000 AND last_used_at_ms=created_at_ms",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM clips WHERE preview_text='A' AND is_sticky=0",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert_eq!(std::fs::read(&source)?, before);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn refuses_output_aliases_and_pending_wal_before_writing() -> Result<(), Box<dyn Error>> {
+    use clip_migrate::ImportError;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    drop(fixture(&source)?);
+    let alias = dir.path().join("history.db");
+    std::fs::hard_link(&source, &alias)?;
+    let before = std::fs::read(&source)?;
+    assert!(matches!(
+        import_ditto(&source, dir.path(), None, |_| {}),
+        Err(ImportError::SameFile)
+    ));
+    let output = dir.path().join("other");
+    std::fs::write(dir.path().join("Ditto.db-wal"), b"pending")?;
+    assert!(matches!(
+        import_ditto(&source, &output, None, |_| {}),
+        Err(ImportError::PendingWal)
+    ));
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&source)?, before);
+    Ok(())
+}
+
+#[test]
+fn replacement_at_same_path_has_its_own_identity() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID,mText) VALUES(1, 'old');
+         INSERT INTO Data VALUES(1,1,'CF_TEXT',X'4100');",
+    )?;
+    assert_eq!(import_ditto(&source, &output, None, |_| {})?.imported, 1);
+    Connection::open(&source)?
+        .execute_batch("UPDATE Main SET mText='new'; UPDATE Data SET ooData=zeroblob(8192);")?;
+    assert_eq!(import_ditto(&source, &output, None, |_| {})?.imported, 1);
+    assert_eq!(Store::open(&output)?.reader()?.stats()?.clips, 2);
+    Ok(())
+}
+
+#[test]
+fn committed_pages_resume_after_destination_failure() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
+         INSERT INTO Main(lID,lDate,mText) SELECT i,i,'test' FROM n;
+         INSERT INTO Data SELECT lID,lID,'CF_TEXT',X'4100' FROM Main;
+         CREATE INDEX data_parent ON Data(lParentID);",
+    )?;
+    let store = Store::open(&output)?;
+    let db = Connection::open(output.join("history.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE INSERT ON import_map WHEN new.original_id=1
+         BEGIN SELECT RAISE(ABORT,'simulated destination failure'); END;",
+    )?;
+    let mut pages = Vec::new();
+    let result = import_ditto(&source, &output, None, |p| pages.push(p.scanned));
+    assert!(matches!(result, Err(clip_migrate::ImportError::Store(_))));
+    assert_eq!(pages, [500]);
+    assert_eq!(store.reader()?.stats()?.references, 500);
+
+    db.execute_batch("DROP TRIGGER interrupt;")?;
+    pages.clear();
+    let p = import_ditto(&source, &output, None, |p| pages.push(p.scanned))?;
+    assert_eq!(pages, [500, 501]);
+    assert_eq!((p.existing, p.imported, p.stored_bytes), (500, 1, 0));
+    let stats = store.reader()?.stats()?;
+    assert_eq!((stats.clips, stats.blobs, stats.references), (501, 1, 501));
+    Ok(())
+}
+
+#[test]
+fn streaming_and_webp_round_trip_through_shared_cas_and_gc() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    let db = fixture(&source)?;
+    let mut dib = vec![0; 40 + 64 * 64 * 3];
+    dib[0] = 40;
+    dib[4] = 64;
+    dib[8] = 64;
+    dib[12] = 1;
+    dib[14] = 24;
+    let data: Vec<u8> = (0..=255).cycle().take(131077).collect();
+    db.execute_batch("INSERT INTO Main(lID) VALUES(1), (2);")?;
+    db.execute(
+        "INSERT INTO Data VALUES(1,1,'CF_DIB',?1), (2,2,'CF_DIB',?1),
+                                        (3,1,'Private',?2)",
+        (&dib, &data),
+    )?;
+    drop(db);
+    let p = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!(p.raw_bytes, (2 * dib.len() + data.len()) as u64);
+    assert_eq!(p.unique_bytes, (dib.len() + data.len()) as u64);
+    assert!(p.webp_bytes > 0 && p.stored_bytes > p.webp_bytes);
+    let mut store = Store::open(&output)?;
+    let formats = store.formats(2)?;
+    assert_eq!(formats[0].data, data);
+    assert_eq!(formats[1].data, dib);
+    assert!(store.delete(2)?);
+    assert_eq!(store.gc()?, 1);
+    assert_eq!(store.formats(1)?[0].data, dib);
+    assert!(store.delete(1)?);
+    assert_eq!(store.gc()?, 1);
+    Ok(())
+}
+
+#[test]
+fn cycles_orphans_and_malformed_metadata_stay_local() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID,bIsGroup,lParentID,mText) VALUES
+            (1,1,2,'a'), (2,1,1,'b'), (3,1,99,'orphan'), (4,1,3,'child'),
+            (5,1,-1,X'FF'), (6,0,77,'valid'), (7,0,1,CAST(X'FF' AS TEXT));
+         INSERT INTO Data VALUES(1,6,'CF_TEXT',X'4100'), (2,7,'CF_TEXT',X'4200');",
+    )?;
+    let p = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!(
+        (p.groups, p.skipped_groups, p.imported, p.skipped),
+        (4, 1, 1, 1)
+    );
+    let db = Connection::open(output.join("history.db"))?;
+    assert_eq!(
+        db.query_row(
+            "SELECT name FROM groups WHERE parent_id IS NOT NULL",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "child"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM clips WHERE group_id IS NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn oversized_descriptions_are_archived_outside_paste_formats() -> Result<(), Box<dyn Error>> {
+    for encoding in ["UTF-8", "UTF-16le", "UTF-16be"] {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("Ditto.db");
+        let output = dir.path().join("out");
+        let db = Connection::open(&source)?;
+        db.pragma_update(None, "encoding", encoding)?;
+        db.execute_batch(
+            "CREATE TABLE Main(lID INTEGER PRIMARY KEY, mText TEXT, mNote TEXT);
+             CREATE TABLE Data(lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+             INSERT INTO Data VALUES(1,'CF_TEXT',X'4100');",
+        )?;
+        let text = "中文😀".repeat(9000);
+        db.execute("INSERT INTO Main VALUES(1,?1,?1)", [&text])?;
+        drop(db);
+        let p = import_ditto(&source, &output, None, |_| {})?;
+        assert_eq!((p.imported, p.formats, p.raw_bytes), (1, 1, 2));
+        let mut store = Store::open(&output)?;
+        assert_eq!(store.formats(1)?.len(), 1);
+        let db = Connection::open(output.join("history.db"))?;
+        let expected: Vec<u8> = match encoding {
+            "UTF-16le" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            "UTF-16be" => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            _ => text.as_bytes().to_vec(),
+        };
+        let hash = blake3::hash(&expected).to_hex().to_string();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM import_fields WHERE blob_hash=?",
+                [hash],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT preview_text FROM clips WHERE note=preview_text",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            text.chars().take(2000).collect::<String>()
+        );
+        assert!(store.delete(1)?);
+        assert_eq!(store.gc()?, 2);
+    }
+    Ok(())
+}

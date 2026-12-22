@@ -64,3 +64,59 @@ fn invalid_arguments_and_unusable_data_dir_fail_cleanly() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
 }
+
+#[test]
+fn import_samples_newest_clips_and_retries_without_exposing_previews() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("Ditto sample.db");
+    let out = tmp.path().join("history");
+    let db = rusqlite::Connection::open(&source).unwrap();
+    db.execute_batch(
+        "CREATE TABLE Main(lID INTEGER PRIMARY KEY, lDate INTEGER, mText TEXT,
+                           bIsGroup INTEGER, lParentID INTEGER);
+         CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID INTEGER,
+                           strClipBoardFormat TEXT, ooData BLOB);
+         INSERT INTO Main VALUES (1, 1700000000, '测试组', 1, -1),
+                                 (2, 1700000002, '中文私有预览', 0, 1),
+                                 (3, 1700000001, '旧记录', 0, -1);
+         INSERT INTO Data VALUES (1, 2, 'CF_UNICODETEXT', x'2d4e8765c17909678498c8890000'),
+                                 (2, 3, 'CF_TEXT', x'6f6c6400');",
+    )
+    .unwrap();
+    drop(db);
+    let before = std::fs::read(&source).unwrap();
+    let first = Command::new(env!("CARGO_BIN_EXE_dittors-cli"))
+        .current_dir(tmp.path())
+        .args([
+            "import-ditto",
+            "Ditto sample.db",
+            "--out",
+            "history",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    let progress = String::from_utf8(first.stderr).unwrap();
+    assert!(first.status.success(), "{progress}");
+    assert!(progress.contains("progress "));
+    let report = String::from_utf8(first.stdout).unwrap();
+    assert!(report.contains("scanned=1 imported=1 skipped=0 existing=0 groups=1 formats=1"));
+    assert!(report.contains("raw_bytes=14 unique_bytes=14 "));
+    assert!(!report.contains("私有预览") && !progress.contains("私有预览"));
+    assert!(!tmp.path().join(".dittors").exists());
+    let count = success(&out, &["search", "中文", "--count-only"]);
+    assert!(count.starts_with("plan=LIKE returned=1 "));
+    assert_eq!(count.lines().count(), 1);
+    assert!(!count.contains("私有预览"));
+    assert!(success(&out, &["search", "旧记录"]).contains("returned=0 "));
+
+    let retry = success(
+        &out,
+        &["import-ditto", source.to_str().unwrap(), "--limit", "1"],
+    );
+    assert!(retry.contains("imported=0 skipped=0 existing=1 "));
+    assert!(retry.contains("total_saved=0.00%"));
+    assert!(success(&out, &["stats"]).contains("clips=1 blobs=1 references=1 "));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+}
