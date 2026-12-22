@@ -163,17 +163,37 @@ impl Store {
     // orders multiple copies of the same format, not Unicode vs legacy text.
     fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
         let root = self.dir.join("blobs");
-        media::formats(&self.db, id, preferred)?
-            .into_iter()
-            .map(|f| {
-                Ok(ClipFormat {
-                    data: f.data(&root)?,
-                    name: f.name,
-                    win_format_id: f.win_format_id,
-                    priority: f.priority,
-                })
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
+             FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
+                AND f.raw_size=b.raw_size AND typeof(b.stored_size)='integer' AND b.stored_size>=0
+             WHERE f.clip_id=?1 AND (?2 IS NULL OR f.format_name=?2 COLLATE NOCASE)
+             ORDER BY f.priority DESC, f.id",
+        )?;
+        let read = |row: &rusqlite::Row<'_>| -> Result<ClipFormat> {
+            Ok(ClipFormat {
+                name: row.get(0)?,
+                win_format_id: row.get(1)?,
+                priority: row.get(2)?,
+                data: blob::read(
+                    &root,
+                    &row.get::<_, String>(3)?,
+                    row.get(4)?,
+                    &row.get::<_, String>(5)?,
+                )?,
             })
-            .collect()
+        };
+        if preferred.is_empty() {
+            return stmt
+                .query_and_then(params![id, rusqlite::types::Null], read)?
+                .collect();
+        }
+        for name in preferred {
+            if let Some(format) = stmt.query_and_then(params![id, name], read)?.next() {
+                return Ok(vec![format?]);
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// Load only representations consumed by the merge pipeline, skipping large Office and image blobs.

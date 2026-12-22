@@ -1,13 +1,13 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
-use std::{io::Cursor, path::Path};
+use std::io::Cursor;
 
 use clip_core::model::FormatKind;
 use html5ever::tokenizer::{
     BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, codecs::bmp::BmpDecoder};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::params;
 
 use crate::{Reader, Result, Store, StoreError, blob, kind};
 
@@ -20,8 +20,6 @@ pub struct FormatInfo {
     pub stored_bytes: u64,
     pub compression: String,
     hash: String,
-    pub(super) priority: i32,
-    pub(super) win_format_id: Option<u32>,
 }
 
 pub struct Details {
@@ -55,58 +53,44 @@ impl Store {
     }
 }
 
-impl FormatInfo {
-    pub(super) fn data(&self, root: &Path) -> Result<Vec<u8>> {
-        blob::read(root, &self.hash, self.raw_bytes as i64, &self.compression)
-    }
-}
-
-pub(super) fn formats(db: &Connection, id: i64, preferred: &[&str]) -> Result<Vec<FormatInfo>> {
-    let mut stmt = db.prepare_cached(
-        "SELECT f.format_name, f.raw_size, b.stored_size, b.compression, f.blob_hash,
-                f.priority, f.win_format_id
-         FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
-         WHERE f.clip_id=?1 AND (?2 IS NULL OR f.format_name=?2 COLLATE NOCASE)
-         ORDER BY f.priority DESC, f.id",
-    )?;
-    let info = |row: &rusqlite::Row<'_>| {
-        let size = |index: usize| {
-            let n = row.get::<_, i64>(index)?;
-            u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, n))
-        };
-        Ok(FormatInfo {
-            name: row.get(0)?,
-            raw_bytes: size(1)?,
-            stored_bytes: size(2)?,
-            compression: row.get(3)?,
-            hash: row.get(4)?,
-            priority: row.get(5)?,
-            win_format_id: row.get(6)?,
-        })
-    };
-    if preferred.is_empty() {
-        return Ok(stmt
-            .query_map(params![id, rusqlite::types::Null], info)?
-            .collect::<rusqlite::Result<_>>()?);
-    }
-    for name in preferred {
-        if let Some(format) = stmt.query_row(params![id, name], info).optional()? {
-            return Ok(vec![format]);
-        }
-    }
-    Ok(Vec::new())
-}
-
 impl Reader {
+    // A preview can use any intact representation, even if another format
+    // has no backing blob or invalid Windows replay metadata.
+    fn formats(&self, id: i64) -> Result<Vec<FormatInfo>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT f.format_name,f.raw_size,b.stored_size,b.compression,f.blob_hash
+             FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash
+             WHERE f.clip_id=? AND f.raw_size=b.raw_size AND f.raw_size>=0
+                AND typeof(b.stored_size)='integer' AND b.stored_size>=0
+             ORDER BY f.priority DESC, f.id",
+        )?;
+        Ok(stmt
+            .query_map([id], |row| {
+                Ok(FormatInfo {
+                    name: row.get(0)?,
+                    raw_bytes: row.get::<_, i64>(1)? as u64,
+                    stored_bytes: row.get::<_, i64>(2)? as u64,
+                    compression: row.get(3)?,
+                    hash: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     fn read_format(&self, format: &FormatInfo) -> Result<Vec<u8>> {
         if format.raw_bytes > MAX_PAYLOAD {
             return Err(StoreError::Edit("载荷过大，无法预览"));
         }
-        format.data(&self.blobs)
+        blob::read(
+            &self.blobs,
+            &format.hash,
+            format.raw_bytes as i64,
+            &format.compression,
+        )
     }
 
     pub fn details(&self, id: i64) -> Result<Details> {
-        let formats = formats(&self.db, id, &[])?;
+        let formats = self.formats(id)?;
         let mut details = self
             .db
             .prepare_cached(
@@ -165,7 +149,7 @@ impl Reader {
 
     /// Prefer the lossless PNG representation; a broken alternate must not hide a valid bitmap.
     pub fn picture(&self, id: i64, max_edge: Option<u32>) -> Result<Picture> {
-        let mut formats = formats(&self.db, id, &[])?;
+        let mut formats = self.formats(id)?;
         formats.sort_by_key(|format| match format.name.to_ascii_uppercase().as_str() {
             "PNG" | "IMAGE/PNG" => 0,
             "CF_DIBV5" => 1,
@@ -439,6 +423,32 @@ mod tests {
             );
             assert_eq!(db.load(id)?.formats[0].data, data);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn damaged_alternate_does_not_block_preview_or_allow_partial_replay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[image(vec![
+            format("CF_DIB", dib(40, 2)),
+            format("Biff12", vec![1]),
+        ])])?[0];
+        let reader = db.reader()?;
+        db.db.execute(
+            "UPDATE clip_formats SET win_format_id=-1 WHERE format_name='Biff12'",
+            [],
+        )?;
+        assert_eq!(reader.details(id)?.formats.len(), 2);
+        assert_eq!(reader.picture(id, None)?.pixels.dimensions(), (1, 2));
+        assert!(db.load(id).is_err());
+        db.db.execute(
+            "UPDATE clip_formats SET win_format_id=NULL, raw_size=-1 WHERE format_name='Biff12'",
+            [],
+        )?;
+        assert_eq!(reader.details(id)?.formats.len(), 1);
+        assert_eq!(reader.picture(id, None)?.pixels.dimensions(), (1, 2));
+        assert!(db.load(id).is_err());
         Ok(())
     }
 

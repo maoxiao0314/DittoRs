@@ -160,10 +160,18 @@ async fn exercise(
             assert!(v.modal.is_focused(window));
             let groups = v.tree.rows.iter().map(|(group, _)| group.clone()).collect();
             v.groups(groups, None, cx);
+            let version = v.version;
+            v.pending.insert(history::PAGE);
+            v.receive(version, Err(clip_store::StoreError::HistoryChanged), cx);
+            v.request(history::PAGE);
+            assert_eq!(v.version, version);
+            assert!(v.pending.is_empty());
             assert!(v.panel.is_some() && v.refresh_pending);
             assert_eq!(v.selection.ids, [ids[2], ids[1]]);
+            assert_eq!(v.get(v.selected).map(|row| row.id), Some(ids[1]));
         });
         window.draw(cx).clear(cx);
+        assert!(view.read(cx).modal.is_focused(window));
     })?;
     press("down", cx)?;
     press("down", cx)?;
@@ -272,6 +280,7 @@ async fn exercise(
     })?;
     for expected in ["pin:true", ""] {
         press("ctrl-shift-p", cx)?;
+        assert!(view.read_with(cx, |v, _| !v.refresh_pending && v.pending.contains(&0)));
         assert_eq!(
             view.read_with(cx, |v, cx| v.input.read(cx).value().to_string()),
             expected

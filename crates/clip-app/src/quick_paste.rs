@@ -383,7 +383,8 @@ impl QuickPasteWindow {
     }
 
     fn request(&mut self, offset: usize) {
-        if !self.pages.iter().any(|p| p.offset == offset)
+        if !self.refresh_pending
+            && !self.pages.iter().any(|p| p.offset == offset)
             && self.pending.insert(offset)
             && !self
                 .search
@@ -417,8 +418,15 @@ impl QuickPasteWindow {
                 }
             }
             Err(clip_store::StoreError::HistoryChanged) => {
-                self.reload(cx);
-                self.warn("历史已变化，请重新选择".into(), cx);
+                self.pending.clear();
+                self.pending_choice = None;
+                self.pending_enqueue = false;
+                self.refresh(cx);
+                if self.refresh_pending {
+                    self.status("历史已变化，当前操作结束后刷新".into(), cx);
+                } else {
+                    self.warn("历史已变化，请重新选择".into(), cx);
+                }
             }
             Err(error) => {
                 self.pending.clear();
