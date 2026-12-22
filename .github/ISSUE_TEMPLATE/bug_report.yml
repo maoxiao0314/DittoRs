@@ -1,0 +1,42 @@
+name: Bug report
+description: Report an unexpected result or a crash on Windows.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Reproduce the problem with sample data.
+        Never attach clipboard history, databases, backups, passwords or tokens.
+        Remove personal paths and private text from logs and screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: DittoRS version and installation method
+      placeholder: 1.0.0, portable ZIP
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows version and build
+      description: Run winver to find both values.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include relevant apps, clipboard formats and shortcuts. Use made-up examples.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+      description: What did you expect, what happened, and how often does it occur?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional details
+      description: Include relevant settings, display scaling or redacted lines from dittors-cli.exe doctor.

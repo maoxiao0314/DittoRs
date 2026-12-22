@@ -167,20 +167,12 @@ impl Reader {
         (sql, values, plan)
     }
 
-    pub fn count(&self, query: &Query) -> Result<usize> {
-        self.count_in(query, &Scope::default())
-    }
-
     pub fn count_in(&self, query: &Query, scope: &Scope) -> Result<usize> {
         let (sql, values, _) = Self::select(query, scope, "count(*)", None);
         Ok(self
             .db
             .prepare_cached(&sql)?
             .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
-    }
-
-    pub fn history(&self, query: &Query, offset: usize, limit: usize) -> Result<Vec<HistoryRow>> {
-        self.history_in(query, &Scope::default(), offset, limit)
     }
 
     pub fn ids_in(

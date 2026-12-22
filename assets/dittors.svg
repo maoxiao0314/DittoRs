@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
+  <title>DittoRS</title>
+  <defs>
+    <linearGradient id="board" x1="0" x2="0.85" y1="0" y2="1">
+      <stop stop-color="#408bff"/>
+      <stop offset="1" stop-color="#3937cc"/>
+    </linearGradient>
+    <linearGradient id="clip" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#aefff3"/>
+      <stop offset="1" stop-color="#48e6de"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="50" height="54" rx="12" fill="url(#board)"/>
+  <rect x="18" y="7" width="28" height="10" rx="5" fill="#182a9a" opacity=".45"/>
+  <rect x="20" y="3" width="24" height="11" rx="5.5" fill="url(#clip)"/>
+  <path fill="white" fill-rule="evenodd" d="M20 22h12a15 15 0 0 1 0 30H20V22Zm8 7v16h4a8 8 0 0 0 0-16Z"/>
+</svg>

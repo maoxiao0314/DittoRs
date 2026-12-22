@@ -1,41 +1,24 @@
-# Windows 无头守护与粘贴验收（M3）
+# Windows integration checks
 
-依据本地快照的 100 个开放 Issue、50 个近期 PR 和 SPEC 第五节。
-快照仅含最近的记录。下文单列 SPEC 引用的历史编号，避免把缺失的旧帖当成已查证的现状。
+Use a disposable profile and synthetic data as described in [Testing](TESTING.md). Keep these checks when changing the message pump, clipboard worker or popup.
 
-## 捕获
+## Capture
 
-- Issue #1118、#1062 和 SPEC #727 涉及 Excel、浏览器与异步复制。
-  收到更新后合并短时连发，通常等待 40 ms，Excel 和常见浏览器等待 80 ms。
-  在 Excel Online 连续复制不同单元格，核对最后的序列号与格式，空闲时线程应阻塞等待。
-- Issue #1065 提醒复制过程中可能发生卡顿。消息线程只投递任务，工作线程独占剪贴板。
-  通过 RAII 关闭，争用时按 10、20、40、80、160、200 ms 封顶退避，最多 10 次尝试。
-  测试短时抢占后恢复、持续抢占后报错，热键和系统通知仍可用。
-- PR #1011、#1044 和 Issue #1086 涉及隐私标记。先枚举，再检查排除标记和历史许可。
-  ExcludeClipboardContentFromMonitorProcessing、Clipboard Viewer Ignore、历史许可为零或无法读取时丢弃。
-  测试标记排在正文之后仍然不拉取正文，许可为 1 时允许捕获，日志不输出内容。
-- Issue #1062、#1163 涉及大图和混合格式。白名单先于 GetClipboardData，并优先保留基本格式。
-  测试未授权私有格式零读取，单项和总量分别限额，默认均为 25 MiB。
-- Issue #1083 涉及截图重复。持锁时记录自身写入序列，关闭后匹配短期原子标记。
-  测试仅更新使用统计、下一次外部复制可正常捕获，超时标记和旧通知均不能吞掉新内容。
+- **Excel Online and browsers.** Copy several cells in rapid succession. Coalesce update bursts before reading. Start with 40 ms and use the configured 80 ms overrides for bursty owners. Verify that the last change is captured and the idle worker sleeps.
+- **Clipboard contention.** Open the clipboard on the worker with an RAII guard. Retry at most ten times with exponential delays from 10 ms capped at 200 ms. Brief contention should recover. Sustained contention must leave hotkeys and system messages responsive.
+- **Privacy markers.** Enumerate before fetching content. Skip `ExcludeClipboardContentFromMonitorProcessing` and `Clipboard Viewer Ignore`. Reject `CanIncludeInClipboardHistory` when zero or unreadable. Test a marker placed after the text format.
+- **Delayed rendering.** Request only approved formats, in priority order. Enforce the per-format and total budgets, each 25 MiB by default. Test a large private payload alongside a small text representation.
+- **Self-writes.** Record the clipboard sequence while holding the lock. A short-lived self-write guard should suppress replay notifications without swallowing the next external copy.
 
-## 粘贴与定位
+## Paste and placement
 
-- SPEC #229、#574 以及 Issue #1056 提醒纯文本粘贴和图片粘贴必须区分。
-  默认纯文本仅作用于有文本表示的文本、HTML 和 RTF。图片和文件保留原格式，复制模式永不发键。
-- Issue #1080、#1082、#1111 涉及焦点和远程桌面。先快照 HWND、进程、Caret，再写回、隐藏、还原。
-  测试失效句柄、前台被切换、修饰键 400 ms 内未释放时停止发键，保留手动粘贴能力。
-  较高完整性目标走托盘提示，不绕过 UIPI。分别验证记事本、VS Code、终端和远程桌面的按键与延迟。
-- SPEC #777 涉及 Windows 11 24H2 的 Win+V。只用 RegisterHotKey，默认 Ctrl 加反引号。
-  测试第二实例注册冲突，以及 Win+V 失败时提示系统剪贴板历史占用和换键方法。禁用全局键盘钩子。
-- Issue #1124 和 SPEC #693 涉及异构 DPI。启用 PerMonitorV2，坐标统一为物理像素。
-  测试负坐标、竖屏、任务栏位于上侧或左侧、超大弹窗，以及 Caret 缺失时的鼠标降级。
-  每个矩形都应完整落在 MonitorFromPoint 选中的 rcWork 内。
+- **Formats.** Plain-text mode keeps original image and file formats. Copy-only must never send a keystroke. Test Office private formats with the receiving application.
+- **Focus and elevation.** Snapshot the target before showing the popup. Write, hide, restore focus, then wait up to 400 ms for modifier release. A stale target, changed focus or elevated destination must prevent automatic input. Check manual paste after a successful write and verify per-app rules in a terminal and Remote Desktop.
+- **Hotkeys.** Use `RegisterHotKey`. Windows 11 24H2 may reserve Win+V. Verify conflict feedback, tray access and rollback of failed shortcut changes. Never intercept global keyboard input.
+- **Mixed DPI.** Use PerMonitorV2 and physical pixels. Clamp to the selected monitor’s `rcWork`, including on negative coordinates, portrait displays and top or left taskbars. Test all four anchors with preview open and closed. Check mouse placement when the caret is unavailable.
 
-## 生命周期
+## Lifecycle
 
-- Issue #1097 和 PR #1155 涉及托盘消失和电源通知死锁。
-  HWND_MESSAGE 接收剪贴板通知，另设不可见顶层窗口接收 Shell、电源和会话通知。
-  测试 TaskbarCreated 重建托盘，唤醒、解锁后重挂监听，重复通知不累积资源。
-  退出时注销热键、托盘、会话和监听，避免在加载器锁内销毁回调依赖。
-- Issue #1169 的 GPUI 窗口预热属于 M4。M3 只验证激活前快照、定位和隐藏回调的调用顺序。
+The message-only listener receives clipboard events. A hidden top-level window receives broadcasts. Restart Explorer, resume from sleep and unlock the session. `TaskbarCreated` should restore the tray icon. Wake and session events should reattach the listener without accumulating registrations. Exit and verify that a new instance can claim both hotkeys.
+
+Measure the first and subsequent opens separately. Check that startup leaves the foreground application focused. Window visibility alone does not establish when the first frame was presented.

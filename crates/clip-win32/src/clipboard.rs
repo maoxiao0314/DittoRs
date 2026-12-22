@@ -5,9 +5,9 @@ use std::{
 };
 
 use clip_core::{
-    formats::{describe, fallback_text, standard_id},
+    formats::standard_id,
     model::{ClipFormat, ClipItem, FormatKind},
-    policy::CapturePolicy,
+    policy::{CapturePolicy, HISTORY_FORMAT},
 };
 use jiff::Timestamp;
 use windows::{
@@ -28,9 +28,6 @@ use windows::{
 };
 
 use crate::{Error, Popup, Result, Target};
-
-const HISTORY: &str = "CanIncludeInClipboardHistory";
-const PREFIX: usize = 64 * 1024;
 
 // Only standardized formats whose handles are HGLOBAL may enter this path.
 const STANDARD: &[(u32, &str)] = &[
@@ -214,7 +211,7 @@ fn collect(
     // Check presence-only exclusions before fetching even the history DWORD.
     if policy.capture_delay(app, &[]).is_none()
         || formats.iter().any(|(_, name)| {
-            !name.eq_ignore_ascii_case(HISTORY)
+            !name.eq_ignore_ascii_case(HISTORY_FORMAT)
                 && policy.capture_delay(app, &[(name, None)]).is_none()
         })
     {
@@ -222,14 +219,17 @@ fn collect(
     }
     if let Some((id, _)) = formats
         .iter()
-        .find(|(_, name)| name.eq_ignore_ascii_case(HISTORY))
+        .find(|(_, name)| name.eq_ignore_ascii_case(HISTORY_FORMAT))
     {
         // GlobalAlloc can round up the allocation beyond the four-byte DWORD.
         let flag = read(*id, 64)
             .and_then(|bytes| bytes.first_chunk().copied())
             .map(u32::from_le_bytes)
             .filter(|&value| value <= 1);
-        if policy.capture_delay(app, &[(HISTORY, flag)]).is_none() {
+        if policy
+            .capture_delay(app, &[(HISTORY_FORMAT, flag)])
+            .is_none()
+        {
             return Capture::Ignored;
         }
     }
@@ -242,41 +242,7 @@ fn collect(
         source_app: (!app.is_empty()).then(|| app.to_owned()),
         ..Default::default()
     };
-    let mut allowed: Vec<_> = formats
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, name))| !name.eq_ignore_ascii_case(HISTORY))
-        .filter_map(|(index, (id, name))| Some((*id, name, policy.format_kind(name)?, index)))
-        .collect();
-    allowed.sort_by_key(|&(id, _, kind, _)| match kind {
-        FormatKind::Files | FormatKind::Image => 0,
-        FormatKind::Text if id == 13 => 1,
-        FormatKind::Text => 2,
-        FormatKind::Html | FormatKind::Rtf => 3,
-        FormatKind::Custom => 4,
-    });
-    let mut remaining = policy.max_total_bytes;
-    for (id, name, _, index) in allowed {
-        let limit = policy.max_format_bytes.min(remaining);
-        if limit == 0 {
-            break;
-        }
-        let Some(data) = read(id, limit) else {
-            continue;
-        };
-        remaining -= data.len();
-        let prefix = &data[..data.len().min(PREFIX)];
-        let win_format_id = describe(&mut item, name, prefix);
-        fallback_text(&mut item.preview_text, win_format_id, prefix);
-        item.formats.push(ClipFormat {
-            name: name.clone(),
-            win_format_id,
-            data,
-            priority: (formats.len() - index) as i32,
-        });
-    }
-    // Read essential formats first under the size budget, but replay in the source's preference order.
-    item.formats.sort_by_key(|f| std::cmp::Reverse(f.priority));
+    policy.capture_formats(&mut item, formats, read);
     if item.formats.is_empty() {
         Capture::Empty
     } else {
@@ -587,7 +553,10 @@ mod tests {
             blocked_apps: vec!["private.exe".into()],
             ..Default::default()
         };
-        let mut formats = vec![(13, "CF_UNICODETEXT".into()), (0xc001, HISTORY.into())];
+        let mut formats = vec![
+            (13, "CF_UNICODETEXT".into()),
+            (0xc001, HISTORY_FORMAT.into()),
+        ];
         let never = |_, _| panic!("unexpected clipboard read");
         assert!(matches!(
             collect(&policy, "PRIVATE.EXE", &formats, never),

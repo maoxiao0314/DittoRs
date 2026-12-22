@@ -300,9 +300,14 @@ fn show_icon(hwnd: HWND, interactive: bool) -> bool {
         data.uCallbackMessage = TRAY;
     }
     set_text(&mut data.szTip, "DittoRS");
-    // SAFETY: The shared system icon needs no destruction. Shell copies this initialized structure.
+    // SAFETY: Resource 1 belongs to the running EXE. LoadIconW returns shared handles.
     unsafe {
-        let Ok(handle) = LoadIconW(None, IDI_APPLICATION) else {
+        let icon = GetModuleHandleW(None)
+            .and_then(|module| {
+                LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)))
+            })
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION));
+        let Ok(handle) = icon else {
             return false;
         };
         data.hIcon = handle;

@@ -2,7 +2,12 @@ use std::{sync::LazyLock, time::Duration};
 
 use regex::RegexSet;
 
-use crate::model::FormatKind;
+use crate::{
+    formats::{describe, fallback_text},
+    model::{ClipFormat, ClipItem, FormatKind},
+};
+
+pub const HISTORY_FORMAT: &str = "CanIncludeInClipboardHistory";
 
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 const STANDARD_FORMATS: &[(&str, FormatKind)] = &[
@@ -54,8 +59,7 @@ impl CapturePolicy {
             || markers.iter().any(|&(name, value)| {
                 name.eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing")
                     || name.eq_ignore_ascii_case("Clipboard Viewer Ignore")
-                    || (name.eq_ignore_ascii_case("CanIncludeInClipboardHistory")
-                        && value.unwrap_or(0) == 0)
+                    || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value.unwrap_or(0) == 0)
             })
         {
             return None;
@@ -79,31 +83,49 @@ impl CapturePolicy {
             .or_else(|| contains(&self.custom_formats, name).then_some(FormatKind::Custom))
     }
 
-    /// Select from (format name, byte size) metadata, preserving input order within each priority.
-    pub fn select_formats<'a>(&self, formats: &[(&'a str, usize)]) -> Vec<&'a str> {
+    /// Call only after checking privacy markers. Pass the remaining budget to the delayed reader.
+    pub fn capture_formats(
+        &self,
+        item: &mut ClipItem,
+        formats: &[(u32, String)],
+        mut read: impl FnMut(u32, usize) -> Option<Vec<u8>>,
+    ) {
+        const PREFIX: usize = 64 * 1024;
         let mut allowed: Vec<_> = formats
             .iter()
-            .filter_map(|&(name, size)| {
-                let priority = match self.format_kind(name)? {
-                    FormatKind::Text | FormatKind::Image | FormatKind::Files => 0,
-                    FormatKind::Html | FormatKind::Rtf => 1,
-                    FormatKind::Custom => 2,
-                };
-                Some((priority, name, size))
-            })
+            .enumerate()
+            .filter(|(_, (_, name))| !name.eq_ignore_ascii_case(HISTORY_FORMAT))
+            .filter_map(|(index, (id, name))| Some((*id, name, self.format_kind(name)?, index)))
             .collect();
-        allowed.sort_by_key(|&(priority, ..)| priority);
+        allowed.sort_by_key(|&(id, _, kind, _)| match kind {
+            FormatKind::Files | FormatKind::Image => 0,
+            FormatKind::Text if id == 13 => 1,
+            FormatKind::Text => 2,
+            FormatKind::Html | FormatKind::Rtf => 3,
+            FormatKind::Custom => 4,
+        });
         let mut remaining = self.max_total_bytes;
-        allowed
-            .into_iter()
-            .filter_map(|(_, name, size)| {
-                if size > self.max_format_bytes || size > remaining {
-                    return None;
-                }
-                remaining -= size;
-                Some(name)
-            })
-            .collect()
+        for (id, name, _, index) in allowed {
+            let limit = self.max_format_bytes.min(remaining);
+            if limit == 0 {
+                break;
+            }
+            let Some(data) = read(id, limit).filter(|bytes| bytes.len() <= limit) else {
+                continue;
+            };
+            remaining -= data.len();
+            let prefix = &data[..data.len().min(PREFIX)];
+            let win_format_id = describe(item, name, prefix);
+            fallback_text(&mut item.preview_text, win_format_id, prefix);
+            item.formats.push(ClipFormat {
+                name: name.clone(),
+                win_format_id,
+                data,
+                priority: (formats.len() - index) as i32,
+            });
+        }
+        // Read essential formats first under the size budget, but replay in the source's preference order.
+        item.formats.sort_by_key(|f| std::cmp::Reverse(f.priority));
     }
 }
 
@@ -235,27 +257,44 @@ mod tests {
             custom_formats: vec!["Extra".into()],
             ..Default::default()
         };
+        let formats = [
+            (0xc001, "Extra".into()),
+            (0xc002, "HTML Format".into()),
+            (8, "CF_DIB".into()),
+            (1, "CF_TEXT".into()),
+            (13, "CF_UNICODETEXT".into()),
+            (0xc003, "unknown".into()),
+            (0xc004, "PNG".into()),
+            (15, "CF_HDROP".into()),
+        ];
+        let mut item = ClipItem::default();
+        let mut reads = Vec::new();
+        policy.capture_formats(&mut item, &formats, |id, limit| {
+            reads.push((id, limit));
+            let size = match id {
+                8 => 7,
+                13 => 6,
+                0xc004 | 15 => 2,
+                _ => panic!("format should not be requested"),
+            };
+            Some(vec![0; size])
+        });
+        assert_eq!(reads, [(8, 6), (0xc004, 6), (15, 6), (13, 6)]);
         assert_eq!(
-            policy.select_formats(&[
-                ("Extra", 3),
-                ("HTML Format", 4),
-                ("CF_DIB", 7),
-                ("CF_UNICODETEXT", 6),
-                ("unknown", 1),
-                ("PNG", 2),
-                ("CF_HDROP", 2),
-                ("Rich Text Format", usize::MAX),
-            ]),
+            item.formats
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
             ["CF_UNICODETEXT", "PNG", "CF_HDROP"]
         );
-        assert_eq!(
-            policy.select_formats(&[("Extra", 1), ("HTML Format", 1)]),
-            ["HTML Format", "Extra"]
-        );
-        assert_eq!(
-            CapturePolicy::default().select_formats(&[("CF_DIBV5", MAX_BYTES)]),
-            ["CF_DIBV5"]
-        );
+        assert_eq!(item.primary_kind, FormatKind::Files);
+
+        let mut reads = Vec::new();
+        policy.capture_formats(&mut ClipItem::default(), &formats[..2], |id, limit| {
+            reads.push((id, limit));
+            Some(vec![0; limit])
+        });
+        assert_eq!(reads, [(0xc002, 6), (0xc001, 4)]);
     }
 
     #[test]

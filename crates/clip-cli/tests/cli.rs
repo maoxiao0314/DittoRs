@@ -167,7 +167,6 @@ fn doctor_reports_host_and_storage_without_clipboard_previews() {
     success(dir, &["bench", "--count", "12"]);
     let probe = run(dir, &["doctor"]);
     let report = String::from_utf8(probe.stdout).unwrap();
-    print!("{report}");
     assert!(
         report.contains("sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok blobs=12 orphans=0")
     );

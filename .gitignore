@@ -9,3 +9,6 @@
 *.zst
 /local-fixtures/
 /.env
+/AGENTS.md
+/SPEC.md
+/docs/gpui-kit-llms-full.txt

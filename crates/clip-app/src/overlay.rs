@@ -5,7 +5,7 @@ use gpui_kit::{component::ActiveTheme, *};
 
 use crate::{Message, native_popup};
 
-fn popup_options(width: f32, height: f32) -> WindowOptions {
+pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
     WindowOptions {
         titlebar: None,
         show: false,

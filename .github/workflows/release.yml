@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       RC_x86_64_pc_windows_msvc: llvm-rc
+      RC_PATH: llvm-rc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -51,7 +52,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
       - run: cargo xwin clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-      - run: cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
+      - name: Build Windows binaries
+        run: |
+          source scripts/release-env.sh
+          cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
       - name: Package and verify
         run: |
           python3 scripts/package.py --tag "$GITHUB_REF_NAME"
@@ -83,7 +87,20 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           Expand-Archive -Path dist/*.zip -DestinationPath portable
-          $cli = '.\portable\DittoRS\clip-cli.exe'
+          $app = Get-Item '.\portable\DittoRS\dittors.exe'
+          $info = $app.VersionInfo
+          if ($info.ProductName -ne 'DittoRS' -or $info.OriginalFilename -ne 'dittors.exe' -or
+              $info.FileDescription -ne 'DittoRS Clipboard Manager' -or "v$($info.FileVersion)" -ne $env:GITHUB_REF_NAME) {
+            throw "Unexpected application metadata: $info"
+          }
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $mt = Get-ChildItem "$sdk\*\x64\mt.exe" -File | Select-Object -First 1
+          & $mt.FullName -nologo "-inputresource:$($app.FullName);#1" '-out:dittors.manifest'
+          [xml]$manifest = Get-Content -Raw dittors.manifest
+          if ($manifest.SelectSingleNode("//*[local-name()='dpiAwareness']").InnerText -ne 'PerMonitorV2') {
+            throw 'Missing PerMonitorV2 manifest'
+          }
+          $cli = '.\portable\DittoRS\dittors-cli.exe'
           & $cli --data-dir portable\DittoRS\data bench --count 12
           & $cli backup test.tar
           & $cli --data-dir restored restore test.tar
@@ -94,7 +111,7 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\DittoRS'
           try {
-            foreach ($file in 'clip-app.exe', 'clip-cli.exe', 'README.md', 'docs\windows-config.example.toml') {
+            foreach ($file in 'dittors.exe', 'dittors-cli.exe', 'README.md', 'README_zh.md', 'LICENSE', 'docs\windows-config.example.toml') {
               if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash "portable\DittoRS\$file").Hash) {
                 throw "Different installer payload: $file"
               }
@@ -104,7 +121,7 @@ jobs:
             $remove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /norestart"
             if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }
           }
-          if (Test-Path "$dir\clip-app.exe") { throw 'Uninstall left clip-app.exe behind' }
+          if (Test-Path "$dir\dittors.exe") { throw 'Uninstall left dittors.exe behind' }
 
   publish:
     needs: smoke

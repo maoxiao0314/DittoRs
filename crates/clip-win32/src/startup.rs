@@ -139,23 +139,23 @@ mod tests {
 
     #[test]
     fn startup_quotes_paths_and_escapes_trailing_separators() -> Result<()> {
-        let exe = Path::new(r"C:\应用 程序\clip-app.exe");
+        let exe = Path::new(r"C:\应用 程序\dittors.exe");
         let line = command(exe, None)?;
         assert_eq!(
             String::from_utf16_lossy(&line),
-            "\"C:\\应用 程序\\clip-app.exe\"\0"
+            "\"C:\\应用 程序\\dittors.exe\"\0"
         );
         let line = command(exe, Some(Path::new(r"D:\文 件\")))?;
         assert_eq!(
             String::from_utf16_lossy(&line),
-            "\"C:\\应用 程序\\clip-app.exe\" --data-dir \"D:\\文 件\\\\\"\0"
+            "\"C:\\应用 程序\\dittors.exe\" --data-dir \"D:\\文 件\\\\\"\0"
         );
         Ok(())
     }
 
     #[test]
     fn startup_rejects_relative_injected_and_oversized_paths() {
-        let exe = Path::new(r"C:\clip-app.exe");
+        let exe = Path::new(r"C:\dittors.exe");
         assert!(command(exe, Some(Path::new("relative"))).is_err());
         assert!(command(exe, Some(Path::new(r#"D:\a" --other"#))).is_err());
         assert!(command(exe, Some(Path::new(&format!("D:\\{}", "长".repeat(260))))).is_err());

@@ -24,15 +24,6 @@ pub enum TransformError {
     Json(#[from] serde_json::Error),
 }
 
-/// Select the existing plain-text representation. None means paste the original formats.
-pub fn plain_text(kind: FormatKind, text: Option<&str>) -> Option<&str> {
-    text.filter(|_| is_text(kind))
-}
-
-fn is_text(kind: FormatKind) -> bool {
-    matches!(kind, FormatKind::Text | FormatKind::Html | FormatKind::Rtf)
-}
-
 fn payload<'a>(item: &'a ClipItem, name: &str) -> Option<&'a [u8]> {
     item.formats
         .iter()
@@ -41,7 +32,7 @@ fn payload<'a>(item: &'a ClipItem, name: &str) -> Option<&'a [u8]> {
 }
 
 fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError> {
-    if !is_text(item.primary_kind) {
+    if !item.primary_kind.is_text() {
         return Err(TransformError::Unsupported);
     }
     if let Some(bytes) = payload(item, "CF_UNICODETEXT") {
@@ -118,7 +109,7 @@ pub fn combine(
     }
     let plain = steps.is_empty() || steps == [PasteTransform::PlainText];
     if let [item] = items
-        && (steps.is_empty() || (plain && !is_text(item.primary_kind)))
+        && (steps.is_empty() || (plain && !item.primary_kind.is_text()))
     {
         return Ok(item.clone());
     }
@@ -303,15 +294,10 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_requires_an_eligible_kind_and_a_text_representation() {
+    fn plain_text_exempts_non_text_formats() {
         use FormatKind::*;
-        for kind in [Text, Html, Rtf] {
-            assert_eq!(plain_text(kind, Some("正文")), Some("正文"));
-            assert_eq!(plain_text(kind, None), None);
-        }
-        for kind in [Image, Files, Custom] {
-            assert_eq!(plain_text(kind, Some("预览")), None);
-        }
+        assert!([Text, Html, Rtf].into_iter().all(FormatKind::is_text));
+        assert!(![Image, Files, Custom].into_iter().any(FormatKind::is_text));
     }
 
     #[test]

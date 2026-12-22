@@ -14,6 +14,10 @@ pub enum FormatKind {
 }
 
 impl FormatKind {
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::Html | Self::Rtf)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
@@ -87,13 +91,6 @@ pub struct GroupNode {
     pub sort_order: f64,
     pub color: Option<String>,
     pub hotkey: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PasteAction {
-    Original,
-    CopyOnly,
-    Transform(Vec<PasteTransform>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

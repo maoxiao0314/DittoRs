@@ -20,7 +20,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="expected Git tag, e.g. v1.0.0")
     parser.add_argument("--zip-only", action="store_true", help="skip the MSI installer")
-    parser.add_argument("--msi-compiler", default="wixl", help="wixl-compatible build command")
     args = parser.parse_args()
     with (ROOT / "Cargo.toml").open("rb") as f:
         version = tomllib.load(f)["workspace"]["package"]["version"]
@@ -35,20 +34,17 @@ def main() -> None:
     DIST.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         stage = Path(tmp)
-        shutil.copy(RELEASE / "clip-app.exe", stage / "clip-app.exe")
-        shutil.copy(RELEASE / "dittors-cli.exe", stage / "clip-cli.exe")
-        # Replace a stale alias without writing through a symlink or hard link.
-        alias = stage / "alias.exe"
-        shutil.copy(stage / "clip-cli.exe", alias)
-        alias.replace(RELEASE / "clip-cli.exe")
+        binaries = ("dittors.exe", "dittors-cli.exe")
+        for path in binaries:
+            shutil.copy(RELEASE / path, stage / path)
         (stage / "docs").mkdir()
-        docs = ("README.md", "docs/windows-config.example.toml")
+        docs = ("LICENSE", "README.md", "README_zh.md", "docs/windows-config.example.toml")
         for path in docs:
             shutil.copyfile(ROOT / path, stage / path)
 
         portable = stage / f"{name}-portable.zip"
         with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
-            for path in ("clip-app.exe", "clip-cli.exe", *docs):
+            for path in (*binaries, *docs):
                 archive.write(stage / path, f"DittoRS/{path}")
             archive.writestr("DittoRS/portable.flag", b"")
 
@@ -57,7 +53,7 @@ def main() -> None:
             msi = stage / f"{name}.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
             subprocess.run(
-                [args.msi_compiler, "-a", "x64", "-D", f"Version={version}", "-o", msi.name, "dittors.wxs"],
+                ["wixl", "-a", "x64", "-D", f"Version={version}", "-o", msi.name, "dittors.wxs"],
                 cwd=stage,
                 check=True,
             )

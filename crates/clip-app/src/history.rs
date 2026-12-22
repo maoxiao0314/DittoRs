@@ -285,8 +285,11 @@ impl Writer {
                 }
                 Job::Copy(id) => Message::Copy(Box::new(db.load(id)?)),
                 Job::Drag(id) => {
-                    clip_win32::drag::start(Box::new(db.load(id)?))?;
-                    return Ok(Message::Escape);
+                    let ui = self.ui.clone();
+                    clip_win32::drag::start(Box::new(db.load(id)?), move |error| {
+                        let _ = ui.try_send(Message::Error(format!("无法拖出剪贴板记录，{error}")));
+                    })?;
+                    Message::Escape
                 }
                 Job::Used(ids, time) => {
                     db.record_uses(&ids, time)?;

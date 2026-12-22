@@ -251,14 +251,6 @@ impl Store {
         Ok(item)
     }
 
-    pub fn record_use(&self, id: i64, at_ms: i64) -> Result<()> {
-        self.db.execute(
-            "UPDATE clips SET paste_count = paste_count + 1, last_used_at_ms = ? WHERE id = ?",
-            [at_ms, id],
-        )?;
-        Ok(())
-    }
-
     pub fn delete(&self, id: i64) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM clips WHERE id = ?", [id])? != 0)
     }

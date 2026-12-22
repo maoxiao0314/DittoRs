@@ -331,7 +331,7 @@ mod tests {
         let ids =
             db.insert_batch(&[image(vec![format("PNG", vec![1])]), ClipItem::text("正文")])?;
         let reader = db.reader()?;
-        let count = |q| reader.count(&Query::parse(q).unwrap());
+        let count = |q| reader.count_in(&Query::parse(q).unwrap(), &crate::Scope::default());
         db.set_ocr(ids[0], "完整截图中的中文")?;
         assert_eq!(count("ocr:完整截图")?, 1);
         assert_eq!(count("截图中")?, 1);

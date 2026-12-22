@@ -11,7 +11,6 @@ use clip_core::{
     model::{ClipFormat, ClipItem},
     policy::CapturePolicy,
     privacy,
-    transform::plain_text,
 };
 use jiff::Timestamp;
 use windows::Win32::Foundation::HWND;
@@ -99,7 +98,7 @@ impl Debounce {
 
 fn paste_formats(item: &ClipItem, mode: PasteMode, default_plain: bool) -> &[ClipFormat] {
     let plain = mode == PasteMode::PlainText || (mode == PasteMode::Original && default_plain);
-    if plain && plain_text(item.primary_kind, Some(&item.preview_text)).is_some() {
+    if plain && item.primary_kind.is_text() {
         for name in ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"] {
             if let Some(text) = item
                 .formats

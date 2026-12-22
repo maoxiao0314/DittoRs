@@ -223,13 +223,9 @@ mod tests {
 
     #[test]
     fn offline_recognizer_reads_synthetic_bitmap_when_installed() -> Result<()> {
-        let start = std::time::Instant::now();
         let mut engine = match Engine::new() {
             Ok(engine) => engine,
-            Err(Error::Invalid(reason)) => {
-                eprintln!("OCR unavailable: {reason}");
-                return Ok(());
-            }
+            Err(Error::Invalid(_)) => return Ok(()),
             Err(error) => return Err(error),
         };
         let tag = engine
@@ -244,11 +240,10 @@ mod tests {
             _ => return Ok(()),
         };
         let text = engine.recognize(&sample(expected)?)?;
-        eprintln!(
-            "OCR language={tag} text={text:?} elapsed_ms={}",
-            start.elapsed().as_millis()
+        assert!(
+            text.contains(expected),
+            "OCR language={tag} expected={expected:?}"
         );
-        assert!(text.contains(expected));
         Ok(())
     }
 }

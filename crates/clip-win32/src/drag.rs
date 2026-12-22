@@ -79,12 +79,12 @@ fn run(item: Box<ClipItem>) -> Result<()> {
     Ok(())
 }
 
-pub fn start(item: Box<ClipItem>) -> Result<()> {
+pub fn start(item: Box<ClipItem>, on_error: impl FnOnce(Error) + Send + 'static) -> Result<()> {
     thread::Builder::new()
         .name("ole-drag".into())
         .spawn(move || {
             if let Err(error) = run(item) {
-                eprintln!("无法拖出剪贴板记录，{error}");
+                on_error(error);
             }
         })?;
     Ok(())

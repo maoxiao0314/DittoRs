@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement to a clipboard workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use fictional examples and omit private clipboard
+        contents, credentials, databases and backups.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your current workflow and the step that gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What behavior would help?
+      description: Give a concrete example of the action and the result you would expect.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What settings or workarounds have you tried?

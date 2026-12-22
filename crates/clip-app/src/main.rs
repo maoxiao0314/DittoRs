@@ -209,19 +209,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         })
         .await?;
     cx.update(|cx| config::apply_theme(&config, cx));
-    let options = WindowOptions {
-        titlebar: None,
-        show: false,
-        focus: false,
-        kind: WindowKind::PopUp,
-        is_resizable: false,
-        is_minimizable: false,
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(620.), px(468.)),
-        ))),
-        ..Default::default()
-    };
+    let options = overlay::popup_options(620., 468.);
     let actions = ui.clone();
     let (handle, view) = cx
         .update(|cx| {

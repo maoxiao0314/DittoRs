@@ -29,7 +29,7 @@ fn application_import_yields_the_writer_and_resumes_after_cancellation()
     assert!(matches!(result, Err(ImportError::Cancelled)));
     let result = import_into(&source, &mut store, |_, _| true)?;
     assert_eq!((result.existing, result.imported), (500, 1));
-    assert_eq!(store.reader()?.count(&Default::default())?, 502);
+    assert_eq!(store.reader()?.stats()?.clips, 502);
     assert_eq!(std::fs::read(&source)?, original);
     let own = store.directory().join("history.db");
     assert!(matches!(

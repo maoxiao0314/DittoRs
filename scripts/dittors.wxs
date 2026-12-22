@@ -2,7 +2,7 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="DittoRS" Manufacturer="DittoRS" Language="1033"
            Version="$(var.Version)" UpgradeCode="8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE">
-    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of DittoRS is already installed."/>
     <Media Id="1" Cabinet="dittors.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
@@ -11,20 +11,22 @@
         <Directory Id="Programs" Name="Programs">
           <Directory Id="INSTALLDIR" Name="DittoRS">
             <Component Id="App" Guid="D3E7FDAE-24EF-4AF8-8AA7-156FAB455580" Win64="yes">
-              <File Id="ClipApp" Source="clip-app.exe"/>
+              <File Id="ClipApp" Source="dittors.exe"/>
               <Shortcut Id="StartMenu" Name="DittoRS" Directory="ProgramMenuFolder"
-                        Target="[INSTALLDIR]clip-app.exe" WorkingDirectory="INSTALLDIR"/>
+                        Target="[INSTALLDIR]dittors.exe" WorkingDirectory="INSTALLDIR"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="App"
                              Type="integer" Value="1" KeyPath="yes"/>
-              <RemoveFolder Id="CleanInstallDir" Directory="INSTALLDIR" On="uninstall"/>
+              <RemoveFolder Id="CleanInstallDir" On="uninstall"/>
             </Component>
             <Component Id="Cli" Guid="84CA6524-C97A-4DA1-813A-92026F4FD0CD" Win64="yes">
-              <File Id="ClipCli" Source="clip-cli.exe"/>
+              <File Id="ClipCli" Source="dittors-cli.exe"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Cli"
                              Type="integer" Value="1" KeyPath="yes"/>
             </Component>
             <Component Id="Readme" Guid="ED281247-6615-4D7D-B105-BEEB04432491" Win64="yes">
               <File Id="ReadmeFile" Source="README.md"/>
+              <File Id="ReadmeZhFile" Source="README_zh.md"/>
+              <File Id="LicenseFile" Source="LICENSE"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Readme"
                              Type="integer" Value="1" KeyPath="yes"/>
             </Component>
@@ -33,7 +35,7 @@
                 <File Id="ExampleFile" Source="docs/windows-config.example.toml"/>
                 <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="ConfigExample"
                                Type="integer" Value="1" KeyPath="yes"/>
-                <RemoveFolder Id="CleanDocsDir" Directory="DocsDir" On="uninstall"/>
+                <RemoveFolder Id="CleanDocsDir" On="uninstall"/>
               </Component>
             </Directory>
           </Directory>

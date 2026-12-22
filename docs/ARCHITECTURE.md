@@ -1,0 +1,42 @@
+# Architecture
+
+DittoRS has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
+
+| Crate | Responsibility |
+| --- | --- |
+| [clip-core](../crates/clip-core/src/lib.rs) | Clip and group models, capture policy, credential detection, queries, transforms and FIFO semantics |
+| [clip-store](../crates/clip-store/src/lib.rs) | SQLite, content-addressed blobs, search, vault, backup and profile selection |
+| [clip-migrate](../crates/clip-migrate/src/lib.rs) | Read-only mapping from Ditto databases into the store |
+| [clip-win32](../crates/clip-win32/src/lib.rs) | Window messages, clipboard handles, foreground tracking, DPI, global shortcuts, tray, startup and WinRT OCR |
+| [clip-app](../crates/clip-app/src/main.rs) | `dittors.exe`, search UI, previews, desktop pins, settings and background jobs |
+| [clip-cli](../crates/clip-cli/src/main.rs) | `dittors-cli.exe`, scripted history operations and host diagnostics |
+
+Keep dependencies directed toward the domain model. The store and Windows bridge depend on core. The importer writes through the store. The app and CLI coordinate these services. Only the Windows bridge contains unsafe Rust.
+
+The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
+
+## From capture to paste
+
+1. The message thread schedules work on clipboard updates. A worker debounces bursts, checks the owner, sequence and privacy markers, and requests approved formats within byte limits. [Windows edge cases](WINDOWS_PITFALLS.md) describe the ordering constraints.
+2. Sensitive text takes the configured private path before ordinary storage. The app sends regular clips to one [history writer](../crates/clip-app/src/history.rs). A separate reader serves paged searches. Request versions prevent old results from replacing the latest query.
+3. The virtual list displays summaries. Background workers load original formats, decode previews and run OCR. The writer stores permitted OCR text and SQLite triggers update search. Image decoding and key derivation stay off the GPUI thread.
+4. A paste request loads the selected IDs in order. The app applies any transforms before handing data to the Windows bridge. The bridge checks the destination and clipboard sequence, writes the formats, then coordinates hiding the window and restoring focus. Copy-only requests stop after writing. The in-memory FIFO reserves its head until the paste outcome is known.
+
+## Storage and search
+
+The [schema](../crates/clip-store/src/schema.sql) and [connection settings](../crates/clip-store/src/pragmas.sql) define the on-disk contract. `history.db` uses WAL. A clip can have many named formats. Replaying a custom format resolves its registered name on the current machine. A file-drop payload stores file paths, so backing up a clip does not back up the files it refers to.
+
+BLAKE3 over the original bytes identifies a blob. An object lives under `blobs/aa/bb/` using the first four hex digits of its digest. The default codec is Zstd. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
+
+FTS5 indexes previews, OCR text, file paths, notes, aliases and source applications. [Search](../crates/clip-store/src/search.rs) routes individual terms of at least three characters to the trigram index. Shorter terms use escaped `LIKE` predicates, including within mixed queries. Group, type and pin filters narrow results. Pinned weight, last use and ID give rows a stable order.
+
+## Two ways to bring in data
+
+- **Ditto import** merges history. The [source reader](../crates/clip-migrate/src/source.rs) rejects output aliases and a nonempty WAL before opening an offline snapshot with read-only, immutable SQLite flags. It discovers historical columns, restores groups and reads the newest clips first. Pages hold up to 500 records. Large fields stream into the store. A damaged clip can be skipped as a unit. A destination failure rolls back the current batch. Source path, length and modification time identify the snapshot for retries. The app services other writer jobs between batches.
+- **DittoRS restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
+
+## Private data
+
+`skip` drops detected credentials. `ephemeral` retains them in memory until expiry. `vault` writes sealed entries to `vault.db` after initialization. Argon2id derives a key from the passphrase. The vault uses XChaCha20-Poly1305 and a public key for capture while locked. Locking clears session keys. It cannot recall data already copied to Windows or another application.
+
+Classification can miss secrets. Imported clips, existing history and captured image bytes remain outside the vault. OCR runs after image storage, so rejecting a sensitive OCR result does not protect the original screenshot. Pause capture before handling private screens.
