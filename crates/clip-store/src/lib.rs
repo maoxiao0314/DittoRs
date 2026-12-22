@@ -1,8 +1,215 @@
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-use tempfile as _;
-use {
-    argon2 as _, blake3 as _, chacha20poly1305 as _, clip_core as _, getrandom as _, jiff as _,
-    rusqlite as _, thiserror as _, zeroize as _, zstd as _,
+mod blob;
+mod search;
+pub mod vault;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
 };
+
+use clip_core::model::{ClipFormat, ClipItem, GroupNode, PREVIEW_CHARS};
+use jiff::Timestamp;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use thiserror::Error;
+
+pub use search::{SearchHit, SearchPlan, SearchResult};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("history database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("blob storage: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("a clip needs at least one named format")]
+    InvalidClip,
+    #[error("blob length or BLAKE3 digest mismatch")]
+    InvalidBlob,
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+const PRAGMAS: &str = include_str!("pragmas.sql");
+
+pub struct Store {
+    db: Connection,
+    dir: PathBuf,
+}
+
+pub struct Reader {
+    db: Connection,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stats {
+    pub clips: i64,
+    pub blobs: i64,
+    pub references: i64,
+    pub raw_bytes: i64,
+    pub stored_bytes: i64,
+}
+
+impl Store {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = std::path::absolute(dir)?;
+        fs::create_dir_all(dir.join("blobs"))?;
+        let mut db = Connection::open(dir.join("history.db"))?;
+        db.execute_batch(PRAGMAS)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.commit()?;
+        Ok(Self { db, dir })
+    }
+
+    pub fn reader(&self) -> Result<Reader> {
+        let db = Connection::open_with_flags(
+            self.dir.join("history.db"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.execute_batch(PRAGMAS)?;
+        Ok(Reader { db })
+    }
+
+    pub fn add_group(&self, group: &GroupNode) -> Result<i64> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "INSERT INTO groups(parent_id, name, sort_order, color, hotkey, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            )?
+            .insert(params![
+                group.parent_id,
+                group.name,
+                group.sort_order,
+                group.color,
+                group.hotkey,
+                Timestamp::now().as_millisecond()
+            ])?)
+    }
+
+    pub fn insert_batch(&mut self, clips: &[ClipItem]) -> Result<Vec<i64>> {
+        let root = self.dir.join("blobs");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(clips.len());
+        for item in clips {
+            ids.push(insert(&tx, &root, item)?);
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    pub fn formats(&self, clip_id: i64) -> Result<Vec<ClipFormat>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT format_name, win_format_id, priority, blob_hash, raw_size
+             FROM clip_formats WHERE clip_id = ? ORDER BY priority DESC, id",
+        )?;
+        let root = self.dir.join("blobs");
+        let mut rows = stmt.query([clip_id])?;
+        let mut formats = Vec::new();
+        while let Some(row) = rows.next()? {
+            formats.push(ClipFormat {
+                name: row.get(0)?,
+                win_format_id: row.get(1)?,
+                priority: row.get(2)?,
+                data: blob::read(&root, &row.get::<_, String>(3)?, row.get::<_, i64>(4)?)?,
+            });
+        }
+        Ok(formats)
+    }
+
+    pub fn delete(&self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM clips WHERE id = ?", [id])? != 0)
+    }
+
+    pub fn gc(&mut self) -> Result<usize> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM blobs WHERE ref_count = 0", [])?;
+        let removed = blob::sweep(&tx, &self.dir.join("blobs"))?;
+        tx.commit()?;
+        Ok(removed)
+    }
+}
+
+fn insert(db: &Connection, root: &Path, item: &ClipItem) -> Result<i64> {
+    if item.formats.is_empty() || item.formats.iter().any(|f| f.name.is_empty()) {
+        return Err(StoreError::InvalidClip);
+    }
+    let hashes: Vec<_> = item.formats.iter().map(|f| blake3::hash(&f.data)).collect();
+    let content_hash = blob::content_hash(&item.formats, &hashes);
+    let bytes: usize = item.formats.iter().map(|f| f.data.len()).sum();
+    let preview: String = item.preview_text.chars().take(PREVIEW_CHARS).collect();
+    let id = db
+        .prepare_cached(
+            "INSERT INTO clips(group_id, content_hash, primary_kind, preview_text, ocr_text,
+            file_paths, note, quick_paste_key, source_app, source_title, image_width, image_height,
+            total_bytes, is_sticky, sticky_order, dont_auto_delete, custom_hotkey, paste_count,
+            created_at_ms, last_used_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?
+        .insert(params![
+            item.group_id,
+            content_hash.to_hex().as_str(),
+            item.primary_kind.as_str(),
+            preview,
+            item.ocr_text,
+            item.file_paths.join("\n"),
+            item.note,
+            item.quick_paste_key,
+            item.source_app,
+            item.source_title,
+            item.image_width,
+            item.image_height,
+            bytes as i64,
+            item.is_sticky,
+            item.sticky_order,
+            item.dont_auto_delete,
+            item.custom_hotkey,
+            item.paste_count,
+            item.created_at_ms,
+            item.last_used_at_ms
+        ])?;
+    let mut formats = db.prepare_cached(
+        "INSERT INTO clip_formats(clip_id, format_name, win_format_id, blob_hash, raw_size, priority)
+         VALUES (?, ?, ?, ?, ?, ?)"
+    )?;
+    let now = Timestamp::now().as_millisecond();
+    for (format, hash) in item.formats.iter().zip(hashes) {
+        blob::put(db, root, &hash, &format.data, now)?;
+        formats.execute(params![
+            id,
+            format.name,
+            format.win_format_id,
+            hash.to_hex().as_str(),
+            format.data.len() as i64,
+            format.priority
+        ])?;
+    }
+    Ok(id)
+}
+
+impl Reader {
+    pub fn stats(&self) -> Result<Stats> {
+        Ok(self.db.query_row(
+            "SELECT (SELECT count(*) FROM clips), count(*), coalesce(sum(ref_count),0),
+                    coalesce(sum(raw_size),0), coalesce(sum(stored_size),0) FROM blobs",
+            [],
+            |row| {
+                Ok(Stats {
+                    clips: row.get(0)?,
+                    blobs: row.get(1)?,
+                    references: row.get(2)?,
+                    raw_bytes: row.get(3)?,
+                    stored_bytes: row.get(4)?,
+                })
+            },
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

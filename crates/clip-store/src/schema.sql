@@ -1,0 +1,119 @@
+CREATE TABLE IF NOT EXISTS groups (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id       INTEGER NULL REFERENCES groups(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL,
+    sort_order      REAL NOT NULL DEFAULT 0,
+    color           TEXT NULL,
+    hotkey          TEXT NULL,
+    created_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS blobs (
+    hash            TEXT PRIMARY KEY,          -- BLAKE3 hex (64 chars)
+    raw_size        INTEGER NOT NULL,
+    stored_size     INTEGER NOT NULL,
+    compression     TEXT NOT NULL DEFAULT 'zstd', -- 'none' | 'zstd' | 'webp'
+    mime_hint       TEXT NULL,
+    ref_count       INTEGER NOT NULL DEFAULT 0,
+    created_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clips (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id          INTEGER NULL REFERENCES groups(id) ON DELETE SET NULL,
+    content_hash      TEXT NOT NULL,           -- 组合所有关键格式计算的 BLAKE3 去重键
+    primary_kind      TEXT NOT NULL,           -- 'text'|'html'|'rtf'|'image'|'files'|'custom'
+    preview_text      TEXT NOT NULL DEFAULT '',-- 截取前 2000 字符用于列表与检索
+    ocr_text          TEXT NOT NULL DEFAULT '',-- WinRT OCR 异步回写文本
+    file_paths        TEXT NOT NULL DEFAULT '',-- CF_HDROP 文件路径换行拼接，供按文件名检索
+    note              TEXT NOT NULL DEFAULT '',
+    quick_paste_key   TEXT NULL,               -- 兼容 Ditto QuickPasteText
+    source_app        TEXT NULL,               -- 如 'Code.exe'
+    source_title      TEXT NULL,
+    image_width       INTEGER NULL,
+    image_height      INTEGER NULL,
+    thumbnail_hash    TEXT NULL REFERENCES blobs(hash),
+    total_bytes       INTEGER NOT NULL DEFAULT 0,
+    is_sticky         INTEGER NOT NULL DEFAULT 0,
+    sticky_order      REAL NOT NULL DEFAULT 0,
+    dont_auto_delete  INTEGER NOT NULL DEFAULT 0,
+    custom_hotkey     TEXT NULL,
+    paste_count       INTEGER NOT NULL DEFAULT 0,
+    created_at_ms     INTEGER NOT NULL,
+    last_used_at_ms   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_clips_order
+    ON clips(group_id, is_sticky DESC, sticky_order DESC, last_used_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
+CREATE INDEX IF NOT EXISTS idx_clips_quick_key ON clips(quick_paste_key) WHERE quick_paste_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS clip_formats (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    clip_id         INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+    format_name     TEXT NOT NULL,             -- 如 'CF_UNICODETEXT', 'HTML Format', 'CF_DIBV5'
+    win_format_id   INTEGER NULL,              -- 标准剪贴板格式 ID（私有格式存 NULL，粘贴时动态注册）
+    blob_hash       TEXT NOT NULL REFERENCES blobs(hash),
+    raw_size        INTEGER NOT NULL,
+    priority        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_clip_formats_clip ON clip_formats(clip_id);
+CREATE INDEX IF NOT EXISTS idx_clip_formats_blob ON clip_formats(blob_hash);
+CREATE INDEX IF NOT EXISTS idx_clips_thumbnail ON clips(thumbnail_hash) WHERE thumbnail_hash IS NOT NULL;
+
+-- FTS5 中文友好的 trigram 全文索引（<3 字符短查询由 clip-store 自动切换 LIKE）
+CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
+    preview_text,
+    ocr_text,
+    file_paths,
+    note,
+    quick_paste_key,
+    source_app,
+    content='clips',
+    content_rowid='id',
+    tokenize='trigram'
+);
+
+-- 触发器保持 clips 与 clips_fts 严格同步
+CREATE TRIGGER IF NOT EXISTS clips_ai AFTER INSERT ON clips BEGIN
+    INSERT INTO clips_fts(rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES (new.id, new.preview_text, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+END;
+
+CREATE TRIGGER IF NOT EXISTS clips_ad AFTER DELETE ON clips BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES ('delete', old.id, old.preview_text, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
+END;
+
+CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF preview_text, ocr_text, file_paths, note, quick_paste_key, source_app ON clips BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES ('delete', old.id, old.preview_text, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
+    INSERT INTO clips_fts(rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES (new.id, new.preview_text, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+END;
+
+CREATE INDEX IF NOT EXISTS idx_clips_recent
+    ON clips(is_sticky DESC, sticky_order DESC, last_used_at_ms DESC, id DESC);
+
+CREATE TRIGGER IF NOT EXISTS formats_ai AFTER INSERT ON clip_formats BEGIN
+    UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.blob_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS formats_ad AFTER DELETE ON clip_formats BEGIN
+    UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.blob_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS formats_au AFTER UPDATE OF blob_hash ON clip_formats BEGIN
+    UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.blob_hash;
+    UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.blob_hash;
+END;
+
+CREATE TRIGGER IF NOT EXISTS thumbnail_ai AFTER INSERT ON clips WHEN new.thumbnail_hash IS NOT NULL BEGIN
+    UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.thumbnail_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS thumbnail_ad AFTER DELETE ON clips WHEN old.thumbnail_hash IS NOT NULL BEGIN
+    UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.thumbnail_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS thumbnail_au AFTER UPDATE OF thumbnail_hash ON clips BEGIN
+    UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.thumbnail_hash;
+    UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.thumbnail_hash;
+END;

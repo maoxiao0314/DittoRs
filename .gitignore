@@ -1,4 +1,5 @@
 /target
+/.dittors/
 /.omx/
 **/*.rs.bk
 *.db
