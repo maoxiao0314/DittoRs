@@ -15,25 +15,27 @@ python3 scripts/compare-search.py "$baseline/target/release/dittors-cli" target/
 
 The [script](../scripts/compare-search.py) creates a fresh temporary profile, inserts 100,000 synthetic clips with the baseline CLI and runs 14 searches against both binaries. It checks the entire output except the elapsed time, including hit order and previews. Each pair alternates execution order. The first pair warms the cache. The table reports medians of the next nine runs. Use `--count 10000` for a quick check.
 
-On WSL2 with Rust 1.100.1, the December 2026 comparison against `8ed0df1` gave the following results. Each cell shows baseline → candidate. Wall time includes process creation, profile opening, output and the measurement wrapper. RSS is peak resident memory of a single CLI process in KiB.
+On WSL2 with Rust 1.100.1, the December 2026 comparison against v0.1.0 (`e5159a7`) gave the following results. Each cell shows baseline → candidate. Wall time includes process creation, profile opening, output and the measurement wrapper. RSS is peak resident memory of a single CLI process in KiB.
 
 | Query | Limit | Query time (ms) | Wall time (ms) | RSS (KiB) |
 | --- | ---: | ---: | ---: | ---: |
-| `剪贴板` | 20 | 15.890 → 2.683 | 18.77 → 4.66 | 22,544 → 6,416 |
-| `剪贴板` count only | 20 | 15.924 → 0.135 | 18.93 → 2.18 | 22,600 → 6,036 |
-| `app:code 中文` count only | 20 | 17.344 → 0.219 | 20.37 → 2.20 | 22,648 → 6,240 |
-| All clips, count only | 100,000 | 34.652 → 3.383 | 39.35 → 5.69 | 31,972 → 9,696 |
-| `中文` | 20 | 0.181 → 0.185 | 2.01 → 1.95 | 5,824 → 5,888 |
-| `9999` | 20 | 0.232 → 0.307 | 2.19 → 2.50 | 6,036 → 6,108 |
-| `type:text pin:true app:code` | 20 | 3.844 → 3.880 | 5.72 → 5.73 | 6,428 → 6,580 |
-| `file:模块1 type:img` | 20 | 1.542 → 1.490 | 3.51 → 3.46 | 8,004 → 8,080 |
+| `剪贴板` | 20 | 16.121 → 2.408 | 19.62 → 4.84 | 23,160 → 6,880 |
+| `剪贴板` count only | 20 | 14.783 → 0.123 | 17.98 → 2.25 | 23,232 → 6,612 |
+| `app:code 中文` count only | 20 | 17.042 → 0.214 | 20.46 → 2.36 | 23,200 → 6,608 |
+| All clips, count only | 100,000 | 37.135 → 3.525 | 42.11 → 6.27 | 32,672 → 10,268 |
+| `中文` | 20 | 0.207 → 0.190 | 2.28 → 2.27 | 6,664 → 6,604 |
+| `9999` | 20 | 0.225 → 0.261 | 2.41 → 2.34 | 6,448 → 6,592 |
+| `type:text pin:true app:code` | 20 | 3.886 → 4.082 | 6.60 → 6.75 | 7,036 → 6,988 |
+| `file:模块1 type:img` | 20 | 1.609 → 1.537 | 3.88 → 3.94 | 8,780 → 8,728 |
 
-The largest gain here comes from counting a bounded page without fetching previews or sorting. The default limit is 20. It does not measure counting an entire history. The density probe adds work for rare terms. In particular, the `9999` search was slower in this run. Recheck sparse and filtered cases before tuning the query plan.
+Counting a bounded page skips preview decoding and sorting. The default limit is 20. The probe for frequent matches adds work to rare queries such as `9999`, and some filtered queries were slightly slower.
+
+A separate test reversed the timestamps of 100,000 synthetic rows so that the 1,024 highest IDs were the oldest clips. For a term found only in those clips, the median query time across 11 warm runs was 0.245 ms on v0.1.0, 4.013 ms when the planner assumed the highest IDs were recent, and 0.642 ms using the actual display order. The [regression test](../crates/clip-store/src/search.rs) checks scan steps and pagination with a pinned result.
 
 ## Import and text preview
 
-- **Writing a fresh history.** In five paired runs of `bench --count 10000` on the same WSL2 ext4 volume after one warm-up pair, median insertion time was 1,484 ms → 1,492 ms. The two searches immediately after insertion took 1.997 → 0.476 ms for FTS5 and 0.152 → 0.183 ms for the short query. Whole-process peak RSS was 18,740 → 16,928 KiB. The write path was effectively unchanged in this test.
-- **Offline import.** Generate a [test database](TESTING.md#test-a-ditto-import) without an index on `Data.lParentID`. The comparison used 10,000 text clips with one 1,024-byte UTF-16LE payload each and a distinct alias. With a fresh output directory per binary, a single full import fell from 29.386 s to 1.499 s. Peak RSS increased from 27,724 to 28,236 KiB. Both imported 10,000 clips and 10,000 formats. The source hash was unchanged and the second import added zero clips. Existing indexed sources take a different path.
+- **Writing a fresh history.** An earlier comparison against `8ed0df1` used five paired runs of `bench --count 10000` on the same WSL2 ext4 volume after one warm-up pair. Median insertion time was 1,484 ms → 1,492 ms. The two searches immediately after insertion took 1.997 → 0.476 ms for FTS5 and 0.152 → 0.183 ms for the short query. Whole-process peak RSS was 18,740 → 16,928 KiB. The write path was effectively unchanged in this test.
+- **Offline import.** Generate a [test database](TESTING.md#test-a-ditto-import) without an index on `Data.lParentID`. The comparison used 10,000 text clips with one 1,024-byte UTF-16LE payload each and a distinct alias. With a fresh output directory per binary, a single full import took 27.522 s on v0.1.0 and 1.648 s on the candidate. Peak RSS increased from 28,504 to 28,868 KiB. Both imported 10,000 clips and 10,000 formats. IDs, previews, aliases and content hashes matched. The source SHA-256 was unchanged and the second import added zero clips. Existing indexed sources take a different path.
 - **Text preview.** A standalone Linux measurement of the [row index](../crates/clip-app/src/preview.rs) used 128 MiB of newlines. The 134,217,729 rows needed 1,073,741,832 bytes of offsets before and 8,388,616 bytes after, excluding spare capacity. Peak process RSS fell from 1,181,976 to 141,508 KiB. This deliberately stresses the index. Ordinary paragraphs have far fewer rows per byte.
 
 ## What still needs a desktop

@@ -75,7 +75,7 @@ Get-Item $snapshot | Select-Object Length, LastWriteTimeUtc
 & $cli --data-dir $dest doctor
 foreach ($term in '剪贴板', '中文', 'type:img') {
     $times = 1..33 | ForEach-Object {
-        $line = & $cli --data-dir $dest search $term --limit 20 --count-only
+        $line = @(& $cli --data-dir $dest search $term --limit 20)[0]
         if ($LASTEXITCODE -or $line -notmatch 'elapsed_ms=([0-9.]+)') { throw 'Search failed' }
         [double]$Matches[1]
     }
@@ -85,6 +85,8 @@ foreach ($term in '剪贴板', '中文', 'type:img') {
 & $cli import-ditto $snapshot --out $dest
 Get-Item $snapshot | Select-Object Length, LastWriteTimeUtc
 ```
+
+The timing loop retains only the header of an ordered search. The v0.1.0 CLI also fetched an ordered page with `--count-only` and suppressed the previews. Newer builds use a separate count query that skips sorting and preview decoding. Use the tagged CLI for reproducing the original release measurements.
 
 Save the first run's aggregate counts and timings. The repeat should only report existing clips for an unchanged, fully imported source. Compute total savings as `1 - stored_bytes / raw_bytes` from the first import. The `stats` command reports unique bytes, so its denominator differs. Measure the import process separately from the hidden desktop app. Keep private clips, paths and database files out of reports.
 
@@ -107,7 +109,7 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | Drag and drop | Drag text into an editor. Set `hide_on_blur = false` temporarily and drag two files from Explorer into history. Verify `file:` search and restore the setting. |
 | OCR | Capture a unique phrase in a supported language. Search it normally and with `ocr:`. Time from copying to the first matching result. Disable `ocr_enabled`, capture a new phrase and use Ctrl+R. Without a language pack, verify that the image remains usable. |
 | Queue | Select clips C, A, E, B, D, then press Ctrl+Q. Open Ctrl+Shift+Q, reorder with Ctrl+↑ or ↓ and restore the order. In a blank editor press Ctrl+Shift+G five times. Check `CAEBD`, progress and retained focus. Delete in the queue clears it. |
-| Private text | Use invented data such as `-----BEGIN PRIVATE KEY----- DEMO` and vary the suffix. Check `skip`, then `ephemeral` with a five-second TTL. Initialize the vault with Ctrl+Shift+L, enable `vault` and repeat while locked. Check wrong passwords, manual lock, idle timeout and restart. No test secret should appear in ordinary search. |
+| Private text | Use invented data such as `pwd=synthetic-demo;` and vary the suffix. Check `skip`, then `ephemeral` with a five-second TTL. Initialize the vault with Ctrl+Shift+L, enable `vault` and repeat while locked. Check wrong passwords, manual lock, idle timeout and restart. No test secret should appear in ordinary search. |
 | Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRS entry changes. |
 
 For privacy markers and sample formats, run [the sample script](../scripts/Send-ClipboardSamples.ps1) in Windows PowerShell with `-STA` while `dittors-cli.exe watch-stdout` runs in another terminal. Follow the [Windows checks](WINDOWS_PITFALLS.md) for focus, DPI, sleep and Explorer recovery.

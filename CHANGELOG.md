@@ -4,8 +4,8 @@
 
 - Search by note, alias and retention, page through CLI results, and use the keyboard to jump to a page or either end of history.
 - Reduce work for frequent searches, plain-text paste, large text previews and offline imports without a parent index. See the [benchmark procedure](docs/PERFORMANCE.md).
-- Cancel stale range selections after a history change. Exclude unreferenced payloads awaiting garbage collection from backups.
-- Check all captured text representations for credentials and discard superseded captures.
+- Cancel stale range requests after a history change while preserving open menus and previously selected clips. Exclude unreferenced payloads awaiting garbage collection from backups.
+- Check NUL-separated text and MIME formats with parameters for credentials. Discard superseded captures. Generate token-shaped test samples at runtime.
 - Add Linux CI for the portable crates and [private reporting guidance](SECURITY.md).
 
 ## v0.1.0
