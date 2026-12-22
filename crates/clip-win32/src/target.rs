@@ -1,0 +1,450 @@
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HWND, POINT, RECT},
+        Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromPoint,
+        },
+        Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+            SECURITY_MAX_SID_SIZE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+        },
+        System::{
+            DataExchange::GetClipboardOwner,
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            },
+        },
+        UI::{
+            HiDpi::{
+                AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
+            },
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
+                VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+            },
+            WindowsAndMessaging::{
+                GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
+                GetWindowThreadProcessId, SetForegroundWindow,
+            },
+        },
+    },
+    core::{Owned, PWSTR},
+};
+
+use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result};
+
+#[derive(Clone, Debug)]
+pub struct Target {
+    window: isize,
+    focus: isize,
+    tid: u32,
+    anchor: POINT,
+    pub app: String,
+    pub pid: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn enable_dpi() -> Result<()> {
+    let desired = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+    // SAFETY: The context is a documented constant. Set it before creating any windows.
+    unsafe {
+        if !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), desired).as_bool() {
+            SetProcessDpiAwarenessContext(desired)?;
+        }
+    }
+    Ok(())
+}
+
+fn identity(hwnd: HWND) -> Option<(u32, u32)> {
+    let mut pid = 0;
+    // SAFETY: pid is writable and an expired HWND returns a zero thread ID.
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (tid != 0 && pid != 0).then_some((tid, pid))
+}
+
+fn process(pid: u32) -> Result<Owned<HANDLE>> {
+    // SAFETY: On success we own a real process handle and transfer it once to Owned.
+    Ok(unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?) })
+}
+
+fn app_name(pid: u32) -> Result<String> {
+    let process = process(pid)?;
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    // SAFETY: The handle remains open and len is the writable UTF-16 buffer capacity.
+    unsafe {
+        QueryFullProcessImageNameW(
+            *process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )?
+    };
+    let name = path[..len as usize]
+        .rsplit(|&c| c == b'\\' as u16)
+        .next()
+        .unwrap_or_default();
+    Ok(String::from_utf16_lossy(name))
+}
+
+pub(crate) fn owner_app() -> Option<String> {
+    // SAFETY: The window is borrowed only for a checked identity lookup.
+    let hwnd = unsafe { GetClipboardOwner() }.ok()?;
+    app_name(identity(hwnd)?.1).ok()
+}
+
+fn gui_info(tid: u32) -> Option<GUITHREADINFO> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: info is writable and cbSize describes the entire structure.
+    unsafe { GetGUIThreadInfo(tid, &mut info) }.ok()?;
+    Some(info)
+}
+
+fn anchor(hwnd: HWND, info: Option<&GUITHREADINFO>) -> Result<POINT> {
+    if let Some(info) = info
+        && !info.hwndCaret.is_invalid()
+        && info.rcCaret.bottom > info.rcCaret.top
+    {
+        let mut point = POINT {
+            x: info.rcCaret.left,
+            y: info.rcCaret.bottom,
+        };
+        // SAFETY: rcCaret is in this caret window's client coordinates. Conversion is checked.
+        if unsafe { ClientToScreen(info.hwndCaret, &mut point) }.as_bool() {
+            return Ok(point);
+        }
+    }
+    let mut point = POINT::default();
+    // SAFETY: Both output structures are writable and outlive their respective calls.
+    unsafe {
+        if GetCursorPos(&mut point).is_ok() {
+            return Ok(point);
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect)?;
+        Ok(POINT {
+            x: rect.left.midpoint(rect.right),
+            y: rect.top.midpoint(rect.bottom),
+        })
+    }
+}
+
+pub fn snapshot() -> Result<Target> {
+    // SAFETY: This is a borrowed window identifier, validated before use.
+    let hwnd = unsafe { GetForegroundWindow() };
+    let (tid, pid) = identity(hwnd).ok_or(Error::Invalid("no foreground window"))?;
+    let info = gui_info(tid);
+    Ok(Target {
+        window: hwnd.0 as isize,
+        focus: info.as_ref().map_or(0, |g| g.hwndFocus.0 as isize),
+        tid,
+        pid,
+        app: app_name(pid).unwrap_or_default(),
+        anchor: anchor(hwnd, info.as_ref())?,
+    })
+}
+
+fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result<Placement> {
+    let width = width.min(work.right.saturating_sub(work.left));
+    let height = height.min(work.bottom.saturating_sub(work.top));
+    if width <= 0 || height <= 0 {
+        return Err(Error::Invalid("invalid popup size or monitor work area"));
+    }
+    Ok(Placement {
+        x: point.x.clamp(work.left, work.right - width),
+        y: point.y.clamp(work.top, work.bottom - height),
+        width,
+        height,
+    })
+}
+
+impl Target {
+    /// All dimensions and returned screen coordinates are physical pixels.
+    pub fn placement(&self, width: i32, height: i32) -> Result<Placement> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The snapshot point is passed by value. info is correctly sized and writable.
+        unsafe {
+            let monitor = MonitorFromPoint(self.anchor, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(monitor, &mut info).ok()?;
+        }
+        clamp(self.anchor, info.rcWork, width, height)
+    }
+
+    pub(crate) fn send(
+        &self,
+        rule: &PasteRule,
+        sequence: u32,
+        stopping: &AtomicBool,
+    ) -> Result<PasteOutcome> {
+        let hwnd = HWND(self.window as _);
+        let valid = || identity(hwnd) == Some((self.tid, self.pid));
+        if !valid() {
+            return Ok(PasteOutcome::FocusLost);
+        }
+        // SAFETY: The pseudo-handle is borrowed, never closed. The target still has its original identity.
+        let current = unsafe { GetCurrentProcess() };
+        let own = integrity(current)?;
+        let Ok(other) = process(self.pid).and_then(|p| integrity(*p)) else {
+            return Ok(PasteOutcome::InputBlocked);
+        };
+        // SAFETY: The system checks activation rights. No input queues are attached.
+        unsafe {
+            if valid() && GetForegroundWindow() != hwnd {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        if other > own {
+            return Ok(PasteOutcome::Elevated);
+        }
+
+        // SAFETY: GetForegroundWindow returns a borrowed identifier used only for comparison.
+        let active = || valid() && unsafe { GetForegroundWindow() } == hwnd;
+        if !wait_for(Duration::from_millis(80), active) {
+            return Ok(PasteOutcome::FocusLost);
+        }
+        if !wait_for(Duration::from_millis(400), modifiers_released) {
+            return Ok(PasteOutcome::ModifiersHeld);
+        }
+        if wait_for(Duration::from_millis(rule.delay_ms), || {
+            stopping.load(Ordering::Acquire)
+        }) {
+            return Err(Error::Stopped);
+        }
+        if !active()
+            || (self.focus != 0
+                && gui_info(self.tid).is_none_or(|g| g.hwndFocus.0 as isize != self.focus))
+        {
+            return Ok(PasteOutcome::FocusLost);
+        }
+        if !modifiers_released() {
+            return Ok(PasteOutcome::ModifiersHeld);
+        }
+        if sequence == 0 || crate::clipboard::sequence() != sequence {
+            return Ok(PasteOutcome::ClipboardChanged);
+        }
+        let keys: &[VIRTUAL_KEY] = match rule.keys {
+            PasteKeys::CtrlV => &[VK_CONTROL, VK_V],
+            PasteKeys::CtrlShiftV => &[VK_CONTROL, VK_SHIFT, VK_V],
+            PasteKeys::ShiftInsert => &[VK_SHIFT, VK_INSERT],
+        };
+        let ok = send_chord(keys, |events| {
+            // SAFETY: All elements are initialized keyboard inputs, and cbSize describes one INPUT.
+            unsafe { SendInput(events, size_of::<INPUT>() as i32) as usize }
+        });
+        Ok(if ok {
+            PasteOutcome::Sent
+        } else {
+            PasteOutcome::InputBlocked
+        })
+    }
+}
+
+fn integrity(process: HANDLE) -> Result<u32> {
+    #[repr(C)]
+    struct Level {
+        label: TOKEN_MANDATORY_LABEL,
+        sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+    }
+    let mut level = Level {
+        label: TOKEN_MANDATORY_LABEL::default(),
+        sid: [0; SECURITY_MAX_SID_SIZE as usize],
+    };
+    let mut token = Owned::<HANDLE>::default();
+    let mut len = 0;
+    // SAFETY: Both handles and the aligned label + maximum SID buffer live through the RID read.
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut *token)?;
+        GetTokenInformation(
+            *token,
+            TokenIntegrityLevel,
+            Some((&raw mut level).cast()),
+            size_of::<Level>() as u32,
+            &mut len,
+        )?;
+        let sid = level.label.Label.Sid;
+        if sid.0.is_null() || !IsValidSid(sid).as_bool() {
+            return Err(Error::Invalid("invalid integrity SID"));
+        }
+        let count = *GetSidSubAuthorityCount(sid);
+        let index = count
+            .checked_sub(1)
+            .ok_or(Error::Invalid("missing integrity RID"))?;
+        Ok(*GetSidSubAuthority(sid, index.into()))
+    }
+}
+
+fn wait_for(timeout: Duration, ready: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !ready() {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+    true
+}
+
+fn modifiers_released() -> bool {
+    [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .iter()
+        .all(|key| {
+            // SAFETY: Only documented virtual-key codes are queried. The high bit indicates down.
+            unsafe { GetAsyncKeyState(i32::from(key.0)) >= 0 }
+        })
+}
+
+fn send_chord(keys: &[VIRTUAL_KEY], mut send: impl FnMut(&[INPUT]) -> usize) -> bool {
+    let events: Vec<_> = keys
+        .iter()
+        .chain(keys.iter().rev())
+        .enumerate()
+        .map(|(i, &key)| {
+            let mut flags = if i >= keys.len() {
+                KEYEVENTF_KEYUP
+            } else {
+                Default::default()
+            };
+            if key == VK_INSERT {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: key,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            }
+        })
+        .collect();
+    let sent = send(&events);
+    if sent == events.len() {
+        return true;
+    }
+    if sent > 0 {
+        // A partial prefix can leave only the outermost keys down.
+        let held = sent.min(events.len() - sent);
+        send(&events[events.len() - held..]);
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_bounds_handle_portrait_left_display_and_taskbar() -> Result<()> {
+        let work = RECT {
+            left: -1032,
+            top: -760,
+            right: 0,
+            bottom: 1120,
+        };
+        assert_eq!(
+            clamp(POINT { x: -5, y: 1090 }, work, 720, 900)?,
+            Placement {
+                x: -720,
+                y: 220,
+                width: 720,
+                height: 900
+            }
+        );
+        assert_eq!(
+            clamp(POINT { x: -1080, y: -800 }, work, 1440, 2200)?,
+            Placement {
+                x: -1032,
+                y: -760,
+                width: 1032,
+                height: 1880
+            }
+        );
+        assert!(clamp(POINT::default(), work, 0, 5).is_err());
+        assert!(clamp(POINT::default(), RECT::default(), 80, 90).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn token_integrity_can_be_queried_for_our_own_process() -> Result<()> {
+        // SAFETY: The current process pseudo-handle is borrowed only for the token query.
+        let current = unsafe { GetCurrentProcess() };
+        let reopened = process(std::process::id())?;
+        assert_eq!(integrity(current)?, integrity(*reopened)?);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_window_and_held_keys_do_not_trigger_input() -> Result<()> {
+        let stale = Target {
+            window: 0,
+            focus: 0,
+            tid: 0,
+            pid: 0,
+            anchor: POINT::default(),
+            app: String::new(),
+        };
+        let rule = PasteRule {
+            keys: PasteKeys::CtrlV,
+            delay_ms: 0,
+        };
+        assert!(matches!(
+            stale.send(&rule, 1, &AtomicBool::new(false))?,
+            PasteOutcome::FocusLost
+        ));
+        assert!(!wait_for(Duration::ZERO, || false));
+        assert!(wait_for(Duration::ZERO, || true));
+        Ok(())
+    }
+
+    #[test]
+    fn simulated_partial_input_releases_only_keys_still_down() {
+        let chord = [VK_CONTROL, VK_SHIFT, VK_V];
+        for accepted in 0..=6 {
+            let mut held = Vec::new();
+            let mut first = true;
+            let ok = send_chord(&chord, |events| {
+                let count = if first { accepted } else { events.len() };
+                first = false;
+                for event in &events[..count] {
+                    assert_eq!(event.r#type, INPUT_KEYBOARD);
+                    // SAFETY: send_chord initializes the keyboard variant of every input.
+                    let key = unsafe { event.Anonymous.ki };
+                    if key.dwFlags.contains(KEYEVENTF_KEYUP) {
+                        assert_eq!(held.pop(), Some(key.wVk));
+                    } else {
+                        held.push(key.wVk);
+                    }
+                }
+                count
+            });
+            assert_eq!(ok, accepted == 6);
+            assert!(held.is_empty());
+        }
+    }
+}

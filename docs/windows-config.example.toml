@@ -1,0 +1,28 @@
+# Windows M3。按需复制为 config.toml，重启命令后生效。
+# 热键支持 Ctrl、Alt、Shift、Win 与字母、数字、反引号、Space 或 F1–F24 组合。
+hotkey = "Ctrl+`"
+plain_text = false
+debounce_ms = 40
+max_format_bytes = 26214400
+max_total_bytes = 26214400
+blocked_apps = []
+blocked_formats = []
+custom_formats = []
+
+# 键名使用进程文件名，忽略大小写。未指定的选项保留各进程默认值。
+[app_rules."excel.exe"]
+debounce_ms = 80
+
+[app_rules."msedge.exe"]
+debounce_ms = 80
+
+[app_rules."WindowsTerminal.exe"]
+keys = "Ctrl+Shift+V"
+delay_ms = 0
+
+[app_rules."mintty.exe"]
+keys = "Shift+Insert"
+
+[app_rules."mstsc.exe"]
+keys = "Ctrl+V"
+delay_ms = 100

@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
+mod host;
+
 use std::{
     error::Error,
     num::NonZeroUsize,
@@ -24,6 +27,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Probe the Windows listener, hotkey, tray, session notifications and DPI.
+    Doctor {
+        #[cfg(windows)]
+        #[command(flatten)]
+        settings: host::Options,
+    },
+    /// Watch new clipboard updates. Only metadata is printed, nothing is persisted.
+    #[cfg(windows)]
+    WatchStdout {
+        #[command(flatten)]
+        settings: host::Options,
+        /// Optionally replay the last eligible capture on a global hotkey.
+        #[arg(long, value_enum, default_value = "inspect")]
+        on_hotkey: host::Action,
+        /// Stop after a bounded observation period. Otherwise wait until Ctrl+C.
+        #[arg(long)]
+        seconds: Option<std::num::NonZeroU32>,
+    },
     /// Import a read-only Ditto database, newest clips first.
     ImportDitto {
         path: PathBuf,
@@ -66,6 +87,26 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
+        Command::Doctor {
+            #[cfg(windows)]
+            settings,
+        } => {
+            #[cfg(windows)]
+            host::doctor(settings.load(&cli.data_dir)?)?;
+            #[cfg(not(windows))]
+            println!(
+                "host={} win32=unavailable run the MSVC executable on Windows",
+                std::env::consts::OS
+            );
+        }
+        #[cfg(windows)]
+        Command::WatchStdout {
+            settings,
+            on_hotkey,
+            seconds,
+        } => {
+            host::watch(settings.load(&cli.data_dir)?, on_hotkey, seconds)?;
+        }
         Command::ImportDitto { path, out, limit } => {
             let start = Instant::now();
             let dir = out.as_deref().unwrap_or(&cli.data_dir);

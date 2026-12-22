@@ -1,6 +1,6 @@
-use clip_core::model::{ClipItem, FormatKind, PREVIEW_CHARS};
+use crate::model::{ClipItem, FormatKind, PREVIEW_CHARS};
 
-pub(crate) fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
+pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
     use FormatKind::*;
 
     let name = name.to_ascii_uppercase();
@@ -61,7 +61,7 @@ pub(crate) fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option
     id
 }
 
-pub(crate) fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
+pub fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
     let candidate: String = match id {
         Some(13) => char::decode_utf16(wide(prefix).take_while(|&c| c != 0))
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))

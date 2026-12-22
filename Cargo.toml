@@ -39,6 +39,8 @@ thiserror = "2"
 regex = "1"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
+serde = { version = "1", features = ["derive"] }
+toml = "1.2"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }

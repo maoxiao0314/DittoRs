@@ -15,11 +15,32 @@ fn ids(reader: &Reader, query: &str) -> Vec<i64> {
 
 #[test]
 fn database_paths_and_wal_readers_stay_bound_to_the_opened_store() -> Result<()> {
+    // WSL Interop sets a UNC working directory. Exercise the same relative path
+    // and WAL assertions on a local drive without changing other tests' cwd.
+    #[cfg(windows)]
+    if std::env::var_os("DITTORS_WAL_TEST_CHILD").is_none() {
+        let local = tempfile::tempdir()?;
+        let test = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .current_dir(local.path())
+            .arg("--exact")
+            .arg(test.name().unwrap())
+            .env("DITTORS_WAL_TEST_CHILD", "1")
+            .output()?;
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && log.contains("1 passed"),
+            "{log}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
     let dir = tempfile::tempdir_in(".")?;
     let relative = dir
         .path()
         .strip_prefix(std::env::current_dir()?)
         .unwrap_or(dir.path());
+    assert!(relative.is_relative());
     let mut store = Store::open(relative)?;
     assert!(store.dir.is_absolute());
     let reader = store.reader()?;

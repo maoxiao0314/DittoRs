@@ -1,0 +1,182 @@
+use std::{
+    error::Error,
+    fs,
+    io::ErrorKind,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::mpsc::RecvTimeoutError,
+    time::{Duration, Instant},
+};
+
+use clap::ValueEnum;
+use clip_win32::{Config, Daemon, Event, Hotkey, Status, snapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Action {
+    Inspect,
+    Copy,
+    Paste,
+}
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Use this file instead of the optional config.toml in the data directory.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Override the global hotkey for this invocation only.
+    #[arg(long)]
+    hotkey: Option<Hotkey>,
+}
+
+impl Options {
+    pub fn load(self, dir: &Path) -> Result<Config, Box<dyn Error>> {
+        let optional = self.config.is_none();
+        let path = self.config.unwrap_or_else(|| dir.join("config.toml"));
+        let mut config = match fs::read_to_string(&path) {
+            Ok(text) => Config::parse(&text)?,
+            Err(e) if optional && e.kind() == ErrorKind::NotFound => Config::default(),
+            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+        };
+        if let Some(hotkey) = self.hotkey {
+            config.hotkey = hotkey;
+        }
+        Ok(config)
+    }
+}
+
+fn registrations(hotkey: Hotkey, status: &Status) {
+    println!(
+        "host=windows dpi=PerMonitorV2 listener=true tray={} wts={} hotkey={hotkey} registered={}",
+        status.tray,
+        status.session,
+        status.hotkey_error.is_none()
+    );
+    if let Some(reason) = &status.hotkey_error {
+        println!("hotkey_conflict={reason}");
+    }
+}
+
+pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
+    let status = Daemon::probe(config.hotkey)?;
+    registrations(config.hotkey, &status);
+    println!(
+        "debounce_ms={} max_format_bytes={} max_total_bytes={} plain_text={}",
+        config.policy.debounce.as_millis(),
+        config.policy.max_format_bytes,
+        config.policy.max_total_bytes,
+        config.plain_text
+    );
+    match snapshot() {
+        Ok(target) => {
+            let rect = target.placement(640, 480)?;
+            let rule = config.rule(&target.app);
+            println!(
+                "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
+                target.app,
+                target.pid,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                rule.keys,
+                rule.delay_ms
+            );
+        }
+        Err(error) => eprintln!("foreground_unavailable={error}"),
+    }
+    if status.hotkey_error.is_some() || !status.session || !status.tray {
+        return Err("Windows registration incomplete".into());
+    }
+    Ok(())
+}
+
+pub fn watch(
+    config: Config,
+    action: Action,
+    seconds: Option<NonZeroU32>,
+) -> Result<(), Box<dyn Error>> {
+    let hotkey = config.hotkey;
+    let mut daemon = Daemon::start(config)?;
+    daemon.stop_on_ctrl_c()?;
+    registrations(hotkey, &daemon.status);
+    println!(
+        "watching pid={} on_hotkey={action:?} output=metadata-only",
+        std::process::id()
+    );
+    let start = Instant::now();
+    let mut last = None;
+    let mut captured = 0u64;
+    let mut ignored = 0u64;
+    loop {
+        let event = if let Some(seconds) = seconds {
+            let duration = Duration::from_secs(seconds.get().into());
+            let Some(left) = duration.checked_sub(start.elapsed()) else {
+                break;
+            };
+            match daemon.events.recv_timeout(left) {
+                Ok(e) => e,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            daemon.events.recv()?
+        };
+        match event {
+            Event::Captured { sequence, item } => {
+                captured += 1;
+                let bytes: usize = item.formats.iter().map(|f| f.data.len()).sum();
+                println!(
+                    "capture seq={sequence} kind={} formats={} bytes={} files={}",
+                    item.primary_kind.as_str(),
+                    item.formats.len(),
+                    bytes,
+                    item.file_paths.len()
+                );
+                if action != Action::Inspect {
+                    last = Some((sequence, item));
+                }
+            }
+            Event::Ignored => {
+                last = None;
+                ignored += 1;
+                println!("ignored reason=policy-or-no-supported-format");
+            }
+            Event::Hotkey(target) => {
+                let placement = target.placement(640, 480)?;
+                println!(
+                    "hotkey app={} anchor={},{}",
+                    target.app, placement.x, placement.y
+                );
+                if let Some((sequence, item)) = last.take() {
+                    daemon.paste(target, item, Some(sequence), action == Action::Copy, || {
+                        Ok(())
+                    })?;
+                } else if action != Action::Inspect {
+                    println!("no eligible capture");
+                }
+            }
+            Event::Pasted {
+                sequence,
+                item,
+                outcome,
+            } => {
+                println!(
+                    "write seq={sequence} outcome={outcome:?} paste_count={} last_used_at_ms={}",
+                    item.paste_count, item.last_used_at_ms
+                );
+                if let Some(reason) = outcome.notice() {
+                    eprintln!("{reason}");
+                }
+                last = Some((sequence, item));
+            }
+            Event::Warning(error) => {
+                last = None;
+                eprintln!("warning={error}");
+            }
+            Event::Recovered(reason) => println!("recovered reason={reason}"),
+            Event::Stopped => break,
+        }
+    }
+    println!("stopped captured={captured} ignored={ignored}");
+    Ok(())
+}

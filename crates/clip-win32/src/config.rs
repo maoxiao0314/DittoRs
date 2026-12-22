@@ -1,0 +1,321 @@
+use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
+
+use clip_core::policy::CapturePolicy;
+use serde::Deserialize;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1, VK_F24, VK_OEM_3, VK_SPACE,
+};
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PasteKeys {
+    #[serde(rename = "Ctrl+V")]
+    CtrlV,
+    #[serde(rename = "Ctrl+Shift+V")]
+    CtrlShiftV,
+    #[serde(rename = "Shift+Insert")]
+    ShiftInsert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteRule {
+    pub keys: PasteKeys,
+    pub delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: u32,
+    pub vk: u32,
+}
+
+const MODIFIERS: [(&str, u32); 4] = [
+    ("Ctrl", MOD_CONTROL.0),
+    ("Alt", MOD_ALT.0),
+    ("Shift", MOD_SHIFT.0),
+    ("Win", MOD_WIN.0),
+];
+
+impl FromStr for Hotkey {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let invalid = || {
+            Error::Config(format!(
+                "invalid hotkey {value:?}, try Ctrl+` or Ctrl+Alt+Space"
+            ))
+        };
+        let mut parts = value.split('+').map(str::trim);
+        let key = parts.next_back().ok_or_else(invalid)?.to_ascii_uppercase();
+        let mut modifiers = 0;
+        for part in parts {
+            let &(_, mask) = MODIFIERS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(part))
+                .ok_or_else(invalid)?;
+            if modifiers & mask != 0 {
+                return Err(invalid());
+            }
+            modifiers |= mask;
+        }
+        if modifiers == 0
+            || (key == "V"
+                && (modifiers == MOD_CONTROL.0 || modifiers == (MOD_CONTROL | MOD_SHIFT).0))
+        {
+            return Err(invalid());
+        }
+        let vk = match key.as_str() {
+            "`" => VK_OEM_3.0,
+            "SPACE" => VK_SPACE.0,
+            _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
+                u16::from(key.as_bytes()[0])
+            }
+            _ => {
+                let n = key
+                    .strip_prefix('F')
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .filter(|n| (1..=24).contains(n))
+                    .ok_or_else(invalid)?;
+                VK_F1.0 + n - 1
+            }
+        };
+        Ok(Self {
+            modifiers,
+            vk: u32::from(vk),
+        })
+    }
+}
+
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, mask) in MODIFIERS {
+            if self.modifiers & mask != 0 {
+                write!(f, "{name}+")?;
+            }
+        }
+        match self.vk {
+            vk if vk == u32::from(VK_OEM_3.0) => f.write_str("`"),
+            vk if vk == u32::from(VK_SPACE.0) => f.write_str("Space"),
+            vk if (u32::from(VK_F1.0)..=u32::from(VK_F24.0)).contains(&vk) => {
+                write!(f, "F{}", vk - u32::from(VK_F1.0) + 1)
+            }
+            vk => write!(f, "{}", char::from_u32(vk).unwrap_or('?')),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Config {
+    pub policy: CapturePolicy,
+    pub hotkey: Hotkey,
+    pub plain_text: bool,
+    app_rules: BTreeMap<String, PasteRule>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let apps = [
+            "chrome.exe",
+            "msedge.exe",
+            "firefox.exe",
+            "brave.exe",
+            "opera.exe",
+            "excel.exe",
+        ];
+        let policy = CapturePolicy {
+            app_debounce: apps
+                .map(|app| (app.into(), Duration::from_millis(80)))
+                .into(),
+            ..Default::default()
+        };
+        use PasteKeys::*;
+        let app_rules = [
+            ("windowsterminal.exe", CtrlShiftV, 0),
+            ("mintty.exe", ShiftInsert, 0),
+            ("pwsh.exe", ShiftInsert, 0),
+            ("cmd.exe", ShiftInsert, 0),
+            ("mstsc.exe", CtrlV, 100),
+            ("vmware.exe", CtrlV, 100),
+        ]
+        .into_iter()
+        .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
+        .collect();
+        Self {
+            policy,
+            hotkey: Hotkey {
+                modifiers: MOD_CONTROL.0,
+                vk: u32::from(VK_OEM_3.0),
+            },
+            plain_text: false,
+            app_rules,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    hotkey: Option<String>,
+    plain_text: bool,
+    debounce_ms: Option<u32>,
+    max_format_bytes: Option<usize>,
+    max_total_bytes: Option<usize>,
+    blocked_apps: Vec<String>,
+    blocked_formats: Vec<String>,
+    custom_formats: Vec<String>,
+    app_rules: BTreeMap<String, AppRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppRule {
+    keys: Option<PasteKeys>,
+    delay_ms: Option<u32>,
+    debounce_ms: Option<u32>,
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self> {
+        let s: Settings = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
+        let mut config = Self {
+            plain_text: s.plain_text,
+            ..Self::default()
+        };
+        if let Some(hotkey) = s.hotkey {
+            config.hotkey = hotkey.parse()?;
+        }
+        let policy = &mut config.policy;
+        policy.blocked_apps = s.blocked_apps;
+        policy.blocked_formats = s.blocked_formats;
+        policy.custom_formats = s.custom_formats;
+        if let Some(ms) = s.debounce_ms {
+            policy.debounce = Duration::from_millis(ms.into());
+        }
+        if let Some(bytes) = s.max_format_bytes {
+            policy.max_format_bytes = bytes;
+        }
+        if let Some(bytes) = s.max_total_bytes {
+            policy.max_total_bytes = bytes;
+        }
+        for (app, entry) in s.app_rules {
+            let app = app.to_ascii_lowercase();
+            if let Some(ms) = entry.debounce_ms {
+                config.policy.app_debounce.retain(|(name, _)| name != &app);
+                config
+                    .policy
+                    .app_debounce
+                    .push((app.clone(), Duration::from_millis(ms.into())));
+            }
+            let mut rule = config.rule(&app);
+            if let Some(keys) = entry.keys {
+                rule.keys = keys;
+            }
+            if let Some(ms) = entry.delay_ms {
+                rule.delay_ms = ms.into();
+            }
+            config.app_rules.insert(app, rule);
+        }
+        Ok(config)
+    }
+
+    pub fn rule(&self, app: &str) -> PasteRule {
+        self.app_rules
+            .get(&app.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(PasteRule {
+                keys: PasteKeys::CtrlV,
+                delay_ms: 0,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clip_core::model::FormatKind;
+
+    #[test]
+    fn defaults_cover_terminals_remote_sessions_and_bursty_owners() {
+        let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.hotkey.to_string(), "Ctrl+`");
+        assert!(!cfg.plain_text);
+        assert_eq!(cfg.policy.debounce, Duration::from_millis(40));
+        for app in ["Excel.exe", "Chrome.exe", "msedge.exe", "firefox.exe"] {
+            assert_eq!(
+                cfg.policy.capture_delay(app, &[]),
+                Some(Duration::from_millis(80))
+            );
+        }
+        assert_eq!(cfg.rule("WindowsTerminal.exe").keys, PasteKeys::CtrlShiftV);
+        for app in ["MINTTY.exe", "cmd.exe", "pwsh.exe"] {
+            assert_eq!(cfg.rule(app).keys, PasteKeys::ShiftInsert);
+        }
+        assert_eq!(cfg.rule("mstsc.exe").delay_ms, 100);
+        assert_eq!(cfg.rule("notepad.exe").keys, PasteKeys::CtrlV);
+    }
+
+    #[test]
+    fn example_and_partial_overrides_keep_existing_rules() {
+        let cfg = Config::parse(include_str!("../../../docs/windows-config.example.toml")).unwrap();
+        assert_eq!(cfg.rule("windowsterminal.exe").keys, PasteKeys::CtrlShiftV);
+        let cfg = Config::parse(
+            r#"
+            plain_text = true
+            blocked_apps = ["secret.exe"]
+            custom_formats = ["Vendor", "Denied"]
+            blocked_formats = ["Denied"]
+            max_format_bytes = 512
+            max_total_bytes = 1024
+            [app_rules."EXCEL.EXE"]
+            debounce_ms = 123
+            [app_rules."WindowsTerminal.exe"]
+            delay_ms = 17
+        "#,
+        )
+        .unwrap();
+        assert!(cfg.plain_text);
+        assert_eq!(
+            cfg.policy.capture_delay("excel.exe", &[]),
+            Some(Duration::from_millis(123))
+        );
+        assert_eq!(cfg.policy.capture_delay("Secret.EXE", &[]), None);
+        assert_eq!(cfg.policy.format_kind("CF_DIB"), Some(FormatKind::Image));
+        assert_eq!(cfg.policy.format_kind("Denied"), None);
+        assert_eq!(cfg.policy.format_kind("Vendor"), Some(FormatKind::Custom));
+        assert_eq!(
+            (cfg.policy.max_format_bytes, cfg.policy.max_total_bytes),
+            (512, 1024)
+        );
+        assert_eq!(
+            cfg.rule("WindowsTerminal.exe"),
+            PasteRule {
+                keys: PasteKeys::CtrlShiftV,
+                delay_ms: 17
+            }
+        );
+    }
+
+    #[test]
+    fn hotkeys_round_trip_and_reject_ambiguous_input() {
+        for name in ["Win+V", "Ctrl+`", "Ctrl+Alt+Space", "Shift+F24", "Alt+0"] {
+            assert_eq!(name.parse::<Hotkey>().unwrap().to_string(), name);
+        }
+        for name in [
+            "",
+            "V",
+            "Ctrl+",
+            "Ctrl+Ctrl+V",
+            "Ctrl+V",
+            "Ctrl+Shift+V",
+            "Ctrl+F25",
+            "Ctrl+AB",
+            "Ctrl+Alt",
+        ] {
+            assert!(name.parse::<Hotkey>().is_err());
+        }
+        assert!(Config::parse("[app_rules.x]\nkeys='Ctrl+C'").is_err());
+        assert!(Config::parse("debounce_ms=-1").is_err());
+        assert!(Config::parse("blocked_app=['x']").is_err());
+    }
+}

@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod formats;
 mod source;
 
 use std::{
@@ -8,6 +7,7 @@ use std::{
     path::Path,
 };
 
+use clip_core::formats;
 use clip_store::{
     Store, StoreError,
     import::{ImportBatch, StagedFormat},

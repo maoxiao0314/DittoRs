@@ -1,6 +1,6 @@
 # DittoRS
 
-当前实现到 M2。可在 WSL2 中运行无头 CLI，导入 Ditto 备份、检索历史并维护 Blob 存储。`clip-win32` 和 `clip-app` 仍为占位。
+当前实现到 M3。可在 WSL2 中导入 Ditto 备份、检索历史并维护 Blob 存储。Windows 版提供无头监听、诊断与粘贴实测。`clip-app` 仍为占位。
 
 ## 运行
 
@@ -43,9 +43,55 @@ cargo run --release -p clip-cli -- --data-dir ./sample search type:img --limit 1
 
 使用 WSL2 的稳定 Rust 1.100.1+、MSVC 目标、cargo-xwin 和 LLVM 工具。项目为 MSVC 指定了 `llvm-rc-23`，在其他 LLVM 安装上可用环境变量 `RC_x86_64_pc_windows_msvc` 指定资源编译器。
 
+本机 cargo-xwin 0.25.0 会在调用 Cargo 前选择 Wine。在 WSL2 Bash 中先导出和 `.cargo/config.toml` 同值的运行器，让测试通过 WSL Interop 直接运行 Windows 可执行文件。
+
 ```bash
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=/usr/bin/env
 cargo fmt --all -- --check
 cargo test -p clip-core -p clip-store -p clip-migrate -p clip-cli
 cargo xwin check --workspace --target x86_64-pc-windows-msvc
 cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+cargo xwin test --workspace --target x86_64-pc-windows-msvc
+cargo xwin build --release -p clip-cli --target x86_64-pc-windows-msvc
+cp target/x86_64-pc-windows-msvc/release/{dittors-cli.exe,clip-cli.exe}
+wslpath -w "$PWD"
 ```
+
+## Windows 宿主机实测
+
+在 Windows PowerShell 中进入上一条命令打印的项目路径，打开两个终端。以下路径以 WSL 发行版 Ubuntu 为例。
+
+```powershell
+$root = '\\wsl.localhost\Ubuntu\home\maoxiao\WorkSpace\dittors'
+$exe = Join-Path $root 'target\x86_64-pc-windows-msvc\release\clip-cli.exe'
+& $exe doctor --hotkey Ctrl+Alt+F10
+& $exe watch-stdout --hotkey Ctrl+Alt+F10 --on-hotkey paste
+```
+
+监听器只响应启动后的变更，不写历史库，输出只含元数据。默认 `inspect` 在热键时报告前台进程和锚点。
+`--on-hotkey copy` 或 `paste` 会在内存中保留最后一条允许的捕获，分别执行仅写回或写回后发键。按 Ctrl+C 退出，或用 `--seconds 30` 限时观察。
+
+在第二个终端运行下列可选脚本。**它会替换系统剪贴板**，请先保存当前内容。也可以手动在记事本、截图工具和资源管理器分别执行复制。
+
+```powershell
+$root = '\\wsl.localhost\Ubuntu\home\maoxiao\WorkSpace\dittors'
+powershell.exe -NoProfile -STA -File (Join-Path $root 'scripts\Send-M3Samples.ps1')
+```
+
+预期依次看到 `kind=text`、`kind=image`、`kind=files`、三次 `ignored` 和最后一条 `kind=text`。
+将焦点依次放到记事本、VS Code 和空白 pwsh 命令行，每次按 Ctrl+Alt+F10 并松开。检查每次只出现一次 `DittoRS paste check`，没有额外 capture。终端中用 Esc 清空输入，勿执行测试文本。
+管理员窗口预期只写回并提示手动粘贴。锁屏解锁或唤醒后检查 `recovered`，再复制一条文本。
+
+在第二个终端用监听器打印的进程 ID 测量空闲 CPU，测量期间不复制内容。
+
+```powershell
+$watch = Get-Process -Id (Read-Host 'watching pid')
+$before = $watch.TotalProcessorTime
+$clock = [Diagnostics.Stopwatch]::StartNew()
+Start-Sleep -Seconds 10
+$watch.Refresh()
+$used = ($watch.TotalProcessorTime - $before).TotalMilliseconds
+'CPU {0:N3} ms, single core {1:N4}%' -f $used, (100 * $used / $clock.ElapsedMilliseconds)
+```
+
+默认热键为 Ctrl 加反引号。可用 `--hotkey` 临时替换，或通过 `--config` 指定 [配置文件](docs/windows-config.example.toml)。未显式指定时读取数据目录中的 `config.toml`，缺失时使用默认值。修改后重启命令生效。详见 [Windows 约束与测试点](docs/WINDOWS_PITFALLS.md)。

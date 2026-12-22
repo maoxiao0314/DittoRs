@@ -1086,6 +1086,7 @@ dependencies = [
  "clip-core",
  "clip-migrate",
  "clip-store",
+ "clip-win32",
  "rusqlite",
  "tempfile",
 ]
@@ -1139,6 +1140,11 @@ dependencies = [
 name = "clip-win32"
 version = "0.1.0"
 dependencies = [
+ "clip-core",
+ "jiff 1.1.1",
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
  "windows 0.101.0",
 ]
 

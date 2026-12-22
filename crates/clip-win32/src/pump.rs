@@ -1,0 +1,493 @@
+use std::{
+    sync::{
+        OnceLock,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, Sender, SyncSender},
+    },
+    thread::{self, JoinHandle},
+};
+
+use windows::{
+    Win32::{
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        System::{
+            Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
+            DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener},
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            Input::KeyboardAndMouse::{
+                HOT_KEY_MODIFIERS, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_V,
+            },
+            Shell::{
+                NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NOTIFYICONDATAW, Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{BOOL, HSTRING, PCWSTR, w},
+};
+
+use crate::{Error, Event, Hotkey, Result, Status, clipboard, snapshot, worker::Work};
+
+const HOTKEY_ID: i32 = 1;
+const RETRY: usize = 1;
+static CONSOLE_THREAD: AtomicU32 = AtomicU32::new(0);
+
+fn taskbar_created() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        // SAFETY: This static name is registered before any callbacks run.
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+    })
+}
+
+fn post(id: u32, msg: u32, arg: WPARAM) -> bool {
+    // SAFETY: Only scalar values are posted. A thread that has exited rejects the message.
+    unsafe { PostThreadMessageW(id, msg, arg, LPARAM(0)).is_ok() }
+}
+
+unsafe extern "system" fn console(signal: u32) -> BOOL {
+    let id = CONSOLE_THREAD.load(Ordering::Acquire);
+    (id != 0 && matches!(signal, CTRL_C_EVENT | CTRL_BREAK_EVENT) && post(id, WM_CLOSE, WPARAM(0)))
+        .into()
+}
+
+pub(crate) struct Thread {
+    id: u32,
+    pub owner: isize,
+    join: Option<JoinHandle<()>>,
+    console: bool,
+}
+
+impl Thread {
+    pub fn start(
+        hotkey: Hotkey,
+        watch: bool,
+        commands: Sender<Work>,
+        events: SyncSender<Event>,
+    ) -> Result<(Self, Status)> {
+        let (ready, started) = mpsc::sync_channel(1);
+        let join = thread::Builder::new()
+            .name("clipboard-messages".into())
+            .spawn(move || {
+                let mut windows = match Windows::create(hotkey, watch) {
+                    Ok(windows) => windows,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                // SAFETY: The window handles and their queue have been created by this thread.
+                let id = unsafe { GetCurrentThreadId() };
+                let status = Status {
+                    hotkey_error: windows.conflict.take(),
+                    tray: windows.tray,
+                    session: windows.session,
+                };
+                if ready
+                    .send(Ok((id, windows.shell.0 as isize, status)))
+                    .is_err()
+                {
+                    return;
+                }
+                if let Err(error) = windows.run(watch, commands, &events) {
+                    let _ = events.try_send(Event::Warning(error));
+                }
+                let _ = events.send(Event::Stopped);
+            })?;
+        let (id, owner, status) = started.recv().map_err(|_| Error::Stopped)??;
+        Ok((
+            Self {
+                id,
+                owner,
+                join: Some(join),
+                console: false,
+            },
+            status,
+        ))
+    }
+
+    pub fn stop_on_ctrl_c(&mut self) -> Result<()> {
+        CONSOLE_THREAD
+            .compare_exchange(0, self.id, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::Invalid("console handler already registered"))?;
+        // SAFETY: The static callback holds no borrowed state and is removed in Drop.
+        if let Err(err) = unsafe { SetConsoleCtrlHandler(Some(console), true) } {
+            CONSOLE_THREAD.store(0, Ordering::Release);
+            return Err(err.into());
+        }
+        self.console = true;
+        Ok(())
+    }
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        if self.console {
+            CONSOLE_THREAD.store(0, Ordering::Release);
+            // SAFETY: Unregister exactly the callback installed by this owner.
+            unsafe {
+                let _ = SetConsoleCtrlHandler(Some(console), false);
+            }
+        }
+        if let Some(join) = self.join.take() {
+            if !join.is_finished() {
+                post(self.id, WM_QUIT, WPARAM(0));
+            }
+            let _ = join.join();
+        }
+    }
+}
+
+// Sent broadcasts enter the window procedure directly, bypassing the GetMessage return path.
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if matches!(msg, WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_CLOSE)
+        || msg == taskbar_created()
+    {
+        // SAFETY: The receiving window and the recipient queue belong to this thread.
+        post(unsafe { GetCurrentThreadId() }, msg, wp);
+        return LRESULT(1);
+    }
+    // SAFETY: Unhandled messages retain the original arguments from Windows.
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn recovery(msg: u32, reason: u32, taskbar: u32) -> Option<&'static str> {
+    match msg {
+        m if m == taskbar => Some("explorer"),
+        WM_POWERBROADCAST
+            if matches!(
+                reason,
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL
+            ) =>
+        {
+            Some("resume")
+        }
+        WM_WTSSESSION_CHANGE
+            if matches!(
+                reason,
+                WTS_SESSION_UNLOCK | WTS_SESSION_LOGON | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT
+            ) =>
+        {
+            Some("session")
+        }
+        _ => None,
+    }
+}
+
+fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    }
+}
+
+fn set_text(buf: &mut [u16], text: &str) {
+    let max = buf.len() - 1;
+    for (slot, unit) in buf.iter_mut().take(max).zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+}
+
+fn show_icon(hwnd: HWND) -> bool {
+    let mut data = icon(hwnd);
+    data.uFlags = NIF_ICON | NIF_TIP;
+    set_text(&mut data.szTip, "DittoRS");
+    // SAFETY: The shared system icon needs no destruction. Shell copies this initialized structure.
+    unsafe {
+        let Ok(handle) = LoadIconW(None, IDI_APPLICATION) else {
+            return false;
+        };
+        data.hIcon = handle;
+        Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
+            || Shell_NotifyIconW(NIM_ADD, &data).as_bool()
+    }
+}
+
+pub(crate) fn notify(hwnd: HWND, text: &str) {
+    let mut data = icon(hwnd);
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
+    set_text(&mut data.szInfoTitle, "DittoRS");
+    set_text(&mut data.szInfo, text);
+    // SAFETY: The data contains the live owner's icon ID and bounded NUL-terminated buffers.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
+fn conflict(hotkey: Hotkey) -> String {
+    if hotkey.modifiers == MOD_WIN.0 && hotkey.vk == u32::from(VK_V.0) {
+        "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。".into()
+    } else {
+        format!("{hotkey} 注册失败，请检查其他程序的全局快捷键或修改 config.toml 中的 hotkey。")
+    }
+}
+
+struct Windows {
+    instance: HINSTANCE,
+    class: HSTRING,
+    listener: HWND,
+    shell: HWND,
+    taskbar: u32,
+    listening: bool,
+    session: bool,
+    tray: bool,
+    bound: bool,
+    conflict: Option<String>,
+}
+
+impl Windows {
+    fn create(hotkey: Hotkey, watch: bool) -> Result<Self> {
+        // SAFETY: The module is borrowed for this process's lifetime. Class name lives until Drop.
+        let (instance, class, taskbar) = unsafe {
+            let module = GetModuleHandleW(None)?;
+            let class = HSTRING::from(format!("DittoRS.{}", GetCurrentThreadId()));
+            let taskbar = taskbar_created();
+            if taskbar == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+            (HINSTANCE(module.0), class, taskbar)
+        };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: PCWSTR(class.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: All pointers refer to the owned class name or a static callback.
+        if unsafe { RegisterClassW(&wc) } == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        let mut this = Self {
+            instance,
+            class,
+            taskbar,
+            listener: HWND::default(),
+            shell: HWND::default(),
+            listening: false,
+            session: false,
+            tray: false,
+            bound: false,
+            conflict: None,
+        };
+        let create_window = |parent| {
+            // SAFETY: Class registration is live, no creation pointer is passed and both windows are hidden.
+            unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    wc.lpszClassName,
+                    w!("DittoRS"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    parent,
+                    None,
+                    Some(instance),
+                    None,
+                )
+            }
+        };
+        this.listener = create_window(Some(HWND_MESSAGE))?;
+        // A message-only window cannot receive broadcasts such as TaskbarCreated.
+        this.shell = create_window(None)?;
+        // SAFETY: Both windows are live and owned by the current thread.
+        let registration = unsafe {
+            AddClipboardFormatListener(this.listener)?;
+            this.listening = true;
+            RegisterHotKey(
+                Some(this.listener),
+                HOTKEY_ID,
+                HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT,
+                hotkey.vk,
+            )
+        };
+        this.bound = registration.is_ok();
+        this.repair(false)?;
+        if let Err(error) = registration {
+            let message = format!("{} ({:?})", conflict(hotkey), error.code());
+            if watch {
+                notify(this.shell, &message);
+            }
+            this.conflict = Some(message);
+        }
+        Ok(this)
+    }
+
+    fn repair(&mut self, reattach: bool) -> Result<()> {
+        // SAFETY: All registrations and the bounded retry timer belong to the pump's live windows.
+        unsafe {
+            if reattach && self.listening {
+                let _ = RemoveClipboardFormatListener(self.listener);
+                self.listening = false;
+            }
+            if !self.listening {
+                self.listening = AddClipboardFormatListener(self.listener).is_ok();
+            }
+            if !self.session {
+                self.session =
+                    WTSRegisterSessionNotification(self.shell, NOTIFY_FOR_THIS_SESSION).is_ok();
+            }
+            self.tray = show_icon(self.shell);
+            if self.listening && self.session && self.tray {
+                let _ = KillTimer(Some(self.shell), RETRY);
+            } else if SetTimer(Some(self.shell), RETRY, 2000, None) == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+        }
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        watch: bool,
+        commands: Sender<Work>,
+        events: &SyncSender<Event>,
+    ) -> Result<()> {
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: An initialized writable MSG receives messages for this thread only.
+            match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+                -1 => return Err(windows::core::Error::from_thread().into()),
+                0 => return Ok(()),
+                _ => {}
+            }
+            let message = msg.message;
+            if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
+                self.repair(true)?;
+                if self.listening && self.tray && self.session {
+                    let _ = events.try_send(Event::Recovered(reason));
+                }
+                continue;
+            }
+            match message {
+                WM_CLIPBOARDUPDATE if watch && msg.hwnd == self.listener => {
+                    let _ = commands.send(Work::Changed(clipboard::sequence()));
+                }
+                WM_HOTKEY
+                    if watch
+                        && self.bound
+                        && msg.hwnd == self.listener
+                        && msg.wParam.0 == HOTKEY_ID as usize =>
+                {
+                    let _ = events.try_send(snapshot().map_or_else(Event::Warning, Event::Hotkey));
+                }
+                WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
+                    self.repair(false)?
+                }
+                WM_CLOSE => {
+                    let _ = events.send(Event::Stopped);
+                }
+                _ if !msg.hwnd.is_invalid() => {
+                    // SAFETY: The message came directly from GetMessageW on this thread.
+                    unsafe {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for Windows {
+    fn drop(&mut self) {
+        // SAFETY: This destructor runs on the creating thread and releases only completed registrations.
+        unsafe {
+            if self.listening {
+                let _ = RemoveClipboardFormatListener(self.listener);
+            }
+            if self.bound {
+                let _ = UnregisterHotKey(Some(self.listener), HOTKEY_ID);
+            }
+            if self.session {
+                let _ = WTSUnRegisterSessionNotification(self.shell);
+            }
+            if self.tray {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &icon(self.shell));
+            }
+            for hwnd in [self.listener, self.shell] {
+                if !hwnd.is_invalid() {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+            let _ = UnregisterClassW(PCWSTR(self.class.as_ptr()), Some(self.instance));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<()> {
+        use std::time::Duration;
+        let (commands, _) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (pump, _) = Thread::start("Ctrl+Alt+F24".parse()?, false, commands, tx)?;
+        // SAFETY: Registration uses the same static Shell notification name as the pump.
+        let taskbar = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        for (msg, reason, expected) in [
+            (taskbar, 0, "explorer"),
+            (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, "resume"),
+            (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, "session"),
+            (taskbar, 0, "explorer"),
+        ] {
+            // SAFETY: Send scalar notifications exclusively to our own still-live hidden window.
+            let result = unsafe {
+                SendMessageTimeoutW(
+                    HWND(pump.owner as _),
+                    msg,
+                    WPARAM(reason as usize),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    2000,
+                    None,
+                )
+            };
+            assert_ne!(result.0, 0);
+            assert!(
+                matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::Recovered(actual)) if actual == expected)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_restart_resume_and_reconnect_trigger_recovery() {
+        let shell = 0xc123;
+        assert_eq!(recovery(shell, 0, shell), Some("explorer"));
+        assert_eq!(
+            recovery(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, shell),
+            Some("resume")
+        );
+        assert_eq!(
+            recovery(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, shell),
+            Some("session")
+        );
+        assert_eq!(
+            recovery(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, shell),
+            None
+        );
+        assert_eq!(recovery(WM_POWERBROADCAST, PBT_APMSUSPEND, shell), None);
+    }
+
+    #[test]
+    fn reserved_hotkey_reports_the_owner_and_an_alternative() {
+        let message = conflict("Win+V".parse().unwrap());
+        assert!(message.contains("24H2") && message.contains("Ctrl+`"));
+        assert!(!conflict("Alt+F8".parse().unwrap()).contains("24H2"));
+    }
+}
