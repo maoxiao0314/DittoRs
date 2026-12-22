@@ -3,7 +3,11 @@ use std::{borrow::Cow, time::Instant};
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{formats::decoded_wide, model::ClipItem, policy::detect_sensitive};
+use crate::{
+    formats::decoded_wide,
+    model::ClipItem,
+    policy::{MIN_SENSITIVE_UNITS, detect_sensitive},
+};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -43,11 +47,11 @@ pub fn wipe(item: &mut ClipItem) {
 }
 
 // The store preserves the entire allocation, including bytes after a text terminator.
-// Scan every nonempty segment, but never copy padding or unrelated segments into the vault.
+// Scan each possible match, but never copy padding or unrelated segments into the vault.
 fn sensitive_bytes(bytes: &[u8], unicode: bool) -> Option<Zeroizing<String>> {
     if unicode {
         for units in bytes.as_chunks::<2>().0.split(|pair| *pair == [0, 0]) {
-            if units.is_empty() {
+            if units.len() < MIN_SENSITIVE_UNITS {
                 continue;
             }
             let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
@@ -58,7 +62,10 @@ fn sensitive_bytes(bytes: &[u8], unicode: bool) -> Option<Zeroizing<String>> {
         }
         return None;
     }
-    for segment in bytes.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+    for segment in bytes
+        .split(|b| *b == 0)
+        .filter(|s| s.len() >= MIN_SENSITIVE_UNITS)
+    {
         match String::from_utf8_lossy(segment) {
             Cow::Borrowed(text) => {
                 if detect_sensitive(text).is_some() {
@@ -89,11 +96,15 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
         "text/rtf",
         "text/plain",
     ] {
-        for format in item
-            .formats
-            .iter()
-            .filter(|f| f.name.eq_ignore_ascii_case(name))
-        {
+        for format in item.formats.iter().filter(|f| {
+            let mut actual = f.name.as_str();
+            if name.starts_with("text/")
+                && let Some((mime, _)) = actual.split_once(';')
+            {
+                actual = mime.trim();
+            }
+            actual.eq_ignore_ascii_case(name)
+        }) {
             if let Some(text) = sensitive_bytes(&format.data, name == "CF_UNICODETEXT") {
                 return Some(text);
             }
@@ -130,8 +141,9 @@ mod tests {
     #[test]
     fn detects_credentials_past_preview_and_wipes_all_representations() {
         let text = format!(
-            "{}\n-----BEGIN PRIVATE KEY-----\nsynthetic",
-            "中".repeat(40_000)
+            "{}\n-----BEGIN {}-----\nsynthetic",
+            "中".repeat(40_000),
+            "PRIVATE KEY"
         );
         let mut item = ClipItem::text(&text);
         assert!(detect_sensitive(&item.preview_text).is_none());
@@ -173,6 +185,37 @@ mod tests {
     }
 
     #[test]
+    fn short_segments_do_not_mask_the_shortest_credential() {
+        let text = "a\0pwd=\0".repeat(4096) + "pwd=x\0trailing";
+        let wide = ClipItem::text(&text);
+        for (bytes, unicode) in [(&wide.formats[0].data[..], true), (text.as_bytes(), false)] {
+            assert_eq!(*sensitive_bytes(bytes, unicode).unwrap(), "pwd=x");
+        }
+        assert!(sensitive_bytes(b"pwd=\0x", false).is_none());
+    }
+
+    #[test]
+    fn mime_parameters_cannot_hide_a_sensitive_secondary_payload() {
+        for name in [
+            "TEXT/PLAIN; charset=utf-8",
+            "text/html ;charset=UTF-8",
+            "text/rtf; version=1",
+        ] {
+            let mut item = ClipItem::text("ordinary");
+            item.formats.push(ClipFormat {
+                name: name.into(),
+                win_format_id: None,
+                data: b"public\0pwd=x\0unrelated".to_vec(),
+                priority: 0,
+            });
+            let Err(Some(secret)) = classify(Box::new(item), SensitivePolicy::Vault) else {
+                panic!("missing credential in {name}");
+            };
+            assert_eq!(*secret.text, "pwd=x");
+        }
+    }
+
+    #[test]
     fn secondary_representations_and_ocr_cannot_leak_into_public_history() {
         for name in ["CF_TEXT", "CF_OEMTEXT", "HTML Format", "Rich Text Format"] {
             let mut item = ClipItem::text("ordinary");
@@ -188,7 +231,7 @@ mod tests {
             ));
         }
         let mut item = ClipItem::text("ordinary");
-        item.ocr_text = "AKIAIOSFODNN7EXAMPLE".into();
+        item.ocr_text = format!("AKIA{}", "A".repeat(16));
         assert!(classify(Box::new(item), SensitivePolicy::Vault).is_err());
         assert!(classify(Box::new(ClipItem::text("普通文本")), SensitivePolicy::Vault).is_ok());
     }

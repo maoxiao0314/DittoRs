@@ -147,6 +147,9 @@ pub enum SensitiveKind {
     HighEntropy,
 }
 
+// Minimum number of input bytes or UTF-16 units that can match a rule below.
+pub(crate) const MIN_SENSITIVE_UNITS: usize = "pwd=x".len();
+
 const RULES: &[(SensitiveKind, &str)] = &[
     (
         SensitiveKind::PrivateKey,
@@ -310,19 +313,28 @@ mod tests {
     fn credentials_are_detected_in_context() {
         use SensitiveKind::*;
         for (text, kind) in [
-            ("-----BEGIN PRIVATE KEY-----", PrivateKey),
-            ("-----BEGIN OPENSSH PRIVATE KEY-----", PrivateKey),
-            ("凭据：AKIAIOSFODNN7EXAMPLE", Aws),
-            ("ASIA0123456789012345", Aws),
-            ("ghp_0123456789abcdef0123456789abcdef0123", GitHub),
-            ("github_pat_0123456789abcdef_0123456789", GitHub),
-            ("sk-proj-0123456789abcdef0123456789", OpenAi),
-            ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature", Jwt),
             ("Authorization: bearer example-token", Bearer),
-            ("postgresql://alice:example@localhost/db", ConnectionString),
+            (&format!("-----BEGIN {}-----", "PRIVATE KEY"), PrivateKey),
+            (
+                &format!("-----BEGIN {}-----", "OPENSSH PRIVATE KEY"),
+                PrivateKey,
+            ),
+            (&format!("凭据：AKIA{}", "A".repeat(16)), Aws),
+            (&format!("ASIA{}", "0".repeat(16)), Aws),
+            (&format!("ghp_{}", "x".repeat(36)), GitHub),
+            (&format!("github_pat_{}", "x_".repeat(14)), GitHub),
+            (&format!("sk-proj-{}", "x".repeat(24)), OpenAi),
+            (&format!("eyJ{}.payload.signature", "x".repeat(8)), Jwt),
+            (
+                &format!("postgresql://{}@localhost/db", "user:demo"),
+                ConnectionString,
+            ),
             ("Server=localhost;Pwd=example;", ConnectionString),
-            ("token=Y2JpK7aCrBTx3mZbqSL81Fv5NoPDsE4w", HighEntropy),
-            ("0123456789abcdef0123456789abcdef", HighEntropy),
+            (
+                &format!("token={}", ('A'..='Z').chain('0'..='5').collect::<String>()),
+                HighEntropy,
+            ),
+            (&"0123456789abcdef".repeat(2), HighEntropy),
         ] {
             assert_eq!(detect_sensitive(text), Some(kind));
         }
