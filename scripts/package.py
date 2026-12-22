@@ -3,12 +3,12 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
+from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,8 +18,10 @@ DIST = ROOT / "target/dist"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="expected Git tag, e.g. v1.0.0")
-    parser.add_argument("--zip-only", action="store_true", help="skip the MSI installer")
+    parser.add_argument("--tag", help="expected Git tag, e.g. v0.1.0")
+    parser.add_argument(
+        "--zip-only", action="store_true", help="skip the MSI installer"
+    )
     args = parser.parse_args()
     with (ROOT / "Cargo.toml").open("rb") as f:
         version = tomllib.load(f)["workspace"]["package"]["version"]
@@ -30,19 +32,27 @@ def main() -> None:
     if args.tag is not None and args.tag != f"v{version}":
         parser.error(f"tag {args.tag!r} does not match v{version}")
 
-    name = f"DittoRS-{version}-windows-x64"
+    tag = f"v{version}"
     DIST.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         stage = Path(tmp)
         binaries = ("dittors.exe", "dittors-cli.exe")
         for path in binaries:
             shutil.copy(RELEASE / path, stage / path)
-        (stage / "docs").mkdir()
-        docs = ("LICENSE", "README.md", "README_zh.md", "docs/windows-config.example.toml")
+        docs = (
+            "LICENSE",
+            "README.md",
+            "README_zh.md",
+            "CHANGELOG.md",
+            "docs/windows-config.example.toml",
+            "assets/screenshots/quick-paste-dark.png",
+            "assets/screenshots/quick-paste-light.png",
+        )
         for path in docs:
+            (stage / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, stage / path)
 
-        portable = stage / f"{name}-portable.zip"
+        portable = stage / f"dittors-{tag}-x86_64-pc-windows-msvc.zip"
         with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
             for path in (*binaries, *docs):
                 archive.write(stage / path, f"DittoRS/{path}")
@@ -50,22 +60,37 @@ def main() -> None:
 
         artifacts = [portable]
         if not args.zip_only:
-            msi = stage / f"{name}.msi"
+            msi = stage / f"DittoRS-{version}-windows-x64.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
             subprocess.run(
-                ["wixl", "-a", "x64", "-D", f"Version={version}", "-o", msi.name, "dittors.wxs"],
+                [
+                    "wixl",
+                    "-a",
+                    "x64",
+                    "-D",
+                    f"Version={version}",
+                    "-o",
+                    msi.name,
+                    "dittors.wxs",
+                ],
                 cwd=stage,
                 check=True,
             )
             artifacts.append(msi)
+        sums = []
         for artifact in artifacts:
             with artifact.open("rb") as f:
                 digest = hashlib.file_digest(f, "sha256").hexdigest()
             checksum = stage / f"{artifact.name}.sha256"
-            checksum.write_text(f"{digest}  {artifact.name}\n", encoding="ascii", newline="\n")
+            line = f"{digest}  {artifact.name}\n".encode("ascii")
+            checksum.write_bytes(line)
+            sums.append(line)
             artifact.replace(DIST / artifact.name)
             checksum.replace(DIST / checksum.name)
             print(digest, artifact.name)
+        manifest = stage / "SHA256SUMS.txt"
+        manifest.write_bytes(b"".join(sums))
+        manifest.replace(DIST / manifest.name)
 
 
 if __name__ == "__main__":

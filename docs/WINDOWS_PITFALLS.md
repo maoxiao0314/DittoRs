@@ -8,7 +8,7 @@ Use a disposable profile and synthetic data as described in [Testing](TESTING.md
 - **Clipboard contention.** Open the clipboard on the worker with an RAII guard. Retry at most ten times with exponential delays from 10 ms capped at 200 ms. Brief contention should recover. Sustained contention must leave hotkeys and system messages responsive.
 - **Privacy markers.** Enumerate before fetching content. Skip `ExcludeClipboardContentFromMonitorProcessing` and `Clipboard Viewer Ignore`. Reject `CanIncludeInClipboardHistory` when zero or unreadable. Test a marker placed after the text format.
 - **Delayed rendering.** Request only approved formats, in priority order. Enforce the per-format and total budgets, each 25 MiB by default. Test a large private payload alongside a small text representation.
-- **Self-writes.** Record the clipboard sequence while holding the lock. A short-lived self-write guard should suppress replay notifications without swallowing the next external copy.
+- **Self-writes.** Record the sequence under the lock and check again after closing. Windows can add formats on close. Only accept a new nonzero sequence if it stays stable across a check of the exact owner window. Use that value for both replay suppression and paste. Any later change must cancel automatic input.
 
 ## Paste and placement
 

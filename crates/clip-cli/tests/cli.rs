@@ -1,8 +1,14 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+fn cli() -> Command {
+    // xwin embeds a rooted Linux path. On Windows, join keeps the running test's WSL share.
+    let test = std::env::current_exe().unwrap();
+    Command::new(test.join(env!("CARGO_BIN_EXE_dittors-cli")))
+}
+
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dittors-cli"))
+    cli()
         .arg("--data-dir")
         .arg(dir)
         .args(args)
@@ -18,6 +24,16 @@ fn success(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn version_reports_the_distributed_binary_and_workspace_version() {
+    assert!(Path::new(cli().get_program()).is_absolute());
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        success(dir.path(), &["--version"]).trim(),
+        concat!("dittors-cli ", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
@@ -85,7 +101,7 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
     .unwrap();
     drop(db);
     let before = std::fs::read(&source).unwrap();
-    let first = Command::new(env!("CARGO_BIN_EXE_dittors-cli"))
+    let first = cli()
         .current_dir(tmp.path())
         .args([
             "import-ditto",

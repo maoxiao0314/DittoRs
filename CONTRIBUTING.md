@@ -26,7 +26,9 @@ cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
 
 Use a checkout and Cargo home without spaces for the release flags. The release environment maps local source paths out of Rust panics and C assertions. Native Windows CI uses the x64 SDK's `rc.exe` for both `RC_PATH` and `RC_x86_64_pc_windows_msvc`.
 
-For a portable package, use `python3 scripts/package.py --zip-only` with Python 3.11 or newer. Install `wixl` and omit `--zip-only` to include the MSI. Check the files in `target/dist/` with `sha256sum -c ./*.sha256` from that directory.
+For a portable package, use `python3 scripts/package.py --zip-only` with Python 3.11 or newer. Install `wixl` and omit `--zip-only` to include the MSI. Run `python3 scripts/test_package.py` and verify both artifacts with `(cd target/dist && sha256sum --strict -c SHA256SUMS.txt)`.
+
+Release tags must match the workspace version. Test the name locally with `python3 scripts/package.py --tag v0.1.0`. Pushing a matching `v*` tag starts the native MSVC build on Windows. The workflow packages both binaries, checks the portable archive and installer on Windows, then creates a GitHub Release with checksums.
 
 ## Before opening a pull request
 

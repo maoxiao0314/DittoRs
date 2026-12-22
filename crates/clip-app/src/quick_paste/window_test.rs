@@ -71,8 +71,17 @@ async fn exercise(
 ) -> Result<()> {
     let (handle, view) = opening.await?;
     handle.update(cx, |_, window, cx| {
-        view.update(cx, |v, cx| v.focus(window, cx));
+        view.update(cx, |v, cx| {
+            v.focus(window, cx);
+            v.pending.remove(&0);
+            v.migration.candidate = Some("Ditto.db".into());
+            assert!(v.empty_history());
+        });
         window.draw(cx).clear(cx);
+        view.update(cx, |v, _| {
+            v.migration.candidate = None;
+            v.pending.insert(0);
+        });
     })?;
     let press = |key: &'static str, cx: &mut AsyncApp| -> Result<()> {
         let stroke = Keystroke::parse(key)?;

@@ -11,7 +11,7 @@ members = [
 default-members = ["crates/clip-core", "crates/clip-store", "crates/clip-migrate", "crates/clip-cli"]
 
 [workspace.package]
-version = "1.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false

@@ -4,7 +4,16 @@ English · [简体中文](README_zh.md)
 
 DittoRS is a local clipboard manager for Windows 11 x64. Press **Ctrl + backtick** to search your history, then **Enter** to paste into the previous window. You can import a Ditto database, search text in screenshots with offline Windows OCR, and queue several clips for pasting one at a time.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
+  <img src="assets/screenshots/quick-paste-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
+</picture>
+
+v0.1.0 on Windows 11 at 150% scaling · [Light](assets/screenshots/quick-paste-light.png) · [Dark](assets/screenshots/quick-paste-dark.png). Both captures use 11 synthetic clips and sample application labels. The interface is in Chinese.
+
 ## Get started
+
+For v0.1.0, compare the SHA-256 of `dittors-v0.1.0-x86_64-pc-windows-msvc.zip` or the MSI with its entry in `SHA256SUMS.txt`. In PowerShell, run `Get-FileHash .\dittors-v0.1.0-x86_64-pc-windows-msvc.zip`.
 
 - **Portable ZIP** — Extract the whole folder to a writable local drive and run `dittors.exe`. Keep `portable.flag` beside the executable to store history in `data\`.
 - **MSI** — Install for the current user and launch DittoRS from Start. History lives in `%LOCALAPPDATA%\DittoRS`.
@@ -46,6 +55,26 @@ Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-
 
 The importer reads the source in batches and preserves groups, sticky order, notes, aliases, format names and original payload bytes. Check `skipped` and `skipped_groups` for damaged records. Keep the source backup until you have checked the result. `--count-only` counts matches up to the search limit.
 
+### v0.1.0 · A 25 GB migration
+
+One offline snapshot (25,434,718,208 bytes) yielded **38,088 clips and 90,234 formats** in 77 batches, with no skipped clips. The release CLI on WSL2/ext4 took **74.20 s** and peaked at **45.97 MiB RSS**. A second pass recognized all 38,088 clips. Source size and modification time stayed unchanged. The integrity check found 86,932 blobs and no orphans.
+
+On Windows 11, `dittors-cli.exe` read the same snapshot over the WSL network share and wrote to local NTFS. Its completion report showed **27 min 2.85 s** and identical clip, format and payload totals. This timing includes the cost of reading across the WSL boundary.
+
+BLAKE3 deduplication saved 0.37% of the 25,331,370,893 payload bytes. Zstd and lossless WebP saved 92.93% of the unique bytes. Stored payloads totaled **1,783,083,195 bytes**, a **92.96% reduction** excluding SQLite and filesystem overhead. Savings depend on the clips.
+
+| Query | Plan | Median | p95 |
+| --- | --- | ---: | ---: |
+| `剪贴板` | FTS5 trigram | 0.138 ms | 0.160 ms |
+| `中文` | LIKE | 3.962 ms | 4.156 ms |
+| `type:img` | Format filter | 0.065 ms | 0.084 ms |
+
+Search timings are from WSL2/ext4 with a warm cache and a 20-result limit. We discarded two warm-ups per query and timed 31 runs inside the CLI, excluding process startup, database opening and rendering. See [test procedure](docs/TESTING.md#measure-a-migration).
+
+### Windows background use
+
+With Argus running on Windows 11, we sampled the desktop process every five seconds for ten minutes. We used the 11-clip screenshot profile with OCR disabled and capture budgets set to zero. During the final 532 seconds of uninterrupted hidden time (107 samples), Windows reported a **12.47 MiB median working set** (13.10 MiB peak) and **97.78 MiB median private bytes**. Handles ranged from 641 to 649 and GDI objects stayed at 54. DittoRS trims its working set after hiding. This short observation covers a quiet desktop only.
+
 ## Privacy and recovery
 
 **Ordinary history, screenshots and their backups are unencrypted.** The default policy skips detected credentials in live text. You can switch to `ephemeral` for temporary memory storage or initialize the vault and select `vault`. Detection can miss secrets. Existing clips and imports stay in ordinary history.
@@ -73,5 +102,3 @@ cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
 Find both binaries in `target/x86_64-pc-windows-msvc/release/`. The Rust workspace keeps the GPUI Kit interface and Win32 integration separate from the portable storage, search and migration code.
 
 [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [GPL-3.0-only](LICENSE)
-
-<!-- Add screenshots from assets/screenshots/ when available. -->

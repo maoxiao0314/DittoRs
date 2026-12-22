@@ -4,7 +4,16 @@
 
 DittoRS 是一款用于 Windows 11 x64 的本地剪贴板管理器。按 **Ctrl + 反引号** 搜索历史，按 **Enter** 粘贴到原窗口。支持迁入 Ditto 数据库、通过 Windows 离线 OCR 搜索截图文字，以及将多条内容加入队列逐次粘贴。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
+  <img src="assets/screenshots/quick-paste-light.png" alt="快速粘贴窗口中置顶的 JSON 条目、别名与右侧语法高亮预览">
+</picture>
+
+v0.1.0 在 Windows 11、150% 缩放下的实机截图 · [浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)。两张图均使用 11 条合成记录和示例来源标签，未展示真实历史。
+
 ## 开始使用
+
+下载 v0.1.0 后，用 PowerShell 执行 `Get-FileHash .\dittors-v0.1.0-x86_64-pc-windows-msvc.zip`，将 SHA-256 与 `SHA256SUMS.txt` 中的同名记录核对。MSI 也可用同样的方法校验。
 
 - **便携版 ZIP** — 完整解压到可写的本地磁盘，运行 `dittors.exe`。保留程序旁的 `portable.flag`，历史保存在同级 `data\` 目录。
 - **安装版 MSI** — 为当前用户安装，从开始菜单启动。历史保存在 `%LOCALAPPDATA%\DittoRS`。
@@ -46,6 +55,26 @@ DittoRS 是一款用于 Windows 11 x64 的本地剪贴板管理器。按 **Ctrl 
 
 迁移器以只读方式分批读取，保留分组、置顶顺序、备注、别名、格式名和原始载荷字节。请核对 `skipped` 和 `skipped_groups` 中跳过的损坏记录数，确认结果前保留源备份。`--count-only` 报告搜索上限内的匹配数。
 
+### v0.1.0 · 25 GB 实库迁移
+
+对一份 25,434,718,208 字节的离线快照，WSL2/ext4 上的 Release 版 CLI 用 **74.20 秒**分 77 批导入 **38,088 条记录、90,234 个格式载荷**，跳过 0 条，进程峰值 RSS **45.97 MiB**。再次导入识别出全部 38,088 条已有记录。源文件大小和修改时间保持不变，完整性检查确认 86,932 个 Blob，无孤立文件。
+
+在 Windows 11 上，`dittors-cli.exe` 通过 WSL 网络共享读取同一快照，写入本机 NTFS。CLI 完成报告记录耗时 **27 分 2.85 秒**，条目数、格式数和载荷字节数均与 WSL2 结果一致。该耗时包含跨 WSL 读取的开销。
+
+原始载荷共 25,331,370,893 字节。BLAKE3 去重节省 0.37%，Zstd 和无损 WebP 再节省去重后字节数的 92.93%。最终载荷占 **1,783,083,195 字节**，合计减少 **92.96%**。该比例不含 SQLite 与文件系统开销，取决于历史内容。
+
+| 查询 | 检索方式 | 中位数 | P95 |
+| --- | --- | ---: | ---: |
+| `剪贴板` | FTS5 三元索引 | 0.138 ms | 0.160 ms |
+| `中文` | LIKE 短词回退 | 3.962 ms | 4.156 ms |
+| `type:img` | 类型筛选 | 0.065 ms | 0.084 ms |
+
+检索在 WSL2/ext4 上测量。每项查询预热 2 次后，在热缓存下测量 31 次，最多返回 20 条。计时取自 CLI 内部，不含进程启动、数据库打开和界面渲染。[复测方法](docs/TESTING.md#measure-a-migration)
+
+### Windows 后台占用
+
+在 Windows 11 上同时运行 Argus，每 5 秒采集一次应用进程计数，共 10 分钟。测试使用截图中的 11 条合成记录，关闭 OCR，捕获字节上限设为零。最后连续隐藏的 532 秒内共取得 107 个样本，**工作集中位数 12.47 MiB**，峰值 13.10 MiB，**私有字节中位数 97.78 MiB**。句柄数在 641 至 649 之间，GDI 对象始终为 54。程序隐藏后会主动修剪工作集，这组数据仅反映短时空闲状态。
+
 ## 隐私与恢复
 
 **普通历史、截图和备份中的普通内容均未加密。** 默认策略跳过实时文本中识别出的凭据。可切换到 `ephemeral` 在内存中限时暂存，或先创建保险库，再选择 `vault`。检测可能漏判。已有历史和导入记录仍保存在普通历史中。
@@ -73,5 +102,3 @@ cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
 两个程序均位于 `target/x86_64-pc-windows-msvc/release/`。Rust 工作区将 GPUI Kit 界面、Win32 系统集成与平台无关的存储、检索和迁移代码分开维护。
 
 [架构](docs/ARCHITECTURE.md) · [测试](docs/TESTING.md) · [参与贡献](CONTRIBUTING.md) · [变更记录](CHANGELOG.md) · [GPL-3.0-only](LICENSE)
-
-<!-- 截图预留目录 assets/screenshots/ -->

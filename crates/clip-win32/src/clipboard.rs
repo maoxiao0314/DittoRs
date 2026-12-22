@@ -16,8 +16,8 @@ use windows::{
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-                GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard,
-                RegisterClipboardFormatW, SetClipboardData,
+                GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+                OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
             },
             Memory::{
                 GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -77,13 +77,20 @@ impl Default for SelfWrites {
 }
 
 impl SelfWrites {
-    // Both operations run under the clipboard lock, including repeated notifications.
-    fn mark(&self, seq: u32) {
+    fn record(&self, locked: u32, closed: u32, confirmed: Option<u32>) -> u32 {
+        // CloseClipboard can add synthesized formats. Accept a new sequence only
+        // if it stayed stable across the owner check. Later changes cancel paste.
+        let seq = if closed != 0 && confirmed == Some(closed) {
+            closed
+        } else {
+            locked
+        };
         self.expiry_ms.store(
             self.epoch.elapsed().as_millis() as u64 + 2000,
             Ordering::Relaxed,
         );
         self.sequence.store(seq, Ordering::Release);
+        seq
     }
 
     fn matches(&self, seq: u32) -> bool {
@@ -384,7 +391,7 @@ pub(crate) fn write(
         return Err(Error::Invalid("missing clipboard owner or formats"));
     }
     let prepared = prepare(formats)?;
-    let _guard = Clipboard::open(Some(owner))?;
+    let clipboard = Clipboard::open(Some(owner))?;
     if stopping.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
@@ -403,8 +410,12 @@ pub(crate) fn write(
             let _ = EmptyClipboard();
         }
     }
-    let seq = sequence();
-    writes.mark(seq);
+    let locked = sequence();
+    drop(clipboard);
+    let closed = sequence();
+    // SAFETY: Compare the borrowed HWND with the live daemon window without dereferencing it.
+    let owned = unsafe { GetClipboardOwner() }.ok() == Some(owner);
+    let seq = writes.record(locked, closed, owned.then(sequence));
     result?;
     Ok(seq)
 }
@@ -632,15 +643,28 @@ mod tests {
     }
 
     #[test]
-    fn self_write_is_short_lived_and_sequence_specific() {
+    fn close_advancing_the_sequence_updates_both_paste_and_capture() {
         let writes = SelfWrites::default();
         assert!(!writes.matches(0));
-        writes.mark(42);
+        let published = writes.record(41, 42, Some(42));
+        assert_eq!(published, 42);
+        assert!(!writes.matches(41));
         assert!(writes.matches(42));
         assert!(writes.matches(42));
         assert!(!writes.matches(43));
         writes.expiry_ms.store(0, Ordering::Relaxed);
         assert!(!writes.matches(42));
+    }
+
+    #[test]
+    fn a_racing_copy_after_close_is_never_adopted_as_our_write() {
+        for (closed, confirmed) in [(42, None), (42, Some(43)), (0, Some(0))] {
+            let writes = SelfWrites::default();
+            assert_eq!(writes.record(41, closed, confirmed), 41);
+            assert!(writes.matches(41));
+            assert!(!writes.matches(42));
+            assert!(!writes.matches(43));
+        }
     }
 
     #[test]

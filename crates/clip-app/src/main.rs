@@ -136,6 +136,14 @@ fn trim_after_idle(popup: Popup, cx: &AsyncApp) -> Task<()> {
     })
 }
 
+fn popup_action(result: clip_win32::Result<()>, ui: &Sender<Message>) -> bool {
+    if let Err(error) = result {
+        let _ = ui.try_send(Message::Error(error.to_string()));
+        return false;
+    }
+    true
+}
+
 fn native_popup(window: &mut Window) -> Result<Popup> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|_| Error::Invalid("GPUI window unavailable"))?;
@@ -332,18 +340,18 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 })?;
             }
             Message::Preview(enabled) => {
-                if popup.is_visible() {
-                    popup.resize_preview(enabled)?;
+                if popup.is_visible() && !popup_action(popup.resize_preview(enabled), &ui) {
+                    continue;
                 }
                 preview = enabled;
                 view.update(cx, |v, cx| v.set_preview(enabled, cx));
             }
-            Message::Inspect(request) => media.request(request)?,
+            Message::Inspect(request) => media.request(request),
             Message::Inspected(ticket, result) => {
                 view.update(cx, |v, cx| v.inspected(ticket, result, cx))
             }
             Message::ToggleZoom => view.update(cx, |v, cx| v.toggle_zoom(cx)),
-            Message::Pin(id) => media.request(media::Request::Pin(id))?,
+            Message::Pin(id) => media.request(media::Request::Pin(id)),
             Message::Pinned(id, image) => {
                 if let Err(e) = overlay::pin(id, image, ui.clone(), cx).await {
                     let _ = ui.try_send(Message::Error(e.to_string()));
@@ -351,11 +359,11 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }
             Message::CopyImage(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
             Message::CopyOcr(id) => {
-                media.recognize(id, media::Recognition::Copy, config.sensitive_policy)?
+                media.recognize(id, media::Recognition::Copy, config.sensitive_policy)
             }
             Message::Ocr(id) => {
                 view.update(cx, |v, cx| v.status("正在离线识别图片…".into(), cx));
-                media.recognize(id, media::Recognition::Manual, config.sensitive_policy)?
+                media.recognize(id, media::Recognition::Manual, config.sensitive_policy)
             }
             Message::Recognized(id, text, how) => jobs
                 .send(Job::Index(id, text, how))
@@ -398,8 +406,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 .map_err(|_| Error::Stopped)?,
             Message::Queued(entries) => view.update(cx, |v, cx| v.enqueued(entries, cx)),
             Message::Drag(id) => {
-                if popup.is_visible() {
-                    popup.release_drag()?;
+                if popup.is_visible() && popup_action(popup.release_drag(), &ui) {
                     jobs.send(Job::Drag(id)).await.map_err(|_| Error::Stopped)?;
                 }
             }
@@ -505,10 +512,11 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     ui.try_send(Message::Escape).ok();
                     continue;
                 }
+                if !popup_action(popup.show(&snapshot, config.anchor, preview), &ui) {
+                    continue;
+                }
                 session += 1;
-                loading = None;
                 idle.take();
-                popup.show(&snapshot, config.anchor, preview)?;
                 target = Some(snapshot);
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.focus(window, cx));
@@ -520,7 +528,9 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     continue;
                 }
                 let restore = matches!(message, Message::Escape) && popup.is_foreground();
-                popup.hide()?;
+                if !popup_action(popup.hide(), &ui) {
+                    continue;
+                }
                 idle = Some(trim_after_idle(popup, cx));
                 if let Some(previous) = target.take()
                     && restore
@@ -652,12 +662,13 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     let _ = done.send(Err(Error::Invalid("焦点已改变，已停止自动粘贴")));
                     continue;
                 }
-                let hidden = popup.hide();
-                if hidden.is_ok() {
-                    target = None;
-                    idle = Some(trim_after_idle(popup, cx));
+                if let Err(error) = popup.hide() {
+                    let _ = done.send(Err(error));
+                    continue;
                 }
-                let _ = done.send(hidden);
+                target = None;
+                idle = Some(trim_after_idle(popup, cx));
+                let _ = done.send(Ok(()));
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.reset(window, cx));
                 })?;
@@ -703,7 +714,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if let Message::CapturedImage(id) = message
                     && config.ocr_enabled
                 {
-                    media.recognize(id, media::Recognition::Automatic, config.sensitive_policy)?;
+                    media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
                 }
                 if target.is_none() {
                     idle = Some(trim_after_idle(popup, cx));
@@ -756,4 +767,23 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     })
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Message, popup_action};
+
+    #[test]
+    fn failed_window_operation_only_reports_the_failure() {
+        let (ui, events) = async_channel::unbounded();
+        assert!(!popup_action(
+            Err(Error::Invalid("monitor unavailable")),
+            &ui
+        ));
+        assert!(
+            matches!(events.try_recv(), Ok(Message::Error(reason)) if reason.contains("monitor unavailable"))
+        );
+        assert!(popup_action(Ok(()), &ui));
+        assert!(events.is_empty());
+    }
 }

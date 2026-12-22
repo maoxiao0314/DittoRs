@@ -47,7 +47,7 @@ use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result};
 #[derive(Clone, Debug)]
 pub struct Target {
     window: isize,
-    focus: isize,
+    focus: Option<isize>,
     tid: u32,
     pub(crate) anchor: POINT,
     pub app: String,
@@ -121,6 +121,10 @@ fn gui_info(tid: u32) -> Option<GUITHREADINFO> {
     Some(info)
 }
 
+fn same_focus(expected: isize, current: Option<&GUITHREADINFO>) -> bool {
+    current.is_some_and(|info| info.hwndFocus.0 as isize == expected)
+}
+
 fn anchor(hwnd: HWND, info: Option<&GUITHREADINFO>) -> Result<POINT> {
     if let Some(info) = info
         && !info.hwndCaret.is_invalid()
@@ -157,7 +161,7 @@ pub fn snapshot() -> Result<Target> {
     let info = gui_info(tid);
     Ok(Target {
         window: hwnd.0 as isize,
-        focus: info.as_ref().map_or(0, |g| g.hwndFocus.0 as isize),
+        focus: info.as_ref().map(|g| g.hwndFocus.0 as isize),
         tid,
         pid,
         app: app_name(pid).unwrap_or_default(),
@@ -204,7 +208,7 @@ impl Target {
         identity(hwnd) == Some((self.tid, self.pid))
             // SAFETY: Compare a borrowed foreground handle without retaining it.
             && unsafe { GetForegroundWindow() } == hwnd
-            && (self.focus == 0 || gui_info(self.tid).is_some_and(|g| g.hwndFocus.0 as isize == self.focus))
+            && self.focus.is_none_or(|focus| same_focus(focus, gui_info(self.tid).as_ref()))
     }
 
     pub fn restore(&self) -> bool {
@@ -240,16 +244,11 @@ impl Target {
         direct: bool,
     ) -> Result<PasteOutcome> {
         let hwnd = HWND(self.window as _);
-        let valid = || identity(hwnd) == Some((self.tid, self.pid));
-        if !valid() {
+        if identity(hwnd) != Some((self.tid, self.pid)) {
             return Ok(PasteOutcome::FocusLost);
         }
         // SAFETY: The pseudo-handle is borrowed, never closed. The target still has its original identity.
         let current = unsafe { GetCurrentProcess() };
-        let own = integrity(current)?;
-        let Ok(other) = process(self.pid).and_then(|p| integrity(*p)) else {
-            return Ok(PasteOutcome::InputBlocked);
-        };
         if direct {
             if !self.is_foreground() {
                 return Ok(PasteOutcome::FocusLost);
@@ -257,31 +256,36 @@ impl Target {
         } else {
             self.restore();
         }
+        let (Ok(own), Ok(other)) = (
+            integrity(current),
+            process(self.pid).and_then(|p| integrity(*p)),
+        ) else {
+            return Ok(PasteOutcome::InputBlocked);
+        };
         if other > own {
             return Ok(PasteOutcome::Elevated);
         }
-
-        // SAFETY: GetForegroundWindow returns a borrowed identifier used only for comparison.
-        let active = || valid() && unsafe { GetForegroundWindow() } == hwnd;
-        if !wait_for(Duration::from_millis(80), active) {
+        // A failed GUI query still permits clipboard-only fallback, never automatic input.
+        if self.focus.is_none() {
+            return Ok(PasteOutcome::InputBlocked);
+        }
+        if !direct && !wait_for(Duration::from_millis(80), || self.is_foreground()) {
             return Ok(PasteOutcome::FocusLost);
         }
-        if !wait_for(Duration::from_millis(400), modifiers_released) {
-            return Ok(PasteOutcome::ModifiersHeld);
-        }
-        if wait_for(Duration::from_millis(rule.delay_ms), || {
-            stopping.load(Ordering::Acquire)
-        }) {
-            return Err(Error::Stopped);
-        }
-        if !self.is_foreground() {
-            return Ok(PasteOutcome::FocusLost);
-        }
-        if !modifiers_released() {
-            return Ok(PasteOutcome::ModifiersHeld);
-        }
-        if sequence == 0 || crate::clipboard::sequence() != sequence {
-            return Ok(PasteOutcome::ClipboardChanged);
+        let check = || {
+            if stopping.load(Ordering::Acquire) {
+                return Err(Error::Stopped);
+            }
+            Ok(if !self.is_foreground() {
+                Some(PasteOutcome::FocusLost)
+            } else if sequence == 0 || crate::clipboard::sequence() != sequence {
+                Some(PasteOutcome::ClipboardChanged)
+            } else {
+                None
+            })
+        };
+        if let Some(outcome) = await_paste(rule.delay_ms, check, modifiers_released)? {
+            return Ok(outcome);
         }
         let keys: &[VIRTUAL_KEY] = match rule.keys {
             PasteKeys::CtrlV => &[VK_CONTROL, VK_V],
@@ -364,6 +368,33 @@ fn wait_for(timeout: Duration, ready: impl Fn() -> bool) -> bool {
         thread::sleep(remaining.min(Duration::from_millis(5)));
     }
     true
+}
+
+fn await_paste(
+    delay_ms: u64,
+    mut check: impl FnMut() -> Result<Option<PasteOutcome>>,
+    released: impl Fn() -> bool,
+) -> Result<Option<PasteOutcome>> {
+    let mut deadline = Instant::now() + Duration::from_millis(400);
+    let mut delaying = false;
+    loop {
+        if let Some(outcome) = check()? {
+            return Ok(Some(outcome));
+        }
+        if released() {
+            if !delaying {
+                delaying = true;
+                deadline = Instant::now() + Duration::from_millis(delay_ms);
+            }
+        } else if delaying {
+            return Ok(Some(PasteOutcome::ModifiersHeld));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok((!delaying).then_some(PasteOutcome::ModifiersHeld));
+        }
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 fn modifiers_released() -> bool {
@@ -462,7 +493,7 @@ mod tests {
     fn stale_window_and_held_keys_do_not_trigger_input() -> Result<()> {
         let stale = Target {
             window: 0,
-            focus: 0,
+            focus: None,
             tid: 0,
             pid: 0,
             anchor: POINT::default(),
@@ -481,6 +512,39 @@ mod tests {
         ));
         assert!(!wait_for(Duration::ZERO, || false));
         assert!(wait_for(Duration::ZERO, || true));
+        Ok(())
+    }
+
+    #[test]
+    fn null_focus_does_not_match_a_new_input_field() {
+        let mut info = GUITHREADINFO::default();
+        assert!(same_focus(0, Some(&info)));
+        info.hwndFocus = HWND(std::ptr::dangling_mut());
+        assert!(!same_focus(0, Some(&info)));
+        assert!(same_focus(info.hwndFocus.0 as isize, Some(&info)));
+        assert!(!same_focus(1, None));
+        assert!(!same_focus(0, None));
+    }
+
+    #[test]
+    fn paste_delay_stops_at_the_first_observed_interruption() -> Result<()> {
+        for outcome in [PasteOutcome::FocusLost, PasteOutcome::ClipboardChanged] {
+            let mut checks = [None, Some(outcome), None].into_iter();
+            assert_eq!(
+                await_paste(100, || Ok(checks.next().flatten()), || true)?,
+                Some(outcome)
+            );
+            assert_eq!(checks.len(), 1);
+            assert_eq!(
+                await_paste(0, || Ok(Some(outcome)), || false)?,
+                Some(outcome)
+            );
+        }
+        assert_eq!(await_paste(0, || Ok(None), || true)?, None);
+        assert!(matches!(
+            await_paste(0, || Err(Error::Stopped), || true),
+            Err(Error::Stopped)
+        ));
         Ok(())
     }
 

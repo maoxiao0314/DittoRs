@@ -25,6 +25,17 @@ fn columns(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
         .collect()
 }
 
+fn snapshot_uri(mut url: Url) -> String {
+    url.set_query(Some("mode=ro&immutable=1"));
+    // SQLite accepts an empty authority. Keep the UNC server in the path instead.
+    let unc = url.has_host();
+    let mut uri = String::from(url);
+    if unc {
+        uri.insert_str("file://".len(), "//");
+    }
+    uri
+}
+
 impl Source {
     pub fn open(path: &Path, output: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
@@ -45,7 +56,7 @@ impl Source {
         if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() != 0 {
             return Err(ImportError::PendingWal);
         }
-        let mut uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
+        let uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
         let file = fs::metadata(&path)?;
         let modified = file
             .modified()?
@@ -56,9 +67,8 @@ impl Source {
         identity.update(&file.len().to_le_bytes());
         identity.update(&modified.as_nanos().to_le_bytes());
         let key = identity.finalize().to_hex().to_string();
-        uri.set_query(Some("mode=ro&immutable=1"));
         let db = Connection::open_with_flags(
-            uri.as_str(),
+            snapshot_uri(uri),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
         )?;
         db.execute_batch(
@@ -295,5 +305,30 @@ impl Entry {
                 ..Default::default()
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Url, snapshot_uri};
+
+    #[test]
+    fn sqlite_snapshot_uri_keeps_unc_hosts_in_the_path() {
+        for (input, expected) in [
+            (
+                "file://wsl.localhost/Ubuntu/Ditto%20%23.db",
+                "file:////wsl.localhost/Ubuntu/Ditto%20%23.db",
+            ),
+            (
+                "file:///C:/Backup/Ditto%3F.db",
+                "file:///C:/Backup/Ditto%3F.db",
+            ),
+            ("file:///data/a%25.db", "file:///data/a%25.db"),
+        ] {
+            assert_eq!(
+                snapshot_uri(Url::parse(input).unwrap()),
+                format!("{expected}?mode=ro&immutable=1")
+            );
+        }
     }
 }

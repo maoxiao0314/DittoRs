@@ -2,6 +2,20 @@
 
 Run the [automated checks](../CONTRIBUTING.md) first. Use a Windows 11 desktop for clipboard, tray and focus checks. Close other instances and save any clipboard contents you need. The tests share the real system clipboard even with an isolated history directory.
 
+## Windows regression log
+
+After building both release binaries, save your work and close Notepad. From a WSL2 terminal on an unlocked desktop, run `bash scripts/verify-windows.sh --with-paste`. This runs the MSVC workspace tests, then imports one synthetic JSON record into a temporary profile. **The paste check replaces the Windows clipboard.** If a new test window stays in the background, click its blank field within 20 seconds. Leave the keyboard and clipboard alone until the check finishes. Close any remaining synthetic Notepad tab without saving.
+
+The script posts a hotkey message to the test listener and confirms the selected clip in the test popup. It checks the actual text and restored focus in WinForms and Notepad. Test the physical global shortcut separately. A skipped target or failed check returns a nonzero exit code. Omit `--with-paste` for workspace tests alone, or use `--paste-only` to retry the desktop checks.
+
+Read the latest summary in WSL2 with the following commands. The same directory contains the individual logs and any captured warning from the test instance.
+
+```bash
+run=$(cat target/verification/phase-c/host-latest.txt)
+cat "$run/status.txt"
+cat "$run/run.log"
+```
+
 ## Start with synthetic history
 
 From the folder containing the two Windows binaries, run these commands in PowerShell.
@@ -47,6 +61,31 @@ db.close()
 
 Record the source hash with `Get-FileHash .\Ditto.db`. Use Ctrl+O to import it. Expect two groups, 501 clips across two batches and no skipped clips. Search `合成` while the window remains responsive. Import the same file again, check that all 501 clips were recognized as existing and verify the original hash.
 
+## Measure a migration
+
+Use an offline snapshot on a trusted disk. Record its size and modification time before and after the run. Choose an empty local destination with enough space for the imported history. Treat that directory as sensitive and keep it out of version control.
+
+```powershell
+$snapshot = (Get-Item .\Ditto.db).FullName
+$dest = Join-Path $sample 'migration'
+Get-Item $snapshot | Select-Object Length, LastWriteTimeUtc
+& $cli import-ditto $snapshot --out $dest
+& $cli --data-dir $dest doctor
+foreach ($term in '剪贴板', '中文', 'type:img') {
+    $times = 1..33 | ForEach-Object {
+        $line = & $cli --data-dir $dest search $term --limit 20 --count-only
+        if ($LASTEXITCODE -or $line -notmatch 'elapsed_ms=([0-9.]+)') { throw 'Search failed' }
+        [double]$Matches[1]
+    }
+    $sorted = $times[2..32] | Sort-Object
+    [pscustomobject]@{ Query = $term; MedianMs = $sorted[15]; P95Ms = $sorted[29] }
+}
+& $cli import-ditto $snapshot --out $dest
+Get-Item $snapshot | Select-Object Length, LastWriteTimeUtc
+```
+
+Save the first run's aggregate counts and timings. The repeat should only report existing clips for an unchanged, fully imported source. Compute total savings as `1 - stored_bytes / raw_bytes` from the first import. The `stats` command reports unique bytes, so its denominator differs. Measure the import process separately from the hidden desktop app. Keep private clips, paths and database files out of reports.
+
 ## Desktop checks
 
 | Area | Exercise and expected outcome |
@@ -67,6 +106,30 @@ Record the source hash with `Get-FileHash .\Ditto.db`. Use Ctrl+O to import it. 
 | Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRS entry changes. |
 
 For privacy markers and sample formats, run [the sample script](../scripts/Send-ClipboardSamples.ps1) in Windows PowerShell with `-STA` while `dittors-cli.exe watch-stdout` runs in another terminal. Follow the [Windows checks](WINDOWS_PITFALLS.md) for focus, DPI, sleep and Explorer recovery.
+
+## Focus and idle resources
+
+Open a blank Notepad file, an empty VS Code tab and a terminal at an idle prompt. Use a single line such as `DittoRS-paste-test`, with no trailing newline. In each application, open history and press Enter. Check the exact text and caret position. Clear the terminal line without executing it. Repeat with a configured delay and move focus to a different input during the delay. Neither input should receive an automatic paste after the switch.
+
+For screenshots, use only a synthetic profile. Capture the application window in both themes and inspect the preview, search field and process labels for private details. Record the Windows build and display scale. Keep real clipboard history out of screenshots.
+
+For a repeatable idle sample, quit other instances, start Argus and open the synthetic profile. Open and hide history twice, wait five seconds, then run the following in PowerShell. Leave the popup hidden for ten minutes.
+
+```powershell
+$app = @(Get-Process -Name dittors)
+if ($app.Count -ne 1) { throw 'Expected one test instance' }
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$samples = do {
+    $app[0].Refresh()
+    if ($app[0].HasExited) { throw 'Test instance exited' }
+    $app[0] | Select-Object @{n='Seconds';e={$timer.Elapsed.TotalSeconds}},
+        WorkingSet64, PrivateMemorySize64, HandleCount, CPU
+    Start-Sleep -Seconds 5
+} while ($timer.Elapsed.TotalSeconds -le 600)
+$samples | Export-Csv (Join-Path $sample 'idle.csv') -NoTypeInformation
+```
+
+Report the duration, sample count and working-set range separately from private bytes. The app trims its working set after hiding. Check CPU time and handle counts over the interval, then repeat after opening and closing several image pins. Inspect GDI and USER objects as well. A short stable sample cannot establish leak-free operation over days.
 
 ## Verify recovery
 

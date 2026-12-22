@@ -1,14 +1,14 @@
 use std::{
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::Write,
-    path::Path,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_channel::Sender;
@@ -41,6 +41,7 @@ pub enum Recognition {
 }
 
 pub struct Media {
+    ui: Sender<Message>,
     render: mpsc::Sender<Request>,
     latest: Arc<AtomicU64>,
     ocr: mpsc::Sender<(i64, Recognition, SensitivePolicy)>,
@@ -50,7 +51,7 @@ impl Media {
     pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
         let previews = store.reader()?;
         let images = store.reader()?;
-        let log = store.directory().join("ocr.log");
+        let mut log = OcrLog::new(store.directory().join("ocr.log"));
         let latest = Arc::new(AtomicU64::new(0));
         let current = Arc::clone(&latest);
         let updates = ui.clone();
@@ -86,6 +87,7 @@ impl Media {
                     }
                 }
             })?;
+        let updates = ui.clone();
         let (ocr, work) = mpsc::channel();
         thread::Builder::new()
             .name("windows-ocr".into())
@@ -108,51 +110,95 @@ impl Media {
                     };
                     match recognize(&images, &mut engine, id, how, policy) {
                         Ok(message) => {
-                            if ui.try_send(message).is_err() {
+                            if updates.try_send(message).is_err() {
                                 break;
                             }
                         }
                         Err(error) => {
-                            log_ocr(&log, &error.to_string());
+                            log.warn(error.as_ref());
                             engine = None;
                             if how != Recognition::Automatic {
-                                let _ = ui.try_send(Message::Error(format!("OCR 未完成，{error}")));
+                                let _ = updates
+                                    .try_send(Message::Error(format!("OCR 未完成，{error}")));
                             }
                         }
                     }
                 }
             })?;
         Ok(Self {
+            ui,
             render,
             latest,
             ocr,
         })
     }
 
-    pub fn request(&self, request: Request) -> clip_win32::Result<()> {
+    pub fn request(&self, request: Request) {
         if let Request::Inspect { ticket, .. } = &request {
             self.latest.store(*ticket, Ordering::Relaxed);
         }
-        self.render
-            .send(request)
-            .map_err(|_| clip_win32::Error::Stopped)
+        if let Err(mpsc::SendError(request)) = self.render.send(request) {
+            let error = clip_win32::Error::Invalid("图片和预览服务已停止，请重启 DittoRS");
+            let message = match request {
+                Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
+                Request::Pin(_) => Message::Error(error.to_string()),
+            };
+            let _ = self.ui.try_send(message);
+        }
     }
 
-    pub fn recognize(
-        &self,
-        id: i64,
-        how: Recognition,
-        policy: SensitivePolicy,
-    ) -> clip_win32::Result<()> {
-        self.ocr
-            .send((id, how, policy))
-            .map_err(|_| clip_win32::Error::Stopped)
+    pub fn recognize(&self, id: i64, how: Recognition, policy: SensitivePolicy) {
+        if self.ocr.send((id, how, policy)).is_err() && how != Recognition::Automatic {
+            let _ = self
+                .ui
+                .try_send(Message::Error("OCR 服务已停止，请重启 DittoRS".into()));
+        }
     }
 }
 
-fn log_ocr(path: &Path, error: &str) {
-    if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(log, "{} {error}", jiff::Timestamp::now());
+const LOG_LIMIT: u64 = 256 * 1024;
+
+struct OcrLog {
+    path: PathBuf,
+    last: Option<(&'static str, Instant)>,
+}
+
+impl OcrLog {
+    fn new(path: PathBuf) -> Self {
+        Self { path, last: None }
+    }
+
+    fn warn(&mut self, error: &(dyn std::error::Error + 'static)) {
+        // Decoder and IO diagnostics can include arbitrary clipboard bytes and local paths.
+        let reason = match error.downcast_ref::<clip_win32::Error>() {
+            Some(clip_win32::Error::Invalid(reason)) => *reason,
+            Some(_) => "Windows OCR unavailable",
+            None if error.is::<clip_store::StoreError>() => "cannot read source image",
+            None => "recognition failed",
+        };
+        if self
+            .last
+            .is_some_and(|(prev, at)| prev == reason && at.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.last = Some((reason, Instant::now()));
+        let line = format!("{} WARN ocr {reason}\n", jiff::Timestamp::now());
+        if self
+            .path
+            .metadata()
+            .is_ok_and(|m| m.len().saturating_add(line.len() as u64) > LOG_LIMIT)
+            && fs::rename(&self.path, self.path.with_extension("log.1")).is_err()
+        {
+            return;
+        }
+        if let Ok(mut log) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = log.write_all(line.as_bytes());
+        }
     }
 }
 
@@ -181,4 +227,56 @@ fn recognize(
         )));
     }
     Ok(Message::Recognized(id, text, how))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_warnings_are_redacted_rate_limited_and_bounded() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("ocr.log");
+        let mut log = OcrLog::new(path.clone());
+        let secret = std::io::Error::other("secret clipboard text and user path");
+        for _ in 0..3 {
+            log.warn(&secret);
+        }
+        let first = fs::read_to_string(&path)?;
+        assert_eq!(first.lines().count(), 1);
+        assert!(first.contains("WARN"));
+        assert!(!first.contains("secret"));
+        fs::write(&path, vec![b'x'; LOG_LIMIT as usize])?;
+        log.warn(&clip_store::StoreError::InvalidBlob);
+        assert!(path.metadata()?.len() < LOG_LIMIT);
+        assert_eq!(dir.path().join("ocr.log.1").metadata()?.len(), LOG_LIMIT);
+        Ok(())
+    }
+
+    #[test]
+    fn disconnected_media_workers_resolve_requests_without_stopping_history() {
+        let (ui, events) = async_channel::unbounded();
+        let media = Media {
+            ui,
+            render: mpsc::channel().0,
+            ocr: mpsc::channel().0,
+            latest: Arc::default(),
+        };
+        media.request(Request::Inspect {
+            ticket: 7,
+            id: 21,
+            original: false,
+            theme: HighlightTheme::default_dark(),
+        });
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::Inspected(7, Err(_)))
+        ));
+        media.request(Request::Pin(21));
+        assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
+        media.recognize(21, Recognition::Automatic, SensitivePolicy::Skip);
+        assert!(events.is_empty());
+        media.recognize(21, Recognition::Manual, SensitivePolicy::Skip);
+        assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
+    }
 }

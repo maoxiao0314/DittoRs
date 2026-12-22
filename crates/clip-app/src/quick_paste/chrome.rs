@@ -437,7 +437,7 @@ impl QuickPasteWindow {
                 "试试更短的关键词，或清除筛选条件",
             )
         };
-        let button = |label: &'static str| {
+        let base_button = |label: &'static str| {
             div()
                 .id(label)
                 .flex_none()
@@ -445,10 +445,13 @@ impl QuickPasteWindow {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded(px(CORNER))
+                .child(label)
+        };
+        let button = |label| {
+            base_button(label)
                 .bg(t.list_active)
                 .text_color(t.primary)
                 .hover(|s| s.bg(t.primary.opacity(0.21)))
-                .child(label)
         };
         shell
             .child(
@@ -500,7 +503,7 @@ impl QuickPasteWindow {
                                 .when_some(candidate, |d, path| {
                                     let path = path.clone();
                                     d.child(
-                                        button("只读导入")
+                                        base_button("只读导入")
                                             .bg(t.primary)
                                             .text_color(t.primary_foreground)
                                             .hover(|s| s.bg(t.primary_hover))

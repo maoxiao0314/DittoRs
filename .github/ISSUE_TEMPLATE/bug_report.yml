@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: DittoRS version and installation method
-      placeholder: 1.0.0, portable ZIP
+      placeholder: 0.1.0, portable ZIP
     validations:
       required: true
   - type: input

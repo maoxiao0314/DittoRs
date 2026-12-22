@@ -17,7 +17,7 @@ use clip_migrate::{Progress, import_ditto};
 use clip_store::{Reader, Store, backup, profile};
 
 #[derive(Parser)]
-#[command(version, about = "DittoRS history tools")]
+#[command(name = "dittors-cli", version, about = "DittoRS history tools")]
 struct Cli {
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
