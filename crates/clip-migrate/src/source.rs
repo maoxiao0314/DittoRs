@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fs, path::Path, time::UNIX_EPOCH};
+use std::{cell::Cell, collections::HashSet, fs, io::Read, path::Path, time::UNIX_EPOCH};
 
 use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
 use clip_store::import::{ImportBatch, SourceRow};
@@ -16,7 +16,8 @@ pub(crate) struct Source {
     metadata: String,
     note: &'static str,
     encoding: String,
-    pub formats: String,
+    formats: String,
+    needs_index: Cell<bool>,
 }
 
 fn columns(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
@@ -44,6 +45,16 @@ impl Source {
         wal.push("-wal");
         if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() != 0 {
             return Err(ImportError::PendingWal);
+        }
+        // immutable=1 also ignores rollback journals. PERSIST leaves a zeroed header.
+        let mut journal = path.as_os_str().to_owned();
+        journal.push("-journal");
+        if Path::new(&journal).try_exists()? && fs::metadata(&journal)?.len() > 512 {
+            let mut first = [0];
+            fs::File::open(journal)?.read_exact(&mut first)?;
+            if first[0] != 0 {
+                return Err(ImportError::PendingJournal);
+            }
         }
         let mut uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
         let file = fs::metadata(&path)?;
@@ -146,9 +157,20 @@ impl Source {
         } else {
             "d.rowid"
         };
+        let indexed = db
+            .prepare(
+                "SELECT 1 FROM pragma_index_list('Data') i JOIN pragma_index_info(i.name) c
+             WHERE i.partial=0 AND c.seqno=0 AND c.name='lParentID' COLLATE NOCASE",
+            )?
+            .exists([])?;
+        let predicate = if indexed {
+            "d.lParentID=?"
+        } else {
+            "d.rowid IN (SELECT rid FROM temp.ditto_parents WHERE parent=?)"
+        };
         let formats = format!(
             "SELECT d.rowid, coalesce({},''), typeof(d.ooData) FROM Data d
-             WHERE d.lParentID=? ORDER BY {order} DESC",
+             WHERE {predicate} ORDER BY {order} DESC",
             names.join(",")
         );
         Ok(Self {
@@ -160,14 +182,36 @@ impl Source {
             note,
             encoding,
             formats,
+            needs_index: Cell::new(!indexed),
         })
     }
 
-    pub fn entry(&self, row_id: i64, batch: &ImportBatch<'_>) -> Result<Entry> {
+    pub fn formats(&self) -> Result<rusqlite::CachedStatement<'_>> {
+        // Old snapshots may lack a parent index. Build it once, only if a clip
+        // needs importing. The main database remains immutable and read-only.
+        if self.needs_index.get() {
+            let result = self.db.execute_batch(
+                "PRAGMA query_only=OFF;
+                 CREATE TEMP TABLE ditto_parents AS
+                     SELECT lParentID AS parent, rowid AS rid FROM main.Data;
+                 CREATE INDEX temp.ditto_parent ON ditto_parents(parent);",
+            );
+            self.db.execute_batch("PRAGMA query_only=ON")?;
+            result.map_err(ImportError::Lookup)?;
+            self.needs_index.set(false);
+        }
+        Ok(self.db.prepare_cached(&self.formats)?)
+    }
+
+    pub fn entry(&self, row_id: i64, batch: &ImportBatch<'_>) -> Result<Option<Entry>> {
         let mut stmt = self.db.prepare_cached(&self.metadata)?;
         let mut rows = stmt.query([row_id])?;
         let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        let mut entry = Entry::from_row(row, &self.encoding)?;
+        let id = row.get("lID")?;
+        if batch.contains(id)? {
+            return Ok(None);
+        }
+        let mut entry = Entry::from_row(id, row, &self.encoding)?;
         for (flag, field) in [
             ("large_mText", "mText"),
             ("large_QuickPasteText", "QuickPasteText"),
@@ -208,7 +252,7 @@ impl Source {
                 blob,
             )?);
         }
-        Ok(entry)
+        Ok(Some(entry))
     }
 }
 
@@ -230,8 +274,7 @@ fn sticky(value: Option<f64>) -> Option<f64> {
 }
 
 impl Entry {
-    fn from_row(r: &Row<'_>, encoding: &str) -> rusqlite::Result<Self> {
-        let id = r.get("lID")?;
+    fn from_row(id: i64, r: &Row<'_>, encoding: &str) -> rusqlite::Result<Self> {
         let parent = r.get::<_, Option<i64>>("lParentID")?.filter(|&id| id > 0);
         let created_at_ms = millis(r.get::<_, Option<i64>>("lDate")?.unwrap_or(0))?;
         let last_used_at_ms = r
