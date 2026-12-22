@@ -196,6 +196,12 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
         db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
         db.backup(MAIN_DB, tmp.path().join(name), NO_PROGRESS)?;
     }
+    // Only prune the private snapshot. The live store may still be waiting for GC.
+    // Enforce foreign keys so a damaged reference count cannot discard live data.
+    Connection::open_with_flags(tmp.path().join(HISTORY), OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        .execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; DELETE FROM blobs WHERE ref_count=0;",
+        )?;
     let mut out = NamedTempFile::new_in(parent(archive))?;
     let mut builder = tar::Builder::new(out.as_file_mut());
     let mut manifest = Manifest::default();
