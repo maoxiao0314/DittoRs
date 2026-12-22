@@ -6,11 +6,21 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -
     throw 'MSI upgrade tests require a disposable GitHub-hosted Windows runner.'
 }
 
-function Get-DittoRsInstall {
-    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-    if (Test-Path $key) {
-        Get-ItemProperty "$key\*" | Where-Object { $_.DisplayName -ieq 'DittoRs' }
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$upgradeCode = '{8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE}'
+
+function Get-InstalledProduct([string]$ExpectedName, [string]$ExpectedVersion) {
+    $codes = @($installer.RelatedProducts($upgradeCode))
+    if ($codes.Count -ne 1) { throw "Expected one related MSI product, found $($codes.Count)." }
+    $code = $codes[0]
+    $name = $installer.ProductInfo($code, 'InstalledProductName')
+    $installedVersion = $installer.ProductInfo($code, 'VersionString')
+    $scope = $installer.ProductInfo($code, 'AssignmentType')
+    Write-Host "MSI product $code $name $installedVersion AssignmentType=$scope"
+    if ($name -cne $ExpectedName -or $installedVersion -ne $ExpectedVersion -or $scope -ne '0') {
+        throw "Expected a per-user installation of $ExpectedName $ExpectedVersion."
     }
+    return $code
 }
 
 function Invoke-Installer([string]$Action, [string]$Package) {
@@ -27,7 +37,7 @@ function Assert-ProfileFiles($Files) {
 $app = Join-Path $env:LOCALAPPDATA 'Programs\DittoRS'
 $data = Join-Path $env:LOCALAPPDATA 'DittoRS'
 $cli = Join-Path $app 'dittors-cli.exe'
-if ($env:DITTORS_DATA_DIR -or (Test-Path $app) -or (Test-Path $data) -or (Get-DittoRsInstall)) {
+if ($env:DITTORS_DATA_DIR -or (Test-Path $app) -or (Test-Path $data) -or @($installer.RelatedProducts($upgradeCode)).Count) {
     throw 'Expected a clean Windows profile.'
 }
 
@@ -50,18 +60,14 @@ $new = Join-Path $stage "target\dist\DittoRs-$version-windows-x64.msi"
 
 try {
     Invoke-Installer /i $old
-    $before = @(Get-DittoRsInstall)
-    if ($before.Count -ne 1 -or $before[0].DisplayVersion -ne '0.2.0') { throw 'Missing baseline installation.' }
+    $before = Get-InstalledProduct 'DittoRS' '0.2.0'
     & $cli --data-dir $data bench --count 12
     Copy-Item docs\windows-config.example.toml "$data\config.toml"
     $files = Get-ChildItem $data -Recurse -File | Get-FileHash
 
     Invoke-Installer /i $new
-    $after = @(Get-DittoRsInstall)
-    if ($after.Count -ne 1 -or $after[0].DisplayName -cne 'DittoRs' -or
-        $after[0].DisplayVersion -ne $version -or $after[0].PSChildName -eq $before[0].PSChildName) {
-        throw 'Expected a single new per-user product after upgrade.'
-    }
+    $after = Get-InstalledProduct 'DittoRs' $version
+    if ($before -eq $after) { throw 'The old ProductCode is still registered.' }
     foreach ($exe in 'dittors.exe', 'dittors-cli.exe') {
         if ((Get-FileHash "$app\$exe").Hash -ne (Get-FileHash "$bin\$exe").Hash) {
             throw "Upgrade did not replace $exe."
@@ -74,9 +80,9 @@ try {
     $files = Get-ChildItem $data -Recurse -File | Get-FileHash
     Write-Host "Upgrade 0.2.0 -> $version passed. One installed product, $($files.Count) profile files unchanged. $stats"
 } finally {
-    foreach ($entry in Get-DittoRsInstall) { Invoke-Installer /x $entry.PSChildName }
+    foreach ($code in @($installer.RelatedProducts($upgradeCode))) { Invoke-Installer /x $code }
 }
-if ((Get-DittoRsInstall) -or (Test-Path $cli) -or (Test-Path "$app\dittors.exe")) {
+if (@($installer.RelatedProducts($upgradeCode)).Count -or (Test-Path $cli) -or (Test-Path "$app\dittors.exe")) {
     throw 'Uninstall left a product registration or an installed binary.'
 }
 Assert-ProfileFiles $files
