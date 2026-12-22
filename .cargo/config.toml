@@ -3,3 +3,7 @@
 runner = "/usr/bin/env"
 # GPUI 在 Windows 上需要增大默认线程栈到 8MB，防止复杂视图栈溢出
 rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[env]
+# WSL 的 LLVM 23 安装包只在 PATH 中提供带版本号的资源编译器。
+RC_x86_64_pc_windows_msvc = "llvm-rc-23"

@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/clip-core",
+    "crates/clip-store",
+    "crates/clip-migrate",
+    "crates/clip-win32",
+    "crates/clip-cli",
+    "crates/clip-app",
+]
+default-members = ["crates/clip-core", "crates/clip-store", "crates/clip-migrate", "crates/clip-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+clip-core = { path = "crates/clip-core" }
+clip-store = { path = "crates/clip-store" }
+clip-win32 = { path = "crates/clip-win32" }
+
+gpui-kit = "=1.0.0"
+windows = "0.101"
+rusqlite = { version = "0.44", features = ["bundled", "jiff", "functions", "limits"] }
+jiff = "1.1.1"
+blake3 = "1.8"
+zstd = "0.14"
+argon2 = { version = "0.6", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+zeroize = "1.9"
+getrandom = "0.4"
+thiserror = "2"
+regex = "1"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+serde_json = "1"
+tempfile = "3"
+clap = { version = "4", features = ["derive"] }
