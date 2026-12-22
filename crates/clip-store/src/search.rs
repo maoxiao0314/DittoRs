@@ -8,6 +8,8 @@ use rusqlite::{params_from_iter, types::Value};
 
 use crate::{Reader, Result, StoreError, kind};
 
+const RANK: &str = "c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC";
+
 const COLUMNS: &[&str] = &[
     "preview_text",
     "ocr_text",
@@ -186,24 +188,43 @@ impl Reader {
         };
         let mut source = "clips c";
         if !phrases.is_empty() {
-            let expression = phrases.join(" AND ");
+            values.push(phrases.join(" AND ").into());
             if let Some((offset, limit)) = page {
-                // For dense, unfiltered hits, walk the ranking index until the page
-                // fills. Never infer the selectivity of additional filters from FTS.
+                let needed = offset.saturating_add(limit);
                 if conditions.is_empty()
-                    && offset.saturating_add(limit) <= 512
+                    && (1..=512).contains(&needed)
                     && self
                         .db
                         .prepare_cached(
-                            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?
-                         AND rowid > (SELECT max(id)-8192 FROM clips) LIMIT 1 OFFSET 1023",
+                            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023",
                         )?
-                        .exists([&expression])?
+                        .exists(params_from_iter(&values))?
                 {
-                    source = "clips c INDEXED BY idx_clips_recent";
+                    // Imports can assign the largest IDs to the oldest records. Check
+                    // the display order instead. CROSS JOIN checks the page size
+                    // before opening a second FTS cursor for the fallback.
+                    conditions.push(format!(
+                        "c.id IN (
+                            WITH recent AS MATERIALIZED (
+                                SELECT id FROM (
+                                    SELECT id, is_sticky, sticky_order, last_used_at_ms
+                                    FROM clips c ORDER BY {RANK} LIMIT 2048
+                                ) c
+                                WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?1)
+                                ORDER BY {RANK} LIMIT ?2
+                            )
+                            SELECT id FROM recent
+                            UNION ALL
+                            SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?2)
+                            CROSS JOIN clips_fts WHERE clips_fts MATCH ?1
+                        )"
+                    ));
+                    values.push((needed as i64).into());
+                } else {
+                    conditions.push(
+                        "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into(),
+                    );
                 }
-                conditions
-                    .push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
             } else {
                 // Counts don't need display order, or even the clip table for pure FTS.
                 source = if conditions.is_empty() {
@@ -213,7 +234,6 @@ impl Reader {
                 };
                 conditions.push("clips_fts MATCH ?".into());
             }
-            values.push(expression.into());
         }
         let mut sql = format!("SELECT {columns} FROM {source}");
         if !conditions.is_empty() {
@@ -221,7 +241,9 @@ impl Reader {
             sql.push_str(&conditions.join(" AND "));
         }
         if let Some((offset, limit)) = page {
-            sql.push_str(" ORDER BY c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC LIMIT ? OFFSET ?");
+            sql.push_str(" ORDER BY ");
+            sql.push_str(RANK);
+            sql.push_str(" LIMIT ? OFFSET ?");
             values.extend(page_params(offset, limit));
         }
         Ok((sql, values, plan))
@@ -342,5 +364,46 @@ impl Reader {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(SearchResult { plan, hits })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_first_import_does_not_force_a_full_rank_scan_for_old_hits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<8192)
+             INSERT INTO clips(content_hash,primary_kind,preview_text,created_at_ms,last_used_at_ms)
+             SELECT 'hash','text',CASE WHEN x>7168 THEN 'older' ELSE 'newer' END,
+                    8192-x,8192-x FROM n",
+        )?;
+        let reader = store.reader()?;
+        for (word, first) in [("older", 7169), ("newer", 1)] {
+            let (sql, values, _) = reader.select(
+                &Query::parse(word).unwrap(),
+                &Scope::default(),
+                "c.id",
+                Some((0, 20)),
+            )?;
+            let mut stmt = reader.db.prepare(&sql)?;
+            let ids = stmt
+                .query_map(params_from_iter(values), |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(ids, (first..first + 20).collect::<Vec<_>>());
+            let steps = stmt.get_status(rusqlite::StatementStatus::FullscanStep);
+            assert!(steps < 4096, "{word} scanned {steps} entries");
+        }
+        store
+            .db
+            .execute("UPDATE clips SET is_sticky=1 WHERE id=8192", [])?;
+        let older = Query::parse("older").unwrap();
+        let scope = Scope::default();
+        assert_eq!(reader.ids_in(&older, &scope, 0, 3)?, [8192, 7169, 7170]);
+        assert_eq!(reader.ids_in(&older, &scope, 1, 2)?, [7169, 7170]);
+        Ok(())
     }
 }

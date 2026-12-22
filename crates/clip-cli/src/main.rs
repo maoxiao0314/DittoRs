@@ -150,9 +150,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             offset,
             count_only,
         } => {
-            let query = Query::parse(&query)?;
             let reader = Store::open(&dir)?.reader()?;
             let start = Instant::now();
+            let query = Query::parse(&query)?;
             let (plan, count, hits) = if count_only {
                 let (plan, count) = reader.count_page(&query, offset, limit.get())?;
                 (plan, count, Vec::new())
