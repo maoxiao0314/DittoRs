@@ -153,3 +153,32 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
     std::fs::write(dir.join("history.db"), b"bad").unwrap();
     assert!(!run(dir, &["doctor"]).status.success());
 }
+
+#[cfg(windows)]
+#[test]
+fn doctor_reports_host_and_storage_without_clipboard_previews() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join("config.toml"),
+        "hotkey = 'Ctrl+Alt+Shift+F22'\nqueue_hotkey = 'Ctrl+Alt+Shift+F23'\n",
+    )
+    .unwrap();
+    success(dir, &["bench", "--count", "12"]);
+    let probe = run(dir, &["doctor"]);
+    let report = String::from_utf8(probe.stdout).unwrap();
+    print!("{report}");
+    assert!(
+        report.contains("sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok blobs=12 orphans=0")
+    );
+    assert!(report.contains("permissions elevated=") && report.contains("integrity_rid="));
+    assert!(report.contains("ocr_available="));
+    assert!(report.contains("host=windows dpi=PerMonitorV2 listener=true"));
+    assert!(report.contains("F22 registered=") && report.contains("F23 registered="));
+    assert!(!report.contains("剪贴板中文检索测试"));
+    let registered = report.matches(" registered=true").count() == 2;
+    assert_eq!(
+        probe.status.success(),
+        registered && report.contains("tray=true wts=true")
+    );
+}
