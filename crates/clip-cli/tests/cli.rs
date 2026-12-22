@@ -34,6 +34,7 @@ fn version_reports_the_distributed_binary_and_workspace_version() {
         success(dir.path(), &["--version"]).trim(),
         concat!("dittors-cli ", env!("CARGO_PKG_VERSION"))
     );
+    assert!(success(dir.path(), &["--help"]).contains("DittoRs history tools"));
 }
 
 #[test]
@@ -187,6 +188,7 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
     assert!(!dir.join("history.db").exists());
     success(dir, &["bench", "--count", "4"]);
     let ok = success(dir, &["doctor"]);
+    assert!(ok.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
     assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=4 orphans=0"));
     std::fs::write(dir.join("history.db"), b"bad").unwrap();
     assert!(!run(dir, &["doctor"]).status.success());
@@ -205,6 +207,7 @@ fn doctor_reports_host_and_storage_without_clipboard_previews() {
     success(dir, &["bench", "--count", "12"]);
     let probe = run(dir, &["doctor"]);
     let report = String::from_utf8(probe.stdout).unwrap();
+    assert!(report.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
     assert!(
         report.contains("sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok blobs=12 orphans=0")
     );

@@ -334,7 +334,7 @@ pub fn show_error(message: &str) {
     let message = HSTRING::from(message);
     // SAFETY: Both strings outlive the synchronous message box, which has no parent.
     unsafe {
-        MessageBoxW(None, &message, w!("DittoRS"), MB_ICONERROR | MB_OK);
+        MessageBoxW(None, &message, w!("DittoRs"), MB_ICONERROR | MB_OK);
     }
 }
 

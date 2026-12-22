@@ -89,7 +89,7 @@ pub fn set_enabled(value: bool, dir: Option<&Path>) -> Result<()> {
     let line = command(&env::current_exe()?, dir)?;
     if current.as_ref().is_some_and(|existing| existing != &line) {
         return Err(Error::Invalid(
-            "DittoRS 启动项指向其他路径，请先在原实例取消自启",
+            "DittoRs 启动项指向其他路径，请先在原实例取消自启",
         ));
     }
     if current.is_some() == value {

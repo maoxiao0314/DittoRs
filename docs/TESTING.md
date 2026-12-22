@@ -1,6 +1,6 @@
-# Testing DittoRS
+# Testing DittoRs
 
-Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRS instance.
+Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRs instance.
 
 ## Optional paste test
 
@@ -20,7 +20,7 @@ The script sends a hotkey message directly to the test listener. Verify the phys
 From the folder containing the two Windows binaries, run these commands in PowerShell.
 
 ```powershell
-$sample = Join-Path $env:TEMP ("DittoRS-" + [guid]::NewGuid())
+$sample = Join-Path $env:TEMP ("DittoRs-" + [guid]::NewGuid())
 $profileDir = Join-Path $sample 'history'
 $cli = (Resolve-Path .\dittors-cli.exe).Path
 & $cli --data-dir $profileDir bench --count 10000
@@ -109,13 +109,13 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | OCR | Capture a unique phrase in a supported language. Search it normally and with `ocr:`. Time from copying to the first matching result. Disable `ocr_enabled`, capture a new phrase and use Ctrl+R. Without a language pack, verify that the image remains usable. |
 | Queue | Select clips C, A, E, B, D, then press Ctrl+Q. Open Ctrl+Shift+Q, reorder with Ctrl+↑ or ↓ and restore the order. In a blank editor press Ctrl+Shift+G five times. Check `CAEBD`, progress and retained focus. Delete in the queue clears it. |
 | Private text | Use invented data such as `pwd=synthetic-demo;` and vary the suffix. Check `skip`, then `ephemeral` with a five-second TTL. Initialize the vault with Ctrl+Shift+L, enable `vault` and repeat while locked. Check wrong passwords, manual lock, idle timeout and restart. No test secret should appear in ordinary search. |
-| Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRS entry changes. |
+| Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRs entry changes. |
 
 For privacy markers and sample formats, run [the sample script](../scripts/Send-ClipboardSamples.ps1) in Windows PowerShell with `-STA` while `dittors-cli.exe watch-stdout` runs in another terminal. Follow the [Windows checks](WINDOWS_PITFALLS.md) for focus, DPI, sleep and Explorer recovery.
 
 ## Focus and idle resources
 
-Open a blank Notepad file, an empty VS Code tab and a terminal at an idle prompt. Use a single line such as `DittoRS-paste-test`, with no trailing newline. In each application, open history and press Enter. Check the exact text and caret position. Clear the terminal line without executing it. Repeat with a configured delay and move focus to a different input during the delay. Neither input should receive an automatic paste after the switch.
+Open a blank Notepad file, an empty VS Code tab and a terminal at an idle prompt. Use a single line such as `DittoRs-paste-test`, with no trailing newline. In each application, open history and press Enter. Check the exact text and caret position. Clear the terminal line without executing it. Repeat with a configured delay and move focus to a different input during the delay. Neither input should receive an automatic paste after the switch.
 
 For screenshots, use only a synthetic profile. Capture the application window in both themes and inspect the preview, search field and process labels for private details. Record the Windows build and display scale. Keep real clipboard history out of screenshots.
 

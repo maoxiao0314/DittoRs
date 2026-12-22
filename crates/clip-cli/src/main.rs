@@ -17,7 +17,7 @@ use clip_migrate::{Progress, import_ditto};
 use clip_store::{Store, backup, profile};
 
 #[derive(Parser)]
-#[command(name = "dittors-cli", version, about = "DittoRS history tools")]
+#[command(name = "dittors-cli", version, about = "DittoRs history tools")]
 struct Cli {
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
@@ -111,7 +111,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             settings,
         } => {
             println!(
-                "DittoRS {} data_dir={}",
+                "DittoRs {} data_dir={}",
                 env!("CARGO_PKG_VERSION"),
                 dir.display()
             );

@@ -12,8 +12,8 @@ fn main() -> io::Result<()> {
     // GPUI supplies RT_MANIFEST #1 (PerMonitorV2). Linking a second copy conflicts on MSVC.
     winresource::WindowsResource::new()
         .set_icon(ICON)
-        .set("ProductName", "DittoRS")
-        .set("FileDescription", "DittoRS Clipboard Manager")
+        .set("ProductName", "DittoRs")
+        .set("FileDescription", "DittoRs Clipboard Manager")
         .set("InternalName", "dittors")
         .set("OriginalFilename", "dittors.exe")
         .compile_for("dittors")

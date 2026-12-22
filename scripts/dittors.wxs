@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="*" Name="DittoRS" Manufacturer="DittoRS" Language="1033"
+  <Product Id="*" Name="DittoRs" Manufacturer="DittoRs" Language="1033"
            Version="$(var.Version)" UpgradeCode="8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
-    <MajorUpgrade DowngradeErrorMessage="A newer version of DittoRS is already installed."/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
     <Media Id="1" Cabinet="dittors.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramMenuFolder"/>
@@ -12,7 +12,7 @@
           <Directory Id="INSTALLDIR" Name="DittoRS">
             <Component Id="App" Guid="D3E7FDAE-24EF-4AF8-8AA7-156FAB455580" Win64="yes">
               <File Id="ClipApp" Source="dittors.exe"/>
-              <Shortcut Id="StartMenu" Name="DittoRS" Directory="ProgramMenuFolder"
+              <Shortcut Id="StartMenu" Name="DittoRs" Directory="ProgramMenuFolder"
                         Target="[INSTALLDIR]dittors.exe" WorkingDirectory="INSTALLDIR"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="App"
                              Type="integer" Value="1" KeyPath="yes"/>
@@ -60,7 +60,7 @@
         </Directory>
       </Directory>
     </Directory>
-    <Feature Id="MainFeature" Title="DittoRS" Level="1">
+    <Feature Id="MainFeature" Title="DittoRs" Level="1">
       <ComponentRef Id="App"/>
       <ComponentRef Id="Cli"/>
       <ComponentRef Id="Readme"/>

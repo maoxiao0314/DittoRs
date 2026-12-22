@@ -43,10 +43,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $zip = "target/dist/dittors-$env:GITHUB_REF_NAME-x86_64-pc-windows-msvc.zip"
           Expand-Archive -LiteralPath $zip -DestinationPath portable
-          $app = Get-Item '.\portable\DittoRS\dittors.exe'
+          $app = Get-Item '.\portable\DittoRs\dittors.exe'
           $info = $app.VersionInfo
-          if ($info.ProductName -ne 'DittoRS' -or $info.OriginalFilename -ne 'dittors.exe' -or
-              $info.FileDescription -ne 'DittoRS Clipboard Manager' -or "v$($info.FileVersion)" -ne $env:GITHUB_REF_NAME) {
+          if ($info.ProductName -cne 'DittoRs' -or $info.OriginalFilename -ne 'dittors.exe' -or
+              $info.FileDescription -cne 'DittoRs Clipboard Manager' -or "v$($info.FileVersion)" -ne $env:GITHUB_REF_NAME) {
             throw "Unexpected application metadata: $info"
           }
           $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -56,10 +56,10 @@ jobs:
           if ($manifest.SelectSingleNode("//*[local-name()='dpiAwareness']").InnerText -ne 'PerMonitorV2') {
             throw 'Missing PerMonitorV2 manifest'
           }
-          $cli = '.\portable\DittoRS\dittors-cli.exe'
+          $cli = '.\portable\DittoRs\dittors-cli.exe'
           $cliVersion = & $cli --version
           if ($cliVersion -cne "dittors-cli $($info.FileVersion)") { throw "Unexpected CLI version: $cliVersion" }
-          & $cli --data-dir portable\DittoRS\data bench --count 12
+          & $cli --data-dir portable\DittoRs\data bench --count 12
           & $cli backup test.tar
           & $cli --data-dir restored restore test.tar
           $stats = & $cli --data-dir restored stats
@@ -77,7 +77,7 @@ jobs:
               'assets\screenshots\quick-paste-light.png'
             )
             foreach ($file in $payload) {
-              if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash "portable\DittoRS\$file").Hash) {
+              if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash "portable\DittoRs\$file").Hash) {
                 throw "Different installer payload: $file"
               }
             }
@@ -121,7 +121,7 @@ jobs:
             Where-Object { $_.StartsWith("$tag ") }
           if (!$notes) { throw "Missing release notes for $tag" }
           ($notes -split '\r?\n', 2)[1].Trim() | Set-Content -Encoding utf8 release-notes.md
-          $files = @("dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRS-$($tag.Substring(1))-windows-x64.msi")
+          $files = @("dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi")
           $sums = Get-Content dist/SHA256SUMS.txt
           $assets = @('dist/SHA256SUMS.txt')
           foreach ($file in $files) {
@@ -132,4 +132,4 @@ jobs:
             }
             $assets += "dist/$file", "dist/$file.sha256"
           }
-          gh release create $tag --repo $env:GITHUB_REPOSITORY --verify-tag --title "DittoRS $tag" --notes-file release-notes.md @assets
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --verify-tag --title "DittoRs $tag" --notes-file release-notes.md @assets

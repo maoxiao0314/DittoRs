@@ -299,7 +299,7 @@ fn show_icon(hwnd: HWND, interactive: bool) -> bool {
         data.uFlags |= NIF_MESSAGE;
         data.uCallbackMessage = TRAY;
     }
-    set_text(&mut data.szTip, "DittoRS");
+    set_text(&mut data.szTip, "DittoRs");
     // SAFETY: Resource 1 belongs to the running EXE. LoadIconW returns shared handles.
     unsafe {
         let icon = GetModuleHandleW(None)
@@ -320,7 +320,7 @@ pub(crate) fn notify(hwnd: HWND, text: &str) {
     let mut data = icon(hwnd);
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO;
-    set_text(&mut data.szInfoTitle, "DittoRS");
+    set_text(&mut data.szInfoTitle, "DittoRs");
     set_text(&mut data.szInfo, text);
     // SAFETY: The data contains the live owner's icon ID and bounded NUL-terminated buffers.
     unsafe {
@@ -396,7 +396,7 @@ impl Windows {
         // SAFETY: The module is borrowed for this process's lifetime. Class name lives until Drop.
         let (instance, class, taskbar) = unsafe {
             let module = GetModuleHandleW(None)?;
-            let class = HSTRING::from(format!("DittoRS.{}", GetCurrentThreadId()));
+            let class = HSTRING::from(format!("DittoRs.{}", GetCurrentThreadId()));
             let taskbar = taskbar_created();
             if taskbar == 0 {
                 return Err(windows::core::Error::from_thread().into());
@@ -433,7 +433,7 @@ impl Windows {
                 CreateWindowExW(
                     WS_EX_TOOLWINDOW,
                     wc.lpszClassName,
-                    w!("DittoRS"),
+                    w!("DittoRs"),
                     WS_POPUP,
                     0,
                     0,

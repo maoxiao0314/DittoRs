@@ -1,10 +1,10 @@
-# DittoRS
+# DittoRs
 
-[English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/Dittors/releases) · [参与贡献](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRS 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护，当前界面为中文。
+DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护，当前界面为中文。
 
-[**下载安装版**](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/SHA256SUMS.txt)
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
@@ -15,7 +15,7 @@ DittoRS 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重�
 
 ## 快速上手
 
-1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRS**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
+1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRs**（v0.2.0 中显示为 **DittoRS**）。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。隐藏后程序常驻系统托盘。
 3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
 

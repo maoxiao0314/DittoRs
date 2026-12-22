@@ -1,10 +1,10 @@
-# DittoRS
+# DittoRs
 
-[English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/Dittors/releases) · [Contribute](CONTRIBUTING.md)
+[English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRS reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. This is an independent project. The interface is currently in Chinese.
+A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. This is an independent project. The interface is currently in Chinese.
 
-[**Download the installer**](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/SHA256SUMS.txt)
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
@@ -15,7 +15,7 @@ A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRS reim
 
 ## Get started
 
-1. Install the MSI for your account and launch **DittoRS** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
+1. Install the MSI for your account and launch **DittoRs** from Start (shown as **DittoRS** in v0.2.0). For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
 3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
 

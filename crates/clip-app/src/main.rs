@@ -162,7 +162,7 @@ fn main() {
         gpui_kit::init(cx);
         cx.spawn(async |cx| {
             if let Err(err) = run(cx).await {
-                show_error(&format!("DittoRS 无法继续运行\n{err:#}"));
+                show_error(&format!("DittoRs 无法继续运行\n{err:#}"));
             }
             cx.update(|cx| cx.quit());
         })
@@ -236,7 +236,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         .update(|cx| {
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("DittoRS QuickPaste");
+                window.set_window_title("DittoRs QuickPaste");
                 cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
             })
         })

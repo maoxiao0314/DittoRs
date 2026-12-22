@@ -50,7 +50,7 @@ pub async fn pin(
     let (handle, _) = cx
         .update(|cx| {
             gpui_kit::open_window(popup_options(320., 240.), cx, move |window, cx| {
-                window.set_window_title("DittoRS 贴图");
+                window.set_window_title("DittoRs 贴图");
                 cx.new(|cx: &mut Context<PinOverlayWindow>| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);

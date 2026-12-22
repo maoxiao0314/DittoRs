@@ -1,4 +1,4 @@
-# Measuring DittoRS
+# Measuring DittoRs
 
 ## Compare two Windows builds
 

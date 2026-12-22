@@ -55,12 +55,12 @@ def main() -> None:
         portable = stage / f"dittors-{tag}-x86_64-pc-windows-msvc.zip"
         with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
             for path in (*binaries, *docs):
-                archive.write(stage / path, f"DittoRS/{path}")
-            archive.writestr("DittoRS/portable.flag", b"")
+                archive.write(stage / path, f"DittoRs/{path}")
+            archive.writestr("DittoRs/portable.flag", b"")
 
         artifacts = [portable]
         if not args.zip_only:
-            msi = stage / f"DittoRS-{version}-windows-x64.msi"
+            msi = stage / f"DittoRs-{version}-windows-x64.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
             wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
             subprocess.run(

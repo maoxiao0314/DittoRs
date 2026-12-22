@@ -51,10 +51,10 @@ class PackageTest(unittest.TestCase):
             with ZipFile(package) as archive:
                 self.assertCountEqual(
                     archive.namelist(),
-                    [f"DittoRS/{name}" for name in [*files, "portable.flag"]],
+                    [f"DittoRs/{name}" for name in [*files, "portable.flag"]],
                 )
                 for name in files:
-                    self.assertEqual(archive.read(f"DittoRS/{name}"), name.encode())
+                    self.assertEqual(archive.read(f"DittoRs/{name}"), name.encode())
             digest = hashlib.sha256(package.read_bytes()).hexdigest()
             self.assertEqual(
                 (dist / "SHA256SUMS.txt").read_bytes(),
@@ -71,7 +71,7 @@ class PackageTest(unittest.TestCase):
             )
             with ZipFile(package) as archive:
                 for exe in ("dittors.exe", "dittors-cli.exe"):
-                    self.assertEqual(archive.read(f"DittoRS/{exe}"), b"custom")
+                    self.assertEqual(archive.read(f"DittoRs/{exe}"), b"custom")
 
             if os.environ.get("WIX") or shutil.which("candle.exe"):
                 shutil.copyfile(
@@ -79,8 +79,8 @@ class PackageTest(unittest.TestCase):
                     script.with_name("dittors.wxs"),
                 )
                 subprocess.run([sys.executable, str(script)], check=True)
-                msi = dist / "DittoRS-0.1.0-windows-x64.msi"
-                self.assertTrue(msi.is_file())
+                msi = dist / "DittoRs-0.1.0-windows-x64.msi"
+                self.assertIn(msi.name, [path.name for path in dist.iterdir() if path.is_file()])
                 self.assertEqual(
                     len((dist / "SHA256SUMS.txt").read_text().splitlines()), 2
                 )

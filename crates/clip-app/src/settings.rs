@@ -107,7 +107,7 @@ impl Paths {
     ) -> Result<Completed> {
         let file = match action {
             Archive::Export => {
-                let suggested = format!("DittoRS-{}.tar", jiff::Timestamp::now().as_second());
+                let suggested = format!("DittoRs-{}.tar", jiff::Timestamp::now().as_second());
                 cx.update(|cx| cx.prompt_for_new_path(&self.root, Some(&suggested)))
                     .await??
             }
@@ -117,7 +117,7 @@ impl Paths {
                         files: true,
                         directories: false,
                         multiple: false,
-                        prompt: Some("选择可信的 DittoRS 备份包并重启".into()),
+                        prompt: Some("选择可信的 DittoRs 备份包并重启".into()),
                     })
                 })
                 .await??

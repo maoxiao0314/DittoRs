@@ -138,7 +138,7 @@ impl Media {
             self.latest.store(*ticket, Ordering::Relaxed);
         }
         if let Err(mpsc::SendError(request)) = self.render.send(request) {
-            let error = clip_win32::Error::Invalid("图片和预览服务已停止，请重启 DittoRS");
+            let error = clip_win32::Error::Invalid("图片和预览服务已停止，请重启 DittoRs");
             let message = match request {
                 Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
                 Request::Pin(_) => Message::Error(error.to_string()),
@@ -151,7 +151,7 @@ impl Media {
         if self.ocr.send((id, how, policy)).is_err() && how != Recognition::Automatic {
             let _ = self
                 .ui
-                .try_send(Message::Error("OCR 服务已停止，请重启 DittoRS".into()));
+                .try_send(Message::Error("OCR 服务已停止，请重启 DittoRs".into()));
         }
     }
 }

@@ -1,6 +1,6 @@
 # Architecture
 
-DittoRS has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
+DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -45,7 +45,7 @@ The six crates separate Windows handle ownership, rendering, data access and por
 ## Two ways to bring in data
 
 - **Ditto import** merges history. The [source reader](../crates/clip-migrate/src/source.rs) rejects output aliases and a nonempty WAL before opening an offline snapshot with read-only, immutable SQLite flags. It discovers historical columns, restores groups and reads the newest clips first. Pages hold up to 500 records. Large fields stream into the store. A damaged clip can be skipped as a unit. A destination failure rolls back the current batch. Source path, length and modification time identify the snapshot for retries. The app services other writer jobs between batches.
-- **DittoRS restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
+- **DittoRs restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
 
 If a Ditto snapshot lacks an index starting with `Data.lParentID`, the first new clip triggers one scan to build a temporary mapping of parent IDs to row IDs. SQLite may spill it to disk. A small sample can still require a full pass over that table. The source stays read-only. A pending rollback journal also blocks import until the source application can finish recovery.
 

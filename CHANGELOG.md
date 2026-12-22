@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- Use DittoRs for the Windows app, installer and repository. Existing profiles, backups, vaults and command names stay compatible.
+
 ## v0.2.0 · First Windows release
 
-**Windows 11 x64 · 中文界面** · [English guide](https://github.com/maoxiao0314/Dittors/blob/v0.2.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/Dittors/blob/v0.2.0/README_zh.md)
+**Windows 11 x64 · 中文界面** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.2.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.2.0/README_zh.md)
 
 Install `DittoRS-0.2.0-windows-x64.msi` for the current user or extract the entire portable ZIP and run `dittors.exe`. The binaries are unsigned. Compare the download with `SHA256SUMS.txt`. The app starts in the notification area.
 

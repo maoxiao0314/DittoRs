@@ -1,4 +1,4 @@
-# Contributing to DittoRS
+# Contributing to DittoRs
 
 Bug reports, documentation fixes, regression tests and code changes are welcome. You can write issues and pull requests in English or Chinese. 欢迎用中文提问、报告问题或提交改动。
 
@@ -11,15 +11,15 @@ For a bug, include your Windows build, source and target apps, keyboard layout, 
 3. Open PowerShell on Windows 11 x64. Clone your fork, or use the commands below to try the upstream project.
 
 ```powershell
-git clone https://github.com/maoxiao0314/Dittors.git
-Set-Location Dittors
+git clone https://github.com/maoxiao0314/DittoRs.git
+Set-Location DittoRs
 rustc -Vv
 cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
 ```
 
 Check that `rustc -Vv` reports `host: x86_64-pc-windows-msvc`. The first build compiles the renderer and its shaders. If Cargo cannot locate `link.exe`, `rc.exe` or `fxc.exe`, check the installed C++ workload and SDK in Visual Studio Installer, then reopen Developer PowerShell.
 
-The app starts in the tray. Exit any other DittoRS instance first so the default hotkey is free. Press **Ctrl + backtick** to show history. A separate profile keeps test data out of your regular history. The desktop clipboard is shared, so pause capture before copying sensitive material. Exit from the tray before rebuilding.
+The app starts in the tray. Exit any other DittoRs instance first so the default hotkey is free. Press **Ctrl + backtick** to show history. A separate profile keeps test data out of your regular history. The desktop clipboard is shared, so pause capture before copying sensitive material. Exit from the tray before rebuilding.
 
 ## Pick a starting point
 

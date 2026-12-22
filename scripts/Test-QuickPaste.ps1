@@ -61,7 +61,7 @@ public static class QuickPasteTest {
     }
     public static IntPtr Find(int id, string kind) {
         IntPtr parent = kind == "listener" ? new IntPtr(-3) : IntPtr.Zero;
-        string title = kind == "listener" ? "DittoRS" : kind == "popup" ? "DittoRS QuickPaste" : null;
+        string title = kind == "listener" ? "DittoRs" : kind == "popup" ? "DittoRs QuickPaste" : null;
         IntPtr h = IntPtr.Zero;
         while ((h=FindWindowEx(parent, h, null, title)) != IntPtr.Zero) {
             if (!Owns(h,id)) continue;
@@ -155,7 +155,7 @@ function Test-Paste([string]$Name, [IntPtr]$Window, [int]$Owner, [scriptblock]$G
 
 function Test-Notepad {
     if (Get-Process -Name Notepad -ErrorAction SilentlyContinue) { throw 'SKIP Notepad is already running' }
-    $token = 'DittoRS-' + [guid]::NewGuid().ToString('N')
+    $token = 'DittoRs-' + [guid]::NewGuid().ToString('N')
     $path = Join-Path $work "$token.txt"
     [IO.File]::WriteAllText($path, '')
     Start-Process "$env:WINDIR\System32\notepad.exe" -ArgumentList ('"' + $path + '"')
@@ -230,7 +230,7 @@ anchor = "center"
 ocr_enabled = false
 '@)
     $form = [Windows.Forms.Form]::new()
-    $form.Text = 'DittoRS - click the empty field, then wait'
+    $form.Text = 'DittoRs - click the empty field, then wait'
     $form.Width = 520
     $field = [Windows.Forms.TextBox]::new()
     $field.Dock = 'Fill'
@@ -255,7 +255,7 @@ ocr_enabled = false
     Write-Host "startup_hidden=$hidden app_foreground=$stole foreground_unchanged=$($initial -eq [QuickPasteTest]::GetForegroundWindow())"
     if (!$hidden -or $stole) { $failures++ }
     try {
-        Write-Host 'If needed, click inside the empty DittoRS test field.'
+        Write-Host 'If needed, click inside the empty DittoRs test field.'
         if (!(Wait-Condition { [QuickPasteTest]::GetForegroundWindow() -eq $form.Handle -and $field.Focused } 20000)) {
             throw 'WinForms did not take focus'
         }
