@@ -68,7 +68,9 @@ jobs:
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart"
           if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\DittoRS'
+          $neighbor = Join-Path $env:LOCALAPPDATA "Programs\keep-$env:GITHUB_RUN_ID.txt"
           try {
+            New-Item -ItemType File -Path $neighbor | Out-Null
             $payload = @(
               'dittors.exe', 'dittors-cli.exe', 'README.md', 'README_zh.md', 'LICENSE', 'CHANGELOG.md',
               'docs\windows-config.example.toml', 'assets\screenshots\quick-paste-dark.png',
@@ -85,6 +87,8 @@ jobs:
             if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }
           }
           if (Test-Path "$dir\dittors.exe") { throw 'Uninstall left dittors.exe behind' }
+          if (!(Test-Path -LiteralPath $neighbor)) { throw 'Uninstall removed an unrelated file' }
+          Remove-Item -LiteralPath $neighbor
 
       - uses: actions/upload-artifact@v7
         with:

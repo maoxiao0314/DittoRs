@@ -17,6 +17,7 @@
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="App"
                              Type="integer" Value="1" KeyPath="yes"/>
               <RemoveFolder Id="CleanInstallDir" On="uninstall"/>
+              <RemoveFolder Id="CleanEmptyProgramsDir" Directory="Programs" On="uninstall"/>
             </Component>
             <Component Id="Cli" Guid="84CA6524-C97A-4DA1-813A-92026F4FD0CD" Win64="yes">
               <File Id="ClipCli" Source="dittors-cli.exe"/>
