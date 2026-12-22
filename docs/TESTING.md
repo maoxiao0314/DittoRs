@@ -2,6 +2,13 @@
 
 Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRs instance.
 
+## Installer upgrades
+
+`python scripts/test_package.py` checks the WiX upgrade identity and package contents without installing anything.
+On a disposable Windows runner, [CI](../.github/workflows/ci.yml) verifies the published v0.2.0 MSI against its pinned SHA-256, installs it and seeds a test profile. The [upgrade test](../scripts/Test-MsiUpgrade.ps1) installs the current binaries, checks for a single replacement entry in Installed Apps and verifies the original files and default history. It then uninstalls the app and checks that the profile remains.
+
+While the workspace is still at 0.2.0, only the test MSI uses 0.3.0 to exercise a major upgrade. The test package stays in the runner's temporary directory.
+
 ## Optional paste test
 
 **This test replaces the Windows clipboard with synthetic JSON.** Save anything you need and close Notepad. Use PowerShell 7 and Python 3.11 or newer from the repository root.

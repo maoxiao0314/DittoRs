@@ -15,7 +15,7 @@ DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重�
 
 ## 快速上手
 
-1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRs**（v0.2.0 中显示为 **DittoRS**）。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
+1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。隐藏后程序常驻系统托盘。
 3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
 
@@ -26,7 +26,7 @@ DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重�
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-当前安装包和程序未签名。可用 PowerShell 执行 `Get-FileHash .\DittoRS-0.2.0-windows-x64.msi`，与 `SHA256SUMS.txt` 的同名记录核对。如提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+当前安装包和程序未签名。在 PowerShell 中执行 `Get-FileHash -LiteralPath (Read-Host '文件路径')`，输入下载文件的路径，将哈希值与 `SHA256SUMS.txt` 的同名记录核对。如提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
 ## 搜索与粘贴
 

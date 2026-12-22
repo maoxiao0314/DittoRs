@@ -6,19 +6,40 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class PackageTest(unittest.TestCase):
+    def test_installer_keeps_the_v020_upgrade_identity(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        self.assertEqual(product.get("UpgradeCode"), "8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE")
+        self.assertEqual(product.get("Id"), "*")
+        self.assertEqual(product.get("Name"), "DittoRs")
+        self.assertEqual(product.find("{*}Package").get("InstallScope"), "perUser")
+        self.assertIsNotNone(product.find("{*}MajorUpgrade"))
+        install = product.find(
+            ".//{*}Directory[@Id='LocalAppDataFolder']/{*}Directory[@Name='Programs']"
+            "/{*}Directory[@Id='INSTALLDIR']"
+        )
+        self.assertEqual(install.get("Name"), "DittoRS")
+        self.assertEqual(install.find(".//{*}Shortcut").get("Name"), "DittoRs")
+
     def test_portable_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = root / "scripts/package.py"
             script.parent.mkdir()
-            shutil.copyfile(Path(__file__).with_name("package.py"), script)
-            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n')
+            shutil.copyfile(ROOT / "scripts/package.py", script)
+            shutil.copyfile(ROOT / "Cargo.toml", root / "Cargo.toml")
+            with (root / "Cargo.toml").open("rb") as manifest:
+                version = tomllib.load(manifest)["workspace"]["package"]["version"]
+            tag = f"v{version}"
             release = root / "target/release"
             release.mkdir(parents=True)
             files = [
@@ -40,14 +61,14 @@ class PackageTest(unittest.TestCase):
             (root / "assets/screenshots/private.png").touch()
 
             command = [sys.executable, str(script), "--zip-only", "--tag"]
-            mismatch = subprocess.run([*command, "v0.1.1"], capture_output=True)
+            mismatch = subprocess.run([*command, f"{tag}-mismatch"], capture_output=True)
             self.assertNotEqual(mismatch.returncode, 0)
-            self.assertIn(b"does not match v0.1.0", mismatch.stderr)
+            self.assertIn(f"does not match {tag}".encode(), mismatch.stderr)
             dist = root / "target/dist"
             self.assertFalse(dist.exists())
 
-            subprocess.run([*command, "v0.1.0"], stdout=subprocess.PIPE, check=True)
-            package = dist / "dittors-v0.1.0-x86_64-pc-windows-msvc.zip"
+            subprocess.run([*command, tag], stdout=subprocess.PIPE, check=True)
+            package = dist / f"dittors-{tag}-x86_64-pc-windows-msvc.zip"
             with ZipFile(package) as archive:
                 self.assertCountEqual(
                     archive.namelist(),
@@ -65,7 +86,7 @@ class PackageTest(unittest.TestCase):
             for exe in ("dittors.exe", "dittors-cli.exe"):
                 (alternate / exe).write_bytes(b"custom")
             subprocess.run(
-                [*command, "v0.1.0", "--bin-dir", alternate],
+                [*command, tag, "--bin-dir", alternate],
                 stdout=subprocess.PIPE,
                 check=True,
             )
@@ -74,16 +95,14 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual(archive.read(f"DittoRs/{exe}"), b"custom")
 
             if os.environ.get("WIX") or shutil.which("candle.exe"):
-                shutil.copyfile(
-                    Path(__file__).with_name("dittors.wxs"),
-                    script.with_name("dittors.wxs"),
-                )
+                shutil.copyfile(ROOT / "scripts/dittors.wxs", script.with_name("dittors.wxs"))
                 subprocess.run([sys.executable, str(script)], check=True)
-                msi = dist / "DittoRs-0.1.0-windows-x64.msi"
-                self.assertIn(msi.name, [path.name for path in dist.iterdir() if path.is_file()])
-                self.assertEqual(
-                    len((dist / "SHA256SUMS.txt").read_text().splitlines()), 2
-                )
+                msi = dist / f"DittoRs-{version}-windows-x64.msi"
+                with msi.open("rb") as installer:
+                    digest = hashlib.file_digest(installer, "sha256").hexdigest()
+                sums = (dist / "SHA256SUMS.txt").read_text().splitlines()
+                self.assertEqual(len(sums), 2)
+                self.assertIn(f"{digest}  {msi.name}", sums)
 
 
 if __name__ == "__main__":

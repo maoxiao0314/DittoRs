@@ -15,7 +15,7 @@ A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reim
 
 ## Get started
 
-1. Install the MSI for your account and launch **DittoRs** from Start (shown as **DittoRS** in v0.2.0). For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
+1. Install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
 3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
 
@@ -26,7 +26,7 @@ A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reim
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-The downloads are unsigned. Compare `Get-FileHash .\DittoRS-0.2.0-windows-x64.msi` with the matching entry in `SHA256SUMS.txt`. For a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+The downloads are unsigned. Run `Get-FileHash -LiteralPath (Read-Host 'File path')` in PowerShell, enter the path to your download and compare the hash with its entry in `SHA256SUMS.txt`. For a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 ## Find and paste
 

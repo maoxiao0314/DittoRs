@@ -15,6 +15,12 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 license = "GPL-3.0-only"
+description = "A native Windows 11 clipboard manager with offline search, OCR and read-only Ditto imports"
+repository = "https://github.com/maoxiao0314/DittoRs"
+homepage = "https://github.com/maoxiao0314/DittoRs"
+readme = "README.md"
+keywords = ["clipboard", "windows", "ditto", "gpui", "ocr"]
+categories = ["gui", "command-line-utilities"]
 
 [workspace.dependencies]
 clip-core = { path = "crates/clip-core" }

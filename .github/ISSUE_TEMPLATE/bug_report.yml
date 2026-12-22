@@ -18,7 +18,8 @@ body:
     id: system
     attributes:
       label: Windows version and build
-      description: Run winver to find both values.
+      description: Press Win+R, run `winver` and include the version and full OS build number.
+      placeholder: Windows 11 24H2, OS build 26100.xxxx
     validations:
       required: true
   - type: textarea
@@ -36,7 +37,16 @@ body:
     validations:
       required: true
   - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted diagnostics
+      description: |
+        Exit DittoRs from the tray to free its hotkeys. Open PowerShell in the program folder,
+        run `.\dittors-cli.exe doctor` and paste the output below if available.
+        Remove personal paths, account names, private app names and any sensitive information.
+      render: text
+  - type: textarea
     id: details
     attributes:
       label: Additional details
-      description: Include relevant settings, display scaling or redacted lines from dittors-cli.exe doctor.
+      description: Include relevant settings, display scaling and any workaround you found.

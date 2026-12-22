@@ -17,7 +17,7 @@ DIST = ROOT / "target/dist"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="expected Git tag, e.g. v0.2.0")
+    parser.add_argument("--tag", help="expected Git tag (vX.Y.Z)")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
     parser.add_argument(
         "--zip-only", action="store_true", help="skip the MSI installer"
