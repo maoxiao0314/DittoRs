@@ -139,6 +139,35 @@ fn sql_wildcards_quotes_and_fts_operators_are_literal() -> Result<()> {
 }
 
 #[test]
+fn notes_aliases_and_retention_match_only_the_intended_fields() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let mut first = ClipItem::text("one");
+    first.note = "中文 100%_ 快递单".into();
+    first.quick_paste_key = Some("My Address".into());
+    first.dont_auto_delete = true;
+    let inserted = db.insert_batch(&[first, ClipItem::text("中文 100%_ 快递单 My Address")])?;
+    let reader = db.reader()?;
+    for query in [
+        r#"note:"中文 100%_""#,
+        "note:%_",
+        "alias:my",
+        "alias:dress",
+        "keep:TRUE",
+        "keep:true alias:address note:快递单",
+    ] {
+        assert_eq!(ids(&reader, query), [inserted[0]], "{query}");
+    }
+    assert_eq!(ids(&reader, "keep:false"), [inserted[1]]);
+    assert!(ids(&reader, "alias:中文").is_empty());
+    db.set_keep(inserted[0], false)?;
+    db.set_alias(inserted[0], None)?;
+    assert!(ids(&reader, "alias:address").is_empty());
+    assert!(ids(&reader, "keep:true").is_empty());
+    Ok(())
+}
+
+#[test]
 fn index_tracks_updates_and_deletes_and_respects_sticky_order() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -354,6 +383,12 @@ fn original_preserves_private_bytes_and_merge_skips_unrelated_blobs() -> Result<
     let mut db = Store::open(dir.path())?;
     let text = ClipItem::text(&"单元格".repeat(1_000));
     let mut sheet = text.clone();
+    sheet.formats.push(ClipFormat {
+        name: "CF_TEXT".into(),
+        win_format_id: Some(1),
+        data: b"legacy\0".to_vec(),
+        priority: -1,
+    });
     sheet.formats.insert(
         0,
         ClipFormat {
@@ -366,11 +401,65 @@ fn original_preserves_private_bytes_and_merge_skips_unrelated_blobs() -> Result<
     let id = db.insert_batch(std::slice::from_ref(&sheet))?[0];
     assert!(db.load(id)?.formats == sheet.formats);
     db.db.execute(
-        "UPDATE clip_formats SET raw_size=100 WHERE format_name='Biff12'",
+        "UPDATE clip_formats SET raw_size=100 WHERE format_name IN ('Biff12','CF_TEXT')",
         [],
     )?;
     assert!(db.load(id).is_err());
     assert!(db.merge_source(id)?.formats == text.formats);
+    assert!(db.load_for_paste(id, true)?.formats == text.formats);
+    db.db.execute(
+        "UPDATE clip_formats SET win_format_id=-1,raw_size=-1 WHERE format_name!='CF_UNICODETEXT'",
+        [],
+    )?;
+    assert!(db.load(id).is_err());
+    assert!(db.merge_source(id)?.formats == text.formats);
+    assert!(db.load_for_paste(id, true)?.formats == text.formats);
+    for kind in [FormatKind::Image, FormatKind::Files, FormatKind::Html] {
+        let mut item = sheet.clone();
+        item.primary_kind = kind;
+        if kind == FormatKind::Html {
+            item.formats.truncate(1);
+        }
+        let id = db.insert_batch(std::slice::from_ref(&item))?[0];
+        assert!(db.load_for_paste(id, true)?.formats == item.formats);
+    }
+    Ok(())
+}
+
+#[test]
+fn frequent_fts_pages_preserve_the_same_ranking_and_counts_as_filters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let mut clip = ClipItem::text("frequent term 中文");
+    clip.source_app = Some("Code.exe".into());
+    clip.last_used_at_ms = 123;
+    let inserted = db.insert_batch(&vec![clip; 1030])?;
+    db.set_sticky(inserted[2], Sticky::Top)?;
+    let reader = db.reader()?;
+    let scope = Scope::default();
+    for (text, filter) in [
+        ("frequent", ""),
+        ("中文", ""),
+        ("app:code 中文", ""),
+        ("type:text pin:true app:code", "pin:true"),
+        ("missing", "type:img"),
+    ] {
+        let query = Query::parse(text).unwrap();
+        let filter = Query::parse(filter).unwrap();
+        assert_eq!(
+            reader.count_in(&query, &scope)?,
+            reader.count_in(&filter, &scope)?
+        );
+        for offset in [0, 1, 96, 510, 1024, usize::MAX] {
+            let expected = reader.ids_in(&filter, &scope, offset, 96)?;
+            assert_eq!(
+                reader.ids_in(&query, &scope, offset, 96)?,
+                expected,
+                "{text}"
+            );
+            assert_eq!(reader.count_page(&query, offset, 96)?.1, expected.len());
+        }
+    }
     Ok(())
 }
 

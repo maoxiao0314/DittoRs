@@ -4,12 +4,15 @@ Start with the [architecture](docs/ARCHITECTURE.md) and [Windows integration che
 
 ## Local development
 
+Use the [private reporting guidance](SECURITY.md) for security issues. For search performance changes, compare release builds with the [synthetic benchmark](docs/PERFORMANCE.md).
+
 Use stable Rust 1.100.1 or newer with rustfmt, Clippy and the `x86_64-pc-windows-msvc` target. Keep the checkout on the WSL2 Linux filesystem. Install cargo-xwin, Clang, LLVM, LLD and Python 3. Install the Windows SDK on the host so `fxc.exe` is available through WSL Interop.
 
 Run the portable checks from the repository root.
 
 ```bash
 cargo fmt --all -- --check
+cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli --all-targets -- -D warnings
 cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
 ```
 

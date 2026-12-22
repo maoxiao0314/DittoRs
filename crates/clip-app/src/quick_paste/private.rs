@@ -1,4 +1,4 @@
-use super::QuickPasteWindow;
+use super::{ButtonStyle, QuickPasteWindow, action_button};
 use crate::{
     Message, design,
     secrets::{Command, Permit, State},
@@ -230,21 +230,7 @@ impl QuickPasteWindow {
         let theme = cx.theme();
         let private = &self.private;
         let state = &private.state;
-        let base_button = |label: &'static str| {
-            div()
-                .id(label)
-                .flex_none()
-                .px(px(12.))
-                .py(px(4.))
-                .rounded(px(design::CORNER))
-                .cursor_pointer()
-                .child(label)
-        };
-        let button = |label| {
-            base_button(label)
-                .bg(theme.muted)
-                .hover(|s| s.bg(theme.list_active).text_color(theme.primary))
-        };
+        let button = |label| action_button(label, ButtonStyle::Normal, cx);
         let list = uniform_list(
             "secrets",
             state.ids.len(),
@@ -349,13 +335,7 @@ impl QuickPasteWindow {
                 el.child(div().flex_1().child(Input::new(field)))
             })
             .child(
-                base_button(unlock)
-                    .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
-                    .hover(|s| {
-                        s.bg(theme.primary_hover)
-                            .text_color(theme.primary_foreground)
-                    })
+                action_button(unlock, ButtonStyle::Primary, cx)
                     .on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))),
             );
         let show = if state.revealed.is_some() {

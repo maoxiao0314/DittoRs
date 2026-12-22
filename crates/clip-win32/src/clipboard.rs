@@ -7,7 +7,7 @@ use std::{
 use clip_core::{
     formats::standard_id,
     model::{ClipFormat, ClipItem, FormatKind},
-    policy::{CapturePolicy, HISTORY_FORMAT},
+    policy::{CapturePolicy, HISTORY_FORMAT, excludes_capture},
 };
 use jiff::Timestamp;
 use windows::{
@@ -217,10 +217,7 @@ fn collect(
 ) -> Capture {
     // Check presence-only exclusions before fetching even the history DWORD.
     if policy.capture_delay(app, &[]).is_none()
-        || formats.iter().any(|(_, name)| {
-            !name.eq_ignore_ascii_case(HISTORY_FORMAT)
-                && policy.capture_delay(app, &[(name, None)]).is_none()
-        })
+        || formats.iter().any(|(_, name)| excludes_capture(name))
     {
         return Capture::Ignored;
     }
@@ -231,8 +228,7 @@ fn collect(
         // GlobalAlloc can round up the allocation beyond the four-byte DWORD.
         let flag = read(*id, 64)
             .and_then(|bytes| bytes.first_chunk().copied())
-            .map(u32::from_le_bytes)
-            .filter(|&value| value <= 1);
+            .map(u32::from_le_bytes);
         if policy
             .capture_delay(app, &[(HISTORY_FORMAT, flag)])
             .is_none()

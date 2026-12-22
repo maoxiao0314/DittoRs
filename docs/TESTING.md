@@ -34,6 +34,8 @@ The benchmark appends data. Expect FTS5 for `剪贴板` and LIKE for `中文`. R
 
 ## Test a Ditto import
 
+For a repeatable comparison of two versions, see [performance measurements](PERFORMANCE.md). Keep the same source path when testing resume.
+
 To create a small offline database, run this in a new directory with Python 3. It uses exclusive file creation to protect existing data.
 
 ```python
@@ -92,10 +94,13 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | --- | --- |
 | First launch | In a separate portable folder, put the synthetic database beside the executable. Start with an empty profile. Check the hidden startup, then open history and confirm the detected path. Import and verify the two batch counts, byte totals and unchanged source hash. |
 | Search and display | Try `合成 type:text group:Child pin:false`. Remove one chip at a time. Check the empty result and clear action with an unknown keyword. Repeat in both themes at 125% and 200% scaling. |
+| Filters | Try `note:待复核 alias:bench` in synthetic history. Toggle **Only pinned** with Ctrl+Shift+P and verify the other terms survive. Protect one clip with Ctrl+D and search `keep:true`. Check that Alt+Q still searches for an exact alias. |
 | Settings and focus | Press Ctrl+, and switch tabs with the arrow keys. Change the Windows theme while following system appearance. Try a busy shortcut and check that the draft and previous binding survive. Cancel each file picker and close the vault with Esc. Typing should return to the intended field. |
 | Groups | Use Ctrl+G, Ctrl+F7 and F2 to navigate, create and rename. Ctrl+Shift+M must reject a move into a descendant. Ctrl+M moves clips. Deleting a group with Ctrl+Delete should move its contents up one level. |
 | Pinning | Pin two clips with Ctrl+T. Ctrl+Shift+↑ or ↓ changes their order only in that group. Toggle retention with Ctrl+D and confirm it survives a restart. |
 | Selections | Ctrl+click rows 3, 1 and 2. Enter pastes in that order. Ctrl+Shift+Enter reverses it. Change `separator` and repeat. Shift+select more than 96 rows to span pages. |
+| Concurrent updates | While a range is selected, append a synthetic record to the same test profile with the CLI. Press Shift+Page Down or Ctrl+Shift+End. A stale range must be cancelled and the results refreshed before another paste or enqueue. Check Ctrl+Home and Ctrl+End after the refresh. |
+| Plain text | With default plain text enabled, paste a rich clip using Enter, Shift+Enter, an item hotkey and the queue. Verify that Alt+Enter still pastes all original formats and Ctrl+Enter only writes the clipboard. |
 | Transforms | Ctrl+Shift+V opens the transform menu. Try trimming, joining lines, changing case, URL round trips, JSON and Markdown. Malformed JSON should report an error and leave the clipboard intact. |
 | Aliases and hotkeys | Set an alias using F4, find it with Alt+Q and test a duplicate. Bind an unused key with F6, then attempt a conflict. The old binding should still work. |
 | Preview and pins | Use F3 with a color such as `#16a34a`, code, JSON and an image. Use Ctrl+0 for actual pixels and Ctrl+wheel to zoom. Switch rows quickly during decoding. Ctrl+I floats the image. Drag it, scroll to zoom and Ctrl+scroll to adjust opacity. Right-click copies the image, O copies OCR text. Close with Esc or double-click. Repeat with the same image and check that dedicated GPU memory and private bytes settle after closing. |

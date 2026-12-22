@@ -1,13 +1,13 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
-use std::io::Cursor;
+use std::{io::Cursor, path::Path};
 
 use clip_core::model::FormatKind;
 use html5ever::tokenizer::{
     BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, codecs::bmp::BmpDecoder};
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{Reader, Result, Store, StoreError, blob, kind};
 
@@ -20,6 +20,8 @@ pub struct FormatInfo {
     pub stored_bytes: u64,
     pub compression: String,
     hash: String,
+    pub(super) priority: i32,
+    pub(super) win_format_id: Option<u32>,
 }
 
 pub struct Details {
@@ -53,44 +55,58 @@ impl Store {
     }
 }
 
-impl Reader {
-    fn formats(&self, id: i64) -> Result<Vec<FormatInfo>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT f.format_name,f.raw_size,b.stored_size,b.compression,f.blob_hash
-             FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash
-             WHERE f.clip_id=? ORDER BY f.priority DESC, f.id",
-        )?;
-        Ok(stmt
-            .query_map([id], |row| {
-                let size = |index: usize| {
-                    let n = row.get::<_, i64>(index)?;
-                    u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, n))
-                };
-                Ok(FormatInfo {
-                    name: row.get(0)?,
-                    raw_bytes: size(1)?,
-                    stored_bytes: size(2)?,
-                    compression: row.get(3)?,
-                    hash: row.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+impl FormatInfo {
+    pub(super) fn data(&self, root: &Path) -> Result<Vec<u8>> {
+        blob::read(root, &self.hash, self.raw_bytes as i64, &self.compression)
     }
+}
 
+pub(super) fn formats(db: &Connection, id: i64, preferred: &[&str]) -> Result<Vec<FormatInfo>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT f.format_name, f.raw_size, b.stored_size, b.compression, f.blob_hash,
+                f.priority, f.win_format_id
+         FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
+         WHERE f.clip_id=?1 AND (?2 IS NULL OR f.format_name=?2 COLLATE NOCASE)
+         ORDER BY f.priority DESC, f.id",
+    )?;
+    let info = |row: &rusqlite::Row<'_>| {
+        let size = |index: usize| {
+            let n = row.get::<_, i64>(index)?;
+            u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, n))
+        };
+        Ok(FormatInfo {
+            name: row.get(0)?,
+            raw_bytes: size(1)?,
+            stored_bytes: size(2)?,
+            compression: row.get(3)?,
+            hash: row.get(4)?,
+            priority: row.get(5)?,
+            win_format_id: row.get(6)?,
+        })
+    };
+    if preferred.is_empty() {
+        return Ok(stmt
+            .query_map(params![id, rusqlite::types::Null], info)?
+            .collect::<rusqlite::Result<_>>()?);
+    }
+    for name in preferred {
+        if let Some(format) = stmt.query_row(params![id, name], info).optional()? {
+            return Ok(vec![format]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+impl Reader {
     fn read_format(&self, format: &FormatInfo) -> Result<Vec<u8>> {
         if format.raw_bytes > MAX_PAYLOAD {
             return Err(StoreError::Edit("载荷过大，无法预览"));
         }
-        blob::read(
-            &self.blobs,
-            &format.hash,
-            format.raw_bytes as i64,
-            &format.compression,
-        )
+        format.data(&self.blobs)
     }
 
     pub fn details(&self, id: i64) -> Result<Details> {
-        let formats = self.formats(id)?;
+        let formats = formats(&self.db, id, &[])?;
         let mut details = self
             .db
             .prepare_cached(
@@ -111,10 +127,7 @@ impl Reader {
                     formats,
                 })
             })?;
-        if matches!(
-            details.kind,
-            FormatKind::Text | FormatKind::Html | FormatKind::Rtf
-        ) {
+        if details.kind.is_text() {
             for name in [
                 "CF_UNICODETEXT",
                 "CF_TEXT",
@@ -131,15 +144,8 @@ impl Reader {
                 {
                     let bytes = self.read_format(format)?;
                     details.text = if name == "CF_UNICODETEXT" {
-                        let words = bytes
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .copied()
-                            .map(u16::from_le_bytes)
-                            .take_while(|&u| u != 0);
-                        char::decode_utf16(words)
-                            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        clip_core::formats::decoded_wide(&bytes)
+                            .take_while(|&c| c != '\0')
                             .collect()
                     } else {
                         let end = bytes.iter().position(|&v| v == 0).unwrap_or(bytes.len());
@@ -159,7 +165,7 @@ impl Reader {
 
     /// Prefer the lossless PNG representation; a broken alternate must not hide a valid bitmap.
     pub fn picture(&self, id: i64, max_edge: Option<u32>) -> Result<Picture> {
-        let mut formats = self.formats(id)?;
+        let mut formats = formats(&self.db, id, &[])?;
         formats.sort_by_key(|format| match format.name.to_ascii_uppercase().as_str() {
             "PNG" | "IMAGE/PNG" => 0,
             "CF_DIBV5" => 1,

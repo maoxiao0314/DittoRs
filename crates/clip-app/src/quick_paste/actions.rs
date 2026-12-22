@@ -10,6 +10,7 @@ use crate::history::Paste;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Move(isize, bool),
+    PageBy(isize, bool),
     Select,
     Choose(Option<usize>, Paste),
     Menu,
@@ -25,6 +26,7 @@ pub(super) enum Command {
     Delete,
     MoveItems,
     Pin,
+    PinnedOnly,
     ShiftPin(Sticky),
     Keep,
     Alias,
@@ -52,7 +54,12 @@ pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
     Some(match (key, m.control, m.alt, m.shift) {
         ("up", false, false, shift) => Move(-1, shift),
         ("down", false, false, shift) => Move(1, shift),
+        ("pageup", false, false, shift) => PageBy(-1, shift),
+        ("pagedown", false, false, shift) => PageBy(1, shift),
+        ("home", true, false, shift) => Move(isize::MIN, shift),
+        ("end", true, false, shift) => Move(isize::MAX, shift),
         ("p", true, false, false) => Move(-1, false),
+        ("p", true, false, true) => PinnedOnly,
         ("n", true, false, false) => Move(1, false),
         ("escape", false, false, false) => Escape,
         ("enter", false, false, false) => Choose(None, Paste::new(Original)),
@@ -162,14 +169,9 @@ impl Tree {
         Some(&self.rows[*self.index.get(&id?)?].0)
     }
 
-    pub fn trail(&self, mut id: Option<i64>) -> Vec<&Group> {
-        let mut result = Vec::new();
-        while let Some(g) = self.get(id) {
-            result.push(g);
-            id = g.parent_id;
-        }
-        result.reverse();
-        result
+    pub fn trail(&self, id: Option<i64>) -> [Option<&Group>; 2] {
+        let current = self.get(id);
+        [self.get(current.and_then(|g| g.parent_id)), current]
     }
 }
 
@@ -182,9 +184,20 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub fn order(&self, index: usize, id: i64) -> Option<usize> {
+        // Shift selection starts at the anchor, even for a reversed range.
+        // Check identity before falling back to arbitrary Ctrl-click order.
+        let offset = self.anchor.abs_diff(index);
+        if self.ids.get(offset) == Some(&id) {
+            Some(offset)
+        } else {
+            self.ids.iter().position(|&n| n == id)
+        }
+    }
+
     pub fn clear(&mut self, index: usize) {
         self.anchor = index;
-        self.ids.clear();
+        self.ids = Vec::new();
         self.waiting = false;
     }
 
@@ -229,6 +242,13 @@ mod tests {
         };
         assert_eq!(shortcut("up", plain), Some(Move(-1, false)));
         assert_eq!(shortcut("down", shift), Some(Move(1, true)));
+        assert_eq!(shortcut("pageup", plain), Some(PageBy(-1, false)));
+        assert_eq!(shortcut("pagedown", shift), Some(PageBy(1, true)));
+        assert_eq!(shortcut("end", ctrl), Some(Move(isize::MAX, false)));
+        assert_eq!(shortcut("home", both), Some(Move(isize::MIN, true)));
+        assert_eq!(shortcut("home", plain), None);
+        assert_eq!(shortcut("end", shift), None);
+        assert_eq!(shortcut("pageup", alt), None);
         assert_eq!(shortcut("p", ctrl), Some(Move(-1, false)));
         assert_eq!(shortcut("n", ctrl), Some(Move(1, false)));
         assert_eq!(shortcut("escape", plain), Some(Escape));
@@ -277,6 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn range_positions_preserve_direction_and_identity_after_toggles() {
+        let mut s = Selection::default();
+        s.clear(101);
+        s.ids = vec![19, 33, 8];
+        assert_eq!(s.order(99, 8), Some(2));
+        assert_eq!(s.order(100, 33), Some(1));
+        assert_eq!(s.order(102, 33), Some(1)); // reordered in the database
+        assert_eq!(s.order(100, 8), Some(2));
+        assert_eq!(s.order(99, 77), None);
+        s.toggle(100, 33);
+        assert_eq!(s.order(99, 8), Some(1));
+        s.clear(0);
+        s.ids = vec![8, 19, 33];
+        assert_eq!(s.order(2, 33), Some(2));
+        s.clear(2);
+        assert_eq!(s.order(2, 33), None);
+    }
+
+    #[test]
     fn ordered_selection_and_nested_tree_keep_identity() {
         let mut selection = Selection::default();
         for (i, id) in [(8, 7), (2, 12), (9, 17), (2, 12), (3, 18)] {
@@ -297,7 +336,15 @@ mod tests {
             })
             .collect();
         let tree = Tree::new(groups);
-        assert_eq!(tree.trail(Some(1200)).len(), 1200);
+        assert_eq!(
+            tree.trail(Some(1200)).map(|g| g.map(|g| g.id)),
+            [Some(1199), Some(1200)]
+        );
+        assert_eq!(
+            tree.trail(Some(1)).map(|g| g.map(|g| g.id)),
+            [None, Some(1)]
+        );
+        assert!(tree.trail(None).into_iter().all(|g| g.is_none()));
         assert_eq!(tree.rows[1199].1, 1199);
         assert_eq!(tree.get(Some(1200)).unwrap().parent_id, Some(1199));
     }

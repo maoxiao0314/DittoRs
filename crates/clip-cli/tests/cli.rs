@@ -63,6 +63,28 @@ fn bench_persists_searchable_history_across_commands() {
 }
 
 #[test]
+fn count_only_matches_ordered_pages_without_reading_preview_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    success(dir, &["bench", "--count", "48"]);
+    let all = success(dir, &["search", "", "--limit", "48"]);
+    let args = ["search", "", "--limit", "4", "--offset", "46"];
+    let page = success(dir, &args);
+    assert!(page.lines().skip(1).eq(all.lines().skip(47)));
+    let only = success(dir, &[&args[..], &["--count-only"]].concat());
+    assert_eq!(only.lines().count(), 1);
+    assert!(only.contains("returned=2 "), "{only}");
+    // A count is independent of the display encoding of a damaged preview.
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    db.execute(
+        "UPDATE clips SET preview_text=CAST(x'ff' AS TEXT) WHERE id=1",
+        [],
+    )
+    .unwrap();
+    assert!(success(dir, &["search", "pin:true", "--count-only"]).contains("returned=1 "));
+}
+
+#[test]
 fn invalid_arguments_and_unusable_data_dir_fail_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     for args in [

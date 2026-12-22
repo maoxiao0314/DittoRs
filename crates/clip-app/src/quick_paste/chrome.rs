@@ -1,4 +1,4 @@
-use super::{Command, Message, Panel, QuickPasteWindow};
+use super::{ButtonStyle, Command, Message, Panel, QuickPasteWindow, action_button};
 use crate::design::{self, CORNER, FOOTER, GRID, SMALL};
 use clip_core::{
     model::FormatKind,
@@ -14,6 +14,9 @@ fn filter_label(term: &Term) -> Option<String> {
     Some(match term {
         Term::Kind(kind) => format!("type:{}", kind.as_str()),
         Term::Group(name) => format!("group:{name}"),
+        Term::Note(note) => format!("note:{note}"),
+        Term::Alias(alias) => format!("alias:{alias}"),
+        Term::Keep(keep) => format!("keep:{keep}"),
         Term::Pin(pin) => format!("pin:{pin}"),
         Term::App(app) => format!("app:{app}"),
         Term::File(file) => format!("file:{file}"),
@@ -86,6 +89,17 @@ impl QuickPasteWindow {
                     .w(px(GRID))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
+            )
+            .when(
+                self.filter.scope.alias.is_none() && self.search_error.is_none(),
+                |header| {
+                    header.child(tool(
+                        "只看置顶   Ctrl+Shift+P",
+                        Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
+                        Command::PinnedOnly,
+                        self.filter.query.terms.contains(&Term::Pin(true)),
+                    ))
+                },
             )
             .child(tool(
                 "分组   Ctrl+G",
@@ -178,10 +192,7 @@ impl QuickPasteWindow {
                             }
                             let value = this.input.read(cx).value();
                             if let Ok(query) = Query::remove_term(&value, index) {
-                                this.input
-                                    .update(cx, |field, cx| field.set_value(query, window, cx));
-                                this.reload(cx);
-                                this.focus(window, cx);
+                                this.set_query(query, window, cx);
                             }
                         }))
                 }))
@@ -257,14 +268,18 @@ impl QuickPasteWindow {
         let t = cx.theme();
         let status = if self.paused {
             "已暂停".into()
+        } else if self.pending.contains(&0) {
+            "正在搜索…".into()
         } else if self.selection.waiting {
             "选择中…".into()
         } else if !self.selection.ids.is_empty() {
             format!("已选 {} 条", self.selection.ids.len())
         } else if !self.queue.entries().is_empty() {
             format!("队列 {} 条", self.queue.entries().len())
+        } else if self.total == 0 {
+            "0 条".into()
         } else {
-            format!("{} 条", self.total)
+            format!("{} / {} 条", self.selected + 1, self.total)
         };
         let hints = self.hints();
         let compact = width < px(540.);
@@ -434,25 +449,10 @@ impl QuickPasteWindow {
             (
                 IconName::Search,
                 "没有匹配的记录",
-                "试试更短的关键词，或清除筛选条件",
+                "试试更短的关键词，或按字段搜索，如 note:备注、alias:签名、keep:true",
             )
         };
-        let base_button = |label: &'static str| {
-            div()
-                .id(label)
-                .flex_none()
-                .cursor_pointer()
-                .px(px(12.))
-                .py(px(6.))
-                .rounded(px(CORNER))
-                .child(label)
-        };
-        let button = |label| {
-            base_button(label)
-                .bg(t.list_active)
-                .text_color(t.primary)
-                .hover(|s| s.bg(t.primary.opacity(0.21)))
-        };
+        let button = |label| action_button(label, ButtonStyle::Normal, cx);
         shell
             .child(
                 div()
@@ -503,10 +503,7 @@ impl QuickPasteWindow {
                                 .when_some(candidate, |d, path| {
                                     let path = path.clone();
                                     d.child(
-                                        base_button("只读导入")
-                                            .bg(t.primary)
-                                            .text_color(t.primary_foreground)
-                                            .hover(|s| s.bg(t.primary_hover))
+                                        action_button("只读导入", ButtonStyle::Primary, cx)
                                             .on_click(cx.listener(move |this, _, _, _| {
                                                 let _ = this.ui.try_send(Message::ImportDetected(
                                                     path.clone(),

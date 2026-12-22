@@ -584,7 +584,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 jobs.send(Job::Load {
                     ids: vec![id],
                     session,
-                    paste: Paste::new(PasteMode::Original),
+                    paste: Paste::new(PasteMode::Original.resolve(config.plain_text)),
                     separator: String::new(),
                 })
                 .await
@@ -605,7 +605,10 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     jobs.send(Job::Load {
                         ids,
                         session,
-                        paste,
+                        paste: Paste {
+                            mode: paste.mode.resolve(config.plain_text),
+                            ..paste
+                        },
                         separator: config.separator.clone(),
                     })
                     .await

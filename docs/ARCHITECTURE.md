@@ -28,12 +28,28 @@ The [schema](../crates/clip-store/src/schema.sql) and [connection settings](../c
 
 BLAKE3 over the original bytes identifies a blob. An object lives under `blobs/aa/bb/` using the first four hex digits of its digest. The default codec is Zstd. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
 
-FTS5 indexes previews, OCR text, file paths, notes, aliases and source applications. [Search](../crates/clip-store/src/search.rs) routes individual terms of at least three characters to the trigram index. Shorter terms use escaped `LIKE` predicates, including within mixed queries. Group, type and pin filters narrow results. Pinned weight, last use and ID give rows a stable order.
+FTS5 indexes previews, OCR text, file paths, notes, aliases and source applications. [Search](../crates/clip-store/src/search.rs) routes individual terms of at least three characters to the trigram index. Shorter terms use escaped `LIKE` predicates, including within mixed queries. Group, type, retention and pin filters narrow results. Pinned weight, last use and ID give rows a stable order.
+
+## Design decisions and limits
+
+The six crates separate Windows handle ownership, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
+
+| Decision | Reason and trade-off |
+| --- | --- |
+| Short WAL reads | A page and its count share one transaction. The reader compares `data_version` across page and range requests on the same connection. Any intervening commit can cancel a selection, even if it would have left the order unchanged. This is safer than pasting unseen rows, and idle popups do not pin a WAL snapshot. |
+| Bounded UI work | New searches interrupt stale reads. The popup keeps five 96-row pages, including the first and the selected page, and limits speculative page requests. Controls can still request selected rows directly. |
+| Choose the query by workload | For unfiltered FTS pages ending at or before row 512, the reader tests for 1,024 hits in the last 8,192 IDs. A dense sample favors scanning in display order. The probe costs extra on rare queries. A group, pin or short-text predicate can change selectivity, so filtered pages keep SQLite's normal index choice. Counts skip ranking and preview decoding. See [measurements](PERFORMANCE.md). |
+| Decode on demand | The default paste mode is resolved when the request starts. Plain text prefers Unicode, ANSI, then OEM. Full-format fallback preserves images, files and clips without plain text. Multi-paste consumes one source at a time. The combined output still grows with selection size. |
+| Sparse text previews | The preview stores one byte position per 128 visual rows. Locating the first visible row may walk 127 preceding rows. Subsequent visible rows share an iterator. The complete text remains available and still costs memory. |
 
 ## Two ways to bring in data
 
 - **Ditto import** merges history. The [source reader](../crates/clip-migrate/src/source.rs) rejects output aliases and a nonempty WAL before opening an offline snapshot with read-only, immutable SQLite flags. It discovers historical columns, restores groups and reads the newest clips first. Pages hold up to 500 records. Large fields stream into the store. A damaged clip can be skipped as a unit. A destination failure rolls back the current batch. Source path, length and modification time identify the snapshot for retries. The app services other writer jobs between batches.
 - **DittoRS restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
+
+If a Ditto snapshot lacks an index starting with `Data.lParentID`, the first new clip triggers one scan to build a temporary mapping of parent IDs to row IDs. SQLite may spill it to disk. A small sample can still require a full pass over that table. The source stays read-only. A pending rollback journal also blocks import until the source application can finish recovery.
+
+Export prunes zero-reference blob rows from the temporary snapshot with foreign keys enabled. This leaves the live database and pending garbage collection alone. Omitting unreferenced payload files is separate from securely erasing old SQLite pages or the original profile.
 
 ## Private data
 

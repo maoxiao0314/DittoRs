@@ -6,7 +6,7 @@ use clip_core::{
 };
 use rusqlite::{params_from_iter, types::Value};
 
-use crate::{Reader, Result, kind};
+use crate::{Reader, Result, StoreError, kind};
 
 const COLUMNS: &[&str] = &[
     "preview_text",
@@ -76,13 +76,41 @@ fn like_pattern(text: &str) -> String {
     format!("%{literal}%")
 }
 
+fn page_params(offset: usize, limit: usize) -> [Value; 2] {
+    [limit, offset].map(|n| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX)))
+}
+
 impl Reader {
+    /// Use a short WAL snapshot per request. Reusing offsets across commits could
+    /// select clips the user never saw. Never pin a transaction while the UI is idle.
+    pub fn snapshot<T>(
+        &self,
+        revision: &mut Option<i64>,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.db.unchecked_transaction()?;
+        let current = tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
+        if revision.is_some_and(|v| v != current) {
+            return Err(StoreError::HistoryChanged);
+        }
+        let result = read()?;
+        tx.commit()?;
+        *revision = Some(current);
+        Ok(result)
+    }
+
+    pub fn cancel_search(&self) -> impl Fn() + Send + Sync + use<> {
+        let handle = self.db.get_interrupt_handle();
+        move || handle.interrupt()
+    }
+
     fn select(
+        &self,
         query: &Query,
         scope: &Scope,
         columns: &str,
         page: Option<(usize, usize)>,
-    ) -> (String, Vec<Value>, SearchPlan) {
+    ) -> Result<(String, Vec<Value>, SearchPlan)> {
         let mut conditions = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         let mut phrases = Vec::new();
@@ -109,6 +137,11 @@ impl Reader {
                     values.push(i64::from(*pin).into());
                     continue;
                 }
+                Term::Keep(keep) => {
+                    conditions.push("c.dont_auto_delete = ?".to_owned());
+                    values.push(i64::from(*keep).into());
+                    continue;
+                }
                 Term::Group(group) => {
                     conditions.push(
                         "c.group_id IN (SELECT id FROM groups WHERE name LIKE ? ESCAPE '!')".into(),
@@ -118,6 +151,8 @@ impl Reader {
                     continue;
                 }
                 Term::App(text) => (Some("source_app"), text),
+                Term::Note(text) => (Some("note"), text),
+                Term::Alias(text) => (Some("quick_paste_key"), text),
                 Term::Ocr(text) => (Some("ocr_text"), text),
                 Term::File(text) => (Some("file_paths"), text),
                 Term::Text(text) => (None, text),
@@ -149,30 +184,71 @@ impl Reader {
             (false, true) => SearchPlan::Like,
             (false, false) => SearchPlan::Filter,
         };
+        let mut source = "clips c";
         if !phrases.is_empty() {
-            conditions.push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
-            values.push(phrases.join(" AND ").into());
+            let expression = phrases.join(" AND ");
+            if let Some((offset, limit)) = page {
+                // For dense, unfiltered hits, walk the ranking index until the page
+                // fills. Never infer the selectivity of additional filters from FTS.
+                if conditions.is_empty()
+                    && offset.saturating_add(limit) <= 512
+                    && self
+                        .db
+                        .prepare_cached(
+                            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?
+                         AND rowid > (SELECT max(id)-8192 FROM clips) LIMIT 1 OFFSET 1023",
+                        )?
+                        .exists([&expression])?
+                {
+                    source = "clips c INDEXED BY idx_clips_recent";
+                }
+                conditions
+                    .push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
+            } else {
+                // Counts don't need display order, or even the clip table for pure FTS.
+                source = if conditions.is_empty() {
+                    "clips_fts"
+                } else {
+                    "clips c JOIN clips_fts ON clips_fts.rowid=c.id"
+                };
+                conditions.push("clips_fts MATCH ?".into());
+            }
+            values.push(expression.into());
         }
-        let mut sql = format!("SELECT {columns} FROM clips c");
+        let mut sql = format!("SELECT {columns} FROM {source}");
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
         }
         if let Some((offset, limit)) = page {
             sql.push_str(" ORDER BY c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC LIMIT ? OFFSET ?");
-            values.extend(
-                [limit, offset].map(|n| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))),
-            );
+            values.extend(page_params(offset, limit));
         }
-        (sql, values, plan)
+        Ok((sql, values, plan))
     }
 
     pub fn count_in(&self, query: &Query, scope: &Scope) -> Result<usize> {
-        let (sql, values, _) = Self::select(query, scope, "count(*)", None);
+        let (sql, values, _) = self.select(query, scope, "count(*)", None)?;
         Ok(self
             .db
             .prepare_cached(&sql)?
             .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    /// A page's size is independent of display order. Stop at the requested limit.
+    pub fn count_page(
+        &self,
+        query: &Query,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(SearchPlan, usize)> {
+        let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
+        values.extend(page_params(offset, limit));
+        let count = self
+            .db
+            .prepare_cached(&format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)"))?
+            .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?;
+        Ok((plan, count as usize))
     }
 
     pub fn ids_in(
@@ -182,7 +258,7 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<i64>> {
-        let (sql, values, _) = Self::select(query, scope, "c.id", Some((offset, limit)));
+        let (sql, values, _) = self.select(query, scope, "c.id", Some((offset, limit)))?;
         Ok(self
             .db
             .prepare_cached(&sql)?
@@ -197,14 +273,14 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
-        let (sql, values, _) = Self::select(
+        let (sql, values, _) = self.select(
             query,
             scope,
             "c.id, c.primary_kind, substr(c.preview_text,1,160), c.source_app, c.is_sticky,
              c.last_used_at_ms, c.image_width, c.image_height, substr(c.file_paths,1,160),
              c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
             Some((offset, limit)),
-        );
+        )?;
         let rows = self
             .db
             .prepare_cached(&sql)?
@@ -245,12 +321,16 @@ impl Reader {
     }
 
     pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResult> {
-        let (sql, values, plan) = Self::select(
+        self.search_page(query, 0, limit)
+    }
+
+    pub fn search_page(&self, query: &Query, offset: usize, limit: usize) -> Result<SearchResult> {
+        let (sql, values, plan) = self.select(
             query,
             &Scope::default(),
             "c.id, c.preview_text",
-            Some((0, limit)),
-        );
+            Some((offset, limit)),
+        )?;
         let hits = self
             .db
             .prepare_cached(&sql)?

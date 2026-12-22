@@ -1,5 +1,5 @@
 use super::{
-    Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky,
+    ButtonStyle, Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky, action_button,
     actions::{TRANSFORMS, special},
 };
 use gpui_kit::{
@@ -354,7 +354,6 @@ impl QuickPasteWindow {
     pub(super) fn breadcrumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let trail = self.tree.trail(self.group);
         let theme = cx.theme();
-        let start = trail.len().saturating_sub(2);
         div()
             .flex()
             .items_center()
@@ -368,10 +367,10 @@ impl QuickPasteWindow {
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
             .child(self.button("全部历史", Command::Open(None), cx))
-            .when(start > 0, |el| {
+            .when(trail[0].is_some_and(|g| g.parent_id.is_some()), |el| {
                 el.child(self.button("…", Command::Groups, cx))
             })
-            .children(trail[start..].iter().map(|g| {
+            .children(trail.into_iter().flatten().map(|g| {
                 let id = g.id;
                 div()
                     .id(("crumb", id as u64))
@@ -542,35 +541,20 @@ impl QuickPasteWindow {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .id("cancel")
-                            .px(px(12.))
-                            .py(px(4.))
-                            .rounded(px(crate::design::CORNER))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted))
-                            .on_click(cx.listener(|this, _, w, cx| this.close_panel(w, cx)))
-                            .child("取消"),
+                        action_button("取消", ButtonStyle::Normal, cx)
+                            .on_click(cx.listener(|this, _, w, cx| this.close_panel(w, cx))),
                     )
                     .child(
-                        div()
-                            .id("submit")
-                            .px(px(12.))
-                            .py(px(4.))
-                            .rounded(px(crate::design::CORNER))
-                            .cursor_pointer()
-                            .bg(if deleting {
-                                theme.danger
+                        action_button(
+                            if deleting { "确认删除" } else { "保存" },
+                            if deleting {
+                                ButtonStyle::Danger
                             } else {
-                                theme.primary
-                            })
-                            .text_color(if deleting {
-                                theme.danger_foreground
-                            } else {
-                                theme.primary_foreground
-                            })
-                            .on_click(cx.listener(|this, _, w, cx| this.submit(None, w, cx)))
-                            .child(if deleting { "确认删除" } else { "保存" }),
+                                ButtonStyle::Primary
+                            },
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.submit(None, w, cx))),
                     ),
             )
             .into_any_element()

@@ -13,7 +13,10 @@ use std::{
 };
 
 use async_channel::Sender;
-use clip_core::{model::FormatKind, query::Term};
+use clip_core::{
+    model::FormatKind,
+    query::{Query, Term},
+};
 use clip_store::{Group, HistoryRow, Sticky};
 use clip_win32::PasteMode;
 use gpui_kit::{
@@ -34,6 +37,37 @@ use crate::{
 
 use actions::{Command, Selection, Tree, shortcut};
 use panel::{Field, MenuKind, Panel};
+
+enum ButtonStyle {
+    Normal,
+    Primary,
+    Danger,
+}
+
+// GPUI permits one hover style per control. Pick colors before installing it.
+fn action_button(label: &'static str, style: ButtonStyle, cx: &App) -> Stateful<Div> {
+    let t = cx.theme();
+    let (bg, fg, hover) = match style {
+        ButtonStyle::Normal => (t.muted, t.foreground, t.list_active),
+        ButtonStyle::Primary => (t.primary, t.primary_foreground, t.primary_hover),
+        ButtonStyle::Danger => (
+            t.danger,
+            t.danger_foreground,
+            t.danger.blend(t.foreground.opacity(0.1)),
+        ),
+    };
+    div()
+        .id(label)
+        .flex_none()
+        .px(px(12.))
+        .py(px(4.))
+        .rounded(px(design::CORNER))
+        .cursor_pointer()
+        .bg(bg)
+        .text_color(fg)
+        .hover(|s| s.bg(hover))
+        .child(label)
+}
 
 pub struct QuickPasteWindow {
     pub config: clip_win32::Config,
@@ -375,16 +409,16 @@ impl QuickPasteWindow {
                 if let Some(total) = page.total {
                     self.total = total;
                 }
-                // GPUI measures row zero, so retain the first page alongside recent ranges.
-                if self.pages.len() >= 5 {
-                    self.pages.remove(1);
-                }
-                self.pages.push_back(page);
+                cache_page(&mut self.pages, self.selected, page);
                 if !self.selection.waiting
                     && let Some((index, paste)) = self.pending_choice.take()
                 {
                     self.choose(index, paste);
                 }
+            }
+            Err(clip_store::StoreError::HistoryChanged) => {
+                self.reload(cx);
+                self.warn("历史已变化，请重新选择".into(), cx);
             }
             Err(error) => {
                 self.pending.clear();
@@ -463,17 +497,19 @@ impl QuickPasteWindow {
             return;
         }
         self.selection.waiting = false;
+        let enqueue = std::mem::take(&mut self.pending_enqueue);
         match ids {
             Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
                 self.selection.ids = ids;
-                if std::mem::take(&mut self.pending_enqueue) {
+                if enqueue {
                     let _ = self.ui.try_send(Message::Enqueue(self.ids()));
                 }
                 if let Some((index, paste)) = self.pending_choice.take() {
                     self.choose(index, paste);
                 }
             }
-            Err(e) => {
+            Err(e) if !matches!(e, clip_store::StoreError::HistoryChanged) => {
+                self.selection.clear(self.selected);
                 self.pending_choice = None;
                 self.warn(e.to_string(), cx);
             }
@@ -505,8 +541,12 @@ impl QuickPasteWindow {
             self.previous = self.group;
             self.group = group;
         }
+        self.set_query(String::new(), window, cx);
+    }
+
+    fn set_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+            .update(cx, |input, cx| input.set_value(query, window, cx));
         self.reload(cx);
         self.focus(window, cx);
     }
@@ -523,7 +563,15 @@ impl QuickPasteWindow {
                 let _ = self.ui.try_send(Message::Escape);
                 return;
             }
-            Move(step, extend) => {
+            Move(step, extend) | PageBy(step, extend) => {
+                let step = if matches!(command, PageBy(..)) {
+                    let size = self.scroll.0.borrow().last_item_size;
+                    step * size
+                        .map_or(1, |s| (s.item.height / px(design::ROW)) as isize)
+                        .max(1)
+                } else {
+                    step
+                };
                 let index = self
                     .selected
                     .saturating_add_signed(step)
@@ -574,11 +622,15 @@ impl QuickPasteWindow {
                 }
                 return;
             }
-            AliasSearch => {
-                self.input
-                    .update(cx, |input, cx| input.set_value("/q ", window, cx));
-                self.reload(cx);
-                self.focus(window, cx);
+            AliasSearch => return self.set_query("/q ".into(), window, cx),
+            PinnedOnly => {
+                let input = self.input.read(cx);
+                if self.filter.scope.alias.is_none()
+                    && !input.is_composing()
+                    && let Ok(query) = Query::toggle_pinned(&input.value())
+                {
+                    self.set_query(query, window, cx);
+                }
                 return;
             }
             Preview => {
@@ -686,7 +738,14 @@ impl QuickPasteWindow {
         window.prevent_default();
         self.execute(command, window, cx);
     }
-    fn row(&self, index: usize, now: i64, compact: bool, cx: &Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        index: usize,
+        now: i64,
+        compact: bool,
+        term: Option<&str>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let base = div()
             .w_full()
@@ -704,7 +763,7 @@ impl QuickPasteWindow {
                 )
                 .into_any_element();
         };
-        let order = self.selection.ids.iter().position(|id| *id == row.id);
+        let order = self.selection.order(index, row.id);
         let selected = order.is_some() || self.selected == index && self.selection.ids.is_empty();
         let (icon, color) = match row.kind {
             FormatKind::Text => (IconName::FileText, theme.blue),
@@ -716,19 +775,20 @@ impl QuickPasteWindow {
         };
         let id = row.id;
         let mut text = StyledText::new(row.preview.clone());
-        if let Some(term) = self.filter.query.terms.iter().find_map(|t| match t {
-            Term::Text(t) => Some(t),
-            _ => None,
-        }) {
-            let lower = row.preview.to_ascii_lowercase();
+        if let Some(term) = term {
+            let lower = term
+                .bytes()
+                .any(|b| b.is_ascii_lowercase())
+                .then(|| row.preview.to_ascii_lowercase());
+            let preview = lower.as_deref().unwrap_or(&row.preview);
             let style = HighlightStyle {
                 color: Some(theme.blue),
                 font_weight: Some(FontWeight::SEMIBOLD),
                 ..Default::default()
             };
             text = text.with_highlights(
-                lower
-                    .match_indices(&term.to_ascii_lowercase())
+                preview
+                    .match_indices(term)
                     .map(|(i, s)| (i..i + s.len(), style)),
             );
         }
@@ -799,7 +859,7 @@ impl QuickPasteWindow {
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
                     this.hover_task = None;
-                    if !this.selection.ids.contains(&id) {
+                    if this.selection.order(index, id).is_none() {
                         this.selection.clear(index);
                     }
                     this.selected = index;
@@ -809,14 +869,20 @@ impl QuickPasteWindow {
             .child(
                 div()
                     .flex_none()
-                    .size(px(24.))
+                    .min_w(px(24.))
+                    .h(px(24.))
+                    .px(px(4.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(design::SMALL))
-                    .bg(color.opacity(0.10))
+                    .bg(if order.is_some() {
+                        theme.primary
+                    } else {
+                        color.opacity(0.10)
+                    })
                     .when_some(order, |el, n| {
-                        el.text_color(theme.blue)
+                        el.text_color(theme.primary_foreground)
                             .font(design::mono())
                             .text_size(px(12.))
                             .child((n + 1).to_string())
@@ -941,15 +1007,27 @@ impl QuickPasteWindow {
             "history",
             self.total,
             cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                // Avoid queuing stale pages during a fast scrollbar drag. Each
+                // completion redraws the current viewport and refills the budget.
                 if !range.is_empty() {
-                    this.request(range.start / PAGE * PAGE);
-                    let end = (range.end + 16).min(this.total).saturating_sub(1);
-                    this.request(end / PAGE * PAGE);
+                    let end = range.end.saturating_add(16).min(this.total);
+                    for page in range.start / PAGE..end.div_ceil(PAGE) {
+                        if this.pending.len() >= 3 {
+                            break;
+                        }
+                        this.request(page * PAGE);
+                    }
                 }
                 let now = Timestamp::now().as_millisecond();
                 let width = window.viewport_size().width;
                 let compact = width < px(if this.preview_open { 848. } else { 528. });
-                range.map(|i| this.row(i, now, compact, cx)).collect()
+                let term = this.filter.query.terms.iter().find_map(|t| match t {
+                    Term::Text(t) => Some(t.to_ascii_lowercase()),
+                    _ => None,
+                });
+                range
+                    .map(|i| this.row(i, now, compact, term.as_deref(), cx))
+                    .collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -1067,6 +1145,19 @@ impl Render for QuickPasteWindow {
     }
 }
 
+fn cache_page(pages: &mut VecDeque<Page>, selected: usize, page: Page) {
+    // GPUI measures row zero. The inspector and keyboard actions need the
+    // selected row even when the user scrolls away with the mouse wheel.
+    if pages.len() >= 5
+        && let Some(index) = pages
+            .iter()
+            .position(|p| p.offset != 0 && p.offset / PAGE != selected / PAGE)
+    {
+        pages.remove(index);
+    }
+    pages.push_back(page);
+}
+
 fn app_name(app: &str) -> &str {
     let Some((stem, ext)) = app.rsplit_once('.') else {
         return app;
@@ -1090,7 +1181,28 @@ fn relative_time(now: i64, at: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::relative_time;
+    use super::{PAGE, Page, VecDeque, cache_page, relative_time};
+
+    #[test]
+    fn scrolling_keeps_the_measurement_page_and_the_active_preview() {
+        let mut pages = VecDeque::new();
+        for i in 0..12 {
+            cache_page(
+                &mut pages,
+                PAGE + 6,
+                Page {
+                    offset: i * PAGE,
+                    total: None,
+                    rows: vec![],
+                },
+            );
+        }
+        assert_eq!(
+            pages.iter().map(|p| p.offset / PAGE).collect::<Vec<_>>(),
+            [0, 1, 9, 10, 11]
+        );
+    }
+
     #[test]
     fn relative_age_handles_future_clocks_and_unit_boundaries() {
         assert_eq!(relative_time(0, 12000), "刚刚");

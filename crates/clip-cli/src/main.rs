@@ -14,7 +14,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use clip_core::{model::ClipItem, query::Query};
 use clip_migrate::{Progress, import_ditto};
-use clip_store::{Reader, Store, backup, profile};
+use clip_store::{Store, backup, profile};
 
 #[derive(Parser)]
 #[command(name = "dittors-cli", version, about = "DittoRS history tools")]
@@ -69,6 +69,9 @@ enum Command {
         query: String,
         #[arg(long, default_value = "20")]
         limit: NonZeroUsize,
+        /// Skip this many results in the usual pinned/recent order.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
         /// Report the number returned up to --limit without printing previews.
         #[arg(long)]
         count_only: bool,
@@ -144,20 +147,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Search {
             query,
             limit,
+            offset,
             count_only,
         } => {
+            let query = Query::parse(&query)?;
             let reader = Store::open(&dir)?.reader()?;
-            let (result, elapsed) = search(&reader, &query, limit.get())?;
+            let start = Instant::now();
+            let (plan, count, hits) = if count_only {
+                let (plan, count) = reader.count_page(&query, offset, limit.get())?;
+                (plan, count, Vec::new())
+            } else {
+                let result = reader.search_page(&query, offset, limit.get())?;
+                (result.plan, result.hits.len(), result.hits)
+            };
             println!(
-                "plan={} returned={} elapsed_ms={:.3}",
-                result.plan,
-                result.hits.len(),
-                elapsed.as_secs_f64() * 1000.0
+                "plan={plan} returned={count} elapsed_ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0
             );
-            if !count_only {
-                for hit in result.hits {
-                    println!("{}\t{}", hit.id, hit.preview_text);
-                }
+            for hit in hits {
+                println!("{}\t{}", hit.id, hit.preview_text);
             }
         }
         Command::Stats => {
@@ -236,16 +244,6 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
     )
 }
 
-fn search(
-    reader: &Reader,
-    query: &str,
-    limit: usize,
-) -> Result<(clip_store::SearchResult, Duration), Box<dyn Error>> {
-    let start = Instant::now();
-    let result = reader.search(&Query::parse(query)?, limit)?;
-    Ok((result, start.elapsed()))
-}
-
 fn bench(store: &mut Store, count: usize) -> Result<(), Box<dyn Error>> {
     let run = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
@@ -265,7 +263,9 @@ fn bench(store: &mut Store, count: usize) -> Result<(), Box<dyn Error>> {
 
     let reader = store.reader()?;
     for query in ["剪贴板", "中文"] {
-        let (result, elapsed) = search(&reader, query, 20)?;
+        let start = Instant::now();
+        let result = reader.search(&Query::parse(query)?, 20)?;
+        let elapsed = start.elapsed();
         let hits = result.hits.len();
         let passed = hits > 0 && elapsed < Duration::from_millis(15);
         println!(

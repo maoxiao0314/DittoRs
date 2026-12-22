@@ -25,10 +25,14 @@ v0.1.0 在 Windows 11、150% 缩放下的实机截图 · [浅色](assets/screens
 
 用 `app:code pin:true` 查找指定应用的置顶内容，`type:img ocr:发票` 查找带“发票”字样的截图，`file:.rs` 搜索复制的文件路径。点击搜索框下方的标签可以单独移除一项筛选条件。文件条目引用原文件，移动或删除原文件后可能无法粘贴。
 
+用 `note:"会议 纪要"` 在备注中查找完整短语，`alias:签名` 按别名片段查找，`keep:true` 筛选已设为禁止自动删除的条目。多个条件用空格分隔。要查找字面文本，可把整个表达式加上引号，如 `"keep:true"`。
+
 | 快捷键 | 操作 |
 | --- | --- |
 | Ctrl + 反引号 / Esc | 呼出历史 / 返回上层或隐藏 |
 | ↑ ↓ 或 Ctrl+P / Ctrl+N | 选择上一条、下一条 |
+| Page Up / Page Down · Ctrl+Home / Ctrl+End | 按页移动、跳到首条或末条，按住 Shift 可连续扩选 |
+| Ctrl+Shift+P / Ctrl+D | 在当前搜索中切换只看置顶、切换禁止自动删除 |
 | Enter / Shift+Enter / Ctrl+Enter | 默认粘贴、纯文本粘贴、仅复制 |
 | Alt+Enter / Ctrl+1–9 | 粘贴所有格式、按序号直接粘贴 |
 | Ctrl+单击 / Shift+单击 | 按点选顺序多选、连续选择 |
@@ -51,9 +55,12 @@ v0.1.0 在 Windows 11、150% 缩放下的实机截图 · [浅色](assets/screens
 .\dittors-cli.exe import-ditto .\Ditto.db --limit 1000
 .\dittors-cli.exe import-ditto .\Ditto.db
 .\dittors-cli.exe search "type:img" --count-only
+.\dittors-cli.exe search "keep:true" --offset 20 --limit 20
 ```
 
-迁移器以只读方式分批读取，保留分组、置顶顺序、备注、别名、格式名和原始载荷字节。请核对 `skipped` 和 `skipped_groups` 中跳过的损坏记录数，确认结果前保留源备份。`--count-only` 报告搜索上限内的匹配数。
+迁移器以只读方式分批读取，保留分组、置顶顺序、备注、别名、格式名和原始载荷字节。请核对 `skipped` 和 `skipped_groups` 中跳过的损坏记录数，确认结果前保留源备份。
+
+最后一条搜索跳过前 20 条匹配记录，再显示 20 条。加上 `--count-only` 可只统计这一页的记录数，隐藏剪贴板正文。默认每页最多 20 条。
 
 ### v0.1.0 · 25 GB 实库迁移
 
@@ -88,6 +95,8 @@ v0.1.0 在 Windows 11、150% 缩放下的实机截图 · [浅色](assets/screens
 .\dittors-cli.exe --data-dir .\restored restore .\history.tar
 .\dittors-cli.exe --data-dir .\restored doctor
 ```
+
+若发现隐私问题，请参阅[私密报告指南](SECURITY.md)。[性能测试说明](docs/PERFORMANCE.md)介绍了如何用合成数据比较两个版本。
 
 ## 从 WSL2 构建
 

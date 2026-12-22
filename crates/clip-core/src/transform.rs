@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use crate::{
     formats,
     model::{ClipFormat, ClipItem, FormatKind, PasteTransform},
@@ -58,15 +60,22 @@ fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError>
 
 // Keep each list's native ANSI or UTF-16 path bytes, including unpaired Windows surrogates.
 // A clipboard allocation can contain extra padding beyond the two terminating NULs.
-fn merge_files<'a>(items: impl Iterator<Item = &'a ClipItem>) -> Result<ClipItem, TransformError> {
+fn merge_files<T: Borrow<ClipItem>, E: From<TransformError>>(
+    items: impl Iterator<Item = Result<T, E>>,
+) -> Result<ClipItem, E> {
     let mut data = vec![0; 20];
     data[0] = 20;
     for item in items {
+        let source = item?;
+        let item = source.borrow();
+        if item.primary_kind != FormatKind::Files {
+            return Err(TransformError::Unsupported.into());
+        }
         let (wide, names) = payload(item, "CF_HDROP")
             .and_then(formats::drop_list)
             .ok_or(TransformError::InvalidFiles)?;
         if data.len() > 20 && (data[16] != 0) != wide {
-            return Err(TransformError::InvalidFiles);
+            return Err(TransformError::InvalidFiles.into());
         }
         data[16] = u8::from(wide);
         let width = if wide { 2 } else { 1 };
@@ -81,7 +90,7 @@ fn merge_files<'a>(items: impl Iterator<Item = &'a ClipItem>) -> Result<ClipItem
             })
             .ok_or(TransformError::InvalidFiles)?;
         if end < 2 || names[..width].iter().all(|&b| b == 0) {
-            return Err(TransformError::InvalidFiles);
+            return Err(TransformError::InvalidFiles.into());
         }
         data.extend_from_slice(&names[..end * width]);
     }
@@ -104,21 +113,32 @@ pub fn combine(
     reverse: bool,
     steps: &[PasteTransform],
 ) -> Result<ClipItem, TransformError> {
-    if items.is_empty() {
-        return Err(TransformError::EmptySelection);
-    }
+    try_combine(items.iter().map(Ok), separator, reverse, steps)
+}
+
+/// Read one source at a time in paste order. A read or transform error stops the merge.
+pub fn try_combine<T: Borrow<ClipItem>, E: From<TransformError>>(
+    mut items: impl DoubleEndedIterator<Item = Result<T, E>> + ExactSizeIterator,
+    separator: &str,
+    reverse: bool,
+    steps: &[PasteTransform],
+) -> Result<ClipItem, E> {
+    let single = items.len() == 1;
+    let mut ordered = std::iter::from_fn(|| {
+        if reverse {
+            items.next_back()
+        } else {
+            items.next()
+        }
+    });
+    let first = ordered.next().ok_or(TransformError::EmptySelection)??;
     let plain = steps.is_empty() || steps == [PasteTransform::PlainText];
-    if let [item] = items
-        && (steps.is_empty() || (plain && !item.primary_kind.is_text()))
-    {
-        return Ok(item.clone());
+    let kind = first.borrow().primary_kind;
+    if single && (steps.is_empty() || (plain && !kind.is_text())) {
+        return Ok(first.borrow().clone());
     }
-    let ordered = (0..items.len()).map(|i| &items[if reverse { items.len() - 1 - i } else { i }]);
-    if plain
-        && items
-            .iter()
-            .all(|item| item.primary_kind == FormatKind::Files)
-    {
+    let ordered = std::iter::once(Ok(first)).chain(ordered);
+    if plain && kind == FormatKind::Files {
         return merge_files(ordered);
     }
     let mut text = String::new();
@@ -126,30 +146,39 @@ pub fn combine(
         if i != 0 {
             text.push_str(separator);
         }
-        append_text(&mut text, item)?;
+        append_text(&mut text, item?.borrow())?;
     }
-    if !plain {
-        text = apply(&text, steps)?;
-    }
+    let text = apply_owned(text, steps)?;
     if text.contains('\0') {
-        return Err(TransformError::InvalidText);
+        return Err(TransformError::InvalidText.into());
     }
     Ok(ClipItem::text(&text))
 }
 
 pub fn apply(input: &str, steps: &[PasteTransform]) -> Result<String, TransformError> {
+    apply_owned(input.to_owned(), steps)
+}
+
+fn apply_owned(mut text: String, steps: &[PasteTransform]) -> Result<String, TransformError> {
     use PasteTransform::*;
-    let mut text = input.to_owned();
     for step in steps {
         text = match step {
             PlainText => text,
             Trim => text.trim().to_owned(),
-            JoinLines => text
-                .split(['\r', '\n'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
+            JoinLines => {
+                let mut joined = String::new();
+                for line in text
+                    .split(['\r', '\n'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !joined.is_empty() {
+                        joined.push(' ');
+                    }
+                    joined.push_str(line);
+                }
+                joined
+            }
             Uppercase => text.to_uppercase(),
             Lowercase => text.to_lowercase(),
             UrlEncode => utf8_percent_encode(&text, URL_COMPONENT).to_string(),
@@ -200,6 +229,32 @@ fn markdown_text(input: &str) -> String {
 mod tests {
     use super::*;
     use PasteTransform::*;
+
+    #[test]
+    fn streaming_releases_each_source_before_reading_the_next() {
+        use std::rc::{Rc, Weak};
+        let mut previous = Weak::new();
+        let items = ["one", "", "three"].into_iter().map(|text| {
+            assert!(previous.upgrade().is_none());
+            let item = Rc::new(ClipItem::text(text));
+            previous = Rc::downgrade(&item);
+            Ok::<_, TransformError>(item)
+        });
+        let merged = try_combine(items, "/", true, &[Uppercase]).unwrap();
+        assert_eq!(merged.preview_text, "THREE//ONE");
+        assert!(previous.upgrade().is_none());
+    }
+
+    #[test]
+    fn streaming_preserves_source_errors_and_stops_at_the_first_failure() {
+        let items = (0..3).map(|i| match i {
+            0 => Ok(ClipItem::text("valid")),
+            1 => Err("read error".into()),
+            _ => panic!("read past failure"),
+        });
+        let result: Result<_, Box<dyn std::error::Error>> = try_combine(items, "", false, &[]);
+        assert_eq!(result.err().unwrap().to_string(), "read error");
+    }
 
     #[test]
     fn batch_uses_full_text_in_selection_order_then_transforms() {
@@ -278,6 +333,12 @@ mod tests {
         };
         let first = files("A\0B\0\0pad");
         let second = files("甲\0\0");
+        for reverse in [false, true] {
+            assert!(matches!(
+                combine(&[first.clone(), ClipItem::text("mixed")], "", reverse, &[]),
+                Err(TransformError::Unsupported)
+            ));
+        }
         let result = combine(&[first.clone(), second], "unused", true, &[PlainText]).unwrap();
         assert_eq!(result.file_paths, ["甲", "A", "B"]);
         assert_eq!(

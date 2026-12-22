@@ -202,7 +202,7 @@ fn legacy_fields_and_unicode_fallback_survive_uri_escaping() -> Result<(), Box<d
 }
 
 #[test]
-fn refuses_output_aliases_and_pending_wal_before_writing() -> Result<(), Box<dyn Error>> {
+fn refuses_output_aliases_and_pending_journals_before_writing() -> Result<(), Box<dyn Error>> {
     use clip_migrate::ImportError;
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("Ditto.db");
@@ -220,7 +220,19 @@ fn refuses_output_aliases_and_pending_wal_before_writing() -> Result<(), Box<dyn
         import_ditto(&source, &output, None, |_| {}),
         Err(ImportError::PendingWal)
     ));
+    std::fs::remove_file(dir.path().join("Ditto.db-wal"))?;
+    let journal = dir.path().join("Ditto.db-journal");
+    let mut header = [0u8; 1024];
+    header[..8].copy_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+    std::fs::write(&journal, header)?;
+    assert!(matches!(
+        import_ditto(&source, &output, None, |_| {}),
+        Err(ImportError::PendingJournal)
+    ));
     assert!(!output.exists());
+    // SQLite's PERSIST mode invalidates a finished journal by zeroing its header.
+    std::fs::write(journal, [0u8; 1024])?;
+    assert_eq!(import_ditto(&source, &output, None, |_| {})?.scanned, 0);
     assert_eq!(std::fs::read(&source)?, before);
     Ok(())
 }
@@ -392,6 +404,40 @@ fn oversized_descriptions_are_archived_outside_paste_formats() -> Result<(), Box
         );
         assert!(store.delete(1)?);
         assert_eq!(store.gc()?, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_and_unindexed_sources_preserve_distinct_ids_and_format_order()
+-> Result<(), Box<dyn Error>> {
+    for index in [
+        "",
+        "CREATE INDEX parents ON Data(lParentID,lID);",
+        "CREATE INDEX partial ON Data(lParentID) WHERE lID<5;",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("Ditto.db");
+        let output = dir.path().join("out");
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE Main(lID INTEGER, lDate INTEGER, lDataID INTEGER);
+             CREATE TABLE Data(lID INTEGER, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+             INSERT INTO Main VALUES(99,2,42),(7,1,NULL);
+             INSERT INTO Data VALUES(5,42,'second',X'02'),(12,7,'other',X'03'),(6,42,'first',X'01');",
+        )?;
+        db.execute_batch(index)?;
+        drop(db);
+        let before = std::fs::read(&source)?;
+        let p = import_ditto(&source, &output, None, |_| {})?;
+        assert_eq!((p.imported, p.formats), (2, 3));
+        let store = Store::open(&output)?;
+        let formats = store.formats(1)?;
+        assert_eq!(formats[0].data, [1]);
+        assert_eq!(formats[1].data, [2]);
+        assert_eq!(store.formats(2)?[0].data, [3]);
+        assert_eq!(import_ditto(&source, &output, None, |_| {})?.existing, 2);
+        assert_eq!(std::fs::read(&source)?, before);
     }
     Ok(())
 }

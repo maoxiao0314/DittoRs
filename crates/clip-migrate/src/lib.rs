@@ -44,6 +44,10 @@ pub enum ImportError {
     SameFile,
     #[error("source has a nonempty WAL; use an offline, checkpointed Ditto backup")]
     PendingWal,
+    #[error("source has a pending rollback journal; use a clean offline Ditto backup")]
+    PendingJournal,
+    #[error("building the temporary format index: {0}")]
+    Lookup(#[source] rusqlite::Error),
     #[error("source path cannot be encoded as a file URI")]
     InvalidPath,
     #[error("unsupported Ditto schema: {0}")]
@@ -144,7 +148,7 @@ fn stream(
                 }
                 Err(e) => return Err(e),
             };
-            if !batch.contains(entry.source.id)? {
+            if let Some(entry) = entry {
                 let created = entry.item.created_at_ms;
                 let (row, group) = entry.group();
                 batch.group(row, &group, created)?;
@@ -197,11 +201,10 @@ fn import_clip(
     row_id: i64,
     report: &mut Progress,
 ) -> Result<()> {
-    let mut entry = source.entry(row_id, batch)?;
-    if batch.contains(entry.source.id)? {
+    let Some(mut entry) = source.entry(row_id, batch)? else {
         report.existing += 1;
         return Ok(());
-    }
+    };
     let id = entry.source.id;
     let mut formats = stage_formats(source, batch, &mut entry, id)?;
     if formats.is_empty()
@@ -230,7 +233,7 @@ fn stage_formats(
     entry: &mut Entry,
     parent: i64,
 ) -> Result<Vec<StagedFormat>> {
-    let mut stmt = source.db.prepare_cached(&source.formats)?;
+    let mut stmt = source.formats()?;
     let mut rows = stmt.query([parent])?;
     let mut staged = Vec::new();
     let mut fallback = String::new();

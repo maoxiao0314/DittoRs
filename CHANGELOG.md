@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Search by note, alias and retention, page through CLI results, and use the keyboard to jump to a page or either end of history.
+- Reduce work for frequent searches, plain-text paste, large text previews and offline imports without a parent index. See the [benchmark procedure](docs/PERFORMANCE.md).
+- Cancel stale range selections after a history change. Exclude unreferenced payloads awaiting garbage collection from backups.
+- Check all captured text representations for credentials and discard superseded captures.
+- Add Linux CI for the portable crates and [private reporting guidance](SECURITY.md).
+
 ## v0.1.0
 
 ### Windows 11 x64

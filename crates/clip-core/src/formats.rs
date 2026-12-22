@@ -1,5 +1,7 @@
 use crate::model::{ClipItem, FormatKind, PREVIEW_CHARS};
 
+pub const PLAIN_TEXT: [&str; 3] = ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"];
+
 fn classify(name: &str) -> (FormatKind, Option<u32>) {
     use FormatKind::*;
 
@@ -73,8 +75,8 @@ pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
 
 pub fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
     let candidate: String = match id {
-        Some(13) => char::decode_utf16(wide(prefix).take_while(|&c| c != 0))
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        Some(13) => decoded_wide(prefix)
+            .take_while(|&c| c != '\0')
             .take(PREVIEW_CHARS)
             .collect(),
         Some(1 | 7 | 0x81) if text.is_empty() => {
@@ -100,6 +102,10 @@ pub(crate) fn wide(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
         .map(u16::from_le_bytes)
 }
 
+pub fn decoded_wide(bytes: &[u8]) -> impl Iterator<Item = char> + '_ {
+    char::decode_utf16(wide(bytes)).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
 pub(crate) fn drop_list(bytes: &[u8]) -> Option<(bool, &[u8])> {
     let header = bytes.get(..20)?;
     let offset = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
@@ -114,7 +120,7 @@ fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
     let list = if !unicode {
         String::from_utf8_lossy(names)
     } else {
-        String::from_utf16_lossy(&wide(names).collect::<Vec<_>>()).into()
+        decoded_wide(names).collect::<String>().into()
     };
     // A bounded prefix can end in the middle of a path.
     let (complete, _) = list.rsplit_once('\0')?;
@@ -217,6 +223,10 @@ mod tests {
         let mut clip = item();
         describe(&mut clip, "CF_HDROP", &bytes);
         assert_eq!(clip.file_paths, [r"C:\项目.rs", r"D:\图.png"]);
+        bytes.truncate(24);
+        bytes.extend(utf16("目录😀"));
+        bytes.extend([0, 0xd8, 0, 0, 1]);
+        assert_eq!(drop_paths(&bytes).unwrap(), ["目录😀�"]);
         bytes.truncate(24);
         bytes[16] = 0;
         bytes.extend(b"one\0partial");
