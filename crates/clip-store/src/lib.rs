@@ -27,6 +27,8 @@ pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("历史已变化，请重新选择")]
+    HistoryChanged,
     #[error("backup or integrity check: {0}")]
     Integrity(&'static str),
     #[error("{0}")]
@@ -154,39 +156,24 @@ impl Store {
     }
 
     pub fn formats(&self, clip_id: i64) -> Result<Vec<ClipFormat>> {
-        self.read_formats(clip_id, |_| true)
+        self.read_formats(clip_id, &[])
     }
 
-    fn read_formats(
-        &self,
-        clip_id: i64,
-        include: impl Fn(&str) -> bool,
-    ) -> Result<Vec<ClipFormat>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT f.format_name, f.win_format_id, f.priority, f.blob_hash, f.raw_size, b.compression
-             FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash WHERE f.clip_id=? ORDER BY f.priority DESC, f.id",
-        )?;
+    // Choose the preferred representation before touching any CAS payload. Priority
+    // orders multiple copies of the same format, not Unicode vs legacy text.
+    fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
         let root = self.dir.join("blobs");
-        let mut rows = stmt.query([clip_id])?;
-        let mut formats = Vec::new();
-        while let Some(row) = rows.next()? {
-            let name: String = row.get(0)?;
-            if !include(&name) {
-                continue;
-            }
-            formats.push(ClipFormat {
-                name,
-                win_format_id: row.get(1)?,
-                priority: row.get(2)?,
-                data: blob::read(
-                    &root,
-                    &row.get::<_, String>(3)?,
-                    row.get(4)?,
-                    &row.get::<_, String>(5)?,
-                )?,
-            });
-        }
-        Ok(formats)
+        media::formats(&self.db, id, preferred)?
+            .into_iter()
+            .map(|f| {
+                Ok(ClipFormat {
+                    data: f.data(&root)?,
+                    name: f.name,
+                    win_format_id: f.win_format_id,
+                    priority: f.priority,
+                })
+            })
+            .collect()
     }
 
     /// Load only representations consumed by the merge pipeline, skipping large Office and image blobs.
@@ -195,15 +182,11 @@ impl Store {
             .db
             .prepare_cached("SELECT primary_kind FROM clips WHERE id=?")?
             .query_row([id], |row| Ok(kind(&row.get::<_, String>(0)?)))?;
-        let formats = self.read_formats(id, |name| match primary_kind {
-            FormatKind::Files => name.eq_ignore_ascii_case("CF_HDROP"),
-            FormatKind::Text | FormatKind::Html | FormatKind::Rtf => {
-                ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"]
-                    .iter()
-                    .any(|n| name.eq_ignore_ascii_case(n))
-            }
-            _ => false,
-        })?;
+        let formats = match primary_kind {
+            FormatKind::Files => self.read_formats(id, &["CF_HDROP"])?,
+            kind if kind.is_text() => self.read_formats(id, &clip_core::formats::PLAIN_TEXT)?,
+            _ => Vec::new(),
+        };
         Ok(ClipItem {
             primary_kind,
             formats,
@@ -212,6 +195,10 @@ impl Store {
     }
 
     pub fn load(&self, id: i64) -> Result<ClipItem> {
+        self.load_for_paste(id, false)
+    }
+
+    pub fn load_for_paste(&self, id: i64, plain: bool) -> Result<ClipItem> {
         let mut item = self
             .db
             .prepare_cached(
@@ -247,7 +234,12 @@ impl Store {
                     formats: Vec::new(),
                 })
             })?;
-        item.formats = self.formats(id)?;
+        if plain && item.primary_kind.is_text() {
+            item.formats = self.read_formats(id, &clip_core::formats::PLAIN_TEXT)?;
+        }
+        if item.formats.is_empty() {
+            item.formats = self.formats(id)?;
+        }
         Ok(item)
     }
 

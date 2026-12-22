@@ -67,30 +67,38 @@ struct Request {
 }
 
 impl Request {
-    fn run(self, db: &Reader) -> Message {
+    fn run(self, db: &Reader, revision: &mut Option<i64>) -> Message {
         let Filter { query, scope } = self.filter.as_ref();
         match self.read {
             Read::Page(offset) => Message::Page(
                 self.version,
-                (|| {
+                db.snapshot(revision, || {
+                    let rows = db.history_in(query, scope, offset, PAGE)?;
+                    let total = match offset {
+                        0 if rows.len() < PAGE => Some(rows.len()),
+                        0 => Some(db.count_in(query, scope)?),
+                        _ => None,
+                    };
                     Ok(Page {
                         offset,
-                        total: (offset == 0)
-                            .then(|| db.count_in(query, scope))
-                            .transpose()?,
-                        rows: db.history_in(query, scope, offset, PAGE)?,
+                        total,
+                        rows,
                     })
-                })(),
+                }),
             ),
             Read::Range { ticket, from, to } => {
-                let ids = db
-                    .ids_in(query, scope, from.min(to), from.abs_diff(to) + 1)
-                    .map(|mut ids| {
-                        if from > to {
-                            ids.reverse();
-                        }
-                        ids
-                    });
+                let ids = db.snapshot(revision, || {
+                    let mut ids = db.ids_in(
+                        query,
+                        scope,
+                        from.min(to),
+                        from.abs_diff(to).saturating_add(1),
+                    )?;
+                    if from > to {
+                        ids.reverse();
+                    }
+                    Ok(ids)
+                });
                 Message::Range(self.version, ticket, ids)
             }
         }
@@ -99,15 +107,22 @@ impl Request {
 
 pub struct Search {
     version: Arc<AtomicU64>,
+    range: Arc<AtomicU64>,
+    interrupt: Box<dyn Fn() + Send + Sync>,
     requests: mpsc::Sender<Request>,
 }
 
 impl Search {
     pub fn reset(&self) -> u64 {
-        self.version.fetch_add(1, Ordering::Relaxed) + 1
+        let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
+        (self.interrupt)();
+        version
     }
 
     pub fn request(&self, version: u64, filter: &Arc<Filter>, read: Read) -> bool {
+        if let Read::Range { ticket, .. } = read {
+            self.range.store(ticket, Ordering::Relaxed);
+        }
         self.requests
             .send(Request {
                 version,
@@ -175,14 +190,15 @@ fn load(db: &Store, ids: &[i64], paste: Paste, separator: &str) -> Result<Box<Cl
     if let [id] = ids
         && paste.transform.is_none()
     {
-        return Ok(Box::new(db.load(*id)?));
+        return Ok(Box::new(
+            db.load_for_paste(*id, paste.mode == PasteMode::PlainText)?,
+        ));
     }
     let items = ids
         .iter()
-        .map(|&id| db.merge_source(id))
-        .collect::<clip_store::Result<Vec<_>>>()?;
-    Ok(Box::new(transform::combine(
-        &items,
+        .map(|&id| -> Result<_> { Ok(db.merge_source(id)?) });
+    Ok(Box::new(transform::try_combine(
+        items,
         separator,
         paste.reverse,
         paste.transform.as_slice(),
@@ -354,16 +370,25 @@ pub fn open(
     let groups = store.groups()?;
     let version = Arc::new(AtomicU64::new(0));
     let latest = Arc::clone(&version);
+    let range = Arc::new(AtomicU64::new(0));
+    let latest_range = Arc::clone(&range);
+    let interrupt = Box::new(db.cancel_search());
     let (requests, rx) = mpsc::channel::<Request>();
     let results = ui.clone();
     thread::Builder::new()
         .name("history-search".into())
         .spawn(move || {
+            let mut revision = None;
             for request in rx {
-                if request.version != latest.load(Ordering::Relaxed) {
+                if request.version != latest.load(Ordering::Relaxed)
+                    || matches!(request.read, Read::Range { ticket, .. } if ticket != latest_range.load(Ordering::Relaxed))
+                {
                     continue;
                 }
-                if results.try_send(request.run(&db)).is_err() {
+                if matches!(request.read, Read::Page(0)) {
+                    revision = None;
+                }
+                if results.try_send(request.run(&db, &mut revision)).is_err() {
                     break;
                 }
             }
@@ -379,7 +404,12 @@ pub fn open(
         .spawn(move || service.run(store, jobs))?;
     Ok(History {
         media,
-        search: Search { version, requests },
+        search: Search {
+            version,
+            range,
+            interrupt,
+            requests,
+        },
         groups,
         writer,
     })
@@ -388,6 +418,39 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_cannot_silently_shift_to_unseen_captures() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        db.insert_batch(&["A", "B", "C"].map(ClipItem::text))?;
+        let (tx, rx) = async_channel::unbounded();
+        let (jobs, work) = async_channel::bounded(4);
+        let History { search, writer, .. } = open(dir.path(), tx, work, Box::new(|_, _| Ok(())))?;
+        let version = search.reset();
+        let filter = Arc::new(Filter::default());
+        assert!(search.request(version, &filter, Read::Page(0)));
+        assert!(matches!(rx.recv_blocking()?, Message::Page(_, Ok(_))));
+        db.insert_batch(&[ClipItem::text("D")])?;
+        assert!(search.request(
+            version,
+            &filter,
+            Read::Range {
+                ticket: 1,
+                from: 0,
+                to: 1
+            }
+        ));
+        assert!(matches!(rx.recv_blocking()?, Message::Range(_, 1, Err(_))));
+        assert!(search.request(search.reset(), &filter, Read::Page(0)));
+        let Message::Page(_, Ok(fresh)) = rx.recv_blocking()? else {
+            panic!()
+        };
+        assert_eq!(fresh.rows[0].preview, "D");
+        drop(jobs);
+        assert!(writer.join().is_ok());
+        Ok(())
+    }
 
     #[test]
     fn paged_results_ignore_superseded_searches_and_load_full_formats() -> Result<()> {
@@ -504,6 +567,13 @@ mod tests {
                 .iter()
                 .any(|f| f.name == "Biff12" && f.data == [0, 255, 4, 0])
         );
+        let plain = PasteMode::Original.resolve(true);
+        let text = load(&db, &[id], Paste::new(plain), "")?;
+        assert_eq!(text.formats.len(), 1);
+        assert_eq!(text.formats[0].name, "CF_UNICODETEXT");
+        for mode in [PasteMode::AllFormats, PasteMode::CopyOnly] {
+            assert_eq!(mode.resolve(true), mode);
+        }
         assert_eq!(std::fs::read(source)?, original);
         Ok(())
     }

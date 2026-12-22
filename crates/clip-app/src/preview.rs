@@ -170,10 +170,38 @@ fn language(text: &mut String) -> Option<&'static str> {
     }
 }
 
+const BLOCK_ROWS: usize = 128;
+
+// Both indexing and scrolling use the same byte boundaries. Keep line endings
+// in the source range so syntax spans stay relative to the original text.
+fn wrapped_lines(
+    text: &str,
+    start: usize,
+    code: bool,
+) -> impl Iterator<Item = (Range<usize>, usize)> {
+    let columns = if code { 512 } else { 38 };
+    let mut next = Some(start);
+    std::iter::from_fn(move || {
+        let start = next.take()?;
+        let mut width = 0;
+        for (offset, c) in text[start..].char_indices() {
+            let advance = if c.is_ascii() { 1 } else { 2 };
+            if c == '\n' || width + advance > columns {
+                let end = start + offset + usize::from(c == '\n');
+                next = Some(end);
+                return Some((start..end, width));
+            }
+            width += advance;
+        }
+        Some((start..text.len(), width))
+    })
+}
+
 struct Body {
     text: String,
     language: Option<&'static str>,
-    starts: Vec<usize>,
+    blocks: Box<[usize]>,
+    line_count: usize,
     widest: usize,
     styles: Vec<(Range<usize>, HighlightStyle)>,
 }
@@ -220,46 +248,46 @@ impl Body {
                 styles = highlighter.styles(&(0..text.len()), theme);
             }
         }
-        // Long single-line payloads also need virtualization. Split only at UTF-8 boundaries.
-        let mut starts = vec![0];
+        let mut blocks = Vec::new();
+        let mut line_count = 0usize;
         let mut widest = 0;
         let mut max_width = 0;
-        let mut width = 0;
-        let max_columns = if language.is_some() { 512 } else { 38 };
-        for (i, c) in text.char_indices() {
-            if c == '\n' {
-                starts.push(i + 1);
-                width = 0;
-                continue;
+        for (row, width) in wrapped_lines(&text, 0, language.is_some()) {
+            if line_count.is_multiple_of(BLOCK_ROWS) {
+                blocks.push(row.start);
             }
-            let advance = if c.is_ascii() { 1 } else { 2 };
-            if width + advance > max_columns {
-                starts.push(i);
-                width = 0;
-            }
-            width += advance;
             if width > max_width {
                 max_width = width;
-                widest = starts.len() - 1;
+                widest = line_count;
             }
+            line_count += 1;
         }
         Self {
             text,
             language,
-            starts,
+            blocks: blocks.into_boxed_slice(),
+            line_count,
             widest,
             styles,
         }
     }
 
-    fn line(&self, index: usize) -> StyledText {
-        let start = self.starts[index];
-        let end = self
-            .starts
-            .get(index + 1)
+    fn rows(&self, range: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        // Seek once per viewport, then walk at most one partial block before it.
+        let start = self
+            .blocks
+            .get(range.start / BLOCK_ROWS)
             .copied()
             .unwrap_or(self.text.len());
-        let line = self.text[start..end].trim_end_matches(['\r', '\n']);
+        wrapped_lines(&self.text, start, self.language.is_some())
+            .skip(range.start % BLOCK_ROWS)
+            .take(range.len().min(self.line_count.saturating_sub(range.start)))
+            .map(|(row, _)| row)
+    }
+
+    fn line(&self, row: Range<usize>) -> StyledText {
+        let start = row.start;
+        let line = self.text[row].trim_end_matches(['\r', '\n']);
         let end = start + line.len();
         let first = self.styles.partition_point(|(r, _)| r.end <= start);
         let spans = self.styles[first..]
@@ -278,15 +306,15 @@ impl Body {
         let body = Arc::clone(self);
         uniform_list(
             ("preview-lines", id as u64),
-            self.starts.len(),
+            self.line_count,
             move |range, _, _| {
-                range
-                    .map(|i| {
+                body.rows(range)
+                    .map(|row| {
                         div()
                             .h(px(20.))
                             .line_height(px(20.))
                             .whitespace_nowrap()
-                            .child(body.line(i))
+                            .child(body.line(row))
                     })
                     .collect()
             },
@@ -294,7 +322,7 @@ impl Body {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item(Some(self.widest))
         .w_full()
-        .h(px((self.starts.len().min(12) * 20) as f32))
+        .h(px((self.line_count.min(12) * 20) as f32))
         .flex_none()
         .text_size(px(13.))
         .when(self.language.is_some() || paths, |d| d.font(design::mono()))
@@ -532,16 +560,62 @@ mod tests {
                 .any(|(_, style)| style.color.is_some())
         );
         assert!(json.body.text.contains("\n  \"名称\": \"示例\""));
-        for i in 0..json.body.starts.len() {
-            let _line = json.body.line(i);
+        for row in json.body.rows(0..json.body.line_count) {
+            let _line = json.body.line(row);
         }
         let long = build(&reader, ids[1], false, &theme)?;
         assert_eq!(long.body.text, text);
-        assert!(long.body.starts.len() > 1000);
-        assert!(long.body.starts.iter().all(|&p| text.is_char_boundary(p)));
+        assert!(long.body.line_count > 1000);
+        assert!(
+            long.body
+                .rows(0..long.body.line_count)
+                .all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
+        );
         let swatch = build(&reader, ids[2], false, &theme)?;
         assert_eq!(swatch.color, Some(0x00ff00ff));
         Ok(())
+    }
+
+    #[test]
+    fn sparse_lines_cover_wraps_blank_rows_and_random_access() {
+        let text = format!(
+            "{}{}中🦀\r\n\n{}\n",
+            "\n".repeat(127),
+            "a".repeat(37),
+            "字".repeat(19)
+        );
+        let body = Body::new(text, &HighlightTheme::default_dark());
+        assert_eq!(body.line_count, 132);
+        assert_eq!(body.widest, 130);
+        assert_eq!(body.blocks.len(), 2);
+        let rows = |range| body.rows(range).map(|r| &body.text[r]).collect::<Vec<_>>();
+        assert_eq!(
+            rows(127..132),
+            [
+                "a".repeat(37),
+                "中🦀\r\n".into(),
+                "\n".into(),
+                format!("{}\n", "字".repeat(19)),
+                String::new()
+            ]
+        );
+        assert_eq!(rows(128..130), ["中🦀\r\n", "\n"]);
+        assert_eq!(rows(131..132), [""]);
+        assert!(rows(132..132).is_empty());
+        assert!(rows(256..257).is_empty());
+        assert_eq!(rows(0..132).concat(), body.text);
+    }
+
+    #[test]
+    fn newline_dense_preview_stores_one_offset_per_block() {
+        let body = Body::new("\n".repeat(1 << 20), &HighlightTheme::default_dark());
+        assert_eq!(body.line_count, (1 << 20) + 1);
+        assert_eq!(body.blocks.len(), (1 << 13) + 1);
+        assert_eq!(body.widest, 0);
+        assert_eq!(
+            body.rows((1 << 20)..body.line_count).next(),
+            Some(body.text.len()..body.text.len())
+        );
     }
 
     #[test]

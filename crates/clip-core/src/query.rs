@@ -8,6 +8,9 @@ pub enum Term {
     App(String),
     Group(String),
     Pin(bool),
+    Keep(bool),
+    Note(String),
+    Alias(String),
     Ocr(String),
     File(String),
 }
@@ -37,18 +40,39 @@ impl Query {
 
     /// Keep the original spelling, quotes and whitespace of the other terms.
     pub fn remove_term(input: &str, index: usize) -> Result<String, QueryError> {
-        let mut range = None;
+        Self::without(input, |i, _| i == index)
+    }
+
+    pub fn toggle_pinned(input: &str) -> Result<String, QueryError> {
+        let mut pinned = false;
+        let mut result = Self::without(input, |_, term| {
+            pinned |= matches!(term, Term::Pin(true));
+            matches!(term, Term::Pin(_))
+        })?;
+        if !pinned {
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            result.push_str("pin:true");
+        }
+        Ok(result)
+    }
+
+    fn without(
+        input: &str,
+        mut remove: impl FnMut(usize, Term) -> bool,
+    ) -> Result<String, QueryError> {
+        let mut result = String::new();
+        let mut from = 0;
         let mut position = 0;
-        Self::visit(input, |span, _| {
-            if position == index {
-                range = Some(span);
+        Self::visit(input, |span, term| {
+            if remove(position, term) {
+                result.push_str(&input[from..span.start]);
+                from = span.end;
             }
             position += 1;
         })?;
-        let mut result = input.to_owned();
-        if let Some(span) = range {
-            result.replace_range(span, "");
-        }
+        result.push_str(&input[from..]);
         Ok(result.trim().to_owned())
     }
 
@@ -106,6 +130,7 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
         return Ok(Term::Text(token));
     };
     let invalid = || QueryError::InvalidValue(key.into());
+    let boolean = || value.to_ascii_lowercase().parse().map_err(|_| invalid());
     let term = match key.to_ascii_lowercase().as_str() {
         "type" => Term::Kind(match value.to_ascii_lowercase().as_str() {
             "text" => FormatKind::Text,
@@ -116,7 +141,10 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
             "custom" => FormatKind::Custom,
             _ => return Err(invalid()),
         }),
-        "pin" => Term::Pin(value.to_ascii_lowercase().parse().map_err(|_| invalid())?),
+        "pin" => Term::Pin(boolean()?),
+        "keep" => Term::Keep(boolean()?),
+        "note" => Term::Note(value.into()),
+        "alias" => Term::Alias(value.into()),
         "app" => Term::App(value.into()),
         "group" => Term::Group(value.into()),
         "ocr" => Term::Ocr(value.into()),
@@ -132,6 +160,20 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_toggle_keeps_quoted_literals_and_replaces_contradictory_pins() {
+        let base = r#""pin:true" group:"Dev Ops" note:草稿"#;
+        let pinned = format!("{base} pin:true");
+        assert_eq!(Query::toggle_pinned(base).unwrap(), pinned);
+        assert_eq!(Query::toggle_pinned(&pinned).unwrap(), base);
+        assert_eq!(
+            Query::toggle_pinned("pin:false pin:false").unwrap(),
+            "pin:true"
+        );
+        assert_eq!(Query::toggle_pinned("pin:true pin:false").unwrap(), "");
+        assert!(Query::toggle_pinned(r#"note:"a"#).is_err());
+    }
 
     #[test]
     fn removing_one_chip_preserves_literals_quoted_groups_and_duplicate_filters() {
@@ -192,7 +234,15 @@ mod tests {
 
     #[test]
     fn rejects_invalid_filters_and_unterminated_phrases() {
-        for bad in ["app:", "pin:maybe", "type:video", "ocr:\" \""] {
+        for bad in [
+            "app:",
+            "pin:maybe",
+            "type:video",
+            "ocr:\" \"",
+            "keep:1",
+            "alias:",
+            "note:\" \"",
+        ] {
             assert!(matches!(
                 Query::parse(bad),
                 Err(QueryError::InvalidValue(_))

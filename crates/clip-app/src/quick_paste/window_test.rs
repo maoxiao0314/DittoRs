@@ -4,7 +4,7 @@ use clip_core::model::{ClipItem, GroupNode, PasteTransform};
 use clip_store::Store;
 use gpui_kit::{
     AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, Result, Task,
-    WindowOptions, assets::Assets,
+    assets::Assets,
 };
 use std::{io, sync::mpsc};
 
@@ -34,11 +34,7 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
     let (done, outcome) = mpsc::channel();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
-        let options = WindowOptions {
-            show: false,
-            focus: false,
-            ..Default::default()
-        };
+        let options = crate::overlay::popup_options(640., 480.);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
                 QuickPasteWindow::new(
@@ -71,8 +67,17 @@ async fn exercise(
 ) -> Result<()> {
     let (handle, view) = opening.await?;
     handle.update(cx, |_, window, cx| {
-        view.update(cx, |v, cx| v.focus(window, cx));
+        view.update(cx, |v, cx| {
+            v.focus(window, cx);
+            v.migration.candidate = Some("sample.db".into());
+            v.pending.remove(&0);
+            assert!(v.empty_history());
+        });
         window.draw(cx).clear(cx);
+        view.update(cx, |v, _| {
+            v.migration.candidate = None;
+            v.pending.insert(0);
+        });
     })?;
     let press = |key: &'static str, cx: &mut AsyncApp| -> Result<()> {
         let stroke = Keystroke::parse(key)?;
@@ -99,6 +104,15 @@ async fn exercise(
                 return Err(io::Error::other("group switch failed").into());
             }
         }
+    }
+    for (key, index) in [
+        ("ctrl-end", 2),
+        ("ctrl-home", 0),
+        ("pagedown", 2),
+        ("pageup", 0),
+    ] {
+        press(key, cx)?;
+        assert_eq!(view.read_with(cx, |v, _| v.selected), index);
     }
     press("shift-down", cx)?;
     view.update(cx, |v, cx| {
@@ -256,7 +270,15 @@ async fn exercise(
         assert!(v.settings.focus.is_none());
         assert!(v.input.read(cx).focus_handle(cx).is_focused(window));
     })?;
+    for expected in ["pin:true", ""] {
+        press("ctrl-shift-p", cx)?;
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.input.read(cx).value().to_string()),
+            expected
+        );
+    }
     press("alt-q", cx)?;
+    press("ctrl-shift-p", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
         return Err(io::Error::other("alias search was not activated").into());
     }

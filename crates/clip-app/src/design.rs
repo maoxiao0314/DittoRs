@@ -63,6 +63,28 @@ pub fn mono() -> Font {
         .map_or_else(|| stack(MONO, &[]), |fonts| fonts.mono.clone())
 }
 
+fn accent_label(accent: Hsla) -> Hsla {
+    let luminance = |color: Hsla| {
+        let rgb = color.to_rgb();
+        let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    // Compare the contrast ratios for the two label colors in linear sRGB.
+    let dark = rgb(0x101720).into();
+    let background = luminance(accent) + 0.05;
+    if background / (luminance(dark) + 0.05) > 1.05 / background {
+        dark
+    } else {
+        rgb(0xffffff).into()
+    }
+}
+
 pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
     let fonts = FONTS.get_or_init(|| {
         let installed = cx.text_system().all_font_names();
@@ -126,11 +148,7 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         c.danger_foreground = tone(0xffffff, 0x211012);
         c.blue = accent;
         c.primary = accent;
-        c.primary_foreground = if accent.l > 0.62 {
-            rgb(0x101720).into()
-        } else {
-            rgb(0xffffff).into()
-        };
+        c.primary_foreground = accent_label(accent);
         c.primary_hover = accent.blend(c.foreground.opacity(0.08));
         c.primary_active = accent.blend(c.foreground.opacity(0.16));
         c.ring = accent;
@@ -160,6 +178,19 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_labels_account_for_the_brightness_of_saturated_colors() {
+        for (color, foreground) in [
+            (0xffff00, 0x101720),
+            (0x00ff00, 0x101720),
+            (0x0000ff, 0xffffff),
+            (0x305eca, 0xffffff),
+            (0x94b6ff, 0x101720),
+        ] {
+            assert_eq!(accent_label(rgb(color).into()), Hsla::from(rgb(foreground)));
+        }
+    }
 
     #[test]
     fn font_selection_keeps_the_stack_order_when_jetbrains_is_absent() {
