@@ -16,10 +16,14 @@ Both programs accept `--data-dir`, which takes precedence over `DITTORS_DATA_DIR
 
 Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 
+Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl + backtick / Esc | Open history / go back or hide |
 | ↑ ↓ or Ctrl+P / Ctrl+N | Move through results |
+| Page Up / Page Down · Ctrl+Home / Ctrl+End | Move one page or to the first or last result. Hold Shift to extend a selection |
+| Ctrl+Shift+P / Ctrl+D | Show only pinned clips in the current search / toggle protection from automatic deletion |
 | Enter / Shift+Enter / Ctrl+Enter | Paste / paste plain text / copy only |
 | Alt+Enter / Ctrl+1–9 | Paste all formats / paste a numbered result |
 | Ctrl+click / Shift+click | Select in click order / select a range |
@@ -42,9 +46,12 @@ Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-
 .\dittors-cli.exe import-ditto .\Ditto.db --limit 1000
 .\dittors-cli.exe import-ditto .\Ditto.db
 .\dittors-cli.exe search "type:img" --count-only
+.\dittors-cli.exe search "keep:true" --offset 20 --limit 20
 ```
 
-The importer reads the source in batches and preserves groups, sticky order, notes, aliases, format names and original payload bytes. Check `skipped` and `skipped_groups` for damaged records. Keep the source backup until you have checked the result. `--count-only` counts matches up to the search limit.
+The importer reads the source in batches and preserves groups, sticky order, notes, aliases, format names and original payload bytes. Check `skipped` and `skipped_groups` for damaged records. Keep the source backup until you have checked the result.
+
+The last search skips 20 matching clips and prints the next 20. Add `--count-only` to count just that page without printing clipboard text. The default limit is 20.
 
 ## Privacy and recovery
 
@@ -59,6 +66,8 @@ The CLI accepts a new archive name and restores only to a new or empty directory
 .\dittors-cli.exe --data-dir .\restored restore .\history.tar
 .\dittors-cli.exe --data-dir .\restored doctor
 ```
+
+For a suspected privacy issue, see [private reporting](SECURITY.md). The [performance guide](docs/PERFORMANCE.md) explains how to compare versions using synthetic data.
 
 ## Build from WSL2
 
