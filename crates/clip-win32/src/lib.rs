@@ -9,6 +9,7 @@ mod hotkeys;
 pub mod ocr;
 mod popup;
 mod pump;
+pub mod startup;
 mod target;
 mod worker;
 
@@ -25,10 +26,10 @@ use clip_core::model::ClipItem;
 use thiserror::Error;
 
 pub use clipboard::PasteGuard;
-pub use config::{Config, Hotkey, PasteKeys, PasteRule, ThemeMode};
+pub use config::{Colors, Config, Hotkey, PasteKeys, PasteRule, ThemeMode};
 pub use popup::{Anchor, Popup, show_error};
 pub use pump::Controls;
-pub use target::{Placement, Target, enable_dpi, snapshot};
+pub use target::{Placement, Target, enable_dpi, process_permissions, snapshot};
 use worker::Work;
 
 #[derive(Debug, Error)]
@@ -138,12 +139,17 @@ pub struct Daemon {
 
 impl Daemon {
     /// Check registration and release everything without opening the clipboard.
-    pub fn probe(hotkey: Hotkey) -> Result<Status> {
+    pub fn probe(hotkey: Hotkey, queue: Hotkey) -> Result<(Status, Option<String>)> {
         enable_dpi()?;
         let (events, _) = mpsc::channel();
         let (commands, _) = mpsc::channel();
-        let (_, status) = pump::Thread::start(hotkey, pump::Mode::Probe, commands, events)?;
-        Ok(status)
+        let (probe, status) = pump::Thread::start(hotkey, pump::Mode::Probe, commands, events)?;
+        let queue_conflict = probe
+            .controls
+            .bind(0, Some(queue))
+            .err()
+            .map(|e| e.to_string());
+        Ok((status, queue_conflict))
     }
 
     pub fn start(config: Config) -> Result<Self> {

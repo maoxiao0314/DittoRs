@@ -39,6 +39,7 @@ pub(super) enum Command {
     QueueAdd,
     QueuePanel,
     Vault,
+    Settings,
     Escape,
 }
 
@@ -92,6 +93,7 @@ pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
         ("q", true, false, false) => QueueAdd,
         ("q", true, false, true) => QueuePanel,
         ("l", true, false, true) => Vault,
+        (",", true, false, false) => Settings,
         (key, ctrl, alt, false) if ctrl || alt => {
             let [digit @ b'1'..=b'9'] = key.as_bytes() else {
                 return None;

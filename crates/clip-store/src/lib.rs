@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod backup;
 mod blob;
 mod dib;
 pub mod import;
 pub mod media;
 mod organize;
+pub mod profile;
 mod search;
 pub mod vault;
 
@@ -25,6 +27,8 @@ pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("backup or integrity check: {0}")]
+    Integrity(&'static str),
     #[error("{0}")]
     Edit(&'static str),
     #[error("history database: {0}")]

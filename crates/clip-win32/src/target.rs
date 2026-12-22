@@ -13,7 +13,8 @@ use windows::{
         },
         Security::{
             GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
-            SECURITY_MAX_SID_SIZE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+            SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+            TokenElevation, TokenIntegrityLevel,
         },
         System::{
             DataExchange::GetClipboardOwner,
@@ -299,6 +300,26 @@ impl Target {
     }
 }
 
+/// Return the current process's elevation flag and mandatory integrity RID.
+pub fn process_permissions() -> Result<(bool, u32)> {
+    let mut token = Owned::<HANDLE>::default();
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0;
+    // SAFETY: The current process is borrowed, and the token and typed output live through the query.
+    unsafe {
+        let current = GetCurrentProcess();
+        OpenProcessToken(current, TOKEN_QUERY, &mut *token)?;
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )?;
+        Ok((elevation.TokenIsElevated != 0, integrity(current)?))
+    }
+}
+
 fn integrity(process: HANDLE) -> Result<u32> {
     #[repr(C)]
     struct Level {
@@ -433,6 +454,7 @@ mod tests {
         let current = unsafe { GetCurrentProcess() };
         let reopened = process(std::process::id())?;
         assert_eq!(integrity(current)?, integrity(*reopened)?);
+        assert_eq!(process_permissions()?.1, integrity(current)?);
         Ok(())
     }
 

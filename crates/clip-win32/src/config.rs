@@ -114,10 +114,43 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
+pub struct HexColor(pub u32);
+
+impl TryFrom<String> for HexColor {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        let Some(hex) = value
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+        else {
+            return Err("颜色必须为 #RRGGBB");
+        };
+        u32::from_str_radix(hex, 16)
+            .map(Self)
+            .map_err(|_| "无效的 RGB 色值")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Colors {
+    pub accent: Option<HexColor>,
+    pub background: Option<HexColor>,
+    pub foreground: Option<HexColor>,
+    pub muted: Option<HexColor>,
+    pub muted_foreground: Option<HexColor>,
+    pub border: Option<HexColor>,
+    pub selection: Option<HexColor>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub separator: String,
     pub theme: ThemeMode,
+    pub colors: Colors,
     pub anchor: Anchor,
     pub hide_on_blur: bool,
     pub policy: CapturePolicy,
@@ -163,6 +196,7 @@ impl Default for Config {
         Self {
             separator: "\r\n".into(),
             theme: ThemeMode::System,
+            colors: Colors::default(),
             anchor: Anchor::Caret,
             hide_on_blur: true,
             policy,
@@ -190,6 +224,7 @@ impl Default for Config {
 struct Settings {
     separator: Option<String>,
     theme: ThemeMode,
+    colors: Colors,
     anchor: Anchor,
     hide_on_blur: Option<bool>,
     hotkey: Option<String>,
@@ -222,6 +257,7 @@ impl Config {
         let s: Settings = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
         let mut config = Self {
             theme: s.theme,
+            colors: s.colors,
             anchor: s.anchor,
             hide_on_blur: s.hide_on_blur.unwrap_or(true),
             plain_text: s.plain_text,
@@ -303,6 +339,26 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theme_colors_are_optional_and_strict() -> super::Result<()> {
+        let config =
+            super::Config::parse("theme='dark'\n[colors]\naccent='#01aBcD'\nselection='#263557'")?;
+        assert_eq!(config.colors.accent, Some(super::HexColor(0x01abcd)));
+        assert_eq!(config.colors.selection, Some(super::HexColor(0x263557)));
+        assert_eq!(config.colors.border, None);
+        assert_eq!(super::Config::parse("")?.colors, super::Colors::default());
+        for invalid in [
+            "accent='tomato'",
+            "accent='#+12345'",
+            "accent='#abc'",
+            "accent='#112233ff'",
+            "other='#000000'",
+        ] {
+            assert!(super::Config::parse(&format!("[colors]\n{invalid}")).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn privacy_defaults_and_queue_chord_are_validated_together() -> super::Result<()> {
         use super::{Config, Duration, SensitivePolicy};

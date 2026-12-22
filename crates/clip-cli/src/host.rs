@@ -57,8 +57,32 @@ fn registrations(hotkey: Hotkey, status: &Status) {
 }
 
 pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
-    let status = Daemon::probe(config.hotkey)?;
+    let (elevated, integrity) = clip_win32::process_permissions()?;
+    println!("permissions elevated={elevated} integrity_rid={integrity}");
+    let languages = std::thread::Builder::new()
+        .name("ocr-probe".into())
+        .spawn(clip_win32::ocr::installed_languages)?
+        .join()
+        .map_err(|_| "OCR probe failed")?;
+    match languages {
+        Ok(tags) => println!(
+            "ocr_enabled={} ocr_available={} ocr_languages={}",
+            config.ocr_enabled,
+            !tags.is_empty(),
+            tags.join(",")
+        ),
+        Err(error) => println!("ocr_available=false reason={error}"),
+    }
+    let (status, queue_conflict) = Daemon::probe(config.hotkey, config.queue_hotkey)?;
     registrations(config.hotkey, &status);
+    println!(
+        "queue_hotkey={} registered={}",
+        config.queue_hotkey,
+        queue_conflict.is_none()
+    );
+    if let Some(reason) = &queue_conflict {
+        println!("queue_hotkey_conflict={reason}");
+    }
     println!(
         "debounce_ms={} max_format_bytes={} max_total_bytes={} plain_text={}",
         config.policy.debounce.as_millis(),
@@ -84,7 +108,8 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
         }
         Err(error) => eprintln!("foreground_unavailable={error}"),
     }
-    if status.hotkey_error.is_some() || !status.session || !status.tray {
+    if status.hotkey_error.is_some() || queue_conflict.is_some() || !status.session || !status.tray
+    {
         return Err("Windows registration incomplete".into());
     }
     Ok(())

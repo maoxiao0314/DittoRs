@@ -8,10 +8,11 @@ use std::{
 };
 
 use async_channel::Sender;
-use clip_win32::{Config, ThemeMode};
+use clip_win32::{Colors, Config, ThemeMode};
 use gpui_kit::{
-    App, Result,
+    App, Global, Hsla, Result, Window,
     component::{Theme, ThemeMode as Appearance},
+    rgb,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -30,12 +31,76 @@ pub fn settings(dir: &Path) -> Result<Config> {
     Ok(Config::parse(&fs::read_to_string(path)?)?)
 }
 
-pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
-    match mode {
-        ThemeMode::System => Theme::sync_system_appearance(None, cx),
-        ThemeMode::Light => Theme::change(Appearance::Light, None, cx),
-        ThemeMode::Dark => Theme::change(Appearance::Dark, None, cx),
+struct SystemPalette(Option<Colors>);
+impl Global for SystemPalette {}
+
+pub fn apply_theme(config: &Config, cx: &mut App) {
+    let mode = match config.theme {
+        ThemeMode::System => cx.window_appearance().into(),
+        ThemeMode::Light => Appearance::Light,
+        ThemeMode::Dark => Appearance::Dark,
+    };
+    cx.set_global(SystemPalette(
+        (config.theme == ThemeMode::System).then_some(config.colors),
+    ));
+    set_palette(mode, config.colors, cx);
+}
+
+pub fn sync_appearance(window: &Window, cx: &mut App) {
+    if let Some(colors) = cx.try_global::<SystemPalette>().and_then(|p| p.0) {
+        set_palette(window.appearance().into(), colors, cx);
     }
+}
+
+fn set_palette(mode: Appearance, colors: Colors, cx: &mut App) {
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| {
+        let color = |light, dark| -> Hsla { rgb(if mode.is_dark() { dark } else { light }).into() };
+        let accent = colors
+            .accent
+            .map_or(color(0x315dcf, 0x91b3ff), |v| rgb(v.0).into());
+        let c = &mut theme.colors;
+        c.background = colors
+            .background
+            .map_or(color(0xfbfcfe, 0x191c23), |v| rgb(v.0).into());
+        c.foreground = colors
+            .foreground
+            .map_or(color(0x192231, 0xe8edf6), |v| rgb(v.0).into());
+        c.muted = colors
+            .muted
+            .map_or(color(0xeef1f6, 0x252a34), |v| rgb(v.0).into());
+        c.muted_foreground = colors
+            .muted_foreground
+            .map_or(color(0x566477, 0xa5afc1), |v| rgb(v.0).into());
+        c.border = colors
+            .border
+            .map_or(color(0xdce2ea, 0x343b48), |v| rgb(v.0).into());
+        c.blue = accent;
+        c.cyan = color(0x087189, 0x73d2e9);
+        c.magenta = color(0x884594, 0xdca1ef);
+        c.green = color(0x167050, 0x75d8ac);
+        c.warning = color(0x925500, 0xf3bd69);
+        c.red = color(0xb83242, 0xff929a);
+        c.primary = accent;
+        c.primary_foreground = c.background;
+        c.ring = accent;
+        c.caret = accent;
+        c.input = c.border;
+        c.popover = c.background;
+        c.popover_foreground = c.foreground;
+        c.list_hover = c.muted;
+        c.list_active = colors.selection.map_or_else(
+            || {
+                c.background
+                    .blend(accent.opacity(if mode.is_dark() { 0.17 } else { 0.11 }))
+            },
+            |v| rgb(v.0).into(),
+        );
+        c.list_active_border = accent;
+        c.selection = accent.opacity(0.27);
+        c.scrollbar_thumb = c.muted_foreground.opacity(0.4);
+        c.scrollbar_thumb_hover = c.muted_foreground.opacity(0.75);
+    });
 }
 
 pub fn watch(
@@ -150,6 +215,8 @@ mod tests {
             hotkey = "Ctrl+F9"
             theme = "dark"
             separator = " | "
+            [colors]
+            accent = '#97b6f4'
             [app_rules."pwsh.exe"]
             keys = "Ctrl+V"
             delay_ms = 85
@@ -161,6 +228,7 @@ mod tests {
         };
         assert_eq!(config.hotkey.to_string(), "Ctrl+F9");
         assert_eq!(config.theme, ThemeMode::Dark);
+        assert_eq!(config.colors.accent.map(|c| c.0), Some(0x97b6f4));
         assert_eq!(config.separator, " | ");
         assert_eq!(config.rule("PWSH.EXE").keys, clip_win32::PasteKeys::CtrlV);
         assert_eq!(config.rule("pwsh.exe").delay_ms, 85);

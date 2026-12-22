@@ -120,3 +120,36 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
     assert!(success(&out, &["stats"]).contains("clips=1 blobs=1 references=1 "));
     assert_eq!(std::fs::read(&source).unwrap(), before);
 }
+
+#[test]
+fn full_backup_round_trip_refuses_overwrite_and_follows_active_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let archive = root.join("full backup.tar");
+    let file = archive.to_str().unwrap();
+    success(root, &["bench", "--count", "8"]);
+    let stats = success(root, &["stats"]);
+    assert!(success(root, &["backup", file]).contains("backup=ok blobs=8"));
+    assert!(!run(root, &["backup", file]).status.success());
+    assert!(!run(root, &["restore", file]).status.success());
+    let restored = root.join("restored-test");
+    assert!(success(&restored, &["restore", file]).contains("restore=ok blobs=8"));
+    assert_eq!(success(&restored, &["stats"]), stats);
+    success(root, &["bench", "--count", "1"]);
+    clip_store::profile::activate(root, "restored-test").unwrap();
+    assert_eq!(success(root, &["stats"]), stats);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn doctor_does_not_create_history_or_ignore_corruption() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(success(dir, &["doctor"]).contains("storage=uninitialized"));
+    assert!(!dir.join("history.db").exists());
+    success(dir, &["bench", "--count", "4"]);
+    let ok = success(dir, &["doctor"]);
+    assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=4 orphans=0"));
+    std::fs::write(dir.join("history.db"), b"bad").unwrap();
+    assert!(!run(dir, &["doctor"]).status.success());
+}

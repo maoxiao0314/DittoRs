@@ -15,6 +15,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Rope,
         highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter},
+        scroll::ScrollableElement,
     },
     prelude::FluentBuilder as _,
     *,
@@ -303,7 +304,7 @@ impl Preview {
                 .py(px(3.))
                 .bg(theme.muted)
                 .text_color(theme.blue)
-                .hover(|s| s.bg(theme.list_hover))
+                .hover(|s| s.bg(theme.list_active))
                 .on_click(move |_, _, _| {
                     let _ = ui.try_send(event(id));
                 })
@@ -311,9 +312,7 @@ impl Preview {
         };
         let scale = window.scale_factor();
         div()
-            .id(("preview", id as u64))
             .size_full()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(9.))
@@ -345,11 +344,11 @@ impl Preview {
                         .flex_none();
                     let picture = if self.original {
                         div()
-                            .id(("original", id as u64))
                             .w_full()
                             .h(px(214.))
-                            .overflow_scroll()
                             .child(picture.w(px(w as f32 / scale)).h(px(h as f32 / scale)))
+                            .overflow_scrollbar()
+                            .id(("original", id as u64))
                             .into_any_element()
                     } else {
                         picture.w_full().h(px(180.)).into_any_element()
@@ -390,10 +389,12 @@ impl Preview {
                     .flex_wrap()
                     .justify_between()
                     .gap(px(4.))
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .child(div().text_color(theme.muted_foreground).child(key.clone()))
                     .child(div().child(value.clone()))
             }))
+            .overflow_y_scrollbar()
+            .id(("preview", id as u64))
             .into_any_element()
     }
 }

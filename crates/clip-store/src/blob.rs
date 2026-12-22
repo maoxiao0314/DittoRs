@@ -37,7 +37,7 @@ pub(crate) fn content_hash(formats: &[StagedFormat]) -> Hash {
     combined.finalize()
 }
 
-fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
+pub(crate) fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
     let hex = hash.to_hex();
     let ext = if codec == "webp" { "webp" } else { "zst" };
     root.join(&hex[..2])
@@ -153,7 +153,7 @@ fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Writ
     Ok(())
 }
 
-fn verify(root: &Path, hash: &Hash, codec: &str, size: usize) -> Result<()> {
+pub(crate) fn verify(root: &Path, hash: &Hash, codec: &str, size: usize) -> Result<()> {
     let mut digest = blake3::Hasher::new();
     decode(root, hash, codec, size, &mut digest)?;
     if digest.finalize() != *hash {
@@ -182,8 +182,16 @@ fn shard(entry: &fs::DirEntry) -> io::Result<bool> {
 
 // Hold an IMMEDIATE transaction throughout so a concurrent writer cannot publish mid-sweep.
 pub(crate) fn sweep(db: &Connection, root: &Path) -> Result<usize> {
+    orphans(db, root, fs::remove_file)
+}
+
+pub(crate) fn orphans(
+    db: &Connection,
+    root: &Path,
+    mut visit: impl FnMut(PathBuf) -> io::Result<()>,
+) -> Result<usize> {
     let mut known = db.prepare("SELECT 1 FROM blobs WHERE hash = ? AND compression = ?")?;
-    let mut removed = 0;
+    let mut count = 0;
     for first in fs::read_dir(root)? {
         let first = first?;
         if !shard(&first)? {
@@ -212,11 +220,11 @@ pub(crate) fn sweep(db: &Connection, root: &Path) -> Result<usize> {
                     && file.path() == path(root, &hash, codec)
                     && !known.exists([hex, codec])?
                 {
-                    fs::remove_file(file.path())?;
-                    removed += 1;
+                    visit(file.path())?;
+                    count += 1;
                 }
             }
         }
     }
-    Ok(removed)
+    Ok(count)
 }

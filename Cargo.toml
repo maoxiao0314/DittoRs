@@ -11,7 +11,7 @@ members = [
 default-members = ["crates/clip-core", "crates/clip-store", "crates/clip-migrate", "crates/clip-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -50,4 +50,13 @@ serde = { version = "1", features = ["derive"] }
 toml = "1.2"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tempfile = "3"
+tar = { version = "0.4.46", default-features = false }
 clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.release.package."*"]
+codegen-units = 8

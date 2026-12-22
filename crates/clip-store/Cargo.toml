@@ -15,7 +15,8 @@ html5ever.workspace = true
 getrandom.workspace = true
 image.workspace = true
 jiff.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true

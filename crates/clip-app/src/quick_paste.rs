@@ -2,6 +2,7 @@ mod actions;
 mod extras;
 mod panel;
 mod private;
+mod settings;
 #[cfg(test)]
 mod window_test;
 
@@ -18,6 +19,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable,
         input::{Input, InputEvent, InputState},
+        scroll::{Scrollbar, ScrollbarMode},
     },
     prelude::FluentBuilder as _,
     *,
@@ -44,6 +46,7 @@ pub struct QuickPasteWindow {
     panel: Option<Panel>,
     editor: Entity<InputState>,
     private: private::Private,
+    settings: settings::Preferences,
     pub(crate) queue: clip_core::queue::PasteQueue,
     queue_cursor: usize,
     queue_panel: bool,
@@ -85,6 +88,11 @@ impl QuickPasteWindow {
                 this.reload(cx);
             }
         });
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            crate::config::sync_appearance(window, cx);
+            this.inspecting = None;
+            cx.notify();
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_private(window, cx);
@@ -116,6 +124,7 @@ impl QuickPasteWindow {
             panel: None,
             editor,
             private: private::Private::default(),
+            settings: settings::Preferences::default(),
             queue: Default::default(),
             queue_cursor: 0,
             queue_panel: false,
@@ -139,7 +148,7 @@ impl QuickPasteWindow {
             scroll: UniformListScrollHandle::new(),
             paused: false,
             error: None,
-            _subscriptions: vec![change, activation, keys],
+            _subscriptions: vec![change, activation, appearance, keys],
         };
         this.reload(cx);
         this
@@ -155,6 +164,7 @@ impl QuickPasteWindow {
         if self.private.open {
             self.close_private(window, cx);
         }
+        self.settings.close();
         self.active = false;
         self.queue_panel = false;
         self.pending_enqueue = false;
@@ -505,6 +515,7 @@ impl QuickPasteWindow {
                 cx.notify();
                 return;
             }
+            Settings => return self.open_settings(window, cx),
             Vault => return self.open_private(window, cx),
             Import => {
                 let _ = self.ui.try_send(Message::Import);
@@ -545,6 +556,10 @@ impl QuickPasteWindow {
 
     fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.settings.focus.is_some() {
+            self.settings_key(key, window, cx);
+            return;
+        }
         if self.private.open {
             self.private_key(key, window, cx);
             return;
@@ -569,7 +584,7 @@ impl QuickPasteWindow {
     }
     fn row(&self, index: usize, now: i64, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let base = div().w_full().h(px(40.)).px(px(8.)).py(px(1.));
+        let base = div().w_full().h(px(40.)).pl(px(8.)).pr(px(12.)).py(px(1.));
         let Some(row) = self.get(index) else {
             return base
                 .child(div().h(px(38.)).rounded_md().bg(theme.muted.opacity(0.35)))
@@ -613,7 +628,7 @@ impl QuickPasteWindow {
             .px(px(10.))
             .gap(px(10.))
             .cursor_pointer()
-            .when(selected, |el| el.bg(theme.blue.opacity(0.13)))
+            .when(selected, |el| el.bg(theme.list_active))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
             .when(self.preview_open, |el| {
                 el.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
@@ -686,7 +701,7 @@ impl QuickPasteWindow {
                     div()
                         .max_w(px(80.))
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(theme.blue)
                         .child(format!("/{key}")),
                 )
@@ -699,7 +714,7 @@ impl QuickPasteWindow {
                             .max_w(px(112.))
                             .truncate()
                             .text_color(theme.muted_foreground)
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .child(key.clone()),
                     )
                 },
@@ -707,7 +722,7 @@ impl QuickPasteWindow {
             .when(row.dont_auto_delete, |el| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(theme.green)
                         .child("保留"),
                 )
@@ -729,23 +744,23 @@ impl QuickPasteWindow {
                         .py(px(2.))
                         .bg(theme.foreground.opacity(0.06))
                         .text_color(theme.muted_foreground)
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .child(app_name(app).to_owned()),
                 )
             })
             .child(
                 div()
                     .flex_none()
-                    .w(px(54.))
+                    .w(px(58.))
                     .text_right()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child(relative_time(now, row.last_used_at_ms)),
             )
             .child(
                 div()
                     .flex_none()
-                    .w(px(22.))
+                    .w(px(32.))
                     .text_right()
                     .text_size(px(11.))
                     .text_color(if selected {
@@ -754,7 +769,7 @@ impl QuickPasteWindow {
                         theme.muted_foreground
                     })
                     .child(if index < 9 {
-                        format!("^{}", index + 1)
+                        format!("Ctrl {}", index + 1)
                     } else {
                         String::new()
                     }),
@@ -803,7 +818,7 @@ impl QuickPasteWindow {
                 )
                 .into_any_element();
         }
-        uniform_list(
+        let list = uniform_list(
             "history",
             self.total,
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
@@ -819,8 +834,16 @@ impl QuickPasteWindow {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0()
-        .w_full()
-        .into_any_element()
+        .w_full();
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(list)
+            .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always))
+            .into_any_element()
     }
 }
 
@@ -828,19 +851,24 @@ impl Render for QuickPasteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_preview(window, cx);
         let theme = cx.theme();
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let header = div()
             .flex()
             .items_center()
             .flex_none()
             .h(px(49.))
-            .px(px(18.))
+            .px(px(14.))
             .gap(px(10.))
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(if focused { theme.ring } else { theme.border })
             .child(
                 Icon::new(IconName::Search)
                     .with_size(px(19.))
-                    .text_color(theme.blue),
+                    .text_color(if focused {
+                        theme.ring
+                    } else {
+                        theme.muted_foreground
+                    }),
             )
             .child(
                 div()
@@ -854,6 +882,23 @@ impl Render for QuickPasteWindow {
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child(format!("{} 条", self.total)),
+            )
+            .child(
+                div()
+                    .id("settings-button")
+                    .flex_none()
+                    .size(px(30.))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.execute(Command::Settings, window, cx)
+                    }))
+                    .child(Icon::new(IconName::Settings).with_size(px(17.))),
             );
         let status = if self.paused {
             "监听已暂停".to_owned()
@@ -935,7 +980,7 @@ impl Render for QuickPasteWindow {
             .relative()
             .gap(px(3.))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
-                if !this.private.open {
+                if !this.private.open && this.settings.focus.is_none() {
                     let _ = this.ui.try_send(Message::DropFiles(paths.paths().to_vec()));
                 }
             }))
@@ -994,6 +1039,9 @@ impl Render for QuickPasteWindow {
             .child(footer)
             .when(self.queue_panel, |el| el.child(self.queue_view(cx)))
             .when_some(self.panel.as_ref(), |el, p| el.child(self.overlay(p, cx)))
+            .when(self.settings.focus.is_some(), |el| {
+                el.child(self.settings_panel(cx))
+            })
             .when(self.private.open, |el| el.child(self.private_panel(cx)))
     }
 }

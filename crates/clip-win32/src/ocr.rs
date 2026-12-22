@@ -17,6 +17,25 @@ use crate::{Error, Result};
 
 struct Apartment(PhantomData<Rc<()>>);
 
+impl Apartment {
+    fn enter() -> Result<Self> {
+        // SAFETY: Enter MTA on this worker; Drop balances each successful initialization.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+        Ok(Self(PhantomData))
+    }
+}
+
+pub fn installed_languages() -> Result<Vec<String>> {
+    let _apartment = Apartment::enter()?;
+    let languages = OcrEngine::AvailableRecognizerLanguages()?;
+    let mut tags = Vec::new();
+    for i in 0..languages.Size()? {
+        tags.push(languages.GetAt(i)?.LanguageTag()?.to_string_lossy());
+    }
+    tags.sort_by_key(|tag| rank(tag));
+    Ok(tags)
+}
+
 impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: Constructed only after successful RoInitialize, and cannot leave that thread.
@@ -46,9 +65,8 @@ impl Engine {
         // SAFETY: This pseudo-handle refers to the calling worker and must not be closed.
         unsafe {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)?;
-            RoInitialize(RO_INIT_MULTITHREADED)?;
         }
-        let apartment = Apartment(PhantomData);
+        let apartment = Apartment::enter()?;
         let languages = OcrEngine::AvailableRecognizerLanguages()?;
         let mut candidates = Vec::new();
         for i in 0..languages.Size()? {

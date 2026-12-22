@@ -6,7 +6,7 @@ mod host;
 use std::{
     error::Error,
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant, SystemTime},
 };
@@ -14,20 +14,24 @@ use std::{
 use clap::{Parser, Subcommand};
 use clip_core::{model::ClipItem, query::Query};
 use clip_migrate::{Progress, import_ditto};
-use clip_store::{Reader, Store};
+use clip_store::{Reader, Store, backup, profile};
 
 #[derive(Parser)]
 #[command(version, about = "DittoRS history tools")]
 struct Cli {
-    #[arg(long, global = true, default_value = ".dittors")]
-    data_dir: PathBuf,
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Probe the Windows listener, hotkey, tray, session notifications and DPI.
+    /// Write an online snapshot and all referenced blobs to a new .tar file.
+    Backup { archive: PathBuf },
+    /// Verify and restore a trusted .tar into a new or empty data directory.
+    Restore { archive: PathBuf },
+    /// Check SQLite, blob integrity and Windows registrations and permissions.
     Doctor {
         #[cfg(windows)]
         #[command(flatten)]
@@ -86,18 +90,40 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    let root = match cli.data_dir.or_else(profile::configured_root) {
+        Some(dir) => dir,
+        None if matches!(cli.command, Command::Bench { .. }) => ".dittors".into(),
+        None => profile::default_root()?,
+    };
+    let dir = match &cli.command {
+        Command::Restore { .. } => root,
+        Command::ImportDitto { out: Some(out), .. } => profile::active(out)?,
+        _ => profile::active(&root)?,
+    };
     match cli.command {
+        Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?),
+        Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?),
         Command::Doctor {
             #[cfg(windows)]
             settings,
         } => {
+            println!(
+                "DittoRS {} data_dir={}",
+                env!("CARGO_PKG_VERSION"),
+                dir.display()
+            );
+            let health = storage_health(&dir);
+            if let Err(e) = &health {
+                eprintln!("storage_error={e}");
+            }
             #[cfg(windows)]
-            host::doctor(settings.load(&cli.data_dir)?)?;
+            host::doctor(settings.load(&dir)?)?;
             #[cfg(not(windows))]
             println!(
                 "host={} win32=unavailable run the MSVC executable on Windows",
                 std::env::consts::OS
             );
+            health?;
         }
         #[cfg(windows)]
         Command::WatchStdout {
@@ -105,23 +131,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             on_hotkey,
             seconds,
         } => {
-            host::watch(settings.load(&cli.data_dir)?, on_hotkey, seconds)?;
+            host::watch(settings.load(&dir)?, on_hotkey, seconds)?;
         }
-        Command::ImportDitto { path, out, limit } => {
+        Command::ImportDitto { path, limit, .. } => {
             let start = Instant::now();
-            let dir = out.as_deref().unwrap_or(&cli.data_dir);
-            let report = import_ditto(&path, dir, limit, |p| {
+            let report = import_ditto(&path, &dir, limit, |p| {
                 eprintln!("progress {}", import_stats(p, start.elapsed()));
             })?;
             println!("complete {}", import_stats(&report, start.elapsed()));
         }
-        Command::Bench { count } => bench(&mut Store::open(&cli.data_dir)?, count.get())?,
+        Command::Bench { count } => bench(&mut Store::open(&dir)?, count.get())?,
         Command::Search {
             query,
             limit,
             count_only,
         } => {
-            let reader = Store::open(&cli.data_dir)?.reader()?;
+            let reader = Store::open(&dir)?.reader()?;
             let (result, elapsed) = search(&reader, &query, limit.get())?;
             println!(
                 "plan={} returned={} elapsed_ms={:.3}",
@@ -136,13 +161,45 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Stats => {
-            let s = Store::open(&cli.data_dir)?.reader()?.stats()?;
+            let s = Store::open(&dir)?.reader()?.stats()?;
             println!(
                 "clips={} blobs={} references={} raw_bytes={} stored_bytes={}",
                 s.clips, s.blobs, s.references, s.raw_bytes, s.stored_bytes
             );
         }
-        Command::Gc => println!("removed={}", Store::open(&cli.data_dir)?.gc()?),
+        Command::Gc => println!("removed={}", Store::open(&dir)?.gc()?),
+    }
+    Ok(())
+}
+
+fn report(action: &str, summary: backup::Summary) {
+    println!(
+        "{action}=ok blobs={} bytes={} vault={}",
+        summary.blobs, summary.bytes, summary.vault
+    );
+}
+
+fn storage_health(dir: &Path) -> Result<(), Box<dyn Error>> {
+    if !dir.try_exists()? {
+        println!("storage=uninitialized data_dir_exists=false");
+        return Ok(());
+    }
+    let writable = tempfile::NamedTempFile::new_in(dir).is_ok();
+    println!("data_dir_writable={writable}");
+    if dir.join("history.db").try_exists()? {
+        let h = backup::inspect(dir)?;
+        println!(
+            "sqlite=ok wal={} foreign_keys=ok clips={} cas=ok blobs={} orphans={} vault={}",
+            h.wal, h.clips, h.blobs, h.orphans, h.vault
+        );
+        if !h.wal {
+            return Err("WAL is disabled".into());
+        }
+    } else {
+        println!("storage=uninitialized");
+    }
+    if !writable {
+        return Err("data directory is not writable".into());
     }
     Ok(())
 }

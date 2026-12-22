@@ -1072,7 +1072,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clip-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-channel",
  "clip-core",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "clip-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "clip-core",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "clip-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "jiff 1.1.1",
  "percent-encoding",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "clip-migrate"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "clip-core",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "clip-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -1148,6 +1148,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "rusqlite",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "zeroize",
@@ -1156,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "clip-win32"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clip-core",
  "image",
@@ -1877,6 +1878,16 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -6928,6 +6939,16 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

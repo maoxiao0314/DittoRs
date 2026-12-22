@@ -177,6 +177,33 @@ async fn exercise(
         ));
     }
     assert!(view.read_with(cx, |v, _| !v.private.open));
+    press("ctrl-,", cx)?;
+    assert!(matches!(events.try_recv()?, Message::Startup(None)));
+    view.update(cx, |v, cx| v.startup_status(Ok(false), cx));
+    for mode in ["light", "dark", "system"] {
+        let config = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
+        handle.update(cx, |_, window, cx| {
+            crate::config::apply_theme(&config, cx);
+            window.draw(cx).clear(cx);
+        })?;
+    }
+    press("r", cx)?;
+    assert!(events.is_empty());
+    press("escape", cx)?;
+    press("b", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::Archive(crate::Archive::Export)
+    ));
+    press("r", cx)?;
+    press("enter", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::Archive(crate::Archive::Restore)
+    ));
+    view.update(cx, |v, cx| v.archiving(None, cx));
+    press("escape", cx)?;
+    assert!(view.read_with(cx, |v, _| v.settings.focus.is_none()));
     press("alt-q", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
         return Err(io::Error::other("alias search was not activated").into());

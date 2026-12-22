@@ -3,7 +3,7 @@ use super::{
     actions::{TRANSFORMS, special},
 };
 use gpui_kit::{
-    component::{ActiveTheme, input::Input},
+    component::{ActiveTheme, input::Input, scroll::ScrollableElement},
     prelude::FluentBuilder as _,
     *,
 };
@@ -182,6 +182,7 @@ impl QuickPasteWindow {
                 rows.push(entry("侧栏预览", "F3", Preview));
                 rows.push(entry("粘贴队列", "Ctrl+Shift+Q", QueuePanel));
                 rows.push(entry("保险库与临时内容", "Ctrl+Shift+L", Vault));
+                rows.push(entry("设置与备份", "Ctrl+,", Settings));
                 rows.push(entry("切换分组  ›", "Ctrl+G", Groups));
                 rows.push(entry("新建下级分组", "Ctrl+F7", New));
                 if self.group.is_some() {
@@ -337,7 +338,13 @@ impl QuickPasteWindow {
             .px(px(7.))
             .py(px(3.))
             .rounded(px(5.))
-            .hover(|s| s.bg(cx.theme().list_hover))
+            .when(command == Command::Preview && self.preview_open, |d| {
+                d.bg(cx.theme().list_active).text_color(cx.theme().blue)
+            })
+            .hover(|s| {
+                s.bg(cx.theme().list_hover)
+                    .text_color(cx.theme().foreground)
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
             .child(label)
     }
@@ -434,7 +441,7 @@ impl QuickPasteWindow {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .when(i == menu.cursor, |el| {
-                                    el.bg(theme.blue.opacity(0.14)).text_color(theme.blue)
+                                    el.bg(theme.list_active).text_color(theme.blue)
                                 })
                                 .when(i != menu.cursor, |el| el.hover(|s| s.bg(theme.list_hover)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -484,7 +491,12 @@ impl QuickPasteWindow {
                             )),
                     ),
             )
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .child(list)
+                    .vertical_scrollbar(&menu.scroll),
+            )
             .into_any_element()
     }
 

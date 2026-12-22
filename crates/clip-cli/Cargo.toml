@@ -14,10 +14,10 @@ clap.workspace = true
 clip-core.workspace = true
 clip-migrate.workspace = true
 clip-store.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 clip-win32.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
-tempfile.workspace = true

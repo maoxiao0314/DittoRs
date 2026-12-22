@@ -8,9 +8,10 @@ mod media;
 mod overlay;
 mod preview;
 mod quick_paste;
+mod settings;
 
 use std::{
-    env, io,
+    io,
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
@@ -30,16 +31,14 @@ use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-fn data_dir() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("DITTORS_DATA_DIR").filter(|v| !v.is_empty()) {
-        return Ok(path.into());
-    }
-    env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("DittoRS"))
-        .ok_or_else(|| Error::Invalid("未找到 LOCALAPPDATA 目录").into())
-}
+use settings::{Archive, Completed, Paths};
 
 enum Message {
+    Startup(Option<bool>),
+    StartupStatus(clip_win32::Result<bool>),
+    RevealConfig,
+    Archive(Archive),
+    Archived(Result<Completed>),
     System(Event),
     Preview(bool),
     Inspect(media::Request),
@@ -161,6 +160,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     let capture = jobs.clone();
     let background = ui.clone();
     let (
+        paths,
         mut config,
         mut daemon,
         watcher,
@@ -173,7 +173,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         },
     ) = cx
         .background_spawn(async move {
-            let dir = data_dir()?;
+            let paths = Paths::open()?;
+            let dir = paths.current.clone();
             let config = config::settings(&dir)?;
             let updates = background.clone();
             let secrets = secrets::start(
@@ -204,10 +205,10 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 work,
                 Box::new(move |id, key| controls.bind(id, key)),
             )?;
-            Result::<_>::Ok((config, daemon, watcher, secrets, history))
+            Result::<_>::Ok((paths, config, daemon, watcher, secrets, history))
         })
         .await?;
-    cx.update(|cx| config::apply_theme(config.theme, cx));
+    cx.update(|cx| config::apply_theme(&config, cx));
     let options = WindowOptions {
         titlebar: None,
         show: false,
@@ -246,9 +247,41 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     let mut preview = config.preview;
     view.update(cx, |v, cx| v.set_preview(preview, cx));
     let mut importing = false;
+    let mut archiving = false;
     while let Ok(message) = messages.recv().await {
         match message {
             Message::System(Event::Stopped) => break,
+            Message::Startup(change) => paths.startup(change, ui.clone(), cx),
+            Message::StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
+            Message::RevealConfig => {
+                cx.update(|cx| cx.reveal_path(&paths.current.join("config.toml")))
+            }
+            Message::Archive(action) => {
+                if importing || archiving {
+                    view.update(cx, |v, cx| v.warn("已有数据任务正在运行".into(), cx));
+                } else {
+                    archiving = true;
+                    view.update(cx, |v, cx| v.archiving(Some(action), cx));
+                    paths.archive(action, ui.clone(), cx);
+                }
+            }
+            Message::Archived(result) => {
+                archiving = false;
+                view.update(cx, |v, cx| v.archiving(None, cx));
+                match result {
+                    Ok(Completed::Restart) => break,
+                    Ok(Completed::Cancelled) => {}
+                    Ok(Completed::Exported(text)) => {
+                        if !popup.is_visible() {
+                            controls.notify(&text);
+                        }
+                        view.update(cx, |v, cx| v.status(text, cx));
+                    }
+                    Err(e) => {
+                        let _ = ui.try_send(Message::Error(format!("备份或恢复失败，{e}")));
+                    }
+                }
+            }
             Message::Configured(next) => {
                 if next.preview != config.preview {
                     let _ = ui.try_send(Message::Preview(next.preview));
@@ -264,7 +297,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         .map_err(|_| Error::Stopped)?;
                 }
                 config = *next;
-                cx.update(|cx| config::apply_theme(config.theme, cx));
+                cx.update(|cx| config::apply_theme(&config, cx));
                 view.update(cx, |view, cx| {
                     view.set_preview(preview, cx);
                     view.status("配置已重载".into(), cx);
@@ -359,8 +392,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 .detach();
             }
             Message::System(Event::ImportDitto) | Message::Import => {
-                if importing {
-                    controls.notify("已有导入正在运行，打开主窗口可查看进度");
+                if importing || archiving {
+                    controls.notify("已有数据任务正在运行，打开主窗口可查看进度");
                 } else {
                     importing = true;
                     pick_database(ui.clone(), cx);
@@ -428,7 +461,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |view, cx| view.focus(window, cx));
                 })?;
             }
-            Message::Blur if !config.hide_on_blur || popup.is_foreground() => {}
+            Message::Blur if archiving || !config.hide_on_blur || popup.is_foreground() => {}
             Message::Escape | Message::Blur => {
                 if target.is_none() {
                     continue;

@@ -1,0 +1,187 @@
+use super::*;
+use crate::{Store, vault::Vault};
+use clip_core::model::ClipItem;
+use std::time::Duration;
+use tempfile::tempdir;
+
+#[test]
+fn audit_uses_indexes_for_each_blob_reference() -> Result<()> {
+    let dir = tempdir()?;
+    let store = Store::open(dir.path())?;
+    let mut stmt = store
+        .db
+        .prepare(&format!("EXPLAIN QUERY PLAN {BAD_REFERENCES}"))?;
+    let plan = stmt
+        .query_map([], |row| row.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .join("\n");
+    for index in [
+        "idx_clip_formats_blob",
+        "idx_clips_thumbnail",
+        "idx_import_fields_blob",
+    ] {
+        assert!(
+            plan.lines()
+                .any(|line| line.starts_with("SEARCH ") && line.contains(index)),
+            "{plan}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_reports_orphans_without_collecting_them() -> Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let stray = blob::path(&dir.path().join("blobs"), &blake3::hash(b"orphan"), "zstd");
+    fs::create_dir_all(parent(&stray))?;
+    fs::write(&stray, b"orphan")?;
+    assert_eq!(inspect(dir.path())?.orphans, 1);
+    assert_eq!(fs::read(stray)?, b"orphan");
+    assert_eq!(store.gc()?, 1);
+    assert_eq!(inspect(dir.path())?.orphans, 0);
+    Ok(())
+}
+
+#[test]
+fn snapshots_include_live_wal_shared_blobs_and_only_encrypted_vault() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("source");
+    let mut db = Store::open(&dir)?;
+    db.db
+        .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let main = fs::read(dir.join(HISTORY))?;
+    let ids = db.insert_batch(&[ClipItem::text("多份引用"), ClipItem::text("多份引用")])?;
+    let config = "theme = 'dark'\npreview = true\n";
+    fs::write(dir.join(CONFIG), config)?;
+    let ttl = Duration::from_secs(100);
+    let mut vault = Vault::create(&dir, b"test-password", ttl).unwrap();
+    vault.lock();
+    let secret = b"test-only-private-content";
+    let id = vault.seal(secret).unwrap();
+    let health = inspect(&dir)?;
+    assert!(health.wal && health.vault);
+    assert_eq!((health.clips, health.blobs), (2, 1));
+    let archive = root.path().join("backup.tar");
+    let summary = export(&dir, &archive)?;
+    assert_eq!(summary.blobs, 1);
+    assert!(summary.vault && summary.bytes > 0);
+    assert_eq!(main, fs::read(dir.join(HISTORY))?);
+    assert!(
+        !fs::read(&archive)?
+            .windows(secret.len())
+            .any(|w| w == secret)
+    );
+    db.insert_batch(&[ClipItem::text("not in snapshot")])?;
+    let dest = root.path().join("restored");
+    fs::create_dir(&dest)?;
+    assert_eq!(restore(&archive, &dest)?, summary);
+    assert_eq!(fs::read_to_string(dest.join(CONFIG))?, config);
+    let restored = Store::open(&dest)?;
+    assert_eq!(restored.reader()?.stats()?.clips, 2);
+    assert_eq!(restored.load(ids[1])?.preview_text, "多份引用");
+    let mut locked = Vault::open(&dest).unwrap();
+    assert!(locked.with_entry(id, |_| ()).is_err());
+    locked.unlock(b"test-password", ttl).unwrap();
+    locked
+        .with_entry(id, |data| assert_eq!(data, secret))
+        .unwrap();
+    assert!(restore(&archive, &dest).is_err());
+    assert!(export(&dir, &archive).is_err());
+    Ok(())
+}
+
+#[test]
+fn missing_history_and_corrupt_cas_never_create_or_publish() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("missing");
+    assert!(inspect(&dir).is_err());
+    assert!(!dir.exists());
+    let mut db = Store::open(&dir)?;
+    let item = ClipItem::text("example");
+    let hash = blake3::hash(&item.formats[0].data);
+    db.insert_batch(&[item])?;
+    let archive = root.path().join("backup.tar");
+    let summary = export(&dir, &archive)?;
+    let restored = root.path().join("restored");
+    assert_eq!(restore(&archive, &restored)?, summary);
+    assert!(restored.join(CONFIG).is_file());
+    assert!(!restored.join(VAULT).exists());
+    db.db.execute("UPDATE blobs SET ref_count=77", [])?;
+    assert!(matches!(inspect(&dir), Err(Integrity(_))));
+    db.db.execute("UPDATE blobs SET ref_count=1", [])?;
+    let path = blob::path(&dir.join("blobs"), &hash, "zstd");
+    let mut bytes = fs::read(&path)?;
+    bytes[0] ^= 1;
+    fs::write(&path, bytes)?;
+    assert!(inspect(&dir).is_err());
+    fs::remove_file(path)?;
+    let bad = root.path().join("missing.tar");
+    assert!(export(&dir, &bad).is_err());
+    assert!(!bad.exists());
+    Ok(())
+}
+
+#[test]
+fn tampering_or_truncation_leaves_empty_destination_unchanged() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path();
+    let _db = Store::open(dir)?;
+    fs::write(dir.join(CONFIG), "theme = 'dark'")?;
+    let archive = dir.join("backup.tar");
+    export(dir, &archive)?;
+    let mut bytes = fs::read(&archive)?;
+    let dest = dir.join("empty");
+    fs::create_dir(&dest)?;
+    bytes[512] ^= 1;
+    fs::write(&archive, &bytes)?;
+    assert!(restore(&archive, &dest).is_err());
+    bytes[512] ^= 1;
+    fs::write(&archive, &bytes[..bytes.len() - 1])?;
+    assert!(restore(&archive, &dest).is_err());
+    assert_eq!(fs::read_dir(dest)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn rejects_traversal_links_and_duplicate_members() -> Result<()> {
+    let root = tempdir()?;
+    for path in [
+        "../outside",
+        "/outside",
+        "C:/outside",
+        "blobs/00/00/../attack",
+        "config.toml:extra",
+    ] {
+        assert!(safe_path(path).is_err());
+    }
+    for kind in [
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Regular,
+    ] {
+        let path = root.path().join("test.tar");
+        let mut tar = tar::Builder::new(File::create(&path)?);
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_size(1);
+        if !kind.is_file() {
+            h.set_link_name("../outside")?;
+        }
+        for _ in 0..2 {
+            tar.append_data(&mut h, CONFIG, &[0u8][..])?;
+        }
+        tar.finish()?;
+        let dest = root.path().join("restored");
+        let error = restore(&path, &dest).unwrap_err();
+        if kind.is_file() {
+            assert!(
+                matches!(error, crate::StoreError::Io(e) if e.kind()==io::ErrorKind::AlreadyExists)
+            );
+        } else {
+            assert!(matches!(error, Integrity("non-file member")));
+        }
+        assert!(!dest.exists() && !root.path().join("outside").exists());
+    }
+    Ok(())
+}

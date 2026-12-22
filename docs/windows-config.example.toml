@@ -24,6 +24,16 @@ blocked_apps = []
 blocked_formats = []
 custom_formats = []
 
+# 可选配色，使用 #RRGGBB。未设置的颜色会跟随当前亮色或暗色主题。
+# [colors]
+# accent = "#315DCF"
+# background = "#FBFCFE"
+# foreground = "#192231"
+# muted = "#EEF1F6"
+# muted_foreground = "#566477"
+# border = "#DCE2EA"
+# selection = "#E5EDFF"
+
 # 键名使用进程文件名，忽略大小写。未指定的选项保留各进程默认值。
 [app_rules."excel.exe"]
 debounce_ms = 80
