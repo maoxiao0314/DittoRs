@@ -1,0 +1,264 @@
+use std::{sync::Arc, time::Duration};
+
+use async_channel::Sender;
+use gpui_kit::{component::ActiveTheme, *};
+
+use crate::{Message, native_popup};
+
+fn popup_options(width: f32, height: f32) -> WindowOptions {
+    WindowOptions {
+        titlebar: None,
+        show: false,
+        focus: false,
+        kind: WindowKind::PopUp,
+        is_resizable: false,
+        is_minimizable: false,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(width), px(height)),
+        ))),
+        ..Default::default()
+    }
+}
+
+fn show(
+    handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    display: impl FnOnce(clip_win32::Popup) -> clip_win32::Result<()>,
+) -> Result<()> {
+    // Native visibility and DPI changes can synchronously re-enter GPUI.
+    let result = handle
+        .update(cx, |_, window, _| native_popup(window))?
+        .and_then(|popup| display(popup).map_err(Into::into));
+    if result.is_err() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    result
+}
+
+pub async fn pin(
+    id: i64,
+    image: Arc<RenderImage>,
+    ui: Sender<Message>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let size = image.size(0);
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(popup_options(320., 240.), cx, move |window, cx| {
+                window.set_window_title("DittoRS 贴图");
+                cx.new(|cx: &mut Context<PinOverlayWindow>| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    cx.on_release(|pin, cx| cx.drop_image(pin.image.clone(), None))
+                        .detach();
+                    PinOverlayWindow {
+                        id,
+                        image,
+                        ui,
+                        focus,
+                        alpha: 255,
+                    }
+                })
+            })
+        })
+        .await?;
+    show(handle, cx, |popup| popup.show_pin(width, height))
+}
+
+struct PinOverlayWindow {
+    id: i64,
+    image: Arc<RenderImage>,
+    ui: Sender<Message>,
+    focus: FocusHandle,
+    alpha: u8,
+}
+
+// Derive both edges from the source, so repeated wheel steps never distort the aspect ratio.
+fn zoom(source: Size<DevicePixels>, viewport: Size<Pixels>, dpi: f32, grow: bool) -> (u32, u32) {
+    let width = source.width.0.max(1) as f32;
+    let height = source.height.0.max(1) as f32;
+    let edge = f32::from(viewport.width.max(viewport.height)) * dpi;
+    let next = if grow { edge * 1.1 } else { edge / 1.1 };
+    let scale = next.max(16.) / width.max(height);
+    let pixels = |n: f32| (n * scale).round().max(1.) as u32;
+    (pixels(width), pixels(height))
+}
+
+impl PinOverlayWindow {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let m = key.modifiers;
+        if m.platform || m.alt {
+            return;
+        }
+        match (key.key.as_str(), m.control, m.shift) {
+            ("escape", false, false) => window.remove_window(),
+            ("c", true, false) => {
+                let _ = self.ui.try_send(Message::CopyImage(self.id));
+            }
+            ("o", false, false) | ("c", true, true) => {
+                let _ = self.ui.try_send(Message::CopyOcr(self.id));
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = f32::from(event.delta.pixel_delta(px(16.)).y);
+        if delta == 0. {
+            return;
+        }
+        let alpha = event.modifiers.control.then(|| {
+            self.alpha = if delta > 0. {
+                self.alpha.saturating_add(16)
+            } else {
+                self.alpha.saturating_sub(16).max(40)
+            };
+            self.alpha
+        });
+        let (width, height) = zoom(
+            self.image.size(0),
+            window.viewport_size(),
+            window.scale_factor(),
+            delta > 0.,
+        );
+        let popup = native_popup(window);
+        let ui = self.ui.clone();
+        cx.spawn(async move |pin, _| {
+            let Some(_pin) = pin.upgrade() else {
+                return;
+            };
+            let result = popup.and_then(|popup| {
+                match alpha {
+                    Some(alpha) => popup.set_opacity(alpha)?,
+                    None => popup.resize_pin(width, height)?,
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                let _ = ui.try_send(Message::Error(error.to_string()));
+            }
+        })
+        .detach();
+        cx.stop_propagation();
+    }
+}
+
+impl Render for PinOverlayWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("pin")
+            .size_full()
+            .bg(cx.theme().background)
+            .track_focus(&self.focus)
+            .window_control_area(WindowControlArea::Drag)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                    // Leave a single press to the native caption drag loop.
+                    if event.click_count == 2 {
+                        cx.stop_propagation();
+                        window.remove_window();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let _ = this.ui.try_send(Message::CopyImage(this.id));
+                }),
+            )
+            .child(
+                img(self.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+    }
+}
+
+#[derive(Default)]
+pub struct Hud {
+    active: Option<(AnyWindowHandle, WeakEntity<Progress>)>,
+    timeout: Option<Task<()>>,
+}
+
+impl Hud {
+    pub async fn show(&mut self, text: String, cx: &mut AsyncApp) -> Result<()> {
+        const WIDTH: u32 = 224;
+        const HEIGHT: u32 = 42;
+        self.timeout.take();
+        let handle = if let Some((handle, weak)) = &self.active
+            && let Some(view) = weak.upgrade()
+        {
+            view.update(cx, |progress, cx| {
+                progress.0 = text;
+                cx.notify();
+            });
+            *handle
+        } else {
+            let options = popup_options(WIDTH as f32, HEIGHT as f32);
+            let (handle, view) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Progress(text)))
+                })
+                .await?;
+            self.active = Some((handle, view.downgrade()));
+            handle
+        };
+        show(handle, cx, |popup| popup.show_hud(WIDTH, HEIGHT))?;
+        let delay = cx.background_executor().timer(Duration::from_secs(1));
+        self.timeout = Some(cx.spawn(async move |cx| {
+            delay.await;
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }));
+        Ok(())
+    }
+}
+
+struct Progress(String);
+
+impl Render for Progress {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(9.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(14.))
+            .text_color(theme.foreground)
+            .child(div().size(px(7.)).rounded_full().bg(theme.blue))
+            .child(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom;
+    use gpui_kit::{DevicePixels, px, size};
+
+    #[test]
+    fn wheel_uses_physical_size_and_preserves_original_aspect() {
+        let source = size(DevicePixels(1600), DevicePixels(900));
+        assert_eq!(
+            zoom(source, size(px(320.), px(180.)), 1.5, true),
+            (528, 297)
+        );
+        assert_eq!(
+            zoom(source, size(px(352.), px(198.)), 1.5, false),
+            (480, 270)
+        );
+        assert_eq!(zoom(source, size(px(16.), px(9.)), 1., false), (16, 9));
+    }
+}

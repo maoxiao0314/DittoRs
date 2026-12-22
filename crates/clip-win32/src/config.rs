@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
 
-use clip_core::policy::CapturePolicy;
+use clip_core::{policy::CapturePolicy, privacy::SensitivePolicy};
 use serde::Deserialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1, VK_F24, VK_OEM_3, VK_SPACE,
@@ -122,6 +122,12 @@ pub struct Config {
     pub hide_on_blur: bool,
     pub policy: CapturePolicy,
     pub hotkey: Hotkey,
+    pub queue_hotkey: Hotkey,
+    pub sensitive_policy: SensitivePolicy,
+    pub ephemeral_ttl: Duration,
+    pub vault_timeout: Duration,
+    pub ocr_enabled: bool,
+    pub preview: bool,
     pub plain_text: bool,
     app_rules: BTreeMap<String, PasteRule>,
 }
@@ -164,6 +170,15 @@ impl Default for Config {
                 modifiers: MOD_CONTROL.0,
                 vk: u32::from(VK_OEM_3.0),
             },
+            queue_hotkey: Hotkey {
+                modifiers: (MOD_CONTROL | MOD_SHIFT).0,
+                vk: u32::from(b'G'),
+            },
+            sensitive_policy: SensitivePolicy::Skip,
+            ephemeral_ttl: Duration::from_secs(60),
+            vault_timeout: Duration::from_secs(300),
+            ocr_enabled: true,
+            preview: false,
             plain_text: false,
             app_rules,
         }
@@ -178,6 +193,12 @@ struct Settings {
     anchor: Anchor,
     hide_on_blur: Option<bool>,
     hotkey: Option<String>,
+    queue_hotkey: Option<String>,
+    sensitive_policy: SensitivePolicy,
+    ephemeral_ttl_secs: Option<u32>,
+    vault_timeout_secs: Option<u32>,
+    ocr_enabled: Option<bool>,
+    preview: bool,
     plain_text: bool,
     debounce_ms: Option<u32>,
     max_format_bytes: Option<usize>,
@@ -204,6 +225,9 @@ impl Config {
             anchor: s.anchor,
             hide_on_blur: s.hide_on_blur.unwrap_or(true),
             plain_text: s.plain_text,
+            sensitive_policy: s.sensitive_policy,
+            preview: s.preview,
+            ocr_enabled: s.ocr_enabled.unwrap_or(true),
             ..Self::default()
         };
         if let Some(separator) = s.separator {
@@ -214,6 +238,23 @@ impl Config {
         }
         if let Some(hotkey) = s.hotkey {
             config.hotkey = hotkey.parse()?;
+        }
+        if let Some(key) = s.queue_hotkey {
+            config.queue_hotkey = key.parse()?;
+        }
+        if config.queue_hotkey == config.hotkey {
+            return Err(Error::Config("队列快捷键不能与主热键相同".into()));
+        }
+        for (ttl, seconds) in [
+            (&mut config.ephemeral_ttl, s.ephemeral_ttl_secs),
+            (&mut config.vault_timeout, s.vault_timeout_secs),
+        ] {
+            if let Some(seconds) = seconds {
+                if seconds == 0 {
+                    return Err(Error::Config("暂存和保险库超时必须大于零".into()));
+                }
+                *ttl = Duration::from_secs(seconds.into());
+            }
         }
         let policy = &mut config.policy;
         policy.blocked_apps = s.blocked_apps;
@@ -262,6 +303,30 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn privacy_defaults_and_queue_chord_are_validated_together() -> super::Result<()> {
+        use super::{Config, Duration, SensitivePolicy};
+        let default = Config::parse("")?;
+        assert_eq!(default.queue_hotkey.to_string(), "Ctrl+Shift+G");
+        assert_eq!(default.sensitive_policy, SensitivePolicy::Skip);
+        assert_eq!(default.ephemeral_ttl, Duration::from_secs(60));
+        assert!(default.ocr_enabled && !default.preview);
+        let config = Config::parse(
+            "sensitive_policy='vault'\npreview=true\nocr_enabled=false\nvault_timeout_secs=17",
+        )?;
+        assert_eq!(config.sensitive_policy, SensitivePolicy::Vault);
+        assert_eq!(config.vault_timeout, Duration::from_secs(17));
+        assert!(config.preview && !config.ocr_enabled);
+        for text in [
+            "hotkey='Ctrl+Shift+G'",
+            "sensitive_policy='off'",
+            "ephemeral_ttl_secs=0",
+            "vault_timeout_secs=0",
+        ] {
+            assert!(Config::parse(text).is_err());
+        }
+        Ok(())
+    }
     use super::*;
     use clip_core::model::FormatKind;
 

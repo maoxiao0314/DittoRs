@@ -50,6 +50,19 @@ fn changed(rows: usize) -> Result<()> {
 }
 
 impl Store {
+    pub fn queue_labels(&self, ids: &[i64]) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT substr(coalesce(nullif(preview_text, ''),nullif(file_paths,''),primary_kind),1,120)
+             FROM clips WHERE id=?",
+        )?;
+        ids.iter()
+            .map(|&id| {
+                let label = query.query_row([id], |row| row.get::<_, String>(0))?;
+                Ok((id, label.replace(['\r', '\n'], " ")))
+            })
+            .collect()
+    }
+
     pub fn groups(&self) -> Result<Vec<Group>> {
         let mut groups = self.db.prepare_cached(
             "SELECT id,parent_id,name FROM groups ORDER BY sort_order DESC,name COLLATE NOCASE,id",

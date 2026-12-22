@@ -4,16 +4,26 @@
 
 mod config;
 mod history;
+mod media;
+mod overlay;
+mod preview;
 mod quick_paste;
 
-use std::{env, io, path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{
+    env, io,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
 
 use async_channel::Sender;
 use clip_core::model::ClipItem;
 use clip_migrate::{ImportError, Progress};
-use clip_store::Group;
+use clip_store::{Group, vault::worker as secrets};
 use clip_win32::{
-    Config, Daemon, Error, Event, PasteGuard, PasteMode, Popup, Target, enable_dpi, show_error,
+    Captured, ClipboardCopy, Config, Daemon, Error, Event, PasteGuard, PasteMode, PasteOutcome,
+    Popup, Target, enable_dpi, show_error,
 };
 use gpui_kit::{assets::Assets, *};
 use history::{Edit, History, Job, Page, Paste};
@@ -31,6 +41,25 @@ fn data_dir() -> Result<PathBuf> {
 
 enum Message {
     System(Event),
+    Preview(bool),
+    Inspect(media::Request),
+    Inspected(u64, Result<Box<preview::Preview>>),
+    ToggleZoom,
+    Pin(i64),
+    Pinned(i64, Arc<RenderImage>),
+    CopyImage(i64),
+    CopyOcr(i64),
+    Copy(Box<ClipItem>),
+    Ocr(i64),
+    CapturedImage(i64),
+    Recognized(i64, String, media::Recognition),
+    Indexed(i64, bool),
+    SecretCommand(secrets::Command),
+    Private(secrets::Update),
+    Enqueue(Vec<i64>),
+    Queued(Vec<(i64, String)>),
+    Drag(i64),
+    DropFiles(Vec<PathBuf>),
     Configured(Box<Config>),
     Changed,
     Groups(Vec<Group>, Option<i64>),
@@ -58,6 +87,7 @@ struct Pending {
     guard: PasteGuard,
     previous: Target,
     direct: bool,
+    queued: bool,
 }
 
 fn pick_database(ui: Sender<Message>, cx: &mut AsyncApp) {
@@ -134,17 +164,32 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         mut config,
         mut daemon,
         watcher,
+        secrets,
         History {
             search,
             groups,
             writer,
+            media,
         },
     ) = cx
         .background_spawn(async move {
             let dir = data_dir()?;
             let config = config::settings(&dir)?;
-            let daemon = Daemon::start_app(config.clone(), move |item| {
-                capture.send_blocking(Job::Capture(item)).is_ok()
+            let updates = background.clone();
+            let secrets = secrets::start(
+                &dir,
+                move |update| {
+                    let _ = updates.try_send(Message::Private(update));
+                },
+                config.ephemeral_ttl,
+                config.vault_timeout,
+            )?;
+            let sensitive = secrets.clone();
+            let daemon = Daemon::start_app(config.clone(), move |item| match item {
+                Captured::Regular(item) => capture.send_blocking(Job::Capture(item)).is_ok(),
+                Captured::Sensitive(secret) => {
+                    sensitive.send(secrets::Command::Capture(secret)).is_ok()
+                }
             })?;
             let reload = daemon.controls();
             let watcher = config::watch(
@@ -159,7 +204,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 work,
                 Box::new(move |id, key| controls.bind(id, key)),
             )?;
-            Result::<_>::Ok((config, daemon, watcher, history))
+            Result::<_>::Ok((config, daemon, watcher, secrets, history))
         })
         .await?;
     cx.update(|cx| config::apply_theme(config.theme, cx));
@@ -196,15 +241,122 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     let mut target: Option<Target> = None;
     let mut session = 0;
     let mut loading: Option<Pending> = None;
-    let mut writing = None;
+    let mut writing: Option<(Vec<i64>, bool)> = None;
+    let mut hud = overlay::Hud::default();
+    let mut preview = config.preview;
+    view.update(cx, |v, cx| v.set_preview(preview, cx));
     let mut importing = false;
     while let Ok(message) = messages.recv().await {
         match message {
             Message::System(Event::Stopped) => break,
             Message::Configured(next) => {
+                if next.preview != config.preview {
+                    let _ = ui.try_send(Message::Preview(next.preview));
+                }
+                if (next.ephemeral_ttl, next.vault_timeout)
+                    != (config.ephemeral_ttl, config.vault_timeout)
+                {
+                    secrets
+                        .send(secrets::Command::Configure(
+                            next.ephemeral_ttl,
+                            next.vault_timeout,
+                        ))
+                        .map_err(|_| Error::Stopped)?;
+                }
                 config = *next;
                 cx.update(|cx| config::apply_theme(config.theme, cx));
-                view.update(cx, |view, cx| view.status("配置已重载".into(), cx));
+                view.update(cx, |view, cx| {
+                    view.set_preview(preview, cx);
+                    view.status("配置已重载".into(), cx);
+                });
+            }
+            Message::Preview(enabled) => {
+                if popup.is_visible() {
+                    popup.resize_preview(enabled)?;
+                }
+                preview = enabled;
+                view.update(cx, |v, cx| v.set_preview(enabled, cx));
+            }
+            Message::Inspect(request) => media.request(request)?,
+            Message::Inspected(ticket, result) => {
+                view.update(cx, |v, cx| v.inspected(ticket, result, cx))
+            }
+            Message::ToggleZoom => view.update(cx, |v, cx| v.toggle_zoom(cx)),
+            Message::Pin(id) => media.request(media::Request::Pin(id))?,
+            Message::Pinned(id, image) => {
+                if let Err(e) = overlay::pin(id, image, ui.clone(), cx).await {
+                    let _ = ui.try_send(Message::Error(e.to_string()));
+                }
+            }
+            Message::CopyImage(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
+            Message::CopyOcr(id) => {
+                media.recognize(id, media::Recognition::Copy, config.sensitive_policy)?
+            }
+            Message::Ocr(id) => {
+                media.recognize(id, media::Recognition::Manual, config.sensitive_policy)?
+            }
+            Message::Recognized(id, text, how) => jobs
+                .send(Job::Index(id, text, how))
+                .await
+                .map_err(|_| Error::Stopped)?,
+            Message::Indexed(id, empty) => view.update(cx, |v, cx| v.indexed(id, empty, cx)),
+            Message::Copy(item) => daemon.copy(ClipboardCopy::Item(item))?,
+            Message::SecretCommand(command) => secrets.send(command).map_err(|_| Error::Stopped)?,
+            Message::Private(secrets::Update::State(state)) => {
+                handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.secrets(state, window, cx));
+                })?
+            }
+            Message::Private(secrets::Update::Copy(permit, text)) => {
+                if view.read_with(cx, |v, _| v.accepts(&permit)) {
+                    daemon.copy(ClipboardCopy::Secret(
+                        text,
+                        Box::new(move || permit.valid()),
+                    ))?;
+                }
+            }
+            Message::System(Event::Copied) => {
+                if popup.is_visible() {
+                    view.update(cx, |v, cx| v.status("已复制到剪贴板".into(), cx));
+                } else {
+                    let _ = hud.show("已复制到剪贴板".into(), cx).await;
+                }
+            }
+            Message::Enqueue(ids) => jobs
+                .send(Job::Enqueue(ids))
+                .await
+                .map_err(|_| Error::Stopped)?,
+            Message::Queued(entries) => view.update(cx, |v, cx| v.enqueued(entries, cx)),
+            Message::Drag(id) => {
+                if popup.is_visible() {
+                    popup.release_drag()?;
+                    jobs.send(Job::Drag(id)).await.map_err(|_| Error::Stopped)?;
+                }
+            }
+            Message::DropFiles(paths) => {
+                let policy = config.policy.clone();
+                let sensitive = config.sensitive_policy;
+                let ui = ui.clone();
+                let jobs = jobs.clone();
+                cx.background_spawn(async move {
+                    match clip_win32::drop_files::build(paths, &policy) {
+                        Ok(item) => match clip_core::privacy::classify(item, sensitive) {
+                            Ok(item) => {
+                                let _ = jobs.send(Job::Capture(item)).await;
+                            }
+                            Err(Some(secret)) => {
+                                let _ = ui.try_send(Message::SecretCommand(
+                                    secrets::Command::Capture(secret),
+                                ));
+                            }
+                            Err(None) => {}
+                        },
+                        Err(e) => {
+                            let _ = ui.try_send(Message::Error(e.to_string()));
+                        }
+                    }
+                })
+                .detach();
             }
             Message::System(Event::ImportDitto) | Message::Import => {
                 if importing {
@@ -260,7 +412,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     .map_err(|_| Error::Stopped)?;
             }
             Message::System(Event::Hotkey(snapshot)) => {
-                if writing.is_some() {
+                if writing.is_some() || loading.is_some() {
                     continue;
                 }
                 if popup.is_foreground() && popup.is_visible() {
@@ -270,7 +422,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 session += 1;
                 loading = None;
                 idle.take();
-                popup.show(&snapshot, config.anchor)?;
+                popup.show(&snapshot, config.anchor, preview)?;
                 target = Some(snapshot);
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.focus(window, cx));
@@ -290,28 +442,48 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     previous.restore();
                 }
                 session += 1;
-                loading = None;
+                if loading.take().is_some_and(|pending| pending.queued) {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.reset(window, cx));
                 })?;
             }
 
-            Message::System(Event::ItemHotkey {
-                id,
-                target: previous,
-                sequence,
-            }) => {
-                if writing.is_some() || loading.is_some() {
+            Message::System(Event::ItemHotkey { .. } | Event::QueueHotkey { .. })
+                if writing.is_some() || loading.is_some() => {}
+            Message::System(event @ (Event::ItemHotkey { .. } | Event::QueueHotkey { .. })) => {
+                let direct = !popup.is_foreground();
+                let (id, previous, sequence, queued) = match event {
+                    Event::ItemHotkey {
+                        id,
+                        target,
+                        sequence,
+                    } => (id, target, sequence, false),
+                    Event::QueueHotkey { target, sequence } => {
+                        let Some(id) = view.update(cx, |v, _| v.queue.reserve()) else {
+                            let _ = hud.show("粘贴队列为空".into(), cx).await;
+                            continue;
+                        };
+                        (id, target, sequence, true)
+                    }
+                    _ => continue,
+                };
+                let (previous, guard) = if direct {
+                    (previous.clone(), PasteGuard::direct(sequence, previous))
+                } else if let Some(original) = target.clone() {
+                    (original, PasteGuard::selection(popup))
+                } else {
+                    if queued {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
                     continue;
-                }
-                if popup.is_foreground() {
-                    let _ = ui.try_send(Message::Choose(vec![id], Paste::new(PasteMode::Original)));
-                    continue;
-                }
+                };
                 loading = Some(Pending {
-                    guard: PasteGuard::direct(sequence, previous.clone()),
+                    guard,
                     previous,
-                    direct: true,
+                    direct,
+                    queued,
                 });
                 jobs.send(Job::Load {
                     ids: vec![id],
@@ -332,6 +504,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         guard: PasteGuard::selection(popup),
                         previous,
                         direct: false,
+                        queued: false,
                     });
                     jobs.send(Job::Load {
                         ids,
@@ -356,10 +529,14 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     guard,
                     previous,
                     direct,
+                    queued,
                 }) = loading.take()
                 else {
                     continue;
                 };
+                if queued && (item.is_err() || !direct && !popup.is_foreground()) {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
                 if !direct && !popup.is_foreground() {
                     continue;
                 }
@@ -382,7 +559,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     ack.recv_timeout(Duration::from_secs(2))
                         .map_err(|_| Error::Stopped)?
                 })?;
-                writing = Some(ids);
+                writing = Some((ids, queued));
             }
             Message::HideAfterWrite(done) => {
                 if !popup.is_foreground() {
@@ -399,15 +576,27 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |view, cx| view.reset(window, cx));
                 })?;
             }
-            Message::System(Event::Pasted { item, .. }) => {
-                if let Some(ids) = writing.take() {
+            Message::System(Event::Pasted { item, outcome, .. }) => {
+                if let Some((ids, queued)) = writing.take() {
+                    if queued {
+                        let sent = outcome == PasteOutcome::Sent;
+                        let progress = view.update(cx, |v, cx| v.queue_finished(sent, cx));
+                        if let Some((done, total)) = progress {
+                            let _ = hud.show(format!("顺序粘贴   {done}/{total}"), cx).await;
+                        } else {
+                            let _ = hud.show("未自动粘贴 · 已保留队首".into(), cx).await;
+                            continue;
+                        }
+                    }
                     jobs.send(Job::Used(ids, item.last_used_at_ms))
                         .await
                         .map_err(|_| Error::Stopped)?;
                 }
             }
             Message::System(Event::PasteFailed(error)) => {
-                writing = None;
+                if let Some((_, true)) = writing.take() {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
                 let _ = ui.try_send(Message::Error(error.to_string()));
             }
             Message::System(Event::Warning(error)) => {
@@ -417,7 +606,12 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 view.update(cx, |view, cx| view.pause(paused, cx))
             }
             Message::System(_) => {}
-            Message::Changed => {
+            Message::Changed | Message::CapturedImage(_) => {
+                if let Message::CapturedImage(id) = message
+                    && config.ocr_enabled
+                {
+                    media.recognize(id, media::Recognition::Automatic, config.sensitive_policy)?;
+                }
                 if target.is_none() {
                     idle = Some(trim_after_idle(popup, cx));
                 }
@@ -433,7 +627,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Message::Page(version, result) => {
                 view.update(cx, |view, cx| view.receive(version, result, cx));
             }
-            Message::Error(error) => {
+            Message::Error(error) | Message::Private(secrets::Update::Error(error)) => {
                 if !popup.is_visible() {
                     controls.notify(&error);
                 }

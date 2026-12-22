@@ -1,15 +1,18 @@
 use serde::Deserialize;
 use windows::{
     Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::{COLORREF, HWND, POINT, RECT},
         Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
         System::{ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
             WindowsAndMessaging::{
-                GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, IsWindowVisible,
-                MB_ICONERROR, MB_OK, MessageBoxW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-                SetForegroundWindow, SetWindowPos, ShowWindow, USER_DEFAULT_SCREEN_DPI,
+                GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+                HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MB_ICONERROR, MB_OK, MessageBoxW,
+                SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow,
+                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                USER_DEFAULT_SCREEN_DPI, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -69,17 +72,15 @@ impl Popup {
                 size_of_val(&round) as u32,
             )?;
         }
-        position(hwnd, POINT::default(), None)
+        position(hwnd, POINT::default(), None, false)
     }
 
-    pub fn show(&self, target: &Target, anchor: Anchor) -> Result<()> {
+    pub fn show(&self, target: &Target, anchor: Anchor, preview: bool) -> Result<()> {
         let hwnd = self.hwnd()?;
         let (point, origin) = match anchor {
             Anchor::Caret => (target.anchor, Some(target.anchor)),
             Anchor::Mouse => {
-                let mut mouse = POINT::default();
-                // SAFETY: The output is writable and only used after a successful call.
-                unsafe { GetCursorPos(&mut mouse)? };
+                let mouse = pointer()?;
                 (mouse, Some(mouse))
             }
             Anchor::Center => (target.center(), None),
@@ -94,11 +95,100 @@ impl Popup {
                 )
             }
         };
-        position(hwnd, point, origin)?;
+        position(hwnd, point, origin, preview)?;
         // SAFETY: The popup is still owned by GPUI. ShowWindow reports prior visibility.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
+        }
+        Ok(())
+    }
+
+    /// Hand the pointer from GPUI to the OLE drag loop before loading the payload.
+    pub fn release_drag(&self) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        // SAFETY: GetCapture only returns a window on this thread. Never release another drag.
+        unsafe {
+            if GetCapture() == hwnd {
+                ReleaseCapture()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resize_preview(&self, preview: bool) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        let rect = bounds(hwnd)?;
+        position(
+            hwnd,
+            center(rect),
+            Some(POINT {
+                x: rect.left,
+                y: rect.top,
+            }),
+            preview,
+        )
+    }
+
+    /// Fit physical image pixels on the monitor containing the pointer, without activation.
+    pub fn show_pin(&self, width: u32, height: u32) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        let point = pointer()?;
+        apply(
+            hwnd,
+            pin_bounds(point, monitor_at(point)?.1, width, height)?,
+        )?;
+        // SAFETY: The window is a validated borrowed GPUI popup.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(())
+    }
+
+    pub fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        let point = center(bounds(hwnd)?);
+        apply(
+            hwnd,
+            pin_bounds(point, monitor_at(point)?.1, width, height)?,
+        )
+    }
+
+    pub fn set_opacity(&self, alpha: u8) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        // SAFETY: Only adjust this process's validated popup, preserving existing extended styles.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if style & WS_EX_LAYERED.0 as isize == 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+            }
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA)?;
+        }
+        Ok(())
+    }
+
+    /// Place an input-transparent progress indicator near the bottom of the active work area.
+    pub fn show_hud(&self, width: u32, height: u32) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        let (work, dpi) = work_dpi(pointer()?)?;
+        let (width, height) = (scaled(width, dpi), scaled(height, dpi));
+        let point = POINT {
+            x: work.left.midpoint(work.right) - width / 2,
+            y: work.bottom - height - scaled(42, dpi),
+        };
+        // SAFETY: Prevent activation even if the user clicks through the transient popup.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                style | (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize,
+            );
+        }
+        apply(hwnd, clamp(point, work, width, height)?)?;
+        // SAFETY: The caller retains the GPUI window. Showing the HUD never activates it.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         Ok(())
     }
@@ -144,11 +234,50 @@ fn bounds(hwnd: HWND) -> Result<RECT> {
     Ok(rect)
 }
 
-fn placement(work: RECT, dpi: u32, origin: Option<POINT>) -> Result<Placement> {
-    let scale = |pixels: u32| {
-        ((pixels * dpi + USER_DEFAULT_SCREEN_DPI / 2) / USER_DEFAULT_SCREEN_DPI) as i32
-    };
-    let (width, height) = (scale(620), scale(468));
+fn pointer() -> Result<POINT> {
+    let mut point = POINT::default();
+    // SAFETY: The output is writable and only used after a successful call.
+    unsafe { GetCursorPos(&mut point)? };
+    Ok(point)
+}
+
+fn center(rect: RECT) -> POINT {
+    POINT {
+        x: rect.left.midpoint(rect.right),
+        y: rect.top.midpoint(rect.bottom),
+    }
+}
+
+fn pin_bounds(point: POINT, work: RECT, width: u32, height: u32) -> Result<Placement> {
+    if width == 0 || height == 0 {
+        return Err(Error::Invalid("invalid pin size"));
+    }
+    let fit = ((work.right - work.left) as f64 / width as f64)
+        .min((work.bottom - work.top) as f64 / height as f64)
+        .min(1.);
+    let width = ((width as f64 * fit).round() as i32).max(1);
+    let height = ((height as f64 * fit).round() as i32).max(1);
+    clamp(
+        POINT {
+            x: point.x - width / 2,
+            y: point.y - height / 2,
+        },
+        work,
+        width,
+        height,
+    )
+}
+
+fn scaled(pixels: u32, dpi: u32) -> i32 {
+    let base = u64::from(USER_DEFAULT_SCREEN_DPI);
+    ((u64::from(pixels) * u64::from(dpi) + base / 2) / base).min(i32::MAX as u64) as i32
+}
+
+fn placement(work: RECT, dpi: u32, origin: Option<POINT>, preview: bool) -> Result<Placement> {
+    let (width, height) = (
+        scaled(if preview { 960 } else { 620 }, dpi),
+        scaled(468, dpi),
+    );
     let origin = origin.unwrap_or_else(|| POINT {
         x: work.left.midpoint(work.right) - width / 2,
         y: work.top.midpoint(work.bottom) - height / 2,
@@ -156,12 +285,20 @@ fn placement(work: RECT, dpi: u32, origin: Option<POINT>) -> Result<Placement> {
     clamp(origin, work, width, height)
 }
 
-fn position(hwnd: HWND, point: POINT, origin: Option<POINT>) -> Result<()> {
+fn work_dpi(point: POINT) -> Result<(RECT, u32)> {
     let (monitor, work) = monitor_at(point)?;
     let (mut dx, mut dy) = (0, 0);
     // SAFETY: monitor was just queried and both DPI outputs are writable.
     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy)? };
-    let p = placement(work, dx, origin)?;
+    Ok((work, dx))
+}
+
+fn position(hwnd: HWND, point: POINT, origin: Option<POINT>, preview: bool) -> Result<()> {
+    let (work, dpi) = work_dpi(point)?;
+    apply(hwnd, placement(work, dpi, origin, preview)?)
+}
+
+fn apply(hwnd: HWND, p: Placement) -> Result<()> {
     let apply = || {
         // SAFETY: These physical bounds apply to the validated popup without activation.
         unsafe {
@@ -208,7 +345,7 @@ mod tests {
         let point = POINT { x: -1810, y: 47 };
         for (dpi, width, height) in [(96, 620, 468), (120, 775, 585), (144, 930, 702)] {
             assert_eq!(
-                placement(work, dpi, Some(point))?,
+                placement(work, dpi, Some(point), false)?,
                 Placement {
                     x: point.x,
                     y: point.y,
@@ -218,7 +355,7 @@ mod tests {
             );
         }
         assert_eq!(
-            placement(work, 144, None)?,
+            placement(work, 144, None, false)?,
             Placement {
                 x: -1425,
                 y: 210,
@@ -226,6 +363,23 @@ mod tests {
                 height: 702
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_preview_and_pin_keep_clear_of_the_taskbar() -> Result<()> {
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        assert_eq!(placement(work, 144, None, true)?.width, 1440);
+        let point = POINT { x: -5, y: 1030 };
+        let pin = pin_bounds(point, work, 4000, 3000)?;
+        assert_eq!((pin.width, pin.height), (1387, 1040));
+        assert_eq!((pin.x, pin.y), (-1387, 0));
+        assert!(pin_bounds(point, work, 0, 32).is_err());
         Ok(())
     }
 
@@ -239,7 +393,7 @@ mod tests {
         };
         let last = POINT { x: -1780, y: 155 };
         assert_eq!(
-            placement(work, 144, Some(last))?,
+            placement(work, 144, Some(last), false)?,
             Placement {
                 x: 48,
                 y: -702,
@@ -248,7 +402,7 @@ mod tests {
             }
         );
         assert_eq!(
-            placement(work, 192, None)?,
+            placement(work, 192, None, false)?,
             Placement {
                 x: 48,
                 y: -800,

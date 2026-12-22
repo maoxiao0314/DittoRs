@@ -10,13 +10,14 @@ use std::{
 use clip_core::{
     model::{ClipFormat, ClipItem},
     policy::CapturePolicy,
+    privacy,
     transform::plain_text,
 };
 use jiff::Timestamp;
 use windows::Win32::Foundation::HWND;
 
 use crate::{
-    Config, Event, PasteGuard, PasteMode, PasteOutcome, Result, Target,
+    Captured, ClipboardCopy, Config, Event, PasteGuard, PasteMode, PasteOutcome, Result, Target,
     clipboard::{self, Capture, SelfWrites},
     pump, target,
 };
@@ -37,10 +38,14 @@ impl CaptureGate {
     }
 }
 
-pub(crate) type CaptureSink = Box<dyn Fn(Box<ClipItem>) -> bool + Send>;
+pub(crate) type CaptureSink = Box<dyn Fn(Captured) -> bool + Send>;
 
 pub(crate) enum Work {
     Reload(Box<Config>),
+    Copy {
+        content: ClipboardCopy,
+        sequence: u32,
+    },
     Changed {
         sequence: u32,
         generation: u32,
@@ -197,25 +202,77 @@ pub(crate) fn run(
                     continue;
                 }
                 let capture = clipboard::capture(&config.policy, &app, &writes, sequence);
-                if stopping.load(Ordering::Acquire) {
-                    break;
-                }
-                if gate.generation() != Some(generation) {
+                if stopping.load(Ordering::Acquire) || gate.generation() != Some(generation) {
+                    if let Ok(Capture::Item(mut item)) = capture {
+                        privacy::wipe(&mut item);
+                    }
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     continue;
                 }
                 match capture {
                     Ok(Capture::Item(item)) => {
-                        if let Some(submit) = &sink {
-                            if !submit(item) {
-                                let _ = events.send(Event::Stopped);
-                                break;
+                        match (&sink, privacy::classify(item, config.sensitive_policy)) {
+                            (None, Ok(item)) => Event::Captured { sequence, item },
+                            (None, Err(_)) => Event::Ignored,
+                            (Some(submit), clip) => {
+                                let clip = match clip {
+                                    Ok(item) => Captured::Regular(item),
+                                    Err(Some(secret)) => Captured::Sensitive(secret),
+                                    Err(None) => continue,
+                                };
+                                if !submit(clip) {
+                                    let _ = events.send(Event::Stopped);
+                                    break;
+                                }
+                                continue;
                             }
-                            continue;
                         }
-                        Event::Captured { sequence, item }
                     }
                     Ok(Capture::Ignored | Capture::Empty) => Event::Ignored,
                     Ok(Capture::Own | Capture::Stale) => continue,
+                    Err(e) => Event::Warning(e),
+                }
+            }
+            Ok(Work::Copy { content, sequence }) => {
+                let sensitive = matches!(content, ClipboardCopy::Secret(..));
+                let (mut item, guard) = match content {
+                    ClipboardCopy::Item(item) => (item, PasteGuard::replay(sequence)),
+                    ClipboardCopy::Secret(text, permitted) => {
+                        if !permitted() {
+                            continue;
+                        }
+                        (
+                            Box::new(ClipItem::text(&text)),
+                            PasteGuard::secret(sequence, permitted),
+                        )
+                    }
+                };
+                if sensitive {
+                    for name in [
+                        "ExcludeClipboardContentFromMonitorProcessing",
+                        "CanIncludeInClipboardHistory",
+                        "CanUploadToCloudClipboard",
+                    ] {
+                        item.formats.push(ClipFormat {
+                            name: name.into(),
+                            win_format_id: None,
+                            data: 0u32.to_le_bytes().to_vec(),
+                            priority: 0,
+                        });
+                    }
+                }
+                let result =
+                    clipboard::write(HWND(owner as _), &item.formats, &writes, guard, stopping);
+                if sensitive {
+                    privacy::wipe(&mut item);
+                }
+                match result {
+                    Ok(seq) => {
+                        debounce.written(seq);
+                        Event::Copied
+                    }
                     Err(e) => Event::Warning(e),
                 }
             }

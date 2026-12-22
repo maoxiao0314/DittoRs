@@ -29,6 +29,7 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         search,
         groups,
         writer,
+        ..
     } = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
     let (done, outcome) = mpsc::channel();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
@@ -95,6 +96,30 @@ async fn exercise(
         return Err(io::Error::other("expected range").into());
     };
     view.update(cx, |v, cx| v.range(version, ticket, result, cx));
+    press("ctrl-q", cx)?;
+    let Message::Enqueue(selected) = events.try_recv()? else {
+        return Err(io::Error::other("expected an enqueue request").into());
+    };
+    assert_eq!(selected, [ids[2], ids[1]]);
+    view.update(cx, |v, cx| {
+        v.enqueued(
+            selected
+                .into_iter()
+                .map(|id| (id, id.to_string()))
+                .collect(),
+            cx,
+        )
+    });
+    press("ctrl-shift-q", cx)?;
+    press("ctrl-down", cx)?;
+    view.update(cx, |v, cx| {
+        assert_eq!(v.queue.reserve(), Some(ids[1]));
+        assert_eq!(v.queue_finished(false, cx), None);
+        assert_eq!(v.queue.reserve(), Some(ids[1]));
+        assert_eq!(v.queue_finished(true, cx), Some((1, 2)));
+    });
+    press("delete", cx)?;
+    assert!(view.read_with(cx, |v, _| !v.queue_panel && v.queue.entries().is_empty()));
     press("ctrl-shift-enter", cx)?;
     if !matches!(events.try_recv()?, Message::Choose(ref selected, paste) if *selected == [ids[2], ids[1]] && paste.reverse)
     {
@@ -128,6 +153,30 @@ async fn exercise(
     if !matches!(events.try_recv()?, Message::Edit(Edit::Create(Some(id), _)) if id == group) {
         return Err(io::Error::other("new subgroup lost its parent").into());
     }
+    press("f3", cx)?;
+    assert!(matches!(events.try_recv()?, Message::Preview(true)));
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| v.set_preview(true, cx));
+        w.draw(cx).clear(cx);
+    })?;
+    assert!(
+        matches!(events.try_recv()?,Message::Inspect(crate::media::Request::Inspect{id,original:false,..}) if id == ids[1])
+    );
+    view.update(cx, |v, cx| v.set_preview(false, cx));
+    press("ctrl-shift-l", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::SecretCommand(crate::secrets::Command::List)
+    ));
+    press("ctrl-l", cx)?;
+    press("escape", cx)?;
+    for _ in 0..2 {
+        assert!(matches!(
+            events.try_recv()?,
+            Message::SecretCommand(crate::secrets::Command::Lock)
+        ));
+    }
+    assert!(view.read_with(cx, |v, _| !v.private.open));
     press("alt-q", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
         return Err(io::Error::other("alias search was not activated").into());

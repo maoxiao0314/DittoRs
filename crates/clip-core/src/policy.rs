@@ -109,6 +109,7 @@ impl CapturePolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensitiveKind {
+    DetectorUnavailable,
     PrivateKey,
     Aws,
     GitHub,
@@ -145,10 +146,12 @@ const RULES: &[(SensitiveKind, &str)] = &[
 ];
 
 pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
-    static PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
-        RegexSet::new(RULES.iter().map(|&(_, pattern)| pattern)).expect("valid credential patterns")
-    });
-    if let Some(index) = PATTERNS.matches(text).iter().next() {
+    static PATTERNS: LazyLock<Result<RegexSet, regex::Error>> =
+        LazyLock::new(|| RegexSet::new(RULES.iter().map(|&(_, pattern)| pattern)));
+    let Ok(patterns) = &*PATTERNS else {
+        return Some(SensitiveKind::DetectorUnavailable);
+    };
+    if let Some(index) = patterns.matches(text).iter().next() {
         return Some(RULES[index].0);
     }
     text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+' | '/'))

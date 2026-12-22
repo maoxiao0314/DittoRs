@@ -1,0 +1,427 @@
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::{Vault, VaultError};
+use clip_core::privacy::{Secret, SensitivePolicy};
+use zeroize::Zeroizing;
+
+pub enum Update {
+    State(State),
+    Copy(Permit, Zeroizing<String>),
+    Error(String),
+}
+
+pub enum Command {
+    Capture(Secret),
+    Configure(Duration, Duration),
+    List,
+    Unlock(u64, Zeroizing<String>),
+    Lock,
+    Touch,
+    Reveal(u64, i64),
+    Copy(u64, i64),
+}
+
+// A clipboard write may still be waiting for OpenClipboard when the worker locks.
+#[derive(Default)]
+pub struct Permit {
+    pub generation: u64,
+    revoked: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+}
+
+impl Permit {
+    pub fn valid(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire) && self.deadline.is_none_or(|at| Instant::now() < at)
+    }
+
+    pub fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub initialized: bool,
+    pub unlocked: bool,
+    pub permit: Permit,
+    pub ids: Vec<i64>,
+    pub revealed: Option<(i64, Zeroizing<String>)>,
+}
+
+struct Worker<F> {
+    dir: PathBuf,
+    emit: F,
+    vault: Option<Vault>,
+    generation: u64,
+    revoked: Arc<AtomicBool>,
+    temporary: BTreeMap<i64, Secret>,
+    next: i64,
+    ttl: Duration,
+    timeout: Duration,
+}
+
+pub fn start(
+    dir: &Path,
+    emit: impl Fn(Update) + Send + 'static,
+    ttl: Duration,
+    timeout: Duration,
+) -> io::Result<mpsc::Sender<Command>> {
+    let (tx, rx) = mpsc::channel();
+    let dir = dir.to_owned();
+    thread::Builder::new()
+        .name("private-history".into())
+        .spawn(move || {
+            let vault = match dir.join("vault.db").try_exists() {
+                Ok(false) => None,
+                _ => match Vault::open(&dir) {
+                    Ok(vault) => Some(vault),
+                    Err(_) => {
+                        emit(Update::Error("无法打开保险库，敏感内容不会写入历史".into()));
+                        None
+                    }
+                },
+            };
+            Worker {
+                dir,
+                emit,
+                vault,
+                generation: 0,
+                revoked: Arc::default(),
+                temporary: BTreeMap::new(),
+                next: -1,
+                ttl,
+                timeout,
+            }
+            .run(rx);
+        })?;
+    Ok(tx)
+}
+
+impl<F: Fn(Update)> Worker<F> {
+    fn remaining(&self) -> Option<Duration> {
+        self.vault
+            .as_ref()
+            .and_then(Vault::deadline)
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    fn wait(&self) -> Option<Duration> {
+        self.temporary
+            .values()
+            .map(|s| self.ttl.saturating_sub(s.captured_at.elapsed()))
+            .chain(self.remaining())
+            .min()
+    }
+
+    fn lock(&mut self) {
+        self.revoked.store(true, Ordering::Release);
+        self.revoked = Arc::default();
+        self.generation += 1;
+        if let Some(vault) = &mut self.vault {
+            vault.lock();
+        }
+    }
+
+    fn permit(&self, id: Option<i64>) -> Permit {
+        let deadline = match id {
+            Some(id) if id < 0 => Some(
+                self.temporary
+                    .get(&id)
+                    .and_then(|s| s.captured_at.checked_add(self.ttl))
+                    .unwrap_or_else(Instant::now),
+            ),
+            _ => self.vault.as_ref().and_then(Vault::deadline),
+        };
+        Permit {
+            generation: self.generation,
+            revoked: self.revoked.clone(),
+            deadline,
+        }
+    }
+
+    fn publish(&self, revealed: Option<(i64, Zeroizing<String>)>) {
+        let mut ids: Vec<_> = self.temporary.keys().copied().collect();
+        if let Some(vault) = &self.vault {
+            match vault.ids() {
+                Ok(entries) => ids.extend(entries),
+                Err(_) => (self.emit)(Update::Error("无法读取保险库目录".into())),
+            }
+        }
+        let unlocked = self.remaining().is_some_and(|left| !left.is_zero());
+        (self.emit)(Update::State(State {
+            initialized: self.vault.is_some(),
+            unlocked,
+            permit: self.permit(revealed.as_ref().map(|(id, _)| *id)),
+            ids,
+            revealed: revealed
+                .filter(|(id, _)| self.temporary.contains_key(id) || (*id > 0 && unlocked)),
+        }));
+    }
+
+    fn run(mut self, rx: Receiver<Command>) {
+        self.publish(None);
+        loop {
+            let incoming = match self.wait() {
+                Some(wait) => rx.recv_timeout(wait),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let count = self.temporary.len();
+            self.temporary
+                .retain(|_, s| s.captured_at.elapsed() < self.ttl);
+            let expired = self.remaining() == Some(Duration::ZERO);
+            if expired {
+                self.lock();
+            }
+            if expired || count != self.temporary.len() {
+                self.publish(None);
+            }
+            let command = match incoming {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Ok(command) => command,
+            };
+            if let Err(error) = self.handle(command) {
+                self.publish(None);
+                (self.emit)(Update::Error(
+                    match error {
+                        VaultError::UpgradeRequired => {
+                            "尚未启用加密捕获，已跳过。请先创建或解锁保险库"
+                        }
+                        VaultError::Locked => "保险库已锁定或临时内容已过期",
+                        VaultError::Authentication(_) => "口令错误或保险库数据已损坏",
+                        VaultError::InvalidInput => "请输入非空口令并检查锁定时间",
+                        _ => "保险库操作失败，敏感内容不会转存至普通历史",
+                    }
+                    .into(),
+                ));
+            }
+        }
+    }
+
+    fn access(&mut self, id: i64) -> Result<Zeroizing<String>, VaultError> {
+        if id < 0 {
+            return self
+                .temporary
+                .get(&id)
+                .filter(|s| s.captured_at.elapsed() < self.ttl)
+                .map(|s| s.text.clone())
+                .ok_or(VaultError::Locked);
+        }
+        let vault = self.vault.as_mut().ok_or(VaultError::Locked)?;
+        vault.touch(self.timeout)?;
+        vault.with_entry(id, |data| {
+            std::str::from_utf8(data)
+                .map(|text| Zeroizing::new(text.to_owned()))
+                .map_err(|_| VaultError::InvalidInput)
+        })?
+    }
+
+    fn handle(&mut self, command: Command) -> Result<(), VaultError> {
+        if let Command::Copy(generation, _)
+        | Command::Reveal(generation, _)
+        | Command::Unlock(generation, _) = &command
+            && (*generation != self.generation || self.revoked.load(Ordering::Acquire))
+        {
+            return Err(VaultError::Locked);
+        }
+        let mut revealed = None;
+        match command {
+            Command::Capture(secret) => match secret.policy {
+                SensitivePolicy::Skip => return Ok(()),
+                SensitivePolicy::Ephemeral => {
+                    if secret.captured_at.elapsed() < self.ttl {
+                        self.temporary.insert(self.next, secret);
+                        self.next -= 1;
+                    }
+                }
+                SensitivePolicy::Vault => {
+                    let vault = self.vault.as_mut().ok_or(VaultError::UpgradeRequired)?;
+                    vault.seal(secret.text.as_bytes())?;
+                }
+            },
+            Command::Configure(ttl, timeout) => {
+                self.ttl = ttl;
+                self.timeout = timeout;
+                self.temporary.retain(|_, s| s.captured_at.elapsed() < ttl);
+                self.lock();
+            }
+            Command::List => {}
+            Command::Unlock(_, password) => {
+                if let Some(vault) = &mut self.vault {
+                    vault.unlock(password.as_bytes(), self.timeout)?;
+                } else {
+                    self.vault = Some(Vault::create(&self.dir, password.as_bytes(), self.timeout)?);
+                }
+            }
+            Command::Lock => self.lock(),
+            Command::Touch => {
+                if self.remaining().is_some_and(|left| !left.is_zero())
+                    && let Some(vault) = &mut self.vault
+                {
+                    vault.touch(self.timeout)?;
+                    return Ok(());
+                }
+            }
+            Command::Reveal(_, id) => revealed = Some((id, self.access(id)?)),
+            Command::Copy(_, id) => {
+                let text = self.access(id)?;
+                (self.emit)(Update::Copy(self.permit(Some(id)), text));
+            }
+        }
+        self.publish(revealed);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn next(events: &Receiver<Update>) -> Update {
+        events.recv_timeout(Duration::from_secs(15)).unwrap()
+    }
+
+    fn state(events: &Receiver<Update>) -> State {
+        let Update::State(state) = next(events) else {
+            panic!("expected a masked state")
+        };
+        state
+    }
+
+    #[test]
+    fn ephemeral_expires_without_persisting_or_requiring_another_command() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let report = move |event| {
+            let _ = ui.send(event);
+        };
+        let tx = start(
+            dir.path(),
+            report,
+            Duration::from_millis(400),
+            Duration::from_secs(60),
+        )?;
+        assert!(!state(&events).initialized);
+        let capture = |policy| Command::Capture(Secret::new("synthetic".into(), policy));
+        assert!(tx.send(capture(SensitivePolicy::Vault)).is_ok());
+        assert!(state(&events).ids.is_empty());
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert!(tx.send(capture(SensitivePolicy::Ephemeral)).is_ok());
+        assert_eq!(state(&events).ids, [-1]);
+        assert!(tx.send(Command::Reveal(0, -1)).is_ok());
+        let reveal = state(&events);
+        assert_eq!(*reveal.revealed.unwrap().1, "synthetic");
+        let expired = state(&events);
+        assert!(!reveal.permit.valid());
+        assert!(expired.ids.is_empty() && expired.revealed.is_none());
+        assert!(tx.send(Command::Copy(0, -1)).is_ok());
+        assert!(state(&events).ids.is_empty());
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn reconfiguration_revokes_pending_copies_and_rejects_stale_access() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let report = move |event| {
+            let _ = ui.send(event);
+        };
+        let ttl = Duration::from_secs(60);
+        let tx = start(dir.path(), report, ttl, ttl)?;
+        assert!(state(&events).ids.is_empty());
+        assert!(
+            tx.send(Command::Capture(Secret::new(
+                "synthetic".into(),
+                SensitivePolicy::Ephemeral
+            )))
+            .is_ok()
+        );
+        assert_eq!(state(&events).ids, [-1]);
+        assert!(tx.send(Command::Copy(0, -1)).is_ok());
+        let Update::Copy(permit, _) = next(&events) else {
+            panic!("missing copy")
+        };
+        assert!(permit.valid());
+        assert!(tx.send(Command::Configure(ttl, ttl)).is_ok());
+        let old = state(&events);
+        let new = state(&events);
+        assert!(!permit.valid() && !old.permit.valid() && new.permit.valid());
+        assert_eq!(new.permit.generation, 1);
+        assert!(tx.send(Command::Reveal(0, -1)).is_ok());
+        assert!(state(&events).revealed.is_none());
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert!(tx.send(Command::Copy(1, -1)).is_ok());
+        let Update::Copy(pending, _) = next(&events) else {
+            panic!("missing copy")
+        };
+        assert!(pending.valid());
+        new.permit.revoke();
+        assert!(!pending.valid());
+        Ok(())
+    }
+
+    #[test]
+    fn captures_while_locked_are_masked_until_authenticated_and_expire() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let report = move |event| {
+            let _ = ui.send(event);
+        };
+        let tx = start(
+            dir.path(),
+            report,
+            Duration::from_secs(60),
+            Duration::from_millis(900),
+        )?;
+        let unlock =
+            |generation| Command::Unlock(generation, Zeroizing::new("test-password".into()));
+        assert!(!state(&events).initialized);
+        assert!(tx.send(unlock(0)).is_ok());
+        assert!(state(&events).unlocked);
+        assert!(tx.send(Command::Lock).is_ok());
+        let locked = state(&events);
+        assert!(!locked.unlocked && locked.permit.generation == 1);
+        assert!(
+            tx.send(Command::Capture(Secret::new(
+                "synthetic".into(),
+                SensitivePolicy::Vault
+            )))
+            .is_ok()
+        );
+        let captured = state(&events);
+        assert_eq!(captured.ids, [1]);
+        assert!(!captured.unlocked && captured.revealed.is_none());
+        assert!(tx.send(Command::Reveal(1, 1)).is_ok());
+        assert!(state(&events).revealed.is_none());
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert!(tx.send(unlock(1)).is_ok());
+        assert!(state(&events).unlocked);
+        assert!(tx.send(Command::Copy(1, 1)).is_ok());
+        let Update::Copy(permit, text) = next(&events) else {
+            panic!("missing copy")
+        };
+        assert!(permit.valid() && *text == "synthetic");
+        assert!(state(&events).unlocked);
+        assert!(tx.send(Command::Reveal(1, 1)).is_ok());
+        assert_eq!(*state(&events).revealed.unwrap().1, "synthetic");
+        let expired = state(&events);
+        assert!(!expired.unlocked && expired.revealed.is_none());
+        assert_eq!(expired.permit.generation, 2);
+        assert!(!permit.valid());
+        assert!(!dir.path().join("history.db").exists());
+        Ok(())
+    }
+}

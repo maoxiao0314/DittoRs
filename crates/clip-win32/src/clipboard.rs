@@ -330,6 +330,7 @@ fn allocate(bytes: &[u8]) -> Result<Owned<HGLOBAL>> {
 
 enum Origin {
     Replay,
+    Secret(Box<dyn Fn() -> bool + Send>),
     Popup(Popup),
     Direct(Target),
 }
@@ -340,6 +341,13 @@ pub struct PasteGuard {
 }
 
 impl PasteGuard {
+    pub(crate) fn secret(expected: u32, permitted: Box<dyn Fn() -> bool + Send>) -> Self {
+        Self {
+            expected,
+            origin: Origin::Secret(permitted),
+        }
+    }
+
     pub fn replay(sequence: u32) -> Self {
         Self {
             expected: sequence,
@@ -371,6 +379,12 @@ impl PasteGuard {
         }
         let active = match &self.origin {
             Origin::Replay => true,
+            Origin::Secret(permitted) => {
+                if !permitted() {
+                    return Err(Error::Invalid("敏感内容已锁定或过期"));
+                }
+                true
+            }
             Origin::Popup(p) => p.is_visible() && p.is_foreground(),
             Origin::Direct(target) => target.is_foreground(),
         };
@@ -381,7 +395,7 @@ impl PasteGuard {
     }
 }
 
-fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>)>> {
+pub(crate) fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>)>> {
     let mut prepared = Vec::with_capacity(formats.len());
     for format in formats {
         let id = format_id(format)?;
@@ -439,6 +453,12 @@ mod tests {
         assert!(guard.check(8).is_ok());
         assert!(guard.check(9).is_err());
         assert!(PasteGuard::replay(0).check(0).is_err());
+        let live = std::sync::Arc::new(AtomicBool::new(true));
+        let current = live.clone();
+        let secret = PasteGuard::secret(8, Box::new(move || current.load(Ordering::Acquire)));
+        assert!(secret.check(8).is_ok());
+        live.store(false, Ordering::Release);
+        assert!(secret.check(8).is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod blob;
 mod dib;
 pub mod import;
+pub mod media;
 mod organize;
 mod search;
 pub mod vault;
@@ -28,6 +29,8 @@ pub enum StoreError {
     Edit(&'static str),
     #[error("history database: {0}")]
     Database(#[from] rusqlite::Error),
+    #[error("image decoding: {0}")]
+    Image(#[from] image::ImageError),
     #[error("blob storage: {0}")]
     Io(#[from] std::io::Error),
     #[error("a clip needs at least one named format")]
@@ -49,6 +52,7 @@ pub struct Store {
 
 pub struct Reader {
     db: Connection,
+    blobs: PathBuf,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,7 +99,10 @@ impl Store {
         )?;
         db.execute_batch(PRAGMAS)?;
         organize::register_alias_fold(&db)?;
-        Ok(Reader { db })
+        Ok(Reader {
+            db,
+            blobs: self.dir.join("blobs"),
+        })
     }
 
     pub fn add_group(&self, group: &GroupNode) -> Result<i64> {

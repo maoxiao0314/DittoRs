@@ -26,7 +26,8 @@ fn classify(name: &str) -> (FormatKind, Option<u32>) {
         "CF_DSPBITMAP" => (Image, Some(0x82)),
         "CF_DSPMETAFILEPICT" => (Image, Some(0x83)),
         "CF_DSPENHMETAFILE" => (Image, Some(0x8e)),
-        "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "GIF" | "IMAGE/GIF" => (Image, None),
+        "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "GIF" | "IMAGE/GIF" | "WEBP"
+        | "IMAGE/WEBP" | "BMP" | "IMAGE/BMP" => (Image, None),
         "HTML FORMAT" | "TEXT/HTML" => (Html, None),
         "RICH TEXT FORMAT" | "TEXT/RTF" => (Rtf, None),
         _ => (Custom, None),

@@ -12,6 +12,7 @@ use crate::{Error, Hotkey, Result, pump::conflict};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Binding {
     Main,
+    Queue,
     Item(i64),
 }
 
@@ -29,11 +30,11 @@ impl Bindings {
             .then_some(binding)
     }
 
-    fn allocate(&mut self) -> Result<i32> {
+    fn allocate(&mut self, staged: &[i32]) -> Result<i32> {
         // Windows reserves IDs from 0xc000 up. Avoid immediate reuse in case of queued WM_HOTKEYs.
         for _ in 1..=0xbfff {
             self.next = self.next % 0xbfff + 1;
-            if !self.entries.contains_key(&self.next) {
+            if !self.entries.contains_key(&self.next) && !staged.contains(&self.next) {
                 return Ok(self.next);
             }
         }
@@ -41,16 +42,28 @@ impl Bindings {
     }
 
     pub fn replace(&mut self, hwnd: HWND, binding: Binding, key: Option<Hotkey>) -> Result<()> {
-        let mut previous = None;
-        for (&id, &(owner, registered)) in &self.entries {
-            if owner == binding {
-                if Some(registered) == key {
-                    return Ok(());
-                }
-                previous = Some(id);
-            } else if Some(registered) == key {
-                let name = match owner {
+        self.replace_many(hwnd, &[(binding, key)])
+    }
+
+    pub fn reload(&mut self, hwnd: HWND, main: Hotkey, queue: Hotkey) -> Result<()> {
+        if main == queue {
+            return Err(Error::Invalid("主窗口和粘贴队列不能使用同一个快捷键"));
+        }
+        self.replace_many(
+            hwnd,
+            &[(Binding::Main, Some(main)), (Binding::Queue, Some(queue))],
+        )
+    }
+
+    fn replace_many(&mut self, hwnd: HWND, changes: &[(Binding, Option<Hotkey>)]) -> Result<()> {
+        let mut old = Vec::new();
+        for (&id, &(binding, registered)) in &self.entries {
+            if changes.iter().any(|&(owner, _)| owner == binding) {
+                old.push((id, registered));
+            } else if changes.iter().any(|&(_, key)| key == Some(registered)) {
+                let name = match binding {
                     Binding::Main => "主窗口".into(),
+                    Binding::Queue => "粘贴队列".into(),
                     Binding::Item(id) => format!("条目 #{id}"),
                 };
                 return Err(Error::Config(format!(
@@ -59,38 +72,48 @@ impl Bindings {
             }
         }
 
-        // Keep the old registration alive until Windows has granted a distinct replacement.
-        let mut replacement = None;
-        if let Some(key) = key {
-            let id = self.allocate()?;
-            // SAFETY: Only the window's owner thread makes changes, using a fresh application ID.
-            unsafe {
-                RegisterHotKey(
-                    Some(hwnd),
-                    id,
-                    HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT,
-                    key.vk,
-                )
+        // Stage every new chord before releasing any old one. Swaps only change dispatch.
+        let mut staged = Vec::new();
+        let mut removed = Vec::new();
+        let mut next = Vec::new();
+        let result = (|| -> Result<()> {
+            for &(binding, key) in changes {
+                let Some(key) = key else { continue };
+                let id = if let Some(&(id, _)) = old.iter().find(|&&(_, k)| k == key) {
+                    id
+                } else {
+                    let id = self.allocate(&staged)?;
+                    register(hwnd, id, key)?;
+                    staged.push(id);
+                    id
+                };
+                next.push((id, (binding, key)));
             }
-            .map_err(|error| Error::Config(format!("{} ({:?})", conflict(key), error.code())))?;
-            replacement = Some((id, key));
-        }
-        if let Some(old) = previous {
-            // SAFETY: The previous registration belongs to this window and message thread.
-            if let Err(error) = unsafe { UnregisterHotKey(Some(hwnd), old) } {
-                if let Some((id, _)) = replacement {
-                    // SAFETY: Roll back only the registration made above.
-                    unsafe {
-                        let _ = UnregisterHotKey(Some(hwnd), id);
-                    }
+            for &(id, key) in &old {
+                if !next.iter().any(|&(new, _)| id == new) {
+                    // SAFETY: The previous registration belongs to this window and message thread.
+                    unsafe { UnregisterHotKey(Some(hwnd), id)? };
+                    removed.push((id, key));
                 }
-                return Err(error.into());
             }
-            self.entries.remove(&old);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for id in staged {
+                // SAFETY: Only unregister successfully staged chords owned by this window.
+                unsafe {
+                    let _ = UnregisterHotKey(Some(hwnd), id);
+                }
+            }
+            for (id, key) in removed {
+                register(hwnd, id, key)?;
+            }
+            return Err(error);
         }
-        if let Some((id, key)) = replacement {
-            self.entries.insert(id, (binding, key));
+        for (id, _) in removed {
+            self.entries.remove(&id);
         }
+        self.entries.extend(next);
         Ok(())
     }
 
@@ -103,6 +126,19 @@ impl Bindings {
         }
         self.entries.clear();
     }
+}
+
+fn register(hwnd: HWND, id: i32, key: Hotkey) -> Result<()> {
+    // SAFETY: The window's owner thread registers an unused application ID.
+    unsafe {
+        RegisterHotKey(
+            Some(hwnd),
+            id,
+            HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT,
+            key.vk,
+        )
+    }
+    .map_err(|error| Error::Config(format!("{} ({:?})", conflict(key), error.code())))
 }
 
 #[cfg(test)]

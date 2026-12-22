@@ -141,6 +141,13 @@ impl QuickPasteWindow {
                         ));
                     }
                     rows.push(entry("特殊粘贴  ›", "Ctrl+Shift+V", Special));
+                    rows.push(entry("加入粘贴队列", "Ctrl+Q", QueueAdd));
+                    if row.kind == super::FormatKind::Image {
+                        rows.push(entry("钉到桌面", "Ctrl+I", PinImage));
+                        rows.push(entry("原图 / 适应窗口", "Ctrl+0", Zoom));
+                        rows.push(entry("重新识别文字", "Ctrl+R", Ocr));
+                        rows.push(entry("复制 OCR 文字", "Ctrl+Shift+C", CopyOcr));
+                    }
                     rows.push(entry(
                         "仅复制到系统剪贴板",
                         "Ctrl+Enter",
@@ -172,6 +179,9 @@ impl QuickPasteWindow {
                     rows.push(entry("设置快捷别名", "F4", Alias));
                     rows.push(entry("设置单条热键", "F6", Hotkey));
                 }
+                rows.push(entry("侧栏预览", "F3", Preview));
+                rows.push(entry("粘贴队列", "Ctrl+Shift+Q", QueuePanel));
+                rows.push(entry("保险库与临时内容", "Ctrl+Shift+L", Vault));
                 rows.push(entry("切换分组  ›", "Ctrl+G", Groups));
                 rows.push(entry("新建下级分组", "Ctrl+F7", New));
                 if self.group.is_some() {
@@ -372,6 +382,17 @@ impl QuickPasteWindow {
             .child(div().flex_1())
             .child(self.button("＋ 新建", Command::New, cx))
             .child(self.button("特殊粘贴", Command::Special, cx))
+            .child(self.button(
+                if self.preview_open {
+                    "收起预览"
+                } else {
+                    "预览"
+                },
+                Command::Preview,
+                cx,
+            ))
+            .child(self.button("队列", Command::QueuePanel, cx))
+            .child(self.button("保险库", Command::Vault, cx))
             .child(self.button("操作 ⋯", Command::Menu, cx))
     }
 

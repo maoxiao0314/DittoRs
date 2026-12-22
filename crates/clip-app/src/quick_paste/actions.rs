@@ -31,6 +31,14 @@ pub(super) enum Command {
     AliasSearch,
     Hotkey,
     Import,
+    Preview,
+    Zoom,
+    PinImage,
+    Ocr,
+    CopyOcr,
+    QueueAdd,
+    QueuePanel,
+    Vault,
     Escape,
 }
 
@@ -76,6 +84,14 @@ pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
         ("q", false, true, false) => AliasSearch,
         ("f6", false, false, false) => Hotkey,
         ("o", true, false, false) => Import,
+        ("f3", false, false, false) => Preview,
+        ("0", true, false, false) => Zoom,
+        ("i", true, false, false) => PinImage,
+        ("r", true, false, false) => Ocr,
+        ("c", true, false, true) => CopyOcr,
+        ("q", true, false, false) => QueueAdd,
+        ("q", true, false, true) => QueuePanel,
+        ("l", true, false, true) => Vault,
         (key, ctrl, alt, false) if ctrl || alt => {
             let [digit @ b'1'..=b'9'] = key.as_bytes() else {
                 return None;
@@ -238,7 +254,15 @@ mod tests {
                 Some(Jump(digit - 1))
             );
         }
-        assert_eq!(shortcut("0", ctrl), None);
+        assert_eq!(shortcut("0", ctrl), Some(Zoom));
+        assert_eq!(shortcut("f3", Modifiers::default()), Some(Preview));
+        assert_eq!(shortcut("q", ctrl), Some(QueueAdd));
+        assert_eq!(shortcut("q", both), Some(QueuePanel));
+        assert_eq!(shortcut("l", both), Some(Vault));
+        assert_eq!(shortcut("i", ctrl), Some(PinImage));
+        assert_eq!(shortcut("r", ctrl), Some(Ocr));
+        assert_eq!(shortcut("c", both), Some(CopyOcr));
+        assert_eq!(shortcut("c", ctrl), None);
         assert_eq!(shortcut("v", both), Some(Special));
         assert_eq!(shortcut("v", ctrl), None);
         assert_eq!(shortcut("f7", ctrl), Some(New));

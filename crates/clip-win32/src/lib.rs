@@ -3,7 +3,10 @@
 
 mod clipboard;
 mod config;
+pub mod drag;
+pub mod drop_files;
 mod hotkeys;
+pub mod ocr;
 mod popup;
 mod pump;
 mod target;
@@ -78,6 +81,16 @@ impl PasteOutcome {
     }
 }
 
+pub enum Captured {
+    Regular(Box<ClipItem>),
+    Sensitive(clip_core::privacy::Secret),
+}
+
+pub enum ClipboardCopy {
+    Item(Box<ClipItem>),
+    Secret(zeroize::Zeroizing<String>, Box<dyn Fn() -> bool + Send>),
+}
+
 pub enum Event {
     Captured {
         sequence: u32,
@@ -85,6 +98,10 @@ pub enum Event {
     },
     Ignored,
     Hotkey(Target),
+    QueueHotkey {
+        target: Target,
+        sequence: u32,
+    },
     ItemHotkey {
         id: i64,
         target: Target,
@@ -92,6 +109,7 @@ pub enum Event {
     },
     ImportDitto,
     Paused(bool),
+    Copied,
     Pasted {
         sequence: u32,
         item: Box<ClipItem>,
@@ -136,7 +154,7 @@ impl Daemon {
     /// Close a bounded receiver before dropping the daemon to unblock any pending send.
     pub fn start_app(
         config: Config,
-        capture: impl Fn(Box<ClipItem>) -> bool + Send + 'static,
+        capture: impl Fn(Captured) -> bool + Send + 'static,
     ) -> Result<Self> {
         Self::launch(config, Some(Box::new(capture)))
     }
@@ -145,7 +163,7 @@ impl Daemon {
         enable_dpi()?;
         let gate = worker::CaptureGate::default();
         let mode = if capture.is_some() {
-            pump::Mode::App(gate.clone())
+            pump::Mode::App(gate.clone(), config.queue_hotkey)
         } else {
             pump::Mode::Watch
         };
@@ -175,6 +193,15 @@ impl Daemon {
 
     pub fn take_events(&mut self) -> Receiver<Event> {
         std::mem::replace(&mut self.events, mpsc::channel().1)
+    }
+
+    pub fn copy(&self, content: ClipboardCopy) -> Result<()> {
+        self.commands
+            .send(Work::Copy {
+                content,
+                sequence: clipboard::sequence(),
+            })
+            .map_err(|_| Error::Stopped)
     }
 
     pub fn stop_on_ctrl_c(&mut self) -> Result<()> {

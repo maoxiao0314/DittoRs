@@ -330,6 +330,24 @@ fn history_pages_share_query_semantics_and_load_only_on_demand() -> Result<()> {
 }
 
 #[test]
+fn queue_labels_keep_selection_order_without_loading_blob_content() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let ids = db.insert_batch(&[ClipItem::text("首\n行"), ClipItem::text("尾")])?;
+    fs::remove_dir_all(dir.path().join("blobs"))?;
+    assert_eq!(
+        db.queue_labels(&[ids[1], ids[0], ids[1]])?,
+        [
+            (ids[1], "尾".into()),
+            (ids[0], "首 行".into()),
+            (ids[1], "尾".into())
+        ]
+    );
+    assert!(db.queue_labels(&[ids[1], -1]).is_err());
+    Ok(())
+}
+
+#[test]
 fn original_preserves_private_bytes_and_merge_skips_unrelated_blobs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;

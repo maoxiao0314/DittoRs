@@ -1,5 +1,7 @@
 //! An independent encrypted store. Only ciphertext and public metadata reach SQLite.
 
+pub mod worker;
+
 use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc},
@@ -12,12 +14,17 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305,
     aead::{Aead, Payload},
 };
-use rusqlite::{Connection, OpenFlags, params};
+use curve25519_dalek::montgomery::MontgomeryPoint;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Error)]
 pub enum VaultError {
+    #[error("unlock this vault once to enable protected capture")]
+    UpgradeRequired,
+    #[error("invalid vault recipient")]
+    InvalidRecipient,
     #[error("vault is locked")]
     Locked,
     #[error("vault requires a nonempty password and valid positive timeout")]
@@ -59,37 +66,125 @@ fn derive(password: &[u8], salt: &[u8; 16]) -> Result<Cipher> {
     Ok(Cipher::new((&*key).into()))
 }
 
+const RECIPIENT: &[u8] = b"DittoRS vault capture recipient v1";
+
+fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    MontgomeryPoint::mul_base_clamped(*private).to_bytes()
+}
+
+fn envelope_cipher(
+    private: &[u8; 32],
+    sender: &[u8; 32],
+    recipient: &[u8; 32],
+    peer: &[u8; 32],
+) -> Result<Cipher> {
+    let shared = Zeroizing::new(MontgomeryPoint(*peer).mul_clamped(*private));
+    if *shared == MontgomeryPoint([0; 32]) {
+        return Err(VaultError::InvalidRecipient);
+    }
+    let mut input = Zeroizing::new([0u8; 96]);
+    input[..32].copy_from_slice(shared.as_bytes());
+    input[32..64].copy_from_slice(sender);
+    input[64..].copy_from_slice(recipient);
+    let key = Zeroizing::new(blake3::derive_key(
+        "DittoRS vault sealed capture v1",
+        &*input,
+    ));
+    Ok(Cipher::new((&*key).into()))
+}
+
+fn unwrap_recipient(db: &Connection, master: &Cipher) -> Result<Zeroizing<[u8; 32]>> {
+    let (public, nonce, wrapped): ([u8; 32], [u8; 24], Vec<u8>) = db.query_row(
+        "SELECT public, nonce, wrapped FROM recipient WHERE id=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let bytes = Zeroizing::new(master.decrypt(
+        (&nonce).into(),
+        Payload {
+            msg: &wrapped,
+            aad: RECIPIENT,
+        },
+    )?);
+    let key = Zeroizing::new(
+        bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::InvalidRecipient)?,
+    );
+    if public_key(&key) != public {
+        return Err(VaultError::InvalidRecipient);
+    }
+    Ok(key)
+}
+
+// An older vault can acquire a write-only public key only after successful authentication.
+fn install_recipient(db: &Connection, master: &Cipher) -> Result<()> {
+    if db.table_exists(None, c"recipient")? {
+        unwrap_recipient(db, master)?;
+        return Ok(());
+    }
+    let key = Zeroizing::new(random::<32>()?);
+    let public = public_key(&key);
+    let nonce = random::<24>()?;
+    let wrapped = master.encrypt(
+        (&nonce).into(),
+        Payload {
+            msg: &*key,
+            aad: RECIPIENT,
+        },
+    )?;
+    db.execute_batch(
+        "ALTER TABLE entries ADD COLUMN sender BLOB;
+         CREATE TABLE recipient (
+             id INTEGER PRIMARY KEY CHECK(id=1), public BLOB NOT NULL,
+             nonce BLOB NOT NULL, wrapped BLOB NOT NULL
+         );",
+    )?;
+    db.execute(
+        "INSERT INTO recipient VALUES(1, ?, ?, ?)",
+        params![public, nonce, wrapped],
+    )?;
+    Ok(())
+}
+
 struct Session {
     cipher: Arc<Mutex<Option<Cipher>>>,
     deadline: Instant,
-    _cancel_on_drop: mpsc::Sender<()>,
+    refresh: mpsc::Sender<Instant>,
 }
 
 impl Session {
     fn start(cipher: Cipher, ttl: Duration) -> Result<Self> {
-        let deadline = Instant::now()
-            .checked_add(ttl)
-            .filter(|_| !ttl.is_zero())
-            .ok_or(VaultError::InvalidInput)?;
+        let mut deadline = Self::expiry(ttl)?;
         let cipher = Arc::new(Mutex::new(Some(cipher)));
-        // Each timer can only clear its own key. Dropping the session wakes it early.
         let weak = Arc::downgrade(&cipher);
-        let (cancel, rx) = mpsc::channel();
-        thread::Builder::new().spawn(move || {
-            if rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .is_err()
-                && let Some(key) = weak.upgrade()
-            {
-                *key.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            }
-        })?;
+        let (refresh, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("vault-expiry".into())
+            .spawn(move || {
+                while let Ok(next) =
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
+                    deadline = next;
+                }
+                if let Some(key) = weak.upgrade() {
+                    *key.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                }
+            })?;
         Ok(Self {
             cipher,
             deadline,
-            _cancel_on_drop: cancel,
+            refresh,
         })
+    }
+
+    fn expiry(ttl: Duration) -> Result<Instant> {
+        Instant::now()
+            .checked_add(ttl)
+            .filter(|_| !ttl.is_zero())
+            .ok_or(VaultError::InvalidInput)
     }
 
     fn access<T>(&self, action: impl FnOnce(&Cipher) -> Result<T>) -> Result<T> {
@@ -107,7 +202,7 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// Create a new vault and unlock it for a fixed lifetime. Never replace an existing vault.
+    /// Create a new vault and unlock it for the initial idle period. Never replace an existing vault.
     pub fn create(dir: &Path, password: &[u8], ttl: Duration) -> Result<Self> {
         let salt = random::<16>()?;
         let nonce = random::<24>()?;
@@ -135,6 +230,7 @@ impl Vault {
             "INSERT INTO header VALUES(1, ?, ?, ?)",
             params![salt, nonce, verifier],
         )?;
+        install_recipient(&tx, &cipher)?;
         let session = Some(Session::start(cipher, ttl)?);
         tx.commit()?;
         Ok(Self { db, session })
@@ -161,12 +257,75 @@ impl Vault {
                 aad: HEADER,
             },
         )?;
+        let tx = self.db.transaction()?;
+        install_recipient(&tx, &cipher)?;
+        tx.commit()?;
         self.session = Some(Session::start(cipher, ttl)?);
         Ok(())
     }
 
     pub fn lock(&mut self) {
         self.session = None;
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.session.as_ref().map(|session| session.deadline)
+    }
+
+    /// Extend an active session only in response to user activity, never passive capture.
+    pub fn touch(&mut self, ttl: Duration) -> Result<()> {
+        let session = self.session.as_mut().ok_or(VaultError::Locked)?;
+        let deadline = Session::expiry(ttl)?;
+        session.access(|_| {
+            session
+                .refresh
+                .send(deadline)
+                .map_err(|_| VaultError::Locked)
+        })?;
+        session.deadline = deadline;
+        Ok(())
+    }
+
+    pub fn ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT id FROM entries ORDER BY id DESC")?;
+        Ok(stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Seal a newly captured entry without loading the session or retaining a decryption key.
+    pub fn seal(&mut self, text: &[u8]) -> Result<i64> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.table_exists(None, c"recipient")? {
+            return Err(VaultError::UpgradeRequired);
+        }
+        let public = tx.query_row("SELECT public FROM recipient WHERE id=1", [], |r| r.get(0))?;
+        let private = Zeroizing::new(random::<32>()?);
+        let sender = public_key(&private);
+        let cipher = envelope_cipher(&private, &sender, &public, &public)?;
+        let nonce = random::<24>()?;
+        let id: i64 = tx.query_row(
+            "SELECT max(0,coalesce(max(id),0))+1 FROM entries",
+            [],
+            |r| r.get(0),
+        )?;
+        let ciphertext = cipher.encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: text,
+                aad: &id.to_le_bytes(),
+            },
+        )?;
+        tx.execute(
+            "INSERT INTO entries(id, nonce, ciphertext, sender) VALUES(?,?,?,?)",
+            params![id, nonce, ciphertext, sender],
+        )?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn put(&self, id: i64, plaintext: &[u8]) -> Result<()> {
@@ -182,8 +341,8 @@ impl Vault {
             )?)
         })?;
         self.db.execute(
-            "INSERT INTO entries VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-             nonce = excluded.nonce, ciphertext = excluded.ciphertext",
+            "INSERT INTO entries(id, nonce, ciphertext) VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+             nonce = excluded.nonce, ciphertext = excluded.ciphertext, sender=NULL",
             params![id, nonce, ciphertext],
         )?;
         Ok(())
@@ -193,12 +352,26 @@ impl Vault {
     pub fn with_entry<T>(&self, id: i64, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let session = self.session.as_ref().ok_or(VaultError::Locked)?;
         session.access(|_| Ok(()))?;
-        let (nonce, ciphertext): ([u8; 24], Vec<u8>) = self.db.query_row(
-            "SELECT nonce, ciphertext FROM entries WHERE id = ?",
+        let (nonce, ciphertext, sender) = self.db.query_row(
+            "SELECT nonce, ciphertext, sender FROM entries WHERE id = ?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, [u8; 24]>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, Option<[u8; 32]>>(2)?,
+                ))
+            },
         )?;
-        let plaintext = session.access(|cipher| {
+        let plaintext = session.access(|master| {
+            let envelope;
+            let cipher = if let Some(sender) = sender {
+                let private = unwrap_recipient(&self.db, master)?;
+                envelope = envelope_cipher(&private, &sender, &public_key(&private), &sender)?;
+                &envelope
+            } else {
+                master
+            };
             Ok(Zeroizing::new(cipher.decrypt(
                 (&nonce).into(),
                 Payload {
@@ -217,6 +390,96 @@ mod tests {
 
     const TTL: Duration = Duration::from_secs(60);
     const SECRET: &[u8] = b"synthetic private text";
+
+    #[test]
+    fn locked_capture_requires_password_to_read_and_authenticates_envelopes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        drop(Vault::create(dir.path(), b"password", TTL)?);
+        let mut vault = Vault::open(dir.path())?;
+        let id = vault.seal(SECRET)?;
+        let other = vault.seal(SECRET)?;
+        assert_eq!(vault.ids()?, [other, id]);
+        assert!(vault.deadline().is_none_or(|at| at <= Instant::now()));
+        assert!(matches!(
+            vault.with_entry(id, |_| ()),
+            Err(VaultError::Locked)
+        ));
+        let bytes = std::fs::read(dir.path().join("vault.db"))?;
+        assert!(!bytes.windows(SECRET.len()).any(|w| w == SECRET));
+        vault.unlock(b"password", TTL)?;
+        vault.with_entry(id, |v| assert_eq!(v, SECRET))?;
+        vault.db.execute(
+            "UPDATE entries SET sender=(SELECT sender FROM entries WHERE id=?) WHERE id=?",
+            [other, id],
+        )?;
+        assert!(matches!(
+            vault.with_entry(id, |_| ()),
+            Err(VaultError::Authentication(_))
+        ));
+        vault.db.execute(
+            "UPDATE entries SET ciphertext=zeroblob(length(ciphertext)) WHERE id=?",
+            [other],
+        )?;
+        assert!(matches!(
+            vault.with_entry(other, |_| ()),
+            Err(VaultError::Authentication(_))
+        ));
+        vault.put(id, b"replacement")?;
+        vault.with_entry(id, |v| assert_eq!(v, b"replacement"))?;
+        vault.lock();
+        vault
+            .db
+            .execute("UPDATE recipient SET public=zeroblob(32)", [])?;
+        assert!(matches!(
+            vault.seal(SECRET),
+            Err(VaultError::InvalidRecipient)
+        ));
+        assert!(matches!(
+            vault.unlock(b"password", TTL),
+            Err(VaultError::InvalidRecipient)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn v1_migration_requires_authentication_and_preserves_previous_entries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::create(dir.path(), b"password", TTL)?;
+        vault.put(1, SECRET)?;
+        vault
+            .db
+            .execute_batch("DROP TABLE recipient; ALTER TABLE entries DROP COLUMN sender;")?;
+        drop(vault);
+        let mut vault = Vault::open(dir.path())?;
+        assert!(matches!(
+            vault.seal(b"test"),
+            Err(VaultError::UpgradeRequired)
+        ));
+        assert!(vault.unlock(b"wrong", TTL).is_err());
+        assert!(!vault.db.table_exists(None, c"recipient")?);
+        vault.unlock(b"password", TTL)?;
+        vault.with_entry(1, |text| assert_eq!(text, SECRET))?;
+        vault.lock();
+        assert_eq!(vault.seal(b"new")?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn user_activity_extends_idle_time_but_never_reopens_a_locked_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut vault = Vault::create(dir.path(), b"password", Duration::from_secs(5))?;
+        vault.touch(TTL)?;
+        assert!(
+            vault
+                .deadline()
+                .is_some_and(|at| at > Instant::now() + Duration::from_secs(50))
+        );
+        vault.touch(Duration::from_millis(20))?;
+        thread::sleep(Duration::from_millis(40));
+        assert!(matches!(vault.touch(TTL), Err(VaultError::Locked)));
+        assert!(vault.deadline().is_none_or(|at| at <= Instant::now()));
+        Ok(())
+    }
 
     #[test]
     fn reopen_authenticate_and_lock() -> Result<()> {

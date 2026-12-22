@@ -19,7 +19,10 @@ use clip_store::{Group, HistoryRow, Reader, Scope, Sticky, Store};
 use clip_win32::{Hotkey, PasteMode};
 use gpui_kit::Result;
 
-use crate::Message;
+use crate::{
+    Message,
+    media::{Media, Recognition},
+};
 
 pub const PAGE: usize = 96;
 
@@ -146,6 +149,10 @@ pub enum Edit {
 
 pub enum Job {
     Capture(Box<ClipItem>),
+    Enqueue(Vec<i64>),
+    Index(i64, String, Recognition),
+    Copy(i64),
+    Drag(i64),
     Load {
         ids: Vec<i64>,
         session: u64,
@@ -159,6 +166,7 @@ pub enum Job {
 
 pub struct History {
     pub search: Search,
+    pub media: Media,
     pub groups: Vec<Group>,
     pub writer: thread::JoinHandle<()>,
 }
@@ -258,8 +266,27 @@ impl Writer {
         let result: Result<Message> = (|| {
             Ok(match job {
                 Job::Capture(item) => {
-                    db.insert_batch(std::slice::from_ref(&item))?;
-                    Message::Changed
+                    let ids = db.insert_batch(std::slice::from_ref(&item))?;
+                    if item.primary_kind == clip_core::model::FormatKind::Image {
+                        Message::CapturedImage(ids[0])
+                    } else {
+                        Message::Changed
+                    }
+                }
+                Job::Enqueue(ids) => Message::Queued(db.queue_labels(&ids)?),
+                Job::Index(id, text, how) => {
+                    db.set_ocr(id, &text)?;
+                    if how == Recognition::Copy && !text.is_empty() {
+                        let _ = self
+                            .ui
+                            .try_send(Message::Copy(Box::new(ClipItem::text(&text))));
+                    }
+                    Message::Indexed(id, how != Recognition::Automatic && text.is_empty())
+                }
+                Job::Copy(id) => Message::Copy(Box::new(db.load(id)?)),
+                Job::Drag(id) => {
+                    clip_win32::drag::start(Box::new(db.load(id)?))?;
+                    return Ok(Message::Escape);
                 }
                 Job::Used(ids, time) => {
                     db.record_uses(&ids, time)?;
@@ -319,6 +346,7 @@ pub fn open(
     bind: Box<Bind>,
 ) -> Result<History> {
     let store = Store::open(dir)?;
+    let media = Media::start(&store, ui.clone())?;
     let db = store.reader()?;
     let groups = store.groups()?;
     let version = Arc::new(AtomicU64::new(0));
@@ -347,6 +375,7 @@ pub fn open(
         .name("history-store".into())
         .spawn(move || service.run(store, jobs))?;
     Ok(History {
+        media,
         search: Search { version, requests },
         groups,
         writer,

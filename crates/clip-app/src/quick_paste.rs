@@ -1,5 +1,7 @@
 mod actions;
+mod extras;
 mod panel;
+mod private;
 #[cfg(test)]
 mod window_test;
 
@@ -41,6 +43,20 @@ pub struct QuickPasteWindow {
     selection: Selection,
     panel: Option<Panel>,
     editor: Entity<InputState>,
+    private: private::Private,
+    pub(crate) queue: clip_core::queue::PasteQueue,
+    queue_cursor: usize,
+    queue_panel: bool,
+    queue_scroll: UniformListScrollHandle,
+    pending_enqueue: bool,
+    active: bool,
+    preview_open: bool,
+    hover_task: Option<(i64, Task<()>)>,
+    preview_ticket: u64,
+    inspecting: Option<(i64, bool)>,
+    preview: Option<Box<crate::preview::Preview>>,
+    original: bool,
+    drag_source: Option<(i64, Point<Pixels>)>,
     notice: Option<String>,
     version: u64,
     pages: VecDeque<Page>,
@@ -69,8 +85,9 @@ impl QuickPasteWindow {
                 this.reload(cx);
             }
         });
-        let activation = cx.observe_window_activation(window, |this, window, _| {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.close_private(window, cx);
                 let _ = this.ui.try_send(Message::Blur);
             }
         });
@@ -98,6 +115,20 @@ impl QuickPasteWindow {
             selection: Selection::default(),
             panel: None,
             editor,
+            private: private::Private::default(),
+            queue: Default::default(),
+            queue_cursor: 0,
+            queue_panel: false,
+            queue_scroll: UniformListScrollHandle::new(),
+            pending_enqueue: false,
+            active: false,
+            preview_open: false,
+            hover_task: None,
+            preview_ticket: 0,
+            inspecting: None,
+            preview: None,
+            original: false,
+            drag_source: None,
             notice: None,
             version: 0,
             pages: VecDeque::new(),
@@ -115,11 +146,22 @@ impl QuickPasteWindow {
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = true;
         self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.private.open {
+            self.close_private(window, cx);
+        }
+        self.active = false;
+        self.queue_panel = false;
+        self.pending_enqueue = false;
+        self.drag_source = None;
+        self.hover_task = None;
+        self.original = false;
+        self.clear_preview(window, cx);
         window.blur(cx);
         self.selection.clear(0);
         self.panel = None;
@@ -169,6 +211,8 @@ impl QuickPasteWindow {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.hover_task = None;
+        self.pending_enqueue = false;
         self.version = self.search.reset();
         self.pages.clear();
         self.pending.clear();
@@ -309,6 +353,9 @@ impl QuickPasteWindow {
         match ids {
             Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
                 self.selection.ids = ids;
+                if std::mem::take(&mut self.pending_enqueue) {
+                    let _ = self.ui.try_send(Message::Enqueue(self.ids()));
+                }
                 if let Some((index, paste)) = self.pending_choice.take() {
                     self.choose(index, paste);
                 }
@@ -327,6 +374,7 @@ impl QuickPasteWindow {
 
     fn click(&mut self, index: usize, id: i64, m: Modifiers, cx: &mut Context<Self>) {
         self.pending_choice = None;
+        self.pending_enqueue = false;
         self.selected = index;
         if m.shift {
             self.extend(index, cx);
@@ -352,6 +400,8 @@ impl QuickPasteWindow {
 
     fn execute(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
+        self.hover_task = None;
+        self.pending_enqueue = false;
         self.pending_choice = None;
         let row = self.get(self.selected);
         let id = row.map(|r| r.id);
@@ -418,6 +468,44 @@ impl QuickPasteWindow {
                 self.focus(window, cx);
                 return;
             }
+            Preview => {
+                let _ = self.ui.try_send(Message::Preview(!self.preview_open));
+                return;
+            }
+            Zoom | PinImage | Ocr | CopyOcr => {
+                let Some(row) = row.filter(|r| r.kind == FormatKind::Image) else {
+                    return self.warn("请先选择图片条目".into(), cx);
+                };
+                let message = match command {
+                    PinImage => Message::Pin(row.id),
+                    Ocr => Message::Ocr(row.id),
+                    CopyOcr => Message::CopyOcr(row.id),
+                    _ => {
+                        if !self.preview_open {
+                            let _ = self.ui.try_send(Message::Preview(true));
+                        }
+                        Message::ToggleZoom
+                    }
+                };
+                let _ = self.ui.try_send(message);
+                return;
+            }
+            QueueAdd => {
+                if self.selection.waiting {
+                    self.pending_enqueue = true;
+                } else if id.is_some() || !self.selection.ids.is_empty() {
+                    let _ = self.ui.try_send(Message::Enqueue(self.ids()));
+                } else {
+                    self.warn("请先选择要加入队列的条目".into(), cx);
+                }
+                return;
+            }
+            QueuePanel => {
+                self.queue_panel = true;
+                cx.notify();
+                return;
+            }
+            Vault => return self.open_private(window, cx),
             Import => {
                 let _ = self.ui.try_send(Message::Import);
                 return;
@@ -457,6 +545,14 @@ impl QuickPasteWindow {
 
     fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.private.open {
+            self.private_key(key, window, cx);
+            return;
+        }
+        if self.queue_panel {
+            self.queue_key(key, window, cx);
+            return;
+        }
         if self.panel.is_some() {
             self.panel_key(key, window, cx);
             return;
@@ -519,12 +615,39 @@ impl QuickPasteWindow {
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.blue.opacity(0.13)))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
+            .when(self.preview_open, |el| {
+                el.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    if !event.dragging() && !event.modifiers.control && !event.modifiers.shift {
+                        this.hover_row(index, id, cx);
+                    }
+                }))
+                .on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                    if !*inside
+                        && this
+                            .hover_task
+                            .as_ref()
+                            .is_some_and(|(current, _)| *current == id)
+                    {
+                        this.hover_task = None;
+                    }
+                }))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.hover_task = None;
+                    this.drag_source = Some((id, event.position));
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.click(index, id, event.modifiers(), cx);
+                if this.drag_source.take().is_some_and(|(from, _)| from == id) {
+                    this.click(index, id, event.modifiers(), cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
+                    this.hover_task = None;
                     if !this.selection.ids.contains(&id) {
                         this.selection.clear(index);
                     }
@@ -702,7 +825,8 @@ impl QuickPasteWindow {
 }
 
 impl Render for QuickPasteWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_preview(window, cx);
         let theme = cx.theme();
         let header = div()
             .flex()
@@ -738,7 +862,11 @@ impl Render for QuickPasteWindow {
         } else if !self.selection.ids.is_empty() {
             format!("已选 {} 条", self.selection.ids.len())
         } else {
-            "DittoRS".into()
+            if self.queue.entries().is_empty() {
+                "DittoRS".into()
+            } else {
+                format!("队列 {} 条", self.queue.entries().len())
+            }
         };
         let footer = div()
             .window_control_area(WindowControlArea::Drag)
@@ -806,6 +934,21 @@ impl Render for QuickPasteWindow {
             .border_color(theme.border)
             .relative()
             .gap(px(3.))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
+                if !this.private.open {
+                    let _ = this.ui.try_send(Message::DropFiles(paths.paths().to_vec()));
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                if let Some((id, from)) = this.drag_source
+                    && event.dragging()
+                    && ((event.position.x - from.x).abs() > px(6.)
+                        || (event.position.y - from.y).abs() > px(6.))
+                {
+                    this.drag_source = None;
+                    let _ = this.ui.try_send(Message::Drag(id));
+                }
+            }))
             .child(header)
             .child(self.breadcrumbs(cx))
             .when_some(self.error.as_ref().or(self.notice.as_ref()), |el, text| {
@@ -831,9 +974,27 @@ impl Render for QuickPasteWindow {
                         .child(text.clone()),
                 )
             })
-            .child(self.list(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.list(cx)),
+                    )
+                    .when(self.preview_open, |d| d.child(self.sidebar(window, cx))),
+            )
             .child(footer)
+            .when(self.queue_panel, |el| el.child(self.queue_view(cx)))
             .when_some(self.panel.as_ref(), |el, p| el.child(self.overlay(p, cx)))
+            .when(self.private.open, |el| el.child(self.private_panel(cx)))
     }
 }
 

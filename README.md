@@ -1,6 +1,6 @@
 # DittoRS
 
-当前实现到 M5。Windows 主程序支持常驻托盘、分组与置顶、多选粘贴、文本变换、快捷别名、单条热键和后台导入。CLI 支持导入 Ditto 备份、检索历史、维护 Blob 存储和诊断 Windows 监听。
+当前实现到 M6。Windows 主程序支持常驻托盘、分组与置顶、多选与顺序粘贴、文本变换、快捷别名、单条热键、后台导入、富预览、桌面贴图、离线 OCR 和加密保险库。CLI 支持导入 Ditto 备份、检索历史、维护 Blob 存储和诊断 Windows 监听。
 
 ## 启动 Windows 主程序
 
@@ -19,7 +19,15 @@ cargo xwin build --release -p clip-app --target x86_64-pc-windows-msvc
 - `anchor` 支持 `caret`、`mouse`、`center`、`last`。拖动底栏或结果计数可移动窗口，`last` 在当前会话中沿用上次位置。每次呼出都会根据目标显示器的 DPI 和工作区限制位置与尺寸。`hide_on_blur` 默认开启。
 - 搜索框支持中文短词和下文的结构化条件。方向键或 Ctrl+N、Ctrl+P 移动高亮，Ctrl 或 Alt 加 1 至 9 直接粘贴当前结果的前九项。
 - Enter 或点击列表项执行默认粘贴。Shift+Enter 只粘贴文本，图片和文件保持原格式。Ctrl+Enter 仅复制。Esc 隐藏并归还焦点。
-- 监听遵循 Windows 隐私标记和配置的黑名单。普通历史未加密，复制敏感信息前可在托盘中暂停监听。
+- 监听遵循 Windows 隐私标记和配置的黑名单，命中凭据规则的文本默认跳过。普通历史和截图原图未加密，复制敏感信息前可在托盘中暂停监听。
+
+## 预览、贴图、队列和保险库
+
+- F3 打开右栏，方向键选择或悬停预览。图片支持 Ctrl+0 切换 1:1、Ctrl+I 钉到桌面、Ctrl+R 重新识别。新截图默认离线识别，直接搜索文字或使用 `ocr:关键词`。
+- Ctrl+Q 按选中顺序入队。Ctrl+Shift+Q 查看队列。在目标应用按 Ctrl+Shift+G 逐条粘贴。队列保存在当前进程的内存中。
+- Ctrl+Shift+L 打开保险库，首次使用需创建主口令。配置 `sensitive_policy` 可选 `skip`、`ephemeral`、`vault`。锁定时仍可加密接收新条目。
+
+详见 [M6 配置、快捷键与 Windows 验收](docs/M6_ACCEPTANCE.md)，包括双向拖放、OCR 延迟测量方法和隐私边界。
 
 ## 分组、批量粘贴和快捷操作
 
@@ -65,7 +73,7 @@ cargo run --release -p clip-cli -- --data-dir ./sample search type:img --limit 1
 
 - `history.db` 存放明文元数据和 FTS5 索引。格式原始字节按 BLAKE3 去重，压缩到 `blobs/aa/bb/<hash>.zst`。4 MiB 以内的常见 24/32 位 DIB 还会尝试无损 WebP，只有文件缩小且还原结果逐字节相同时才采用 `.webp`。每个历史条目独立保存，多个条目可以引用同一文件。
 - `stats` 中的字节数按唯一 Blob 汇总。`gc` 清理零引用记录和遗留的无主 Blob，输出删除的文件数。
-- 凭据识别与 `clip_store::vault::Vault` 是独立 API。调用方应在写入普通历史前分流敏感内容。Vault 将密文存入 `vault.db`，解锁有效期固定，读取回调结束后擦除临时明文。
+- 实时捕获在进入普通历史前分流敏感文本。保险库使用独立的 `vault.db`，空闲到期、按 Ctrl+L、退出保险库视图或窗口失焦都会锁定。临时内容按捕获时间到期。已有普通历史和离线导入不会被自动移入保险库。
 
 ## 验证
 

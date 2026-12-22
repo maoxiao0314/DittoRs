@@ -48,7 +48,7 @@ const TRAY_POSTED: u32 = WM_APP + 2;
 pub(crate) enum Mode {
     Probe,
     Watch,
-    App(CaptureGate),
+    App(CaptureGate, Hotkey),
 }
 
 impl Mode {
@@ -56,7 +56,7 @@ impl Mode {
         match self {
             Self::Probe => None,
             Self::Watch => Some(0),
-            Self::App(gate) => gate.generation(),
+            Self::App(gate, _) => gate.generation(),
         }
     }
 }
@@ -419,7 +419,7 @@ impl Windows {
             tray: false,
             bindings: Bindings::default(),
             requests: Arc::default(),
-            interactive: matches!(mode, Mode::App(_)),
+            interactive: matches!(mode, Mode::App(..)),
             conflict: None,
         };
         let create_window = |parent| {
@@ -467,6 +467,15 @@ impl Windows {
                 notify(this.shell, &message);
             }
             this.conflict = Some(message);
+        }
+        if let Mode::App(_, key) = mode
+            && let Err(error) = this
+                .bindings
+                .replace(this.listener, Binding::Queue, Some(*key))
+        {
+            let message = format!("粘贴队列热键未启用，请检查 queue_hotkey。{error}");
+            notify(this.shell, &message);
+            this.conflict.get_or_insert(message);
         }
         Ok(this)
     }
@@ -559,7 +568,7 @@ impl Windows {
                     }
                 }
                 TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
-                    let Mode::App(gate) = &mode else { continue };
+                    let Mode::App(gate, _) = &mode else { continue };
                     if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
                         let _ = events.send(event);
                     }
@@ -575,14 +584,24 @@ impl Windows {
                             Operation::Bind(id, key) => {
                                 self.bindings.replace(self.listener, Binding::Item(id), key)
                             }
-                            Operation::Reload(config) => self
-                                .bindings
-                                .replace(self.listener, Binding::Main, Some(config.hotkey))
-                                .and_then(|()| {
-                                    commands
-                                        .send(Work::Reload(config))
-                                        .map_err(|_| Error::Stopped)
-                                }),
+                            Operation::Reload(config) => (if self.interactive {
+                                self.bindings.reload(
+                                    self.listener,
+                                    config.hotkey,
+                                    config.queue_hotkey,
+                                )
+                            } else {
+                                self.bindings.replace(
+                                    self.listener,
+                                    Binding::Main,
+                                    Some(config.hotkey),
+                                )
+                            })
+                            .and_then(|()| {
+                                commands
+                                    .send(Work::Reload(config))
+                                    .map_err(|_| Error::Stopped)
+                            }),
                             Operation::Notify(text) => {
                                 notify(self.shell, &text);
                                 Ok(())
@@ -597,6 +616,7 @@ impl Windows {
                         let event =
                             snapshot().map_or_else(Event::Warning, |target| match binding {
                                 Binding::Main => Event::Hotkey(target),
+                                Binding::Queue => Event::QueueHotkey { target, sequence },
                                 Binding::Item(id) => Event::ItemHotkey {
                                     id,
                                     target,
@@ -695,9 +715,36 @@ mod tests {
     }
 
     #[test]
+    fn queue_and_main_swap_or_roll_back_as_one_registration() -> Result<()> {
+        let main: Hotkey = "Ctrl+Alt+Shift+F15".parse()?;
+        let queue: Hotkey = "Ctrl+Alt+Shift+F16".parse()?;
+        let spare = "Ctrl+Alt+Shift+F17".parse()?;
+        let occupied = "Ctrl+Alt+Shift+F18".parse()?;
+        let mut windows = Windows::create(main, &Mode::Probe)?;
+        let hwnd = windows.listener;
+        let keys = &mut windows.bindings;
+        keys.reload(hwnd, main, queue)?;
+        assert!(keys.reload(hwnd, queue, queue).is_err());
+        assert!(keys.replace(hwnd, Binding::Item(4), Some(queue)).is_err());
+        let (commands, _) = mpsc::channel();
+        let (events, _) = mpsc::channel();
+        let (blocker, status) = Thread::start(occupied, Mode::Probe, commands, events)?;
+        assert!(status.hotkey_error.is_none());
+        assert!(keys.reload(hwnd, spare, occupied).is_err());
+        blocker.controls.bind(2, Some(spare))?;
+        assert!(blocker.controls.bind(3, Some(main)).is_err());
+        assert!(blocker.controls.bind(3, Some(queue)).is_err());
+        keys.reload(hwnd, queue, main)?;
+        keys.replace(hwnd, Binding::Queue, None)?;
+        blocker.controls.bind(3, Some(main))?;
+        assert!(blocker.controls.bind(4, Some(queue)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_app_capture_is_controlled_by_the_tray() {
         let gate = CaptureGate::default();
-        let mode = Mode::App(gate.clone());
+        let mode = Mode::App(gate.clone(), Config::default().queue_hotkey);
         assert_eq!(mode.generation(), Some(0));
         gate.toggle();
         assert_eq!(mode.generation(), None);
