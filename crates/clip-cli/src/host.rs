@@ -178,6 +178,7 @@ pub fn watch(
             }
             Event::Recovered(reason) => println!("recovered reason={reason}"),
             Event::Paused(paused) => println!("paused={paused}"),
+            Event::ItemHotkey { .. } | Event::ImportDitto => {}
             Event::Stopped => break,
         }
     }

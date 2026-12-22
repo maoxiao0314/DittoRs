@@ -40,6 +40,7 @@ impl CaptureGate {
 pub(crate) type CaptureSink = Box<dyn Fn(Box<ClipItem>) -> bool + Send>;
 
 pub(crate) enum Work {
+    Reload(Box<Config>),
     Changed {
         sequence: u32,
         generation: u32,
@@ -133,7 +134,7 @@ fn execute(
 
 pub(crate) fn run(
     owner: isize,
-    config: Config,
+    mut config: Config,
     rx: Receiver<Work>,
     events: Sender<Event>,
     stopping: &AtomicBool,
@@ -152,6 +153,19 @@ pub(crate) fn run(
         }
         let event = match command {
             Ok(Work::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Work::Reload(next)) => {
+                config = *next;
+                if let Some(pending) = debounce.pending.take() {
+                    debounce.changed(
+                        &config.policy,
+                        pending.generation,
+                        pending.sequence,
+                        pending.app,
+                        Instant::now(),
+                    );
+                }
+                continue;
+            }
             Ok(Work::Changed {
                 sequence,
                 generation,
@@ -212,6 +226,7 @@ pub(crate) fn run(
                 mode,
                 hide,
             }) => {
+                let direct = guard.is_direct();
                 let result = execute(
                     item,
                     mode == PasteMode::CopyOnly,
@@ -228,12 +243,12 @@ pub(crate) fn run(
                     },
                     || {
                         hide()?;
-                        if mode == PasteMode::CopyOnly {
+                        if mode == PasteMode::CopyOnly && !direct {
                             target.restore();
                         }
                         Ok(())
                     },
-                    |sequence| target.send(&config.rule(&target.app), sequence, stopping),
+                    |sequence| target.send(&config.rule(&target.app), sequence, stopping, direct),
                 );
                 if let Ok(Event::Pasted { outcome, .. }) = &result
                     && let Some(text) = outcome.notice()
@@ -331,6 +346,7 @@ mod tests {
             assert_eq!(paste_formats(&item, PasteMode::Original, false).len(), 2);
             assert_eq!(paste_formats(&item, PasteMode::Original, true).len(), 1);
             assert_eq!(paste_formats(&item, PasteMode::CopyOnly, true).len(), 2);
+            assert!(paste_formats(&item, PasteMode::AllFormats, true) == item.formats);
         }
         for kind in [FormatKind::Files, FormatKind::Image, FormatKind::Custom] {
             item.primary_kind = kind;

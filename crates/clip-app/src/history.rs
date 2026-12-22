@@ -1,5 +1,6 @@
 use std::{
-    path::Path,
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -8,14 +9,41 @@ use std::{
     thread,
 };
 
-use async_channel::Sender;
-use clip_core::{model::ClipItem, query::Query};
-use clip_store::{HistoryRow, Reader, Store};
-use clip_win32::PasteMode;
+use async_channel::{Receiver, Sender};
+use clip_core::{
+    model::{ClipItem, GroupNode, PasteTransform},
+    query::{Query, QueryError},
+    transform,
+};
+use clip_store::{Group, HistoryRow, Reader, Scope, Sticky, Store};
+use clip_win32::{Hotkey, PasteMode};
+use gpui_kit::Result;
 
 use crate::Message;
 
 pub const PAGE: usize = 96;
+
+#[derive(Default)]
+pub struct Filter {
+    pub query: Query,
+    pub scope: Scope,
+}
+
+impl Filter {
+    pub fn parse(text: &str, group: Option<i64>) -> Result<Self, QueryError> {
+        let text = text.trim_start();
+        let alias = text
+            .strip_prefix("/q ")
+            .or_else(|| text.strip_prefix("\\q "));
+        Ok(Self {
+            query: Query::parse(if alias.is_some() { "" } else { text })?,
+            scope: Scope {
+                group,
+                alias: alias.map(|s| s.trim().to_owned()),
+            },
+        })
+    }
+}
 
 pub struct Page {
     pub offset: usize,
@@ -23,32 +51,47 @@ pub struct Page {
     pub rows: Vec<HistoryRow>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Read {
+    Page(usize),
+    Range { ticket: u64, from: usize, to: usize },
+}
+
 struct Request {
     version: u64,
-    query: Arc<Query>,
-    offset: usize,
+    filter: Arc<Filter>,
+    read: Read,
 }
 
 impl Request {
-    fn read(&self, db: &Reader) -> clip_store::Result<Page> {
-        Ok(Page {
-            offset: self.offset,
-            total: (self.offset == 0)
-                .then(|| db.count(&self.query))
-                .transpose()?,
-            rows: db.history(&self.query, self.offset, PAGE)?,
-        })
+    fn run(self, db: &Reader) -> Message {
+        let Filter { query, scope } = self.filter.as_ref();
+        match self.read {
+            Read::Page(offset) => Message::Page(
+                self.version,
+                (|| {
+                    Ok(Page {
+                        offset,
+                        total: (offset == 0)
+                            .then(|| db.count_in(query, scope))
+                            .transpose()?,
+                        rows: db.history_in(query, scope, offset, PAGE)?,
+                    })
+                })(),
+            ),
+            Read::Range { ticket, from, to } => {
+                let ids = db
+                    .ids_in(query, scope, from.min(to), from.abs_diff(to) + 1)
+                    .map(|mut ids| {
+                        if from > to {
+                            ids.reverse();
+                        }
+                        ids
+                    });
+                Message::Range(self.version, ticket, ids)
+            }
+        }
     }
-}
-
-pub enum Job {
-    Capture(Box<ClipItem>),
-    Load {
-        id: i64,
-        session: u64,
-        mode: PasteMode,
-    },
-    Used(i64, i64),
 }
 
 pub struct Search {
@@ -56,32 +99,228 @@ pub struct Search {
     requests: mpsc::Sender<Request>,
 }
 
-pub struct History {
-    pub search: Search,
-    pub jobs: Sender<Job>,
-    pub writer: thread::JoinHandle<()>,
-}
-
 impl Search {
     pub fn reset(&self) -> u64 {
         self.version.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    pub fn page(&self, version: u64, query: &Arc<Query>, offset: usize) -> bool {
+    pub fn request(&self, version: u64, filter: &Arc<Filter>, read: Read) -> bool {
         self.requests
             .send(Request {
                 version,
-                query: Arc::clone(query),
-                offset,
+                filter: Arc::clone(filter),
+                read,
             })
             .is_ok()
     }
 }
 
-// Called on the background executor. Each connection stays on its owning thread.
-pub fn open(dir: &Path, ui: Sender<Message>) -> gpui_kit::Result<History> {
-    let mut store = Store::open(dir)?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paste {
+    pub mode: PasteMode,
+    pub reverse: bool,
+    pub transform: Option<PasteTransform>,
+}
+
+impl Paste {
+    pub fn new(mode: PasteMode) -> Self {
+        Self {
+            mode,
+            reverse: false,
+            transform: None,
+        }
+    }
+}
+
+pub enum Edit {
+    Create(Option<i64>, String),
+    Rename(i64, String),
+    MoveGroup(i64, Option<i64>),
+    Delete(i64),
+    MoveClips(Vec<i64>, Option<i64>),
+    Pin(i64, Sticky),
+    Keep(i64, bool),
+    Alias(i64, Option<String>),
+    Bind(i64, Option<String>),
+}
+
+pub enum Job {
+    Capture(Box<ClipItem>),
+    Load {
+        ids: Vec<i64>,
+        session: u64,
+        paste: Paste,
+        separator: String,
+    },
+    Used(Vec<i64>, i64),
+    Edit(Edit),
+    Import(PathBuf),
+}
+
+pub struct History {
+    pub search: Search,
+    pub groups: Vec<Group>,
+    pub writer: thread::JoinHandle<()>,
+}
+
+fn load(db: &Store, ids: &[i64], paste: Paste, separator: &str) -> Result<Box<ClipItem>> {
+    if let [id] = ids
+        && paste.transform.is_none()
+    {
+        return Ok(Box::new(db.load(*id)?));
+    }
+    let items = ids
+        .iter()
+        .map(|&id| db.merge_source(id))
+        .collect::<clip_store::Result<Vec<_>>>()?;
+    Ok(Box::new(transform::combine(
+        &items,
+        separator,
+        paste.reverse,
+        paste.transform.as_slice(),
+    )?))
+}
+
+type Bind = dyn Fn(i64, Option<Hotkey>) -> clip_win32::Result<()> + Send;
+
+struct Writer {
+    ui: Sender<Message>,
+    bind: Box<Bind>,
+    active: HashMap<i64, Hotkey>,
+}
+
+impl Writer {
+    fn restore(&mut self, store: &Store) -> Result<()> {
+        for (id, key) in store.hotkeys()? {
+            // Ditto also stores numeric local accelerators. Only an explicit global chord is registered.
+            if key.parse::<u32>().is_ok() {
+                continue;
+            }
+            let result = key.parse().and_then(|hotkey| {
+                (self.bind)(id, Some(hotkey))?;
+                self.active.insert(id, hotkey);
+                Ok(())
+            });
+            if let Err(error) = result {
+                let _ = self.ui.try_send(Message::Error(format!(
+                    "条目 {id} 的快捷键 {key} 未启用，{error}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_item(&mut self, store: &Store, id: i64, value: Option<String>) -> Result<()> {
+        let key = value.as_deref().map(str::parse::<Hotkey>).transpose()?;
+        (self.bind)(id, key)?;
+        let canonical = key.map(|k| k.to_string());
+        if let Err(error) = store.set_hotkey(id, canonical.as_deref()) {
+            (self.bind)(id, self.active.get(&id).copied())?;
+            return Err(error.into());
+        }
+        if let Some(key) = key {
+            self.active.insert(id, key);
+        } else {
+            self.active.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn edit(&mut self, db: &mut Store, change: Edit) -> Result<Message> {
+        use Edit::*;
+        let groups = matches!(change, Create(..) | Rename(..) | MoveGroup(..) | Delete(_));
+        let mut enter = None;
+        match change {
+            Create(parent_id, name) => {
+                enter = Some(db.add_group(&GroupNode {
+                    parent_id,
+                    name,
+                    ..Default::default()
+                })?);
+            }
+            Rename(id, name) => db.rename_group(id, &name)?,
+            MoveGroup(id, parent) => db.move_group(id, parent)?,
+            Delete(id) => db.delete_group(id)?,
+            MoveClips(ids, parent) => db.move_clips(&ids, parent)?,
+            Pin(id, action) => db.set_sticky(id, action)?,
+            Keep(id, value) => db.set_keep(id, value)?,
+            Alias(id, name) => db.set_alias(id, name.as_deref())?,
+            Bind(id, value) => self.bind_item(db, id, value)?,
+        }
+        Ok(if groups {
+            Message::Groups(db.groups()?, enter)
+        } else {
+            Message::Changed
+        })
+    }
+
+    fn process(&mut self, db: &mut Store, job: Job) {
+        let result: Result<Message> = (|| {
+            Ok(match job {
+                Job::Capture(item) => {
+                    db.insert_batch(std::slice::from_ref(&item))?;
+                    Message::Changed
+                }
+                Job::Used(ids, time) => {
+                    db.record_uses(&ids, time)?;
+                    Message::Changed
+                }
+                Job::Load {
+                    ids,
+                    session,
+                    paste,
+                    separator,
+                } => Message::Loaded {
+                    item: load(db, &ids, paste, &separator),
+                    ids,
+                    session,
+                    mode: paste.mode,
+                },
+                Job::Edit(edit) => self.edit(db, edit)?,
+                Job::Import(_) => Message::Error("已有导入正在运行".into()),
+            })
+        })();
+        let _ = self
+            .ui
+            .try_send(result.unwrap_or_else(|e| Message::Error(e.to_string())));
+    }
+
+    fn run(mut self, mut db: Store, jobs: Receiver<Job>) {
+        while let Ok(job) = jobs.recv_blocking() {
+            if let Job::Import(path) = job {
+                let result = clip_migrate::import_into(&path, &mut db, |progress, db| {
+                    let _ = self.ui.try_send(Message::ImportProgress(*progress));
+                    // Service captures and paste requests with the same writer between batches.
+                    for _ in 0..jobs.len() {
+                        if let Ok(job) = jobs.try_recv() {
+                            self.process(db, job);
+                        }
+                    }
+                    !jobs.is_closed()
+                });
+                let groups = db
+                    .groups()
+                    .map(|g| Message::Groups(g, None))
+                    .unwrap_or_else(|e| Message::Error(e.to_string()));
+                let _ = self.ui.try_send(groups);
+                let _ = self.ui.try_send(Message::Imported(result));
+            } else {
+                self.process(&mut db, job);
+            }
+        }
+    }
+}
+
+// All database handles are opened on the background executor and stay with their owning thread.
+pub fn open(
+    dir: &Path,
+    ui: Sender<Message>,
+    jobs: Receiver<Job>,
+    bind: Box<Bind>,
+) -> Result<History> {
+    let store = Store::open(dir)?;
     let db = store.reader()?;
+    let groups = store.groups()?;
     let version = Arc::new(AtomicU64::new(0));
     let latest = Arc::clone(&version);
     let (requests, rx) = mpsc::channel::<Request>();
@@ -93,39 +332,23 @@ pub fn open(dir: &Path, ui: Sender<Message>) -> gpui_kit::Result<History> {
                 if request.version != latest.load(Ordering::Relaxed) {
                     continue;
                 }
-                let result = request.read(&db);
-                if results
-                    .try_send(Message::Page(request.version, result))
-                    .is_err()
-                {
+                if results.try_send(request.run(&db)).is_err() {
                     break;
                 }
             }
         })?;
-    let (jobs, rx) = async_channel::bounded(2);
+    let mut service = Writer {
+        ui,
+        bind,
+        active: HashMap::new(),
+    };
+    service.restore(&store)?;
     let writer = thread::Builder::new()
         .name("history-store".into())
-        .spawn(move || {
-            while let Ok(job) = rx.recv_blocking() {
-                let result = match job {
-                    Job::Capture(item) => store
-                        .insert_batch(std::slice::from_ref(&item))
-                        .map(|_| Message::Changed),
-                    Job::Used(id, time) => store.record_use(id, time).map(|_| Message::Changed),
-                    Job::Load { id, session, mode } => Ok(Message::Loaded {
-                        id,
-                        session,
-                        mode,
-                        item: store.load(id).map(Box::new),
-                    }),
-                };
-                let msg = result.unwrap_or_else(|err| Message::Error(err.to_string()));
-                let _ = ui.try_send(msg);
-            }
-        })?;
+        .spawn(move || service.run(store, jobs))?;
     Ok(History {
         search: Search { version, requests },
-        jobs,
+        groups,
         writer,
     })
 }
@@ -135,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paged_results_ignore_superseded_searches_and_load_full_formats() -> gpui_kit::Result<()> {
+    fn paged_results_ignore_superseded_searches_and_load_full_formats() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
         let items: Vec<_> = (0..PAGE + 3)
@@ -143,17 +366,14 @@ mod tests {
             .collect();
         db.insert_batch(&items)?;
         let (tx, rx) = async_channel::unbounded();
-        let History {
-            search,
-            jobs,
-            writer,
-        } = open(dir.path(), tx)?;
+        let (jobs, work) = async_channel::bounded(4);
+        let History { search, writer, .. } = open(dir.path(), tx, work, Box::new(|_, _| Ok(())))?;
         let stale = search.reset();
         let version = search.reset();
-        let query = Arc::new(Query::parse("中文 type:text pin:false")?);
-        assert!(search.page(stale, &query, 0));
-        assert!(search.page(version, &query, 0));
-        assert!(search.page(version, &query, PAGE));
+        let filter = Arc::new(Filter::parse("中文 type:text pin:false", None)?);
+        assert!(search.request(stale, &filter, Read::Page(0)));
+        assert!(search.request(version, &filter, Read::Page(0)));
+        assert!(search.request(version, &filter, Read::Page(PAGE)));
         let Message::Page(v, Ok(first)) = rx.recv_blocking()? else {
             panic!()
         };
@@ -165,22 +385,147 @@ mod tests {
         };
         assert_eq!(last.rows.len(), 3);
         let id = last.rows[0].id;
-        jobs.send_blocking(Job::Load {
-            id,
-            session: 1,
-            mode: PasteMode::Original,
-        })
-        .map_err(|_| std::io::Error::other("store stopped"))?;
+        assert!(search.request(
+            version,
+            &filter,
+            Read::Range {
+                ticket: 1,
+                from: PAGE,
+                to: PAGE - 1
+            }
+        ));
+        let Message::Range(_, 1, Ok(ids)) = rx.recv_blocking()? else {
+            panic!()
+        };
+        assert_eq!(ids, [id, first.rows[PAGE - 1].id]);
+        assert!(
+            jobs.send_blocking(Job::Load {
+                ids: vec![id],
+                session: 1,
+                paste: Paste::new(PasteMode::Original),
+                separator: String::new(),
+            })
+            .is_ok()
+        );
         let Message::Loaded { item, .. } = rx.recv_blocking()? else {
             panic!()
         };
         let item = item?;
         assert_eq!(item.preview_text, last.rows[0].preview);
         assert_eq!(item.formats.len(), 1);
-        assert!(jobs.send_blocking(Job::Used(id, 12345)).is_ok());
+        assert!(jobs.send_blocking(Job::Used(ids, 12345)).is_ok());
         drop(jobs);
         assert!(writer.join().is_ok());
         assert_eq!(db.load(id)?.last_used_at_ms, 12345);
+        Ok(())
+    }
+
+    #[test]
+    fn background_import_reports_groups_aliases_and_lossless_originals() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("Ditto.db");
+        rusqlite::Connection::open(&source)?.execute_batch(
+            "CREATE TABLE Main(lID INTEGER PRIMARY KEY, mText TEXT, bIsGroup INTEGER,
+                 lParentID INTEGER, QuickPasteText TEXT);
+             CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID INTEGER,
+                 strClipBoardFormat TEXT, ooData BLOB);
+             INSERT INTO Main VALUES(1,'收件箱',1,-1,NULL),(2,'一',0,1,'签名');
+             INSERT INTO Data VALUES(1,2,'CF_UNICODETEXT',X'004E0000'),(2,2,'Biff12',X'00FF0400');",
+        )?;
+        let original = std::fs::read(&source)?;
+        let out = dir.path().join("history");
+        let (tx, rx) = async_channel::unbounded();
+        let (jobs, work) = async_channel::bounded(4);
+        let History { search, writer, .. } = open(&out, tx, work, Box::new(|_, _| Ok(())))?;
+        assert!(jobs.send_blocking(Job::Import(source.clone())).is_ok());
+        let mut group = None;
+        let mut progress = false;
+        loop {
+            match rx.recv_blocking()? {
+                Message::ImportProgress(p) => progress |= p.imported == 1,
+                Message::Groups(groups, _) => {
+                    assert_eq!(groups[0].name, "收件箱");
+                    group = Some(groups[0].id);
+                }
+                Message::Imported(p) => {
+                    assert_eq!(p?.imported, 1);
+                    break;
+                }
+                Message::Error(e) => panic!("{e}"),
+                _ => panic!("unexpected import event"),
+            }
+        }
+        assert!(progress && group.is_some());
+        let filter = Arc::new(Filter::parse("/q 签名", group)?);
+        assert!(search.request(search.reset(), &filter, Read::Page(0)));
+        let Message::Page(_, page) = rx.recv_blocking()? else {
+            panic!()
+        };
+        let id = page?.rows[0].id;
+        drop(jobs);
+        assert!(writer.join().is_ok());
+        let db = Store::open(out)?;
+        let item = load(&db, &[id], Paste::new(PasteMode::AllFormats), "")?;
+        assert_eq!(item.formats.len(), 2);
+        assert!(
+            item.formats
+                .iter()
+                .any(|f| f.name == "Biff12" && f.data == [0, 255, 4, 0])
+        );
+        assert_eq!(std::fs::read(source)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn alias_search_merge_and_binding_rollback_use_the_same_records() -> Result<()> {
+        use std::sync::Mutex;
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let ids = db.insert_batch(&[ClipItem::text(" aa "), ClipItem::text("bb")])?;
+        let (tx, _) = async_channel::unbounded();
+        let current = Arc::new(Mutex::new(None));
+        let observed = Arc::clone(&current);
+        let mut writer = Writer {
+            ui: tx,
+            active: HashMap::new(),
+            bind: Box::new(move |_, key| {
+                if key.is_some_and(|k| k.to_string() == "Ctrl+F6") {
+                    return Err(clip_win32::Error::Invalid("busy"));
+                }
+                *observed.lock().unwrap() = key;
+                Ok(())
+            }),
+        };
+        writer.edit(&mut db, Edit::Alias(ids[1], Some("地址".into())))?;
+        for term in ["/q 地址", "\\q 地址"] {
+            let f = Filter::parse(term, None)?;
+            assert_eq!(db.reader()?.ids_in(&f.query, &f.scope, 0, 3)?, [ids[1]]);
+        }
+        writer.bind_item(&db, ids[0], Some("Ctrl+F5".into()))?;
+        assert!(
+            writer
+                .bind_item(&db, ids[0], Some("Ctrl+F6".into()))
+                .is_err()
+        );
+        db.set_hotkey(ids[1], Some("Ctrl+F7"))?;
+        assert!(
+            writer
+                .bind_item(&db, ids[0], Some("Ctrl+F7".into()))
+                .is_err()
+        );
+        assert_eq!(*current.lock().unwrap(), Some("Ctrl+F5".parse()?));
+        assert_eq!(db.load(ids[0])?.custom_hotkey.as_deref(), Some("Ctrl+F5"));
+        let merged = load(
+            &db,
+            &ids,
+            Paste {
+                mode: PasteMode::Original,
+                reverse: true,
+                transform: Some(PasteTransform::Uppercase),
+            },
+            "|",
+        )?;
+        assert_eq!(merged.preview_text, "BB| AA ");
         Ok(())
     }
 }

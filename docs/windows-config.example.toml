@@ -1,4 +1,8 @@
-# DittoRS 启动时读取此文件，修改后请重启。
+# 保存后自动重载。配置无效或主热键冲突时继续使用原设置。
+# 主题可选 system、light 或 dark。
+theme = "system"
+# 多选粘贴的条目分隔符，空字符串表示直接拼接。
+separator = "\r\n"
 # 弹窗位置可选 caret（输入光标）、mouse（鼠标）、center（居中）、last（上次位置）。
 anchor = "caret"
 hide_on_blur = true

@@ -78,19 +78,21 @@ impl ImportBatch<'_> {
         self.record(row, Some(id), None)
     }
 
-    /// Resolve parents only after every group ID is mapped. Orphans become roots and
-    /// a corrupt cyclic component remains unattached instead of creating a cycle.
+    /// Resolve parents after all batches. Only link paths reaching a root in the
+    /// combined hierarchy — local edits since a partial import can form cycles too.
     pub fn link_groups(&self) -> Result<()> {
         self.tx.execute(
-            "WITH RECURSIVE tree(original_id, id, parent) AS (
-                SELECT g.original_id, g.group_id, NULL FROM import_map g
-                WHERE g.source=?1 AND g.group_id IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM import_map p WHERE p.source=?1 AND p.original_id=g.original_parent AND p.group_id IS NOT NULL
-                )
+            "WITH RECURSIVE proposed(id, parent) AS MATERIALIZED (
+                SELECT g.id, CASE WHEN m.group_id IS NULL OR moved.group_id IS NOT NULL
+                                  THEN g.parent_id ELSE p.group_id END
+                FROM groups g
+                LEFT JOIN import_map m ON m.group_id=g.id AND m.source=?1
+                LEFT JOIN import_map p ON p.source=?1 AND p.original_id=m.original_parent
+                LEFT JOIN moved_groups moved ON moved.group_id=g.id
+             ), tree(id, parent) AS (
+                SELECT id,parent FROM proposed WHERE parent IS NULL
                 UNION ALL
-                SELECT g.original_id, g.group_id, t.id FROM tree t
-                JOIN import_map g ON g.original_parent=t.original_id
-                WHERE g.source=?1 AND g.group_id IS NOT NULL
+                SELECT g.id,g.parent FROM proposed g JOIN tree t ON g.parent=t.id
              )
              UPDATE groups SET parent_id=tree.parent FROM tree
              WHERE groups.id=tree.id AND groups.parent_id IS NOT tree.parent",

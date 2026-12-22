@@ -2,82 +2,78 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod config;
 mod history;
 mod quick_paste;
 
-use std::{
-    env, fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{env, io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use async_channel::Sender;
 use clip_core::model::ClipItem;
+use clip_migrate::{ImportError, Progress};
+use clip_store::Group;
 use clip_win32::{
     Config, Daemon, Error, Event, PasteGuard, PasteMode, Popup, Target, enable_dpi, show_error,
 };
 use gpui_kit::{assets::Assets, *};
-use history::{History, Job, Page};
+use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
-
-#[derive(Debug, thiserror::Error)]
-enum StartupError {
-    #[error("未找到 LOCALAPPDATA 目录")]
-    MissingHome,
-    #[error("无法读取或创建配置文件 {path}，{source}")]
-    File { path: PathBuf, source: io::Error },
-    #[error("{path} 配置无效，{source}")]
-    Config { path: PathBuf, source: Error },
-}
-
-fn data_dir() -> Result<PathBuf, StartupError> {
+fn data_dir() -> Result<PathBuf> {
     if let Some(path) = env::var_os("DITTORS_DATA_DIR").filter(|v| !v.is_empty()) {
         return Ok(path.into());
     }
     env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("DittoRS"))
-        .ok_or(StartupError::MissingHome)
-}
-
-fn settings(dir: &Path) -> Result<Config, StartupError> {
-    let path = dir.join("config.toml");
-    let read = || -> io::Result<String> {
-        fs::create_dir_all(dir)?;
-        match fs::File::create_new(&path) {
-            Ok(mut file) => file.write_all(DEFAULT_CONFIG.as_bytes())?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        fs::read_to_string(&path)
-    };
-    let text = read().map_err(|source| StartupError::File {
-        path: path.clone(),
-        source,
-    })?;
-    Config::parse(&text).map_err(|source| StartupError::Config { path, source })
+        .ok_or_else(|| Error::Invalid("未找到 LOCALAPPDATA 目录").into())
 }
 
 enum Message {
     System(Event),
+    Configured(Box<Config>),
     Changed,
+    Groups(Vec<Group>, Option<i64>),
     Page(u64, clip_store::Result<Page>),
-    Choose(i64, PasteMode),
+    Range(u64, u64, clip_store::Result<Vec<i64>>),
+    Edit(Edit),
+    Choose(Vec<i64>, Paste),
     Loaded {
-        id: i64,
+        ids: Vec<i64>,
         session: u64,
         mode: PasteMode,
-        item: clip_store::Result<Box<ClipItem>>,
+        item: Result<Box<ClipItem>>,
     },
     HideAfterWrite(mpsc::Sender<clip_win32::Result<()>>),
+    Import,
+    Picked(Result<Option<PathBuf>>),
+    ImportProgress(Progress),
+    Imported(Result<Progress, ImportError>),
     Escape,
     Blur,
     Error(String),
+}
+
+struct Pending {
+    guard: PasteGuard,
+    previous: Target,
+    direct: bool,
+}
+
+fn pick_database(ui: Sender<Message>, cx: &mut AsyncApp) {
+    let pick = cx.update(|cx| {
+        cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择离线 Ditto.db 备份".into()),
+        })
+    });
+    cx.spawn(async move |_| {
+        let result = async { Ok(pick.await??.and_then(|mut paths| paths.pop())) }.await;
+        let _ = ui.try_send(Message::Picked(result));
+    })
+    .detach();
 }
 
 fn bridge(daemon: &mut Daemon, ui: Sender<Message>) -> io::Result<()> {
@@ -130,23 +126,43 @@ fn main() {
 
 async fn run(cx: &mut AsyncApp) -> Result<()> {
     let (ui, messages) = async_channel::unbounded();
+
+    let (jobs, work) = async_channel::bounded(8);
+    let capture = jobs.clone();
     let background = ui.clone();
     let (
-        config,
+        mut config,
+        mut daemon,
+        watcher,
         History {
             search,
-            jobs,
+            groups,
             writer,
         },
     ) = cx
         .background_spawn(async move {
             let dir = data_dir()?;
-            let config = settings(&dir)?;
-            Result::<_>::Ok((config, history::open(&dir, background)?))
+            let config = config::settings(&dir)?;
+            let daemon = Daemon::start_app(config.clone(), move |item| {
+                capture.send_blocking(Job::Capture(item)).is_ok()
+            })?;
+            let reload = daemon.controls();
+            let watcher = config::watch(
+                &dir,
+                move |config| reload.reload(config),
+                background.clone(),
+            )?;
+            let controls = daemon.controls();
+            let history = history::open(
+                &dir,
+                background,
+                work,
+                Box::new(move |id, key| controls.bind(id, key)),
+            )?;
+            Result::<_>::Ok((config, daemon, watcher, history))
         })
         .await?;
-    let anchor = config.anchor;
-    let hide_on_blur = config.hide_on_blur;
+    cx.update(|cx| config::apply_theme(config.theme, cx));
     let options = WindowOptions {
         titlebar: None,
         show: false,
@@ -166,26 +182,83 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("DittoRS QuickPaste");
-                cx.new(|cx| QuickPasteWindow::new(search, actions, window, cx))
+                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, window, cx))
             })
         })
         .await?;
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
     popup.prepare()?;
-    let capture = jobs.clone();
-    let mut daemon = Daemon::start_app(config, move |item| {
-        capture.send_blocking(Job::Capture(item)).is_ok()
-    })?;
+
+    let controls = daemon.controls();
     bridge(&mut daemon, ui.clone())?;
     let mut idle = Some(trim_after_idle(popup, cx));
     let mut target: Option<Target> = None;
     let mut session = 0;
-    let mut loading = None;
+    let mut loading: Option<Pending> = None;
     let mut writing = None;
+    let mut importing = false;
     while let Ok(message) = messages.recv().await {
         match message {
             Message::System(Event::Stopped) => break,
+            Message::Configured(next) => {
+                config = *next;
+                cx.update(|cx| config::apply_theme(config.theme, cx));
+                view.update(cx, |view, cx| view.status("配置已重载".into(), cx));
+            }
+            Message::System(Event::ImportDitto) | Message::Import => {
+                if importing {
+                    controls.notify("已有导入正在运行，打开主窗口可查看进度");
+                } else {
+                    importing = true;
+                    pick_database(ui.clone(), cx);
+                }
+            }
+            Message::Picked(Ok(Some(path))) => {
+                view.update(cx, |view, cx| view.status("正在读取 Ditto.db…".into(), cx));
+                jobs.send(Job::Import(path))
+                    .await
+                    .map_err(|_| Error::Stopped)?;
+            }
+            Message::Picked(result) => {
+                importing = false;
+                if let Err(e) = result {
+                    let _ = ui.try_send(Message::Error(e.to_string()));
+                }
+            }
+            Message::ImportProgress(p) => {
+                let text = format!(
+                    "导入中 · {} 组 · 已扫描 {} · 新增 {} · 跳过 {}",
+                    p.groups, p.scanned, p.imported, p.skipped
+                );
+                if p.batches == 0 && p.groups < 500
+                    || p.batches == 1
+                    || p.batches > 0 && p.batches.is_multiple_of(100)
+                {
+                    controls.notify(&text);
+                }
+                view.update(cx, |view, cx| view.status(text, cx));
+            }
+            Message::Imported(result) => {
+                importing = false;
+                let text = match result {
+                    Ok(p) => format!(
+                        "导入完成 · {} 组 · 新增 {} · 已有 {} · 跳过 {}",
+                        p.groups,
+                        p.imported,
+                        p.existing,
+                        p.skipped + p.skipped_groups
+                    ),
+                    Err(e) => format!("导入失败，{e}"),
+                };
+                controls.notify(&text);
+                view.update(cx, |view, cx| view.status(text, cx));
+            }
+            Message::Edit(edit) => {
+                jobs.send(Job::Edit(edit))
+                    .await
+                    .map_err(|_| Error::Stopped)?;
+            }
             Message::System(Event::Hotkey(snapshot)) => {
                 if writing.is_some() {
                     continue;
@@ -197,13 +270,13 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 session += 1;
                 loading = None;
                 idle.take();
-                popup.show(&snapshot, anchor)?;
+                popup.show(&snapshot, config.anchor)?;
                 target = Some(snapshot);
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.focus(window, cx));
                 })?;
             }
-            Message::Blur if !hide_on_blur || popup.is_foreground() => {}
+            Message::Blur if !config.hide_on_blur || popup.is_foreground() => {}
             Message::Escape | Message::Blur => {
                 if target.is_none() {
                     continue;
@@ -222,20 +295,56 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |view, cx| view.reset(window, cx));
                 })?;
             }
-            Message::Choose(id, mode) => {
-                if target.is_some()
+
+            Message::System(Event::ItemHotkey {
+                id,
+                target: previous,
+                sequence,
+            }) => {
+                if writing.is_some() || loading.is_some() {
+                    continue;
+                }
+                if popup.is_foreground() {
+                    let _ = ui.try_send(Message::Choose(vec![id], Paste::new(PasteMode::Original)));
+                    continue;
+                }
+                loading = Some(Pending {
+                    guard: PasteGuard::direct(sequence, previous.clone()),
+                    previous,
+                    direct: true,
+                });
+                jobs.send(Job::Load {
+                    ids: vec![id],
+                    session,
+                    paste: Paste::new(PasteMode::Original),
+                    separator: String::new(),
+                })
+                .await
+                .map_err(|_| Error::Stopped)?;
+            }
+            Message::Choose(ids, paste) => {
+                if let Some(previous) = target.clone()
                     && loading.is_none()
                     && writing.is_none()
                     && popup.is_foreground()
                 {
-                    loading = Some(PasteGuard::selection(popup));
-                    jobs.send(Job::Load { id, session, mode })
-                        .await
-                        .map_err(|_| Error::Stopped)?;
+                    loading = Some(Pending {
+                        guard: PasteGuard::selection(popup),
+                        previous,
+                        direct: false,
+                    });
+                    jobs.send(Job::Load {
+                        ids,
+                        session,
+                        paste,
+                        separator: config.separator.clone(),
+                    })
+                    .await
+                    .map_err(|_| Error::Stopped)?;
                 }
             }
             Message::Loaded {
-                id,
+                ids,
                 session: opened,
                 mode,
                 item,
@@ -243,21 +352,29 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if opened != session {
                     continue;
                 }
-                let Some(guard) = loading.take() else {
+                let Some(Pending {
+                    guard,
+                    previous,
+                    direct,
+                }) = loading.take()
+                else {
                     continue;
                 };
-                let Some(previous) = target.clone().filter(|_| popup.is_foreground()) else {
+                if !direct && !popup.is_foreground() {
                     continue;
-                };
+                }
                 let item = match item {
                     Ok(item) => item,
                     Err(e) => {
-                        view.update(cx, |view, cx| view.warn(e.to_string(), cx));
+                        let _ = ui.try_send(Message::Error(e.to_string()));
                         continue;
                     }
                 };
                 let actions = ui.clone();
                 daemon.paste(previous, item, guard, mode, move || {
+                    if direct {
+                        return Ok(());
+                    }
                     let (done, ack) = mpsc::channel();
                     actions
                         .try_send(Message::HideAfterWrite(done))
@@ -265,7 +382,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     ack.recv_timeout(Duration::from_secs(2))
                         .map_err(|_| Error::Stopped)?
                 })?;
-                writing = Some(id);
+                writing = Some(ids);
             }
             Message::HideAfterWrite(done) => {
                 if !popup.is_foreground() {
@@ -283,15 +400,15 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 })?;
             }
             Message::System(Event::Pasted { item, .. }) => {
-                if let Some(id) = writing.take() {
-                    jobs.send(Job::Used(id, item.last_used_at_ms))
+                if let Some(ids) = writing.take() {
+                    jobs.send(Job::Used(ids, item.last_used_at_ms))
                         .await
                         .map_err(|_| Error::Stopped)?;
                 }
             }
             Message::System(Event::PasteFailed(error)) => {
                 writing = None;
-                view.update(cx, |view, cx| view.warn(error.to_string(), cx));
+                let _ = ui.try_send(Message::Error(error.to_string()));
             }
             Message::System(Event::Warning(error)) => {
                 view.update(cx, |view, cx| view.warn(error.to_string(), cx));
@@ -306,36 +423,30 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 }
                 view.update(cx, |view, cx| view.reload(cx));
             }
+
+            Message::Groups(groups, enter) => {
+                view.update(cx, |view, cx| view.groups(groups, enter, cx));
+            }
+            Message::Range(version, ticket, ids) => {
+                view.update(cx, |view, cx| view.range(version, ticket, ids, cx));
+            }
             Message::Page(version, result) => {
                 view.update(cx, |view, cx| view.receive(version, result, cx));
             }
-            Message::Error(error) => view.update(cx, |view, cx| view.warn(error, cx)),
+            Message::Error(error) => {
+                if !popup.is_visible() {
+                    controls.notify(&error);
+                }
+                view.update(cx, |view, cx| view.warn(error, cx));
+            }
         }
     }
     cx.background_spawn(async move {
+        drop(watcher);
+        jobs.close();
         drop(daemon);
-        drop(jobs);
         writer.join().map_err(|_| Error::Stopped)
     })
     .await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DEFAULT_CONFIG, settings};
-
-    #[test]
-    fn first_launch_creates_config_and_never_overwrites_the_users_file() -> gpui_kit::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("config.toml");
-        assert!(settings(dir.path())?.hide_on_blur);
-        assert_eq!(std::fs::read_to_string(&path)?, DEFAULT_CONFIG);
-        std::fs::write(&path, "hide_on_blur = false")?;
-        assert!(!settings(dir.path())?.hide_on_blur);
-        std::fs::write(&path, "anchor = 'unknown'")?;
-        assert!(settings(dir.path()).is_err());
-        assert_eq!(std::fs::read_to_string(&path)?, "anchor = 'unknown'");
-        Ok(())
-    }
 }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use clip_core::{
-    formats::{describe, fallback_text},
+    formats::{describe, fallback_text, standard_id},
     model::{ClipFormat, ClipItem, FormatKind},
     policy::CapturePolicy,
 };
@@ -27,7 +27,7 @@ use windows::{
     core::{Owned, PCWSTR},
 };
 
-use crate::{Error, Popup, Result};
+use crate::{Error, Popup, Result, Target};
 
 const HISTORY: &str = "CanIncludeInClipboardHistory";
 const PREFIX: usize = 64 * 1024;
@@ -244,10 +244,11 @@ fn collect(
     };
     let mut allowed: Vec<_> = formats
         .iter()
-        .filter(|(_, name)| !name.eq_ignore_ascii_case(HISTORY))
-        .filter_map(|(id, name)| Some((*id, name, policy.format_kind(name)?)))
+        .enumerate()
+        .filter(|(_, (_, name))| !name.eq_ignore_ascii_case(HISTORY))
+        .filter_map(|(index, (id, name))| Some((*id, name, policy.format_kind(name)?, index)))
         .collect();
-    allowed.sort_by_key(|&(id, _, kind)| match kind {
+    allowed.sort_by_key(|&(id, _, kind, _)| match kind {
         FormatKind::Files | FormatKind::Image => 0,
         FormatKind::Text if id == 13 => 1,
         FormatKind::Text => 2,
@@ -255,7 +256,7 @@ fn collect(
         FormatKind::Custom => 4,
     });
     let mut remaining = policy.max_total_bytes;
-    for (id, name, _) in allowed {
+    for (id, name, _, index) in allowed {
         let limit = policy.max_format_bytes.min(remaining);
         if limit == 0 {
             break;
@@ -271,9 +272,11 @@ fn collect(
             name: name.clone(),
             win_format_id,
             data,
-            priority: 0,
+            priority: (formats.len() - index) as i32,
         });
     }
+    // Read essential formats first under the size budget, but replay in the source's preference order.
+    item.formats.sort_by_key(|f| std::cmp::Reverse(f.priority));
     if item.formats.is_empty() {
         Capture::Empty
     } else {
@@ -291,7 +294,8 @@ fn format_id(format: &ClipFormat) -> Result<u32> {
         }
         return Ok(id);
     }
-    if format.win_format_id.is_some_and(|id| id < 0xc000)
+    if standard_id(&format.name).is_some()
+        || format.win_format_id.is_some_and(|id| id < 0xc000)
         || format.name.is_empty()
         || format.name.contains('\0')
         || format.name.encode_utf16().count() > 255
@@ -324,38 +328,69 @@ fn allocate(bytes: &[u8]) -> Result<Owned<HGLOBAL>> {
     }
 }
 
+enum Origin {
+    Replay,
+    Popup(Popup),
+    Direct(Target),
+}
+
 pub struct PasteGuard {
     expected: u32,
-    popup: Option<Popup>,
+    origin: Origin,
 }
 
 impl PasteGuard {
     pub fn replay(sequence: u32) -> Self {
         Self {
             expected: sequence,
-            popup: None,
+            origin: Origin::Replay,
         }
     }
 
     pub fn selection(popup: Popup) -> Self {
         Self {
             expected: sequence(),
-            popup: Some(popup),
+            origin: Origin::Popup(popup),
         }
     }
 
+    pub fn direct(sequence: u32, target: Target) -> Self {
+        Self {
+            expected: sequence,
+            origin: Origin::Direct(target),
+        }
+    }
+
+    pub(crate) fn is_direct(&self) -> bool {
+        matches!(self.origin, Origin::Direct(_))
+    }
+
     fn check(&self, current: u32) -> Result<()> {
-        if self.expected != current || (self.popup.is_none() && current == 0) {
+        if self.expected != current || (current == 0 && !matches!(self.origin, Origin::Popup(_))) {
             return Err(Error::Invalid("剪贴板已变化，已取消写回"));
         }
-        if self
-            .popup
-            .is_some_and(|p| !p.is_visible() || !p.is_foreground())
-        {
+        let active = match &self.origin {
+            Origin::Replay => true,
+            Origin::Popup(p) => p.is_visible() && p.is_foreground(),
+            Origin::Direct(target) => target.is_foreground(),
+        };
+        if !active {
             return Err(Error::Invalid("焦点已变化，已取消写回"));
         }
         Ok(())
     }
+}
+
+fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>)>> {
+    let mut prepared = Vec::with_capacity(formats.len());
+    for format in formats {
+        let id = format_id(format)?;
+        if prepared.iter().any(|&(previous, _)| previous == id) {
+            return Err(Error::Invalid("duplicate clipboard format"));
+        }
+        prepared.push((id, allocate(&format.data)?));
+    }
+    Ok(prepared)
 }
 
 pub(crate) fn write(
@@ -368,15 +403,7 @@ pub(crate) fn write(
     if owner.is_invalid() || formats.is_empty() {
         return Err(Error::Invalid("missing clipboard owner or formats"));
     }
-    let mut prepared = Vec::with_capacity(formats.len());
-    for format in formats {
-        let id = format_id(format)?;
-        if prepared.iter().any(|&(previous, _)| previous == id) {
-            return Err(Error::Invalid("duplicate clipboard format"));
-        }
-        prepared.push((id, allocate(&format.data)?));
-    }
-
+    let prepared = prepare(formats)?;
     let _guard = Clipboard::open(Some(owner))?;
     if stopping.load(Ordering::Acquire) {
         return Err(Error::Stopped);
@@ -390,6 +417,12 @@ pub(crate) fn write(
         let _ = Owned::into_raw(mem);
         Ok::<_, windows::core::Error>(())
     });
+    if result.is_err() {
+        // SAFETY: The same guard still owns the clipboard. Discard an incomplete format set.
+        unsafe {
+            let _ = EmptyClipboard();
+        }
+    }
     let seq = sequence();
     writes.mark(seq);
     result?;
@@ -406,6 +439,64 @@ mod tests {
         assert!(guard.check(8).is_ok());
         assert!(guard.check(9).is_err());
         assert!(PasteGuard::replay(0).check(0).is_err());
+    }
+
+    #[test]
+    fn office_formats_are_registered_by_name_and_replayed_in_owner_order() -> Result<()> {
+        let policy = CapturePolicy {
+            custom_formats: vec!["Biff12".into(), "Office Drawing Shape Format".into()],
+            ..Default::default()
+        };
+        let source = [
+            (0xc040, "Biff12".to_owned()),
+            (0xc041, "HTML Format".to_owned()),
+            (0xc042, "Office Drawing Shape Format".to_owned()),
+            (13, "CF_UNICODETEXT".to_owned()),
+        ];
+        let text = ClipItem::text("单元格").formats.remove(0).data;
+        let data = |id| match id {
+            13 => text.clone(),
+            0xc040 => vec![0, 255, 1, 0, 128, 0],
+            0xc041 => b"<b>Cell</b>\0".to_vec(),
+            0xc042 => vec![1, 2, 0, 0, 0, 9],
+            _ => panic!(),
+        };
+        let mut reads = Vec::new();
+        let Capture::Item(mut item) = collect(&policy, "Excel.exe", &source, |id, _| {
+            reads.push(id);
+            Some(data(id))
+        }) else {
+            panic!("Missing Office data")
+        };
+        assert_eq!(reads, [13, 0xc041, 0xc040, 0xc042]);
+        assert_eq!(item.formats.len(), source.len());
+        assert!(item.formats[..3].iter().all(|f| f.win_format_id.is_none()));
+        let name_id = format_id(&item.formats[0])?;
+        item.formats[0].win_format_id = Some(if name_id == 0xc001 { 0xc002 } else { 0xc001 });
+        let prepared = prepare(&item.formats)?;
+        assert_eq!(prepared[0].0, name_id);
+        assert_eq!(prepared[3].0, 13);
+        for ((src_id, name), ((id, mem), format)) in
+            source.iter().zip(prepared.iter().zip(&item.formats))
+        {
+            assert_eq!(&format.name, name);
+            if *src_id != 13 {
+                assert!(*id >= 0xc000);
+                let mut buf = [0u16; 256];
+                // SAFETY: The ID is registered by prepare and buf holds the complete name.
+                let len = unsafe { GetClipboardFormatNameW(*id, &mut buf) };
+                assert!(len > 0);
+                assert!(String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case(name));
+            }
+            let expected = data(*src_id);
+            // SAFETY: All these handles are local allocations still owned by prepared.
+            let actual = unsafe { copy_global(**mem, usize::MAX) }.unwrap();
+            assert_eq!(&actual[..expected.len()], expected);
+            assert!(actual[expected.len()..].iter().all(|&b| b == 0));
+        }
+        item.formats.push(item.formats[0].clone());
+        assert!(prepare(&item.formats).is_err());
+        Ok(())
     }
 
     #[test]
@@ -572,6 +663,7 @@ mod tests {
         format.name = "CF_BITMAP".into();
         assert!(format_id(&format).is_err());
         format.win_format_id = None;
+        assert!(format_id(&format).is_err());
         format.name = "Vendor\0Unsafe".into();
         assert!(format_id(&format).is_err());
     }

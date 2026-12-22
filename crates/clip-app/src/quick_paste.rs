@@ -1,14 +1,16 @@
+mod actions;
+mod panel;
+#[cfg(test)]
+mod window_test;
+
 use std::{
     collections::{HashSet, VecDeque},
     sync::Arc,
 };
 
 use async_channel::Sender;
-use clip_core::{
-    model::FormatKind,
-    query::{Query, Term},
-};
-use clip_store::HistoryRow;
+use clip_core::{model::FormatKind, query::Term};
+use clip_store::{Group, HistoryRow, Sticky};
 use clip_win32::PasteMode;
 use gpui_kit::{
     component::{
@@ -22,47 +24,28 @@ use jiff::Timestamp;
 
 use crate::{
     Message,
-    history::{PAGE, Page, Search},
+    history::{Edit, Filter, PAGE, Page, Paste, Read, Search},
 };
 
-#[derive(Debug, PartialEq, Eq)]
-enum Shortcut {
-    Move(isize),
-    Choose(Option<usize>, PasteMode),
-    Escape,
-}
-
-fn shortcut(key: &str, m: Modifiers) -> Option<Shortcut> {
-    use Shortcut::*;
-    if m.platform || m.function {
-        return None;
-    }
-    match (key, m.control, m.alt, m.shift) {
-        ("up", false, false, false) | ("p", true, false, false) => Some(Move(-1)),
-        ("down", false, false, false) | ("n", true, false, false) => Some(Move(1)),
-        ("escape", false, false, false) => Some(Escape),
-        ("enter", false, false, false) => Some(Choose(None, PasteMode::Original)),
-        ("enter", false, false, true) => Some(Choose(None, PasteMode::PlainText)),
-        ("enter", true, false, false) => Some(Choose(None, PasteMode::CopyOnly)),
-        (key, ctrl, alt, false) if ctrl != alt => match key.as_bytes() {
-            [digit @ b'1'..=b'9'] => {
-                Some(Choose(Some(usize::from(digit - b'1')), PasteMode::Original))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
+use actions::{Command, Selection, Tree, shortcut};
+use panel::{Field, MenuKind, Panel};
 
 pub struct QuickPasteWindow {
     input: Entity<InputState>,
     ui: Sender<Message>,
     search: Search,
-    query: Arc<Query>,
+    filter: Arc<Filter>,
+    tree: Tree,
+    group: Option<i64>,
+    previous: Option<i64>,
+    selection: Selection,
+    panel: Option<Panel>,
+    editor: Entity<InputState>,
+    notice: Option<String>,
     version: u64,
     pages: VecDeque<Page>,
     pending: HashSet<usize>,
-    pending_choice: Option<(usize, PasteMode)>,
+    pending_choice: Option<(usize, Paste)>,
     total: usize,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -74,11 +57,13 @@ pub struct QuickPasteWindow {
 impl QuickPasteWindow {
     pub fn new(
         search: Search,
+        groups: Vec<Group>,
         ui: Sender<Message>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索剪贴板历史"));
+        let editor = cx.new(|cx| InputState::new(window, cx));
         let change = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.reload(cx);
@@ -106,7 +91,14 @@ impl QuickPasteWindow {
             input,
             ui,
             search,
-            query: Arc::default(),
+            filter: Arc::default(),
+            tree: Tree::new(groups),
+            group: None,
+            previous: None,
+            selection: Selection::default(),
+            panel: None,
+            editor,
+            notice: None,
             version: 0,
             pages: VecDeque::new(),
             pending: HashSet::new(),
@@ -129,6 +121,9 @@ impl QuickPasteWindow {
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.blur(cx);
+        self.selection.clear(0);
+        self.panel = None;
+        self.error = None;
         self.pending_choice = None;
         if !self.input.read(cx).value().is_empty() {
             self.input
@@ -139,6 +134,28 @@ impl QuickPasteWindow {
             self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
             cx.notify();
         }
+    }
+
+    pub fn status(&mut self, text: String, cx: &mut Context<Self>) {
+        self.error = None;
+        self.notice = Some(text);
+        cx.notify();
+    }
+
+    pub fn groups(&mut self, groups: Vec<Group>, enter: Option<i64>, cx: &mut Context<Self>) {
+        let parent = self.tree.get(self.group).and_then(|g| g.parent_id);
+        self.tree = Tree::new(groups);
+        if self.group.is_some() && self.tree.get(self.group).is_none() {
+            self.group = parent.filter(|id| self.tree.get(Some(*id)).is_some());
+        }
+        if self.tree.get(self.previous).is_none() {
+            self.previous = None;
+        }
+        if let Some(group) = enter {
+            self.previous = self.group;
+            self.group = Some(group);
+        }
+        self.reload(cx);
     }
 
     pub fn pause(&mut self, paused: bool, cx: &mut Context<Self>) {
@@ -160,9 +177,13 @@ impl QuickPasteWindow {
         self.selected = 0;
         self.error = None;
         self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
-        match Query::parse(&self.input.read(cx).value()) {
-            Ok(query) => {
-                self.query = Arc::new(query);
+        self.selection.clear(0);
+        if matches!(self.panel, Some(Panel::Menu(_))) {
+            self.panel = None;
+        }
+        match Filter::parse(&self.input.read(cx).value(), self.group) {
+            Ok(filter) => {
+                self.filter = Arc::new(filter);
                 self.request(0);
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -173,7 +194,9 @@ impl QuickPasteWindow {
     fn request(&mut self, offset: usize) {
         if !self.pages.iter().any(|p| p.offset == offset)
             && self.pending.insert(offset)
-            && !self.search.page(self.version, &self.query, offset)
+            && !self
+                .search
+                .request(self.version, &self.filter, Read::Page(offset))
         {
             self.pending.remove(&offset);
             self.error = Some("历史查询线程已退出".into());
@@ -200,8 +223,10 @@ impl QuickPasteWindow {
                     self.pages.remove(1);
                 }
                 self.pages.push_back(page);
-                if let Some((index, mode)) = self.pending_choice.take() {
-                    self.choose(index, mode);
+                if !self.selection.waiting
+                    && let Some((index, paste)) = self.pending_choice.take()
+                {
+                    self.choose(index, paste);
                 }
             }
             Err(error) => {
@@ -223,17 +248,219 @@ impl QuickPasteWindow {
             .get(index - offset)
     }
 
-    fn choose(&mut self, index: usize, mode: PasteMode) {
-        if let Some(item) = self.get(index) {
-            let _ = self.ui.try_send(Message::Choose(item.id, mode));
-        } else if index < self.total || self.pending.contains(&0) {
-            self.pending_choice = Some((index, mode));
-            self.request(index / PAGE * PAGE);
+    fn ids(&self) -> Vec<i64> {
+        if self.selection.ids.is_empty() {
+            self.get(self.selected)
+                .map(|row| vec![row.id])
+                .unwrap_or_default()
+        } else {
+            self.selection.ids.clone()
         }
+    }
+
+    fn choose(&mut self, index: usize, paste: Paste) {
+        if self.selection.waiting {
+            self.pending_choice = Some((index, paste));
+            return;
+        }
+        let ids = if !self.selection.ids.is_empty() {
+            self.selection.ids.clone()
+        } else if let Some(item) = self.get(index) {
+            vec![item.id]
+        } else {
+            if index < self.total || self.pending.contains(&0) {
+                self.pending_choice = Some((index, paste));
+                self.request(index / PAGE * PAGE);
+            }
+            return;
+        };
+        let _ = self.ui.try_send(Message::Choose(ids, paste));
+    }
+
+    fn extend(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selected = index;
+        let ticket = self.selection.range();
+        if !self.search.request(
+            self.version,
+            &self.filter,
+            Read::Range {
+                ticket,
+                from: self.selection.anchor,
+                to: index,
+            },
+        ) {
+            self.selection.waiting = false;
+            self.warn("历史查询线程已退出".into(), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn range(
+        &mut self,
+        version: u64,
+        ticket: u64,
+        ids: clip_store::Result<Vec<i64>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.version != version || !self.selection.waiting || self.selection.ticket != ticket {
+            return;
+        }
+        self.selection.waiting = false;
+        match ids {
+            Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
+                self.selection.ids = ids;
+                if let Some((index, paste)) = self.pending_choice.take() {
+                    self.choose(index, paste);
+                }
+            }
+            Err(e) => {
+                self.pending_choice = None;
+                self.warn(e.to_string(), cx);
+            }
+            _ => {
+                self.reload(cx);
+                self.warn("历史已变化，请重新选择".into(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn click(&mut self, index: usize, id: i64, m: Modifiers, cx: &mut Context<Self>) {
+        self.pending_choice = None;
+        self.selected = index;
+        if m.shift {
+            self.extend(index, cx);
+        } else if m.control {
+            self.selection.toggle(index, id);
+        } else {
+            self.selection.clear(index);
+            self.choose(index, Paste::new(PasteMode::Original));
+        }
+        cx.notify();
+    }
+
+    fn switch(&mut self, group: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        if group != self.group {
+            self.previous = self.group;
+            self.group = group;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.reload(cx);
+        self.focus(window, cx);
+    }
+
+    fn execute(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        use Command::*;
+        self.pending_choice = None;
+        let row = self.get(self.selected);
+        let id = row.map(|r| r.id);
+        let edit = match command {
+            Escape => {
+                let _ = self.ui.try_send(Message::Escape);
+                return;
+            }
+            Move(step, extend) => {
+                let index = self
+                    .selected
+                    .saturating_add_signed(step)
+                    .min(self.total.saturating_sub(1));
+                if extend && self.total > 0 {
+                    self.extend(index, cx);
+                } else {
+                    self.selection.clear(index);
+                    self.selected = index;
+                }
+                self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                cx.notify();
+                return;
+            }
+            Select => {
+                if let Some(id) = id {
+                    self.selection.toggle(self.selected, id);
+                    cx.notify();
+                }
+                return;
+            }
+            Choose(index, paste) => {
+                if let Some(i) = index {
+                    self.selection.clear(i);
+                }
+                self.choose(index.unwrap_or(self.selected), paste);
+                return;
+            }
+            Groups => return self.menu(MenuKind::Browse, window, cx),
+            Menu => return self.menu(MenuKind::Actions, window, cx),
+            Special => return self.menu(MenuKind::Special, window, cx),
+            MoveItems if id.is_some() && !self.selection.waiting => {
+                return self.menu(MenuKind::MoveItems, window, cx);
+            }
+            MoveGroup if self.group.is_some() => return self.menu(MenuKind::MoveGroup, window, cx),
+            Open(group) => return self.switch(group, window, cx),
+            Parent => {
+                return self.switch(
+                    self.tree.get(self.group).and_then(|g| g.parent_id),
+                    window,
+                    cx,
+                );
+            }
+            Previous => return self.switch(self.previous, window, cx),
+            Jump(i) => {
+                if let Some((group, _)) = self.tree.rows.get(i) {
+                    self.switch(Some(group.id), window, cx);
+                }
+                return;
+            }
+            AliasSearch => {
+                self.input
+                    .update(cx, |input, cx| input.set_value("/q ", window, cx));
+                self.reload(cx);
+                self.focus(window, cx);
+                return;
+            }
+            Import => {
+                let _ = self.ui.try_send(Message::Import);
+                return;
+            }
+            New => return self.prompt(Field::New(self.group), String::new(), window, cx),
+            Rename | Delete => {
+                if let Some(g) = self.tree.get(self.group) {
+                    let field = if command == Rename {
+                        Field::Rename(g.id)
+                    } else {
+                        Field::Delete(g.id)
+                    };
+                    return self.prompt(field, g.name.clone(), window, cx);
+                }
+                return self.warn("请先进入要管理的分组".into(), cx);
+            }
+            Alias | Hotkey => {
+                if let Some(row) = row {
+                    let (field, value) = if command == Alias {
+                        (Field::Alias(row.id), row.quick_paste_key.clone())
+                    } else {
+                        (Field::Hotkey(row.id), row.custom_hotkey.clone())
+                    };
+                    self.prompt(field, value.unwrap_or_default(), window, cx);
+                }
+                return;
+            }
+            Keep if let Some(row) = row => Edit::Keep(row.id, !row.dont_auto_delete),
+            Pin if let Some(row) = row => {
+                Edit::Pin(row.id, if row.sticky { Sticky::Off } else { Sticky::Top })
+            }
+            ShiftPin(action) if let Some(id) = id => Edit::Pin(id, action),
+            _ => return self.warn("请先选择相应的分组或条目".into(), cx),
+        };
+        let _ = self.ui.try_send(Message::Edit(edit));
     }
 
     fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.panel.is_some() {
+            self.panel_key(key, window, cx);
+            return;
+        }
         let Some(command) = shortcut(&key.key, key.modifiers) else {
             return;
         };
@@ -242,27 +469,9 @@ impl QuickPasteWindow {
         }
         cx.stop_propagation();
         window.prevent_default();
-        self.pending_choice = None;
-        match command {
-            Shortcut::Escape => {
-                let _ = self.ui.try_send(Message::Escape);
-            }
-            Shortcut::Move(step) => {
-                self.selected = self
-                    .selected
-                    .saturating_add_signed(step)
-                    .min(self.total.saturating_sub(1));
-                self.scroll
-                    .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-                cx.notify();
-            }
-            Shortcut::Choose(index, mode) => {
-                self.choose(index.unwrap_or(self.selected), mode);
-            }
-        }
+        self.execute(command, window, cx);
     }
-
-    fn row(&self, index: usize, now: i64, cx: &App) -> AnyElement {
+    fn row(&self, index: usize, now: i64, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let base = div().w_full().h(px(40.)).px(px(8.)).py(px(1.));
         let Some(row) = self.get(index) else {
@@ -270,7 +479,8 @@ impl QuickPasteWindow {
                 .child(div().h(px(38.)).rounded_md().bg(theme.muted.opacity(0.35)))
                 .into_any_element();
         };
-        let selected = self.selected == index;
+        let order = self.selection.ids.iter().position(|id| *id == row.id);
+        let selected = order.is_some() || self.selected == index && self.selection.ids.is_empty();
         let (icon, color) = match row.kind {
             FormatKind::Text => (IconName::FileText, theme.blue),
             FormatKind::Html => (IconName::Globe, theme.cyan),
@@ -279,10 +489,9 @@ impl QuickPasteWindow {
             FormatKind::Image => (IconName::GalleryVerticalEnd, theme.green),
             FormatKind::Custom => (IconName::Frame, theme.muted_foreground),
         };
-        let ui = self.ui.clone();
         let id = row.id;
         let mut text = StyledText::new(row.preview.clone());
-        if let Some(term) = self.query.terms.iter().find_map(|t| match t {
+        if let Some(term) = self.filter.query.terms.iter().find_map(|t| match t {
             Term::Text(t) => Some(t),
             _ => None,
         }) {
@@ -310,9 +519,19 @@ impl QuickPasteWindow {
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.blue.opacity(0.13)))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-            .on_click(move |_, _, _| {
-                let _ = ui.try_send(Message::Choose(id, PasteMode::Original));
-            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.click(index, id, event.modifiers(), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    if !this.selection.ids.contains(&id) {
+                        this.selection.clear(index);
+                    }
+                    this.selected = index;
+                    this.menu(MenuKind::Actions, window, cx);
+                }),
+            )
             .child(
                 div()
                     .flex_none()
@@ -322,7 +541,14 @@ impl QuickPasteWindow {
                     .justify_center()
                     .rounded(px(6.))
                     .bg(color.opacity(0.12))
-                    .child(Icon::new(icon).with_size(px(16.)).text_color(color)),
+                    .when_some(order, |el, n| {
+                        el.text_color(theme.blue)
+                            .text_size(px(12.))
+                            .child((n + 1).to_string())
+                    })
+                    .when(order.is_none(), |el| {
+                        el.child(Icon::new(icon).with_size(px(16.)).text_color(color))
+                    }),
             )
             .child(
                 div()
@@ -332,6 +558,37 @@ impl QuickPasteWindow {
                     .text_size(px(14.))
                     .child(text),
             )
+            .when_some(row.quick_paste_key.clone(), |el, key| {
+                el.child(
+                    div()
+                        .max_w(px(80.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(theme.blue)
+                        .child(format!("/{key}")),
+                )
+            })
+            .when_some(
+                row.custom_hotkey.as_ref().filter(|key| key.contains('+')),
+                |el, key| {
+                    el.child(
+                        div()
+                            .max_w(px(112.))
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .text_size(px(11.))
+                            .child(key.clone()),
+                    )
+                },
+            )
+            .when(row.dont_auto_delete, |el| {
+                el.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.green)
+                        .child("保留"),
+                )
+            })
             .when(row.sticky, |el| {
                 el.child(
                     Icon::new(IconName::StarFill)
@@ -389,7 +646,9 @@ impl QuickPasteWindow {
                 ("无法显示结果", error.as_str())
             } else if self.pending.contains(&0) {
                 ("正在检索…", "")
-            } else if self.query.terms.is_empty() {
+            } else if self.filter.scope.alias.is_some() {
+                ("未找到此快捷别名", "输入 /q 和完整别名，或按 F4 设置别名")
+            } else if self.filter.query.terms.is_empty() {
                 (
                     "还没有剪贴板记录",
                     "复制文本、图片或文件后，会在这里看到历史记录",
@@ -449,7 +708,7 @@ impl Render for QuickPasteWindow {
             .flex()
             .items_center()
             .flex_none()
-            .h(px(56.))
+            .h(px(49.))
             .px(px(18.))
             .gap(px(10.))
             .border_b_1()
@@ -473,9 +732,13 @@ impl Render for QuickPasteWindow {
                     .child(format!("{} 条", self.total)),
             );
         let status = if self.paused {
-            "监听已暂停"
+            "监听已暂停".to_owned()
+        } else if self.selection.waiting {
+            "正在选择…".to_owned()
+        } else if !self.selection.ids.is_empty() {
+            format!("已选 {} 条", self.selection.ids.len())
         } else {
-            "DittoRS"
+            "DittoRS".into()
         };
         let footer = div()
             .window_control_area(WindowControlArea::Drag)
@@ -502,11 +765,7 @@ impl Render for QuickPasteWindow {
                     } else {
                         theme.green
                     }))
-                    .child(
-                        div()
-                            .truncate()
-                            .child(self.error.clone().unwrap_or_else(|| status.into())),
-                    ),
+                    .child(div().truncate().child(status)),
             )
             .children(
                 [
@@ -545,10 +804,36 @@ impl Render for QuickPasteWindow {
             .rounded(px(10.))
             .border_1()
             .border_color(theme.border)
-            .gap(px(6.))
+            .relative()
+            .gap(px(3.))
             .child(header)
+            .child(self.breadcrumbs(cx))
+            .when_some(self.error.as_ref().or(self.notice.as_ref()), |el, text| {
+                el.child(
+                    div()
+                        .id("notice")
+                        .w_full()
+                        .px(px(15.))
+                        .py(px(3.))
+                        .text_size(px(12.))
+                        .bg(theme.muted.opacity(0.7))
+                        .text_color(if self.error.is_some() {
+                            theme.red
+                        } else {
+                            theme.blue
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            this.notice = None;
+                            cx.notify();
+                        }))
+                        .child(text.clone()),
+                )
+            })
             .child(self.list(cx))
             .child(footer)
+            .when_some(self.panel.as_ref(), |el, p| el.child(self.overlay(p, cx)))
     }
 }
 
@@ -575,52 +860,7 @@ fn relative_time(now: i64, at: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shortcut::*, relative_time, shortcut};
-    use clip_win32::PasteMode::*;
-    use gpui_kit::Modifiers;
-
-    #[test]
-    fn movement_and_paste_are_exact_chords() {
-        let plain = Modifiers::default();
-        let ctrl = Modifiers {
-            control: true,
-            ..plain
-        };
-        let alt = Modifiers { alt: true, ..plain };
-        let shift = Modifiers {
-            shift: true,
-            ..plain
-        };
-        assert_eq!(shortcut("up", plain), Some(Move(-1)));
-        assert_eq!(shortcut("down", plain), Some(Move(1)));
-        assert_eq!(shortcut("p", ctrl), Some(Move(-1)));
-        assert_eq!(shortcut("n", ctrl), Some(Move(1)));
-        assert_eq!(shortcut("escape", plain), Some(Escape));
-        assert_eq!(shortcut("enter", plain), Some(Choose(None, Original)));
-        assert_eq!(shortcut("enter", shift), Some(Choose(None, PlainText)));
-        assert_eq!(shortcut("enter", ctrl), Some(Choose(None, CopyOnly)));
-        for digit in 1..=9 {
-            for modifier in [ctrl, alt] {
-                assert_eq!(
-                    shortcut(&digit.to_string(), modifier),
-                    Some(Choose(Some(digit - 1), Original))
-                );
-            }
-        }
-        assert_eq!(shortcut("0", ctrl), None);
-        assert_eq!(shortcut("1", Modifiers { alt: true, ..ctrl }), None);
-        assert_eq!(
-            shortcut(
-                "enter",
-                Modifiers {
-                    shift: true,
-                    ..ctrl
-                }
-            ),
-            None
-        );
-    }
-
+    use super::relative_time;
     #[test]
     fn relative_age_handles_future_clocks_and_unit_boundaries() {
         assert_eq!(relative_time(0, 12000), "刚刚");

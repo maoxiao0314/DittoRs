@@ -1,6 +1,6 @@
 # DittoRS
 
-当前实现到 M4。Windows 主程序提供常驻托盘、全局热键、历史搜索与粘贴。CLI 支持导入 Ditto 备份、检索历史、维护 Blob 存储和诊断 Windows 监听。
+当前实现到 M5。Windows 主程序支持常驻托盘、分组与置顶、多选粘贴、文本变换、快捷别名、单条热键和后台导入。CLI 支持导入 Ditto 备份、检索历史、维护 Blob 存储和诊断 Windows 监听。
 
 ## 启动 Windows 主程序
 
@@ -12,7 +12,7 @@ cargo xwin build --release -p clip-app --target x86_64-pc-windows-msvc
 ./target/x86_64-pc-windows-msvc/release/clip-app.exe &
 ```
 
-启动时预建一个隐藏的 GPUI 窗口。按 Ctrl 加反引号或双击托盘图标打开，右键菜单可打开窗口、暂停或恢复监听、退出程序。若热键已占用，用托盘打开，编辑配置中的 `hotkey`，例如 `"Ctrl+Alt+F10"`，然后通过托盘退出并重启。系统可能优先使用 Win+V。
+启动时预建一个隐藏的 GPUI 窗口。按 Ctrl 加反引号或双击托盘图标打开，托盘右键菜单可打开窗口、暂停或恢复监听、导入 Ditto.db、退出程序。若热键已占用，用托盘打开，编辑配置中的 `hotkey`，例如 `"Ctrl+Alt+F10"`，保存后自动重载。系统可能优先使用 Win+V。
 
 默认数据目录为 `%LOCALAPPDATA%\DittoRS`。首次运行自动创建 [config.toml](docs/windows-config.example.toml)、`history.db` 和 `blobs\`，保留已有配置。可通过 Windows 环境变量 `DITTORS_DATA_DIR` 指向独立的本地目录。请使用 Windows 本地磁盘存放 WAL 数据库。CLI 操作同一目录时需显式传入 `--data-dir` 并使用 Windows 版 CLI。
 
@@ -20,6 +20,15 @@ cargo xwin build --release -p clip-app --target x86_64-pc-windows-msvc
 - 搜索框支持中文短词和下文的结构化条件。方向键或 Ctrl+N、Ctrl+P 移动高亮，Ctrl 或 Alt 加 1 至 9 直接粘贴当前结果的前九项。
 - Enter 或点击列表项执行默认粘贴。Shift+Enter 只粘贴文本，图片和文件保持原格式。Ctrl+Enter 仅复制。Esc 隐藏并归还焦点。
 - 监听遵循 Windows 隐私标记和配置的黑名单。普通历史未加密，复制敏感信息前可在托盘中暂停监听。
+
+## 分组、批量粘贴和快捷操作
+
+- Ctrl+G 打开分组树，Ctrl+F7 创建子组，Ctrl+M 移动所选条目。Ctrl+T 切换置顶，Ctrl+D 切换永不自动清理。
+- 按住 Ctrl 依次点选或用 Shift 选择连续区间。Enter 按选中顺序合并，Ctrl+Shift+Enter 逆序合并。右键或 Shift+F10 打开操作菜单，Ctrl+Shift+V 直达特殊粘贴。
+- F4 设置别名，Alt+Q 输入完整别名后按 Enter。F6 绑定单条全局热键。Ctrl+O 选择静止的 Ditto.db 备份，导入进度在主窗口与托盘显示。
+- `theme`、`separator`、主热键、捕获与按进程粘贴规则支持热重载。配置解析失败或主热键冲突时继续使用原设置。
+
+详见 [M5 快捷键与逐项验收](docs/M5_ACCEPTANCE.md)，包含 Office 私有格式白名单、配置回滚和合成迁移库的验证方法。
 
 ## 运行
 

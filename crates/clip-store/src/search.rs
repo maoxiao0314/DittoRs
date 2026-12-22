@@ -36,6 +36,12 @@ impl fmt::Display for SearchPlan {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub group: Option<i64>,
+    pub alias: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryRow {
     pub id: i64,
@@ -43,6 +49,10 @@ pub struct HistoryRow {
     pub preview: String,
     pub source_app: Option<String>,
     pub sticky: bool,
+    pub group_id: Option<i64>,
+    pub quick_paste_key: Option<String>,
+    pub custom_hotkey: Option<String>,
+    pub dont_auto_delete: bool,
     pub last_used_at_ms: i64,
 }
 
@@ -69,6 +79,7 @@ fn like_pattern(text: &str) -> String {
 impl Reader {
     fn select(
         query: &Query,
+        scope: &Scope,
         columns: &str,
         page: Option<(usize, usize)>,
     ) -> (String, Vec<Value>, SearchPlan) {
@@ -76,6 +87,16 @@ impl Reader {
         let mut values: Vec<Value> = Vec::new();
         let mut phrases = Vec::new();
         let mut like = false;
+        if let Some(group) = scope.group {
+            conditions.push("c.group_id = ?".to_owned());
+            values.push(group.into());
+        }
+        if let Some(alias) = &scope.alias {
+            conditions.push(
+                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = ?".to_owned(),
+            );
+            values.push(alias.trim().to_lowercase().into());
+        }
         for term in &query.terms {
             let (column, text) = match term {
                 Term::Kind(kind) => {
@@ -147,7 +168,11 @@ impl Reader {
     }
 
     pub fn count(&self, query: &Query) -> Result<usize> {
-        let (sql, values, _) = Self::select(query, "count(*)", None);
+        self.count_in(query, &Scope::default())
+    }
+
+    pub fn count_in(&self, query: &Query, scope: &Scope) -> Result<usize> {
+        let (sql, values, _) = Self::select(query, scope, "count(*)", None);
         Ok(self
             .db
             .prepare_cached(&sql)?
@@ -155,10 +180,37 @@ impl Reader {
     }
 
     pub fn history(&self, query: &Query, offset: usize, limit: usize) -> Result<Vec<HistoryRow>> {
+        self.history_in(query, &Scope::default(), offset, limit)
+    }
+
+    pub fn ids_in(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        let (sql, values, _) = Self::select(query, scope, "c.id", Some((offset, limit)));
+        Ok(self
+            .db
+            .prepare_cached(&sql)?
+            .query_map(params_from_iter(values), |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn history_in(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<HistoryRow>> {
         let (sql, values, _) = Self::select(
             query,
+            scope,
             "c.id, c.primary_kind, substr(c.preview_text,1,160), c.source_app, c.is_sticky,
-             c.last_used_at_ms, c.image_width, c.image_height, substr(c.file_paths,1,160)",
+             c.last_used_at_ms, c.image_width, c.image_height, substr(c.file_paths,1,160),
+             c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
             Some((offset, limit)),
         );
         let rows = self
@@ -189,6 +241,10 @@ impl Reader {
                     preview,
                     source_app: row.get(3)?,
                     sticky: row.get(4)?,
+                    group_id: row.get(9)?,
+                    quick_paste_key: row.get(10)?,
+                    custom_hotkey: row.get(11)?,
+                    dont_auto_delete: row.get(12)?,
                     last_used_at_ms: row.get(5)?,
                 })
             })?
@@ -197,7 +253,12 @@ impl Reader {
     }
 
     pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResult> {
-        let (sql, values, plan) = Self::select(query, "c.id, c.preview_text", Some((0, limit)));
+        let (sql, values, plan) = Self::select(
+            query,
+            &Scope::default(),
+            "c.id, c.preview_text",
+            Some((0, limit)),
+        );
         let hits = self
             .db
             .prepare_cached(&sql)?

@@ -1,6 +1,7 @@
 use std::{
+    collections::VecDeque,
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU32, Ordering},
         mpsc::{self, Sender},
     },
@@ -21,9 +22,7 @@ use windows::{
             Threading::GetCurrentThreadId,
         },
         UI::{
-            Input::KeyboardAndMouse::{
-                HOT_KEY_MODIFIERS, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_V,
-            },
+            Input::KeyboardAndMouse::{MOD_WIN, VK_V},
             Shell::{
                 NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
                 NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -35,11 +34,13 @@ use windows::{
 };
 
 use crate::{
-    Error, Event, Hotkey, Result, Status, clipboard, snapshot,
+    Config, Error, Event, Hotkey, Result, Status, clipboard,
+    hotkeys::{Binding, Bindings},
+    snapshot,
     worker::{CaptureGate, Work},
 };
 
-const HOTKEY_ID: i32 = 1;
+const CONTROL: u32 = WM_APP + 3;
 const RETRY: usize = 1;
 const TRAY: u32 = WM_APP + 1;
 const TRAY_POSTED: u32 = WM_APP + 2;
@@ -81,7 +82,51 @@ unsafe extern "system" fn console(signal: u32) -> BOOL {
         .into()
 }
 
+enum Operation {
+    Bind(i64, Option<Hotkey>),
+    Reload(Box<Config>),
+    Notify(String),
+}
+
+type Requests = Mutex<VecDeque<(Operation, Sender<Result<()>>)>>;
+
+#[derive(Clone)]
+pub struct Controls {
+    owner: isize,
+    requests: Weak<Requests>,
+}
+
+impl Controls {
+    fn submit(&self, op: Operation) -> Result<mpsc::Receiver<Result<()>>> {
+        let requests = self.requests.upgrade().ok_or(Error::Stopped)?;
+        let (tx, rx) = mpsc::channel();
+        let mut queue = requests.lock().map_err(|_| Error::Stopped)?;
+        // SAFETY: Only a wakeup is posted. The synchronized queue owns all request data.
+        unsafe { PostMessageW(Some(HWND(self.owner as _)), CONTROL, WPARAM(0), LPARAM(0))? };
+        queue.push_back((op, tx));
+        Ok(rx)
+    }
+
+    /// Wait for the message thread to commit or reject the hotkey. Call off the UI thread.
+    pub fn bind(&self, id: i64, hotkey: Option<Hotkey>) -> Result<()> {
+        self.submit(Operation::Bind(id, hotkey))?
+            .recv()
+            .map_err(|_| Error::Stopped)?
+    }
+
+    pub fn reload(&self, config: Config) -> Result<()> {
+        self.submit(Operation::Reload(Box::new(config)))?
+            .recv()
+            .map_err(|_| Error::Stopped)?
+    }
+
+    pub fn notify(&self, text: &str) {
+        let _ = self.submit(Operation::Notify(text.into()));
+    }
+}
+
 pub(crate) struct Thread {
+    pub controls: Controls,
     id: u32,
     pub owner: isize,
     join: Option<JoinHandle<()>>,
@@ -113,10 +158,11 @@ impl Thread {
                     tray: windows.tray,
                     session: windows.session,
                 };
-                if ready
-                    .send(Ok((id, windows.shell.0 as isize, status)))
-                    .is_err()
-                {
+                let controls = Controls {
+                    owner: windows.shell.0 as isize,
+                    requests: Arc::downgrade(&windows.requests),
+                };
+                if ready.send(Ok((id, controls, status))).is_err() {
                     return;
                 }
                 if let Err(error) = windows.run(mode, commands, &events) {
@@ -124,11 +170,12 @@ impl Thread {
                 }
                 let _ = events.send(Event::Stopped);
             })?;
-        let (id, owner, status) = started.recv().map_err(|_| Error::Stopped)??;
+        let (id, controls, status) = started.recv().map_err(|_| Error::Stopped)??;
         Ok((
             Self {
                 id,
-                owner,
+                owner: controls.owner,
+                controls,
                 join: Some(join),
                 console: false,
             },
@@ -186,8 +233,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         return LRESULT(0);
     }
-    if msg == WM_HOTKEY && wp.0 == HOTKEY_ID as usize {
-        // SAFETY: A hotkey dispatched inside TrackPopupMenu must return to the outer pump.
+    if matches!(msg, WM_HOTKEY | CONTROL) {
+        // SAFETY: A control or hotkey dispatched inside TrackPopupMenu must return to the outer pump.
         unsafe {
             if EndMenu().is_ok() {
                 let _ = PostMessageW(Some(hwnd), msg, wp, lp);
@@ -279,6 +326,7 @@ pub(crate) fn notify(hwnd: HWND, text: &str) {
 const OPEN: i32 = 1;
 const TOGGLE: i32 = 2;
 const QUIT: i32 = 3;
+const IMPORT: i32 = 4;
 
 fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
     let mut point = POINT::default();
@@ -293,6 +341,7 @@ fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
         let menu = Owned::new(CreatePopupMenu()?);
         AppendMenuW(*menu, MF_STRING, OPEN as usize, w!("打开"))?;
         AppendMenuW(*menu, MF_STRING, TOGGLE as usize, toggle)?;
+        AppendMenuW(*menu, MF_STRING, IMPORT as usize, w!("导入 Ditto.db…"))?;
         AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
         AppendMenuW(*menu, MF_STRING, QUIT as usize, w!("退出"))?;
         let _ = SetForegroundWindow(hwnd);
@@ -314,7 +363,7 @@ fn windows_history(hotkey: Hotkey) -> bool {
     hotkey.modifiers == MOD_WIN.0 && hotkey.vk == u32::from(VK_V.0)
 }
 
-fn conflict(hotkey: Hotkey) -> String {
+pub(crate) fn conflict(hotkey: Hotkey) -> String {
     if windows_history(hotkey) {
         "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。".into()
     } else {
@@ -331,7 +380,8 @@ struct Windows {
     listening: bool,
     session: bool,
     tray: bool,
-    bound: bool,
+    bindings: Bindings,
+    requests: Arc<Requests>,
     interactive: bool,
     conflict: Option<String>,
 }
@@ -367,7 +417,8 @@ impl Windows {
             listening: false,
             session: false,
             tray: false,
-            bound: false,
+            bindings: Bindings::default(),
+            requests: Arc::default(),
             interactive: matches!(mode, Mode::App(_)),
             conflict: None,
         };
@@ -394,20 +445,14 @@ impl Windows {
         // A message-only window cannot receive broadcasts such as TaskbarCreated.
         this.shell = create_window(None)?;
         // SAFETY: Both windows are live and owned by the current thread.
-        let registration = unsafe {
-            AddClipboardFormatListener(this.listener)?;
-            this.listening = true;
-            RegisterHotKey(
-                Some(this.listener),
-                HOTKEY_ID,
-                HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT,
-                hotkey.vk,
-            )
-        };
-        this.bound = registration.is_ok();
+        unsafe { AddClipboardFormatListener(this.listener)? };
+        this.listening = true;
+        let registration = this
+            .bindings
+            .replace(this.listener, Binding::Main, Some(hotkey));
         this.repair(false)?;
         if let Err(error) = registration {
-            let message = format!("{} ({:?})", conflict(hotkey), error.code());
+            let message = error.to_string();
             if this.interactive && windows_history(hotkey) {
                 // The system can silence tray notifications. Keep the clipboard pump responsive.
                 let detail = message.clone();
@@ -473,6 +518,7 @@ impl Windows {
         let event = match choice {
             Ok(OPEN) => return Some(target.map_or_else(Event::Warning, Event::Hotkey)),
             Ok(QUIT) => return Some(Event::Stopped),
+            Ok(IMPORT) => Some(Event::ImportDitto),
             Ok(TOGGLE) => Some(Event::Paused(gate.toggle())),
             Err(err) => Some(Event::Warning(err)),
             _ => None,
@@ -518,13 +564,47 @@ impl Windows {
                         let _ = events.send(event);
                     }
                 }
-                WM_HOTKEY
-                    if !matches!(mode, Mode::Probe)
-                        && self.bound
-                        && msg.hwnd == self.listener
-                        && msg.wParam.0 == HOTKEY_ID as usize =>
-                {
-                    let _ = events.send(snapshot().map_or_else(Event::Warning, Event::Hotkey));
+                CONTROL if msg.hwnd == self.shell => {
+                    let request = self
+                        .requests
+                        .lock()
+                        .map_err(|_| Error::Stopped)?
+                        .pop_front();
+                    if let Some((op, reply)) = request {
+                        let result = match op {
+                            Operation::Bind(id, key) => {
+                                self.bindings.replace(self.listener, Binding::Item(id), key)
+                            }
+                            Operation::Reload(config) => self
+                                .bindings
+                                .replace(self.listener, Binding::Main, Some(config.hotkey))
+                                .and_then(|()| {
+                                    commands
+                                        .send(Work::Reload(config))
+                                        .map_err(|_| Error::Stopped)
+                                }),
+                            Operation::Notify(text) => {
+                                notify(self.shell, &text);
+                                Ok(())
+                            }
+                        };
+                        let _ = reply.send(result);
+                    }
+                }
+                WM_HOTKEY if !matches!(mode, Mode::Probe) && msg.hwnd == self.listener => {
+                    if let Some(binding) = self.bindings.lookup(msg.wParam.0, msg.lParam.0) {
+                        let sequence = clipboard::sequence();
+                        let event =
+                            snapshot().map_or_else(Event::Warning, |target| match binding {
+                                Binding::Main => Event::Hotkey(target),
+                                Binding::Item(id) => Event::ItemHotkey {
+                                    id,
+                                    target,
+                                    sequence,
+                                },
+                            });
+                        let _ = events.send(event);
+                    }
                 }
                 WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
                     self.repair(false)?
@@ -551,9 +631,7 @@ impl Drop for Windows {
             if self.listening {
                 let _ = RemoveClipboardFormatListener(self.listener);
             }
-            if self.bound {
-                let _ = UnregisterHotKey(Some(self.listener), HOTKEY_ID);
-            }
+            self.bindings.clear(self.listener);
             if self.session {
                 let _ = WTSUnRegisterSessionNotification(self.shell);
             }
@@ -573,6 +651,48 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotkey_conflicts_preserve_old_bindings_and_rules() -> Result<()> {
+        let (commands, rx) = mpsc::channel();
+        let (events, _events) = mpsc::channel();
+        let main = "Ctrl+Alt+Shift+F19".parse()?;
+        let item = "Ctrl+Alt+Shift+F20".parse()?;
+        let other = "Ctrl+Alt+Shift+F21".parse()?;
+        let (pump, status) = Thread::start(main, Mode::Probe, commands.clone(), events.clone())?;
+        assert!(status.hotkey_error.is_none());
+        let controls = pump.controls.clone();
+        controls.bind(42, Some(item))?;
+        controls.bind(42, Some(item))?;
+        assert!(controls.bind(42, Some(main)).is_err());
+
+        let (blocker, status) = Thread::start(other, Mode::Probe, commands, events)?;
+        assert!(status.hotkey_error.is_none());
+        assert!(controls.bind(42, Some(other)).is_err());
+        assert!(blocker.controls.bind(1, Some(item)).is_err());
+        assert!(controls.bind(43, Some(item)).is_err());
+        let mut next = Config::parse("[app_rules.'pwsh.exe']\nkeys='Ctrl+V'")?;
+        next.hotkey = item;
+        assert!(controls.reload(next.clone()).is_err());
+        next.hotkey = other;
+        assert!(controls.reload(next.clone()).is_err());
+        assert!(rx.try_recv().is_err());
+        assert!(blocker.controls.bind(1, Some(main)).is_err());
+
+        drop(blocker);
+        controls.reload(next)?;
+        let Work::Reload(reloaded) = rx.try_recv().map_err(|_| Error::Stopped)? else {
+            panic!("unexpected command")
+        };
+        assert_eq!(reloaded.rule("pwsh.exe").keys, crate::PasteKeys::CtrlV);
+        controls.bind(42, Some(main))?;
+        controls.bind(43, Some(item))?;
+        controls.bind(42, None)?;
+        controls.bind(43, Some(main))?;
+        drop(pump);
+        assert!(matches!(controls.bind(42, None), Err(Error::Stopped)));
+        Ok(())
+    }
 
     #[test]
     fn only_app_capture_is_controlled_by_the_tray() {

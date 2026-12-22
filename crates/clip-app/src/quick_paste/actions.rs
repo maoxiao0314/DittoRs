@@ -1,0 +1,278 @@
+use std::collections::HashMap;
+
+use clip_core::model::PasteTransform;
+use clip_store::{Group, Sticky};
+use clip_win32::PasteMode;
+use gpui_kit::Modifiers;
+
+use crate::history::Paste;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Command {
+    Move(isize, bool),
+    Select,
+    Choose(Option<usize>, Paste),
+    Menu,
+    Special,
+    Groups,
+    Open(Option<i64>),
+    Previous,
+    Parent,
+    Jump(usize),
+    New,
+    Rename,
+    MoveGroup,
+    Delete,
+    MoveItems,
+    Pin,
+    ShiftPin(Sticky),
+    Keep,
+    Alias,
+    AliasSearch,
+    Hotkey,
+    Import,
+    Escape,
+}
+
+pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
+    use Command::*;
+    use PasteMode::*;
+    if m.platform || m.function {
+        return None;
+    }
+    Some(match (key, m.control, m.alt, m.shift) {
+        ("up", false, false, shift) => Move(-1, shift),
+        ("down", false, false, shift) => Move(1, shift),
+        ("p", true, false, false) => Move(-1, false),
+        ("n", true, false, false) => Move(1, false),
+        ("escape", false, false, false) => Escape,
+        ("enter", false, false, false) => Choose(None, Paste::new(Original)),
+        ("enter", false, false, true) => Choose(None, Paste::new(PlainText)),
+        ("enter", true, false, false) => Choose(None, Paste::new(CopyOnly)),
+        ("enter", false, true, false) => Choose(None, Paste::new(AllFormats)),
+        ("enter", true, false, true) => Choose(
+            None,
+            Paste {
+                reverse: true,
+                ..Paste::new(Original)
+            },
+        ),
+        ("space", true, false, false) => Select,
+        ("f10", false, false, true) => Menu,
+        ("v", true, false, true) => Special,
+        ("g", true, false, false) => Groups,
+        ("up", false, true, false) => Parent,
+        ("left", false, true, false) => Previous,
+        ("f7", true, false, false) => New,
+        ("f2", false, false, false) => Rename,
+        ("m", true, false, true) => MoveGroup,
+        ("delete", true, false, false) => Delete,
+        ("m", true, false, false) => MoveItems,
+        ("t", true, false, false) => Pin,
+        ("up", true, false, true) => ShiftPin(Sticky::Up),
+        ("down", true, false, true) => ShiftPin(Sticky::Down),
+        ("d", true, false, false) => Keep,
+        ("f4", false, false, false) => Alias,
+        ("q", false, true, false) => AliasSearch,
+        ("f6", false, false, false) => Hotkey,
+        ("o", true, false, false) => Import,
+        (key, ctrl, alt, false) if ctrl || alt => {
+            let [digit @ b'1'..=b'9'] = key.as_bytes() else {
+                return None;
+            };
+            let index = usize::from(digit - b'1');
+            if ctrl && alt {
+                Jump(index)
+            } else {
+                Choose(Some(index), Paste::new(Original))
+            }
+        }
+        _ => return None,
+    })
+}
+
+pub(super) const TRANSFORMS: [(&str, PasteTransform); 9] = [
+    ("纯文本", PasteTransform::PlainText),
+    ("去除首尾空白", PasteTransform::Trim),
+    ("合并换行", PasteTransform::JoinLines),
+    ("全部大写", PasteTransform::Uppercase),
+    ("全部小写", PasteTransform::Lowercase),
+    ("URL 编码", PasteTransform::UrlEncode),
+    ("URL 解码", PasteTransform::UrlDecode),
+    ("格式化 JSON", PasteTransform::PrettyJson),
+    ("Markdown 转纯文本", PasteTransform::MarkdownToText),
+];
+
+pub(super) fn special(step: PasteTransform) -> Command {
+    let mut paste = Paste::new(PasteMode::PlainText);
+    if step != PasteTransform::PlainText {
+        paste.transform = Some(step);
+    }
+    Command::Choose(None, paste)
+}
+
+#[derive(Default)]
+pub(super) struct Tree {
+    pub rows: Vec<(Group, usize)>,
+    index: HashMap<i64, usize>,
+}
+
+impl Tree {
+    pub fn new(groups: Vec<Group>) -> Self {
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for group in groups.into_iter().rev() {
+            children.entry(group.parent_id).or_default().push(group);
+        }
+        let mut tree = Self::default();
+        let mut todo: Vec<_> = children
+            .remove(&None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| (g, 0))
+            .collect();
+        while let Some((group, depth)) = todo.pop() {
+            if let Some(nested) = children.remove(&Some(group.id)) {
+                todo.extend(nested.into_iter().map(|g| (g, depth + 1)));
+            }
+            tree.index.insert(group.id, tree.rows.len());
+            tree.rows.push((group, depth));
+        }
+        tree
+    }
+
+    pub fn get(&self, id: Option<i64>) -> Option<&Group> {
+        Some(&self.rows[*self.index.get(&id?)?].0)
+    }
+
+    pub fn trail(&self, mut id: Option<i64>) -> Vec<&Group> {
+        let mut result = Vec::new();
+        while let Some(g) = self.get(id) {
+            result.push(g);
+            id = g.parent_id;
+        }
+        result.reverse();
+        result
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Selection {
+    pub ids: Vec<i64>,
+    pub anchor: usize,
+    pub ticket: u64,
+    pub waiting: bool,
+}
+
+impl Selection {
+    pub fn clear(&mut self, index: usize) {
+        self.anchor = index;
+        self.ids.clear();
+        self.waiting = false;
+    }
+
+    pub fn toggle(&mut self, index: usize, id: i64) {
+        self.anchor = index;
+        self.waiting = false;
+        if let Some(position) = self.ids.iter().position(|&n| n == id) {
+            self.ids.remove(position);
+        } else {
+            self.ids.push(id);
+        }
+    }
+
+    pub fn range(&mut self) -> u64 {
+        self.ticket += 1;
+        self.waiting = true;
+        self.ticket
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Command::*;
+    use PasteMode::*;
+
+    #[test]
+    fn navigation_and_editing_are_exact_chords() {
+        let plain = Modifiers::default();
+        let ctrl = Modifiers {
+            control: true,
+            ..plain
+        };
+        let alt = Modifiers { alt: true, ..plain };
+        let shift = Modifiers {
+            shift: true,
+            ..plain
+        };
+        let both = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        assert_eq!(shortcut("up", plain), Some(Move(-1, false)));
+        assert_eq!(shortcut("down", shift), Some(Move(1, true)));
+        assert_eq!(shortcut("p", ctrl), Some(Move(-1, false)));
+        assert_eq!(shortcut("n", ctrl), Some(Move(1, false)));
+        assert_eq!(shortcut("escape", plain), Some(Escape));
+        for (m, mode) in [
+            (plain, Original),
+            (shift, PlainText),
+            (alt, AllFormats),
+            (ctrl, CopyOnly),
+        ] {
+            assert_eq!(shortcut("enter", m), Some(Choose(None, Paste::new(mode))));
+        }
+        assert!(matches!(
+            shortcut("enter", both),
+            Some(Choose(None, Paste { reverse: true, .. }))
+        ));
+        for digit in 1..=9 {
+            for modifier in [ctrl, alt] {
+                assert_eq!(
+                    shortcut(&digit.to_string(), modifier),
+                    Some(Choose(Some(digit - 1), Paste::new(Original)))
+                );
+            }
+            assert_eq!(
+                shortcut(&digit.to_string(), Modifiers { alt: true, ..ctrl }),
+                Some(Jump(digit - 1))
+            );
+        }
+        assert_eq!(shortcut("0", ctrl), None);
+        assert_eq!(shortcut("v", both), Some(Special));
+        assert_eq!(shortcut("v", ctrl), None);
+        assert_eq!(shortcut("f7", ctrl), Some(New));
+        assert_eq!(shortcut("g", ctrl), Some(Groups));
+        assert_eq!(shortcut("up", alt), Some(Parent));
+        assert_eq!(shortcut("left", alt), Some(Previous));
+        assert_eq!(shortcut("q", alt), Some(AliasSearch));
+        assert_eq!(shortcut("d", ctrl), Some(Keep));
+        assert_eq!(shortcut("up", both), Some(ShiftPin(Sticky::Up)));
+    }
+
+    #[test]
+    fn ordered_selection_and_nested_tree_keep_identity() {
+        let mut selection = Selection::default();
+        for (i, id) in [(8, 7), (2, 12), (9, 17), (2, 12), (3, 18)] {
+            selection.toggle(i, id);
+        }
+        assert_eq!(selection.ids, [7, 17, 18]);
+        assert_eq!(selection.anchor, 3);
+        let a = selection.range();
+        assert_ne!(a, selection.range());
+        selection.clear(9);
+        assert!(!selection.waiting && selection.ids.is_empty());
+        let groups = (1..=1200)
+            .rev()
+            .map(|id| Group {
+                id,
+                parent_id: (id > 1).then_some(id - 1),
+                name: "同名".into(),
+            })
+            .collect();
+        let tree = Tree::new(groups);
+        assert_eq!(tree.trail(Some(1200)).len(), 1200);
+        assert_eq!(tree.rows[1199].1, 1199);
+        assert_eq!(tree.get(Some(1200)).unwrap().parent_id, Some(1199));
+    }
+}

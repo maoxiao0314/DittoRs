@@ -24,6 +24,7 @@ clip-win32 = { path = "crates/clip-win32" }
 
 gpui-kit = "=1.0.0"
 async-channel = "2.5"
+notify = "9.0.1"
 raw-window-handle = "0.6"
 windows = "0.101"
 rusqlite = { version = "0.44", features = ["bundled", "jiff", "functions", "limits"] }

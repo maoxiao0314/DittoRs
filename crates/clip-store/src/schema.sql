@@ -8,6 +8,13 @@ CREATE TABLE IF NOT EXISTS groups (
     created_at_ms   INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_groups_parent ON groups(parent_id);
+
+-- Preserve the original Ditto hierarchy in import_map while allowing local edits.
+CREATE TABLE IF NOT EXISTS moved_groups (
+    group_id INTEGER PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS blobs (
     hash            TEXT PRIMARY KEY,          -- BLAKE3 hex (64 chars)
     raw_size        INTEGER NOT NULL,

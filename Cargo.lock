@@ -1076,11 +1076,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "clip-core",
+ "clip-migrate",
  "clip-store",
  "clip-win32",
  "gpui-kit",
  "jiff 1.1.1",
+ "notify",
  "raw-window-handle",
+ "rusqlite",
  "tempfile",
  "thiserror 2.0.21",
 ]

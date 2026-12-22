@@ -1,10 +1,9 @@
 use crate::model::{ClipItem, FormatKind, PREVIEW_CHARS};
 
-pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
+fn classify(name: &str) -> (FormatKind, Option<u32>) {
     use FormatKind::*;
 
-    let name = name.to_ascii_uppercase();
-    let (kind, id) = match name.as_str() {
+    match name {
         "CF_TEXT" => (Text, Some(1)),
         "CF_BITMAP" => (Image, Some(2)),
         "CF_METAFILEPICT" => (Image, Some(3)),
@@ -31,7 +30,17 @@ pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
         "HTML FORMAT" | "TEXT/HTML" => (Html, None),
         "RICH TEXT FORMAT" | "TEXT/RTF" => (Rtf, None),
         _ => (Custom, None),
-    };
+    }
+}
+
+pub fn standard_id(name: &str) -> Option<u32> {
+    classify(&name.to_ascii_uppercase()).1
+}
+
+pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
+    use FormatKind::*;
+    let name = name.to_ascii_uppercase();
+    let (kind, id) = classify(&name);
     let priority = |kind| match kind {
         Custom => 0,
         Text => 1,
@@ -81,7 +90,7 @@ pub fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
     }
 }
 
-fn wide(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+pub(crate) fn wide(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
     bytes
         .as_chunks::<2>()
         .0
@@ -90,14 +99,18 @@ fn wide(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
         .map(u16::from_le_bytes)
 }
 
-fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
+pub(crate) fn drop_list(bytes: &[u8]) -> Option<(bool, &[u8])> {
     let header = bytes.get(..20)?;
     let offset = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
     if offset < 20 {
         return None;
     }
-    let names = bytes.get(offset..)?;
-    let list = if header[16..20] == [0; 4] {
+    Some((header[16..20] != [0; 4], bytes.get(offset..)?))
+}
+
+fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
+    let (unicode, names) = drop_list(bytes)?;
+    let list = if !unicode {
         String::from_utf8_lossy(names)
     } else {
         String::from_utf16_lossy(&wide(names).collect::<Vec<_>>()).into()
@@ -167,6 +180,13 @@ mod tests {
         assert_eq!(text, "测试😀");
         fallback_text(&mut text, Some(13), &utf16(&"汉".repeat(3000)));
         assert_eq!(text.chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn standard_names_do_not_depend_on_a_stored_id() {
+        assert_eq!(standard_id("cf_Bitmap"), Some(2));
+        assert_eq!(standard_id("CF_HDROP"), Some(15));
+        assert_eq!(standard_id("Biff12"), None);
     }
 
     #[test]

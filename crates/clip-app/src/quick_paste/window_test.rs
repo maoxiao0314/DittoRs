@@ -1,0 +1,136 @@
+use super::{Edit, Message, QuickPasteWindow};
+use crate::history::{self, History};
+use clip_core::model::{ClipItem, GroupNode, PasteTransform};
+use clip_store::Store;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, AsyncApp, Entity, Keystroke, Result, Task, WindowOptions,
+    assets::Assets,
+};
+use std::{io, sync::mpsc};
+
+#[test]
+fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let group = store.add_group(&GroupNode {
+        name: "工作".into(),
+        ..Default::default()
+    })?;
+    let items = ["甲", "乙", "丙"].map(|s| {
+        let mut item = ClipItem::text(s);
+        item.group_id = Some(group);
+        item
+    });
+    let ids = store.insert_batch(&items)?;
+    drop(store);
+    let (ui, events) = async_channel::unbounded();
+    let (jobs, work) = async_channel::bounded(4);
+    let History {
+        search,
+        groups,
+        writer,
+    } = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
+    let (done, outcome) = mpsc::channel();
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..Default::default()
+        };
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| QuickPasteWindow::new(search, groups, ui, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let _ = done.send(exercise(opening, events, group, ids, cx).await);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    drop(jobs);
+    assert!(writer.join().is_ok());
+    outcome.recv()?
+}
+
+async fn exercise(
+    opening: Task<Result<(AnyWindowHandle, Entity<QuickPasteWindow>)>>,
+    events: async_channel::Receiver<Message>,
+    group: i64,
+    ids: Vec<i64>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let (handle, view) = opening.await?;
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| v.focus(window, cx));
+        window.draw(cx).clear(cx);
+    })?;
+    let press = |key: &'static str, cx: &mut AsyncApp| -> Result<()> {
+        let stroke = Keystroke::parse(key)?;
+        let handled = handle.update(cx, |_, window, cx| {
+            let handled = window.dispatch_keystroke(stroke, cx);
+            window.draw(cx).clear(cx);
+            handled
+        })?;
+        if !handled {
+            return Err(io::Error::other(format!("unhandled key {key}")).into());
+        }
+        Ok(())
+    };
+    for page in 0..2 {
+        let Message::Page(version, result) = events.recv().await? else {
+            return Err(io::Error::other("expected a history page").into());
+        };
+        view.update(cx, |v, cx| v.receive(version, result, cx));
+        if page == 0 {
+            press("ctrl-g", cx)?;
+            press("down", cx)?;
+            press("enter", cx)?;
+            if !view.read_with(cx, |v, _| v.group == Some(group)) {
+                return Err(io::Error::other("group switch failed").into());
+            }
+        }
+    }
+    press("shift-down", cx)?;
+    let Message::Range(version, ticket, result) = events.recv().await? else {
+        return Err(io::Error::other("expected range").into());
+    };
+    view.update(cx, |v, cx| v.range(version, ticket, result, cx));
+    press("ctrl-shift-enter", cx)?;
+    if !matches!(events.try_recv()?, Message::Choose(ref selected, paste) if *selected == [ids[2], ids[1]] && paste.reverse)
+    {
+        return Err(io::Error::other("reverse paste lost the selection order").into());
+    }
+    press("shift-f10", cx)?;
+    press("down", cx)?;
+    press("down", cx)?;
+    press("right", cx)?;
+    press("4", cx)?;
+    let Message::Choose(selected, paste) = events.try_recv()? else {
+        return Err(io::Error::other("expected a paste request").into());
+    };
+    if selected != [ids[2], ids[1]] || paste.transform != Some(PasteTransform::Uppercase) {
+        return Err(io::Error::other("incorrect selection or transform").into());
+    }
+    press("ctrl-shift-v", cx)?;
+    press("escape", cx)?;
+    press("f4", cx)?;
+    press("enter", cx)?;
+    if !matches!(events.try_recv()?, Message::Edit(Edit::Alias(id, None)) if id == ids[1]) {
+        return Err(io::Error::other("alias form targeted the wrong row").into());
+    }
+    press("f6", cx)?;
+    press("enter", cx)?;
+    if !matches!(events.try_recv()?, Message::Edit(Edit::Bind(id, None)) if id == ids[1]) {
+        return Err(io::Error::other("hotkey form targeted the wrong row").into());
+    }
+    press("ctrl-f7", cx)?;
+    press("enter", cx)?;
+    if !matches!(events.try_recv()?, Message::Edit(Edit::Create(Some(id), _)) if id == group) {
+        return Err(io::Error::other("new subgroup lost its parent").into());
+    }
+    press("alt-q", cx)?;
+    if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
+        return Err(io::Error::other("alias search was not activated").into());
+    }
+    Ok(())
+}

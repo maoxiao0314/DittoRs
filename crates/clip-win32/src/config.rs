@@ -105,8 +105,19 @@ impl fmt::Display for Hotkey {
     }
 }
 
-#[derive(Debug)]
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
+    pub separator: String,
+    pub theme: ThemeMode,
     pub anchor: Anchor,
     pub hide_on_blur: bool,
     pub policy: CapturePolicy,
@@ -144,6 +155,8 @@ impl Default for Config {
         .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
         .collect();
         Self {
+            separator: "\r\n".into(),
+            theme: ThemeMode::System,
             anchor: Anchor::Caret,
             hide_on_blur: true,
             policy,
@@ -160,6 +173,8 @@ impl Default for Config {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
+    separator: Option<String>,
+    theme: ThemeMode,
     anchor: Anchor,
     hide_on_blur: Option<bool>,
     hotkey: Option<String>,
@@ -185,11 +200,18 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let s: Settings = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
         let mut config = Self {
+            theme: s.theme,
             anchor: s.anchor,
             hide_on_blur: s.hide_on_blur.unwrap_or(true),
             plain_text: s.plain_text,
             ..Self::default()
         };
+        if let Some(separator) = s.separator {
+            if separator.contains('\0') {
+                return Err(Error::Config("分隔符不能包含 NUL".into()));
+            }
+            config.separator = separator;
+        }
         if let Some(hotkey) = s.hotkey {
             config.hotkey = hotkey.parse()?;
         }
@@ -246,6 +268,8 @@ mod tests {
     #[test]
     fn defaults_cover_terminals_remote_sessions_and_bursty_owners() {
         let cfg = Config::parse("").unwrap();
+        assert_eq!(cfg.separator, "\r\n");
+        assert_eq!(cfg.theme, ThemeMode::System);
         assert!(cfg.hide_on_blur);
         assert_eq!(cfg.anchor, Anchor::Caret);
         assert_eq!(cfg.hotkey.to_string(), "Ctrl+`");
@@ -271,6 +295,8 @@ mod tests {
         assert_eq!(cfg.rule("windowsterminal.exe").keys, PasteKeys::CtrlShiftV);
         let cfg = Config::parse(
             r#"
+            theme = "dark"
+            separator = " • "
             plain_text = true
             anchor = "last"
             hide_on_blur = false
@@ -286,6 +312,8 @@ mod tests {
         "#,
         )
         .unwrap();
+        assert_eq!(cfg.theme, ThemeMode::Dark);
+        assert_eq!(cfg.separator, " • ");
         assert!(cfg.plain_text);
         assert_eq!(cfg.anchor, Anchor::Last);
         assert!(!cfg.hide_on_blur);
@@ -329,6 +357,8 @@ mod tests {
             assert!(name.parse::<Hotkey>().is_err());
         }
         assert!(Config::parse("[app_rules.x]\nkeys='Ctrl+C'").is_err());
+        assert!(Config::parse("theme='invalid'").is_err());
+        assert!(Config::parse(r#"separator = "\u0000""#).is_err());
         assert!(Config::parse("debounce_ms=-1").is_err());
         assert!(Config::parse("blocked_app=['x']").is_err());
     }

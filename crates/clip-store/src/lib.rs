@@ -3,6 +3,7 @@
 mod blob;
 mod dib;
 pub mod import;
+mod organize;
 mod search;
 pub mod vault;
 
@@ -18,10 +19,13 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
 
-pub use search::{HistoryRow, SearchHit, SearchPlan, SearchResult};
+pub use organize::{Group, Sticky};
+pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("{0}")]
+    Edit(&'static str),
     #[error("history database: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("blob storage: {0}")]
@@ -73,10 +77,15 @@ impl Store {
         fs::create_dir_all(dir.join("blobs"))?;
         let mut db = Connection::open(dir.join("history.db"))?;
         db.execute_batch(PRAGMAS)?;
+        organize::register_alias_fold(&db)?;
         let tx = db.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.commit()?;
         Ok(Self { db, dir })
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.dir
     }
 
     pub fn reader(&self) -> Result<Reader> {
@@ -85,6 +94,7 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         db.execute_batch(PRAGMAS)?;
+        organize::register_alias_fold(&db)?;
         Ok(Reader { db })
     }
 
@@ -97,7 +107,7 @@ impl Store {
             )?
             .insert(params![
                 group.parent_id,
-                group.name,
+                organize::name(&group.name)?,
                 group.sort_order,
                 group.color,
                 group.hotkey,
@@ -133,6 +143,14 @@ impl Store {
     }
 
     pub fn formats(&self, clip_id: i64) -> Result<Vec<ClipFormat>> {
+        self.read_formats(clip_id, |_| true)
+    }
+
+    fn read_formats(
+        &self,
+        clip_id: i64,
+        include: impl Fn(&str) -> bool,
+    ) -> Result<Vec<ClipFormat>> {
         let mut stmt = self.db.prepare_cached(
             "SELECT f.format_name, f.win_format_id, f.priority, f.blob_hash, f.raw_size, b.compression
              FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash WHERE f.clip_id=? ORDER BY f.priority DESC, f.id",
@@ -141,8 +159,12 @@ impl Store {
         let mut rows = stmt.query([clip_id])?;
         let mut formats = Vec::new();
         while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            if !include(&name) {
+                continue;
+            }
             formats.push(ClipFormat {
-                name: row.get(0)?,
+                name,
                 win_format_id: row.get(1)?,
                 priority: row.get(2)?,
                 data: blob::read(
@@ -154,6 +176,28 @@ impl Store {
             });
         }
         Ok(formats)
+    }
+
+    /// Load only representations consumed by the merge pipeline, skipping large Office and image blobs.
+    pub fn merge_source(&self, id: i64) -> Result<ClipItem> {
+        let primary_kind = self
+            .db
+            .prepare_cached("SELECT primary_kind FROM clips WHERE id=?")?
+            .query_row([id], |row| Ok(kind(&row.get::<_, String>(0)?)))?;
+        let formats = self.read_formats(id, |name| match primary_kind {
+            FormatKind::Files => name.eq_ignore_ascii_case("CF_HDROP"),
+            FormatKind::Text | FormatKind::Html | FormatKind::Rtf => {
+                ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"]
+                    .iter()
+                    .any(|n| name.eq_ignore_ascii_case(n))
+            }
+            _ => false,
+        })?;
+        Ok(ClipItem {
+            primary_kind,
+            formats,
+            ..Default::default()
+        })
     }
 
     pub fn load(&self, id: i64) -> Result<ClipItem> {

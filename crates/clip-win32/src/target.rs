@@ -198,6 +198,14 @@ impl Target {
         clamp(self.anchor, work, width, height)
     }
 
+    pub(crate) fn is_foreground(&self) -> bool {
+        let hwnd = HWND(self.window as _);
+        identity(hwnd) == Some((self.tid, self.pid))
+            // SAFETY: Compare a borrowed foreground handle without retaining it.
+            && unsafe { GetForegroundWindow() } == hwnd
+            && (self.focus == 0 || gui_info(self.tid).is_some_and(|g| g.hwndFocus.0 as isize == self.focus))
+    }
+
     pub fn restore(&self) -> bool {
         let hwnd = HWND(self.window as _);
         if identity(hwnd) != Some((self.tid, self.pid)) {
@@ -228,6 +236,7 @@ impl Target {
         rule: &PasteRule,
         sequence: u32,
         stopping: &AtomicBool,
+        direct: bool,
     ) -> Result<PasteOutcome> {
         let hwnd = HWND(self.window as _);
         let valid = || identity(hwnd) == Some((self.tid, self.pid));
@@ -240,7 +249,13 @@ impl Target {
         let Ok(other) = process(self.pid).and_then(|p| integrity(*p)) else {
             return Ok(PasteOutcome::InputBlocked);
         };
-        self.restore();
+        if direct {
+            if !self.is_foreground() {
+                return Ok(PasteOutcome::FocusLost);
+            }
+        } else {
+            self.restore();
+        }
         if other > own {
             return Ok(PasteOutcome::Elevated);
         }
@@ -258,10 +273,7 @@ impl Target {
         }) {
             return Err(Error::Stopped);
         }
-        if !active()
-            || (self.focus != 0
-                && gui_info(self.tid).is_none_or(|g| g.hwndFocus.0 as isize != self.focus))
-        {
+        if !self.is_foreground() {
             return Ok(PasteOutcome::FocusLost);
         }
         if !modifiers_released() {
@@ -434,13 +446,15 @@ mod tests {
             anchor: POINT::default(),
             app: String::new(),
         };
+        assert!(!stale.is_foreground());
+        assert!(crate::PasteGuard::direct(123, stale.clone()).is_direct());
         assert!(!stale.restore());
         let rule = PasteRule {
             keys: PasteKeys::CtrlV,
             delay_ms: 0,
         };
         assert!(matches!(
-            stale.send(&rule, 1, &AtomicBool::new(false))?,
+            stale.send(&rule, 1, &AtomicBool::new(false), true)?,
             PasteOutcome::FocusLost
         ));
         assert!(!wait_for(Duration::ZERO, || false));

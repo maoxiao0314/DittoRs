@@ -17,7 +17,7 @@ const STANDARD_FORMATS: &[(&str, FormatKind)] = &[
     ("Rich Text Format", FormatKind::Rtf),
 ];
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CapturePolicy {
     pub custom_formats: Vec<String>,
     pub blocked_formats: Vec<String>,

@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod config;
+mod hotkeys;
 mod popup;
 mod pump;
 mod target;
@@ -21,8 +22,9 @@ use clip_core::model::ClipItem;
 use thiserror::Error;
 
 pub use clipboard::PasteGuard;
-pub use config::{Config, Hotkey, PasteKeys, PasteRule};
+pub use config::{Config, Hotkey, PasteKeys, PasteRule, ThemeMode};
 pub use popup::{Anchor, Popup, show_error};
+pub use pump::Controls;
 pub use target::{Placement, Target, enable_dpi, snapshot};
 use worker::Work;
 
@@ -46,6 +48,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteMode {
+    AllFormats,
     Original,
     PlainText,
     CopyOnly,
@@ -82,6 +85,12 @@ pub enum Event {
     },
     Ignored,
     Hotkey(Target),
+    ItemHotkey {
+        id: i64,
+        target: Target,
+        sequence: u32,
+    },
+    ImportDitto,
     Paused(bool),
     Pasted {
         sequence: u32,
@@ -158,6 +167,10 @@ impl Daemon {
             worker: Some(worker),
             pump,
         })
+    }
+
+    pub fn controls(&self) -> Controls {
+        self.pump.controls.clone()
     }
 
     pub fn take_events(&mut self) -> Receiver<Event> {

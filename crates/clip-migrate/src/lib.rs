@@ -38,6 +38,8 @@ pub struct Progress {
 
 #[derive(Debug, Error)]
 pub enum ImportError {
+    #[error("导入已停止，已提交的批次可在下次导入时继续")]
+    Cancelled,
     #[error("source file aliases a destination database or journal")]
     SameFile,
     #[error("source has a nonempty WAL; use an offline, checkpointed Ditto backup")]
@@ -101,6 +103,31 @@ pub fn import_ditto(
 ) -> Result<Progress> {
     let source = Source::open(path, output)?;
     let mut store = Store::open(output)?;
+    stream(source, &mut store, limit, |report, _| {
+        if report.batches > 0 {
+            progress(report);
+        }
+        true
+    })
+}
+
+/// Reuse the application's single writer. The callback can service queued jobs
+/// between committed batches, or return false to stop at a resumable boundary.
+pub fn import_into(
+    path: &Path,
+    store: &mut Store,
+    checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
+) -> Result<Progress> {
+    let source = Source::open(path, store.directory())?;
+    stream(source, store, None, checkpoint)
+}
+
+fn stream(
+    source: Source,
+    store: &mut Store,
+    limit: Option<usize>,
+    mut checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
+) -> Result<Progress> {
     let mut report = Progress::default();
     let mut groups = source.db.prepare(&source.group_ids)?;
     let mut group_rows = groups.query_map([], |r| r.get::<_, i64>(0))?;
@@ -128,6 +155,9 @@ pub fn import_ditto(
             batch.link_groups()?;
         }
         batch.commit()?;
+        if !checkpoint(&report, store) {
+            return Err(ImportError::Cancelled);
+        }
         if count < PAGE_SIZE {
             break;
         }
@@ -154,7 +184,9 @@ pub fn import_ditto(
         }
         batch.commit()?;
         report.batches += 1;
-        progress(&report);
+        if !checkpoint(&report, store) {
+            return Err(ImportError::Cancelled);
+        }
     }
     Ok(report)
 }

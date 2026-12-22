@@ -4,6 +4,41 @@ use clip_migrate::import_ditto;
 use clip_store::Store;
 use rusqlite::Connection;
 
+#[test]
+fn application_import_yields_the_writer_and_resumes_after_cancellation()
+-> Result<(), Box<dyn Error>> {
+    use clip_migrate::{ImportError, import_into};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    fixture(&source)?.execute_batch(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<501)
+         INSERT INTO Main(lID,mText) SELECT x,'合成样本' FROM n;
+         INSERT INTO Data SELECT lID,lID,'CF_UNICODETEXT',X'2D4E0000' FROM Main;",
+    )?;
+    let original = std::fs::read(&source)?;
+    let mut store = Store::open(dir.path().join("out"))?;
+    let result = import_into(&source, &mut store, |p, db| {
+        if p.batches == 0 {
+            return true;
+        }
+        assert_eq!(p.imported, 500);
+        db.insert_batch(&[clip_core::model::ClipItem::text("并发捕获")])
+            .unwrap();
+        false
+    });
+    assert!(matches!(result, Err(ImportError::Cancelled)));
+    let result = import_into(&source, &mut store, |_, _| true)?;
+    assert_eq!((result.existing, result.imported), (500, 1));
+    assert_eq!(store.reader()?.count(&Default::default())?, 502);
+    assert_eq!(std::fs::read(&source)?, original);
+    let own = store.directory().join("history.db");
+    assert!(matches!(
+        import_into(&own, &mut store, |_, _| true),
+        Err(ImportError::SameFile)
+    ));
+    Ok(())
+}
+
 fn fixture(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
     db.execute_batch(
