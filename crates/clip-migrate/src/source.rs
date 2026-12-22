@@ -167,12 +167,19 @@ impl Source {
         } else {
             "d.rowid"
         };
+        // SQLite can only seek by parent if the leading index key uses the
+        // same collation as the column in the equality predicate.
+        let (_, collation, ..) = db.column_metadata(Some("main"), "Data", "lParentID")?;
         let indexed = db
             .prepare(
-                "SELECT 1 FROM pragma_index_list('Data') i JOIN pragma_index_info(i.name) c
-             WHERE i.partial=0 AND c.seqno=0 AND c.name='lParentID' COLLATE NOCASE",
+                "SELECT 1 FROM pragma_index_list('Data') i JOIN pragma_index_xinfo(i.name) c
+                 WHERE i.partial=0 AND c.seqno=0 AND c.name='lParentID' COLLATE NOCASE
+                   AND c.coll=? COLLATE NOCASE",
             )?
-            .exists([])?;
+            .exists([collation
+                .as_deref()
+                .and_then(|s| s.to_str().ok())
+                .unwrap_or("BINARY")])?;
         let predicate = if indexed {
             "d.lParentID=?"
         } else {
@@ -353,7 +360,43 @@ impl Entry {
 
 #[cfg(test)]
 mod tests {
-    use super::{Url, snapshot_uri};
+    use super::{Connection, Source, Url, snapshot_uri};
+
+    #[test]
+    fn parent_lookup_avoids_scans_when_index_collation_differs() -> super::Result<()> {
+        for (column, index, needs_temp) in [
+            ("BINARY", "BINARY", false),
+            ("BINARY", "NOCASE", true),
+            ("NOCASE", "NOCASE", false),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("Ditto.db");
+            Connection::open(&path)?.execute_batch(&format!(
+                "CREATE TABLE Main(lID INTEGER);
+                 CREATE TABLE Data(lParentID INTEGER COLLATE {column}, strClipBoardFormat TEXT, ooData BLOB);
+                 INSERT INTO Data VALUES (1,'a',X'01'), (2,'b',X'02'), (3,'c',X'03');
+                 CREATE INDEX parents ON Data(lParentID COLLATE {index});"
+            ))?;
+            let source = Source::open(&path, &dir.path().join("out"))?;
+            let mut stmt = source.formats()?;
+            let formats = stmt
+                .query_map([2], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(formats, ["b"]);
+            assert_eq!(
+                stmt.get_status(rusqlite::StatementStatus::FullscanStep),
+                0,
+                "{index}"
+            );
+            assert_eq!(
+                source
+                    .db
+                    .table_exists(Some(rusqlite::TEMP_DB), c"ditto_parents")?,
+                needs_temp
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn sqlite_snapshot_uri_keeps_unc_hosts_in_the_path() {

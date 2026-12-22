@@ -492,7 +492,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         p.imported,
                         p.skipped + p.skipped_groups
                     )),
-                    Err(ImportError::PendingWal) => {
+                    Err(ImportError::PendingWal | ImportError::PendingJournal) => {
                         Message::Error("请先退出 Ditto，待写入完成后再导入离线数据库。".into())
                     }
                     Err(e) => Message::Error(format!("导入失败，{e}")),
