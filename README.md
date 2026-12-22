@@ -8,13 +8,13 @@ DittoRS is a local clipboard manager for Windows 11 x64. Press **Ctrl + backtick
 
 - **Portable ZIP** — Extract the whole folder to a writable local drive and run `dittors.exe`. Keep `portable.flag` beside the executable to store history in `data\`.
 - **MSI** — Install for the current user and launch DittoRS from Start. History lives in `%LOCALAPPDATA%\DittoRS`.
-- **Settings** — Press `Ctrl+,` to toggle sign-in startup, locate `config.toml` or back up your history. Changes to [themes, shortcuts and per-app paste rules](docs/windows-config.example.toml) apply on save. If the shortcut is busy, open the tray menu.
+- **Settings** — Press `Ctrl+,` to set shortcuts, appearance, startup, paste rules and privacy or to import and back up history. Preferences are saved to [config.toml](docs/windows-config.example.toml) and applied immediately. If the shortcut is busy, open the tray menu.
 
 Both programs accept `--data-dir`, which takes precedence over `DITTORS_DATA_DIR` and the defaults above. Use a local disk for SQLite. If Windows reports a missing `VCRUNTIME140.dll`, install the Microsoft Visual C++ x64 Redistributable.
 
 ## Find and paste
 
-Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. File clips refer to the original files. Moving or deleting those files can break a later paste.
+Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 
 | Shortcut | Action |
 | --- | --- |
@@ -27,6 +27,7 @@ Try `app:code pin:true` for pinned clips from a matching application, `type:img 
 | Ctrl+G / Ctrl+M / Ctrl+T | Browse groups / move clips / toggle pin |
 | F4 / Alt+Q / F6 | Set an alias / find an alias / bind a global shortcut |
 | F3 / Ctrl+I / Ctrl+R | Preview / float an image on the desktop / run OCR again |
+| Ctrl+0 / Ctrl+wheel | Toggle fit and actual pixels / zoom in the original image view |
 | Ctrl+Q / Ctrl+Shift+Q / Ctrl+Shift+G | Enqueue / edit the queue / paste the next clip globally |
 | Ctrl+Shift+L / Ctrl+L | Open the vault / lock it while inside |
 | Ctrl+O / Ctrl+, | Import from Ditto / open settings |
@@ -35,7 +36,7 @@ Plain-text paste keeps images and files in their original formats. In the tray m
 
 ## Import from Ditto
 
-Use an offline, fully flushed `Ditto.db` backup. Choose it with `Ctrl+O` or run the following in PowerShell from the program directory. The first command samples the newest 1,000 clips. The second resumes from the same unchanged snapshot.
+Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-only import when it finds a local database. You can also choose a file with `Ctrl+O` or run the following in PowerShell from the program directory. The first command samples the newest 1,000 clips. The second resumes from the same unchanged snapshot.
 
 ```powershell
 .\dittors-cli.exe import-ditto .\Ditto.db --limit 1000

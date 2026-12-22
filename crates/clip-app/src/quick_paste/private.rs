@@ -1,6 +1,6 @@
 use super::QuickPasteWindow;
 use crate::{
-    Message,
+    Message, design,
     secrets::{Command, Permit, State},
 };
 use gpui_kit::{
@@ -94,8 +94,12 @@ impl QuickPasteWindow {
             self.private.open = false;
             self.lock_private(window, cx);
             self.private.focus = None;
-            self.focus(window, cx);
         }
+    }
+
+    fn dismiss_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_private(window, cx);
+        self.focus(window, cx);
     }
 
     pub fn accepts(&self, permit: &Permit) -> bool {
@@ -204,7 +208,7 @@ impl QuickPasteWindow {
         cx.stop_propagation();
         window.prevent_default();
         match k {
-            "escape" => self.close_private(window, cx),
+            "escape" => self.dismiss_private(window, cx),
             "l" if lock => self.lock_private(window, cx),
             "up" | "down" if !self.private.state.ids.is_empty() => {
                 let index = self
@@ -230,12 +234,12 @@ impl QuickPasteWindow {
             div()
                 .id(label)
                 .flex_none()
-                .px(px(10.))
-                .py(px(6.))
-                .rounded_md()
+                .px(px(12.))
+                .py(px(4.))
+                .rounded(px(design::CORNER))
                 .cursor_pointer()
                 .bg(theme.muted)
-                .hover(|s| s.bg(theme.list_hover))
+                .hover(|s| s.bg(theme.list_active).text_color(theme.primary))
                 .child(label)
         };
         let list = uniform_list(
@@ -257,14 +261,16 @@ impl QuickPasteWindow {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .rounded_md()
+                                .rounded(px(design::CORNER))
                                 .h(px(36.))
-                                .px(px(10.))
+                                .px(px(12.))
                                 .cursor_pointer()
                                 .when(i == this.private.cursor, |el| {
-                                    el.bg(theme.blue.opacity(0.14)).text_color(theme.blue)
+                                    el.bg(theme.list_active).text_color(theme.primary)
                                 })
-                                .hover(|s| s.bg(theme.list_hover))
+                                .when(i != this.private.cursor, |el| {
+                                    el.hover(|s| s.bg(theme.list_hover))
+                                })
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.select_private(i, cx)),
                                 )
@@ -291,7 +297,7 @@ impl QuickPasteWindow {
         let heading = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -300,7 +306,16 @@ impl QuickPasteWindow {
             )
             .child(
                 div()
-                    .text_color(theme.muted_foreground)
+                    .rounded_full()
+                    .px(px(8.))
+                    .py(px(2.))
+                    .bg(theme.muted)
+                    .text_size(px(12.))
+                    .text_color(if state.unlocked {
+                        theme.success
+                    } else {
+                        theme.muted_foreground
+                    })
                     .child(if state.unlocked {
                         "已解锁"
                     } else {
@@ -316,7 +331,7 @@ impl QuickPasteWindow {
             })
             .child(
                 button("关闭  Esc")
-                    .on_click(cx.listener(|this, _, w, cx| this.close_private(w, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.dismiss_private(w, cx))),
             );
         let unlock = if state.initialized {
             "解锁"
@@ -326,11 +341,20 @@ impl QuickPasteWindow {
         let prompt = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .when_some(private.password.as_ref(), |el, field| {
                 el.child(div().flex_1().child(Input::new(field)))
             })
-            .child(button(unlock).on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))));
+            .child(
+                button(unlock)
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .hover(|s| {
+                        s.bg(theme.primary_hover)
+                            .text_color(theme.primary_foreground)
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))),
+            );
         let show = if state.revealed.is_some() {
             "隐藏  Enter"
         } else {
@@ -352,16 +376,26 @@ impl QuickPasteWindow {
             .flex_1()
             .min_h_0()
             .overflow_scroll()
-            .rounded_md()
-            .bg(theme.muted)
+            .rounded(px(design::CORNER))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
             .p(px(12.))
+            .when(state.revealed.is_some(), |el| el.font(design::mono()))
             .child(detail);
         let body = div()
             .flex()
             .flex_1()
             .min_h_0()
             .gap(px(12.))
-            .child(div().w(px(205.)).flex().flex_col().child(list))
+            .child(
+                div()
+                    .w(px(200.))
+                    .max_w(relative(0.38))
+                    .flex()
+                    .flex_col()
+                    .child(list),
+            )
             .child(
                 div()
                     .flex_1()
@@ -379,7 +413,7 @@ impl QuickPasteWindow {
             .when_some(private.focus.as_ref(), |el, focus| el.track_focus(focus))
             .flex()
             .flex_col()
-            .p(px(18.))
+            .p(px(16.))
             .gap(px(12.))
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -397,9 +431,6 @@ impl QuickPasteWindow {
                         .text_color(theme.muted_foreground)
                         .child("首次创建请牢记主口令。丢失后无法恢复，创建前不会保存保险库条目。"),
                 )
-            })
-            .when_some(self.error.as_ref(), |el, error| {
-                el.child(div().text_color(theme.red).child(error.clone()))
             })
             .child(body)
             .into_any_element()

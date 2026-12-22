@@ -1,4 +1,5 @@
 mod actions;
+mod chrome;
 mod extras;
 mod panel;
 mod private;
@@ -18,7 +19,7 @@ use clip_win32::PasteMode;
 use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         scroll::{Scrollbar, ScrollbarMode},
     },
     prelude::FluentBuilder as _,
@@ -27,7 +28,7 @@ use gpui_kit::{
 use jiff::Timestamp;
 
 use crate::{
-    Message,
+    Message, design,
     history::{Edit, Filter, PAGE, Page, Paste, Read, Search},
 };
 
@@ -35,6 +36,12 @@ use actions::{Command, Selection, Tree, shortcut};
 use panel::{Field, MenuKind, Panel};
 
 pub struct QuickPasteWindow {
+    pub config: clip_win32::Config,
+    pub migration: crate::onboarding::Migration,
+    modal: FocusHandle,
+    refresh_pending: bool,
+    toast_timeout: Option<Task<()>>,
+    search_error: Option<String>,
     input: Entity<InputState>,
     ui: Sender<Message>,
     search: Search,
@@ -56,6 +63,7 @@ pub struct QuickPasteWindow {
     preview_open: bool,
     hover_task: Option<(i64, Task<()>)>,
     preview_ticket: u64,
+    preview_failed: bool,
     inspecting: Option<(i64, bool)>,
     preview: Option<Box<crate::preview::Preview>>,
     original: bool,
@@ -78,6 +86,7 @@ impl QuickPasteWindow {
         search: Search,
         groups: Vec<Group>,
         ui: Sender<Message>,
+        config: clip_win32::Config,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -89,14 +98,26 @@ impl QuickPasteWindow {
             }
         });
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            crate::config::sync_appearance(window, cx);
-            this.inspecting = None;
-            cx.notify();
+            if this.config.theme == clip_win32::ThemeMode::System {
+                crate::design::apply(&this.config, window.appearance(), cx);
+                this.theme_changed(cx);
+            }
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !this.active {
+                return;
+            }
             if !window.is_window_active() {
+                this.hover_task = None;
+                this.drag_source = None;
                 this.close_private(window, cx);
                 let _ = this.ui.try_send(Message::Blur);
+            } else if this.settings.focus.is_none()
+                && this.panel.is_none()
+                && !this.queue_panel
+                && !this.private.open
+            {
+                this.focus(window, cx);
             }
         });
         let close = ui.clone();
@@ -113,6 +134,13 @@ impl QuickPasteWindow {
             }
         });
         let mut this = Self {
+            preview_open: config.preview,
+            config,
+            migration: Default::default(),
+            modal: cx.focus_handle(),
+            refresh_pending: false,
+            toast_timeout: None,
+            search_error: None,
             input,
             ui,
             search,
@@ -131,9 +159,9 @@ impl QuickPasteWindow {
             queue_scroll: UniformListScrollHandle::new(),
             pending_enqueue: false,
             active: false,
-            preview_open: false,
             hover_task: None,
             preview_ticket: 0,
+            preview_failed: false,
             inspecting: None,
             preview: None,
             original: false,
@@ -156,16 +184,27 @@ impl QuickPasteWindow {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
-        self.input.update(cx, |input, cx| input.focus(window, cx));
+        let modal = self
+            .settings
+            .focus
+            .as_ref()
+            .or_else(|| (self.panel.is_some() || self.queue_panel).then_some(&self.modal));
+        if let Some(focus) = modal {
+            if !focus.contains_focused(window, cx) {
+                window.focus(focus, cx);
+            }
+        } else {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+        }
         cx.notify();
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.private.open {
-            self.close_private(window, cx);
-        }
-        self.settings.close();
         self.active = false;
+        self.close_private(window, cx);
+        self.settings.close();
+        self.notice = None;
+        self.toast_timeout = None;
         self.queue_panel = false;
         self.pending_enqueue = false;
         self.drag_source = None;
@@ -177,7 +216,7 @@ impl QuickPasteWindow {
         self.panel = None;
         self.error = None;
         self.pending_choice = None;
-        if !self.input.read(cx).value().is_empty() {
+        if !self.input.read(cx).value().is_empty() || self.refresh_pending {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.reload(cx);
@@ -188,14 +227,60 @@ impl QuickPasteWindow {
         }
     }
 
-    pub fn status(&mut self, text: String, cx: &mut Context<Self>) {
-        self.error = None;
-        self.notice = Some(text);
+    pub fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        self.inspecting = None;
         cx.notify();
     }
 
+    pub fn empty_history(&self) -> bool {
+        self.total == 0
+            && self.pending.is_empty()
+            && self.search_error.is_none()
+            && self.group.is_none()
+            && self.filter.scope.alias.is_none()
+            && self.filter.query.terms.is_empty()
+    }
+
+    pub fn status(&mut self, text: String, cx: &mut Context<Self>) {
+        self.error = None;
+        self.notice = Some(text);
+        self.expire_toast(cx);
+    }
+
+    fn expire_toast(&mut self, cx: &mut Context<Self>) {
+        let duration = crate::overlay::duration(self.error.is_some());
+        let delay = cx.background_executor().timer(duration);
+        self.toast_timeout = Some(cx.spawn(async move |view, cx| {
+            delay.await;
+            let _ = view.update(cx, |v, cx| {
+                v.error = None;
+                v.notice = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn interacting(&self) -> bool {
+        self.panel.is_some()
+            || self.queue_panel
+            || self.settings.focus.is_some()
+            || self.private.open
+            || self.selection.waiting
+            || !self.selection.ids.is_empty()
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.interacting() {
+            self.refresh_pending = true;
+        } else {
+            self.reload(cx);
+        }
+    }
+
     pub fn groups(&mut self, groups: Vec<Group>, enter: Option<i64>, cx: &mut Context<Self>) {
-        let parent = self.tree.get(self.group).and_then(|g| g.parent_id);
+        let current = self.group;
+        let parent = self.tree.get(current).and_then(|g| g.parent_id);
         self.tree = Tree::new(groups);
         if self.group.is_some() && self.tree.get(self.group).is_none() {
             self.group = parent.filter(|id| self.tree.get(Some(*id)).is_some());
@@ -207,7 +292,12 @@ impl QuickPasteWindow {
             self.previous = self.group;
             self.group = Some(group);
         }
-        self.reload(cx);
+        if self.group == current {
+            self.refresh(cx);
+            cx.notify();
+        } else {
+            self.reload(cx);
+        }
     }
 
     pub fn pause(&mut self, paused: bool, cx: &mut Context<Self>) {
@@ -216,11 +306,13 @@ impl QuickPasteWindow {
     }
 
     pub fn warn(&mut self, error: String, cx: &mut Context<Self>) {
+        self.notice = None;
         self.error = Some(error);
-        cx.notify();
+        self.expire_toast(cx);
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh_pending = false;
         self.hover_task = None;
         self.pending_enqueue = false;
         self.version = self.search.reset();
@@ -229,7 +321,7 @@ impl QuickPasteWindow {
         self.pending_choice = None;
         self.total = 0;
         self.selected = 0;
-        self.error = None;
+        self.search_error = None;
         self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         self.selection.clear(0);
         if matches!(self.panel, Some(Panel::Menu(_))) {
@@ -240,7 +332,18 @@ impl QuickPasteWindow {
                 self.filter = Arc::new(filter);
                 self.request(0);
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.filter = Arc::default();
+                self.search_error = Some(match error {
+                    clip_core::query::QueryError::UnclosedQuote => {
+                        "请补全搜索词右侧的双引号".into()
+                    }
+                    clip_core::query::QueryError::InvalidValue(key) => {
+                        format!("请检查 {key}: 后的筛选值")
+                    }
+                    clip_core::query::QueryError::Nul => "搜索词包含无法处理的空字符".into(),
+                });
+            }
         }
         cx.notify();
     }
@@ -253,7 +356,7 @@ impl QuickPasteWindow {
                 .request(self.version, &self.filter, Read::Page(offset))
         {
             self.pending.remove(&offset);
-            self.error = Some("历史查询线程已退出".into());
+            self.search_error = Some("历史查询线程已退出".into());
         }
     }
 
@@ -287,7 +390,7 @@ impl QuickPasteWindow {
                 self.pending.clear();
                 self.pending_choice = None;
                 self.total = 0;
-                self.error = Some(error.to_string());
+                self.search_error = Some(error.to_string());
             }
         }
         cx.notify();
@@ -512,6 +615,7 @@ impl QuickPasteWindow {
             }
             QueuePanel => {
                 self.queue_panel = true;
+                window.focus(&self.modal, cx);
                 cx.notify();
                 return;
             }
@@ -582,12 +686,22 @@ impl QuickPasteWindow {
         window.prevent_default();
         self.execute(command, window, cx);
     }
-    fn row(&self, index: usize, now: i64, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, now: i64, compact: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let base = div().w_full().h(px(40.)).pl(px(8.)).pr(px(12.)).py(px(1.));
+        let base = div()
+            .w_full()
+            .h(px(design::ROW))
+            .pl(px(8.))
+            .pr(px(12.))
+            .py(px(2.));
         let Some(row) = self.get(index) else {
             return base
-                .child(div().h(px(38.)).rounded_md().bg(theme.muted.opacity(0.35)))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded(px(design::CORNER))
+                        .bg(theme.muted.opacity(0.35)),
+                )
                 .into_any_element();
         };
         let order = self.selection.ids.iter().position(|id| *id == row.id);
@@ -624,18 +738,40 @@ impl QuickPasteWindow {
             .h_full()
             .w_full()
             .items_center()
-            .rounded(px(7.))
-            .px(px(10.))
-            .gap(px(10.))
+            .relative()
+            .rounded(px(design::CORNER))
+            .pl(px(12.))
+            .pr(px(8.))
+            .gap(px(8.))
             .cursor_pointer()
-            .when(selected, |el| el.bg(theme.list_active))
+            .when(selected, |el| {
+                el.bg(theme.list_active).child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(theme.list_active_border),
+                )
+            })
+            .when(!selected && self.selected == index, |d| {
+                d.bg(theme.list_hover)
+            })
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
             .when(self.preview_open, |el| {
-                el.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if !event.dragging() && !event.modifiers.control && !event.modifiers.shift {
-                        this.hover_row(index, id, cx);
-                    }
-                }))
+                el.on_mouse_move(
+                    cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                        if window.is_window_active()
+                            && !event.dragging()
+                            && !event.modifiers.control
+                            && !event.modifiers.shift
+                        {
+                            this.hover_row(index, id, cx);
+                        }
+                    }),
+                )
                 .on_hover(cx.listener(move |this, inside: &bool, _, _| {
                     if !*inside
                         && this
@@ -673,14 +809,15 @@ impl QuickPasteWindow {
             .child(
                 div()
                     .flex_none()
-                    .size(px(26.))
+                    .size(px(24.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
-                    .bg(color.opacity(0.12))
+                    .rounded(px(design::SMALL))
+                    .bg(color.opacity(0.10))
                     .when_some(order, |el, n| {
                         el.text_color(theme.blue)
+                            .font(design::mono())
                             .text_size(px(12.))
                             .child((n + 1).to_string())
                     })
@@ -694,24 +831,34 @@ impl QuickPasteWindow {
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
+                    .when(row.kind == FormatKind::Files, |d| {
+                        d.font(design::mono()).text_size(px(13.))
+                    })
                     .child(text),
             )
-            .when_some(row.quick_paste_key.clone(), |el, key| {
-                el.child(
-                    div()
-                        .max_w(px(80.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme.blue)
-                        .child(format!("/{key}")),
-                )
-            })
             .when_some(
-                row.custom_hotkey.as_ref().filter(|key| key.contains('+')),
+                row.quick_paste_key.as_ref().filter(|_| !compact),
                 |el, key| {
                     el.child(
                         div()
-                            .max_w(px(112.))
+                            .max_w(px(72.))
+                            .font(design::mono())
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.blue)
+                            .child(format!("/{key}")),
+                    )
+                },
+            )
+            .when_some(
+                row.custom_hotkey
+                    .as_ref()
+                    .filter(|key| !compact && key.contains('+')),
+                |el, key| {
+                    el.child(
+                        div()
+                            .max_w(px(100.))
+                            .font(design::mono())
                             .truncate()
                             .text_color(theme.muted_foreground)
                             .text_size(px(12.))
@@ -719,7 +866,7 @@ impl QuickPasteWindow {
                     )
                 },
             )
-            .when(row.dont_auto_delete, |el| {
+            .when(row.dont_auto_delete && !compact, |el| {
                 el.child(
                     div()
                         .text_size(px(12.))
@@ -729,20 +876,25 @@ impl QuickPasteWindow {
             })
             .when(row.sticky, |el| {
                 el.child(
-                    Icon::new(IconName::StarFill)
-                        .with_size(px(13.))
+                    Icon::empty()
+                        .data(include_bytes!("../../../assets/icons/pin.svg"))
+                        .with_size(px(16.))
                         .text_color(theme.warning),
                 )
             })
             .when_some(row.source_app.as_deref(), |el, app| {
                 el.child(
                     div()
-                        .max_w(px(105.))
+                        .max_w(px(if compact { 68. } else { 96. }))
                         .truncate()
                         .rounded(px(4.))
                         .px(px(6.))
                         .py(px(2.))
-                        .bg(theme.foreground.opacity(0.06))
+                        .bg(if selected {
+                            theme.popover.opacity(0.72)
+                        } else {
+                            theme.muted
+                        })
                         .text_color(theme.muted_foreground)
                         .text_size(px(12.))
                         .child(app_name(app).to_owned()),
@@ -751,84 +903,53 @@ impl QuickPasteWindow {
             .child(
                 div()
                     .flex_none()
-                    .w(px(58.))
+                    .w(px(64.))
+                    .font(design::mono())
                     .text_right()
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child(relative_time(now, row.last_used_at_ms)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(32.))
-                    .text_right()
-                    .text_size(px(11.))
-                    .text_color(if selected {
-                        theme.blue
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(if index < 9 {
-                        format!("Ctrl {}", index + 1)
-                    } else {
-                        String::new()
-                    }),
-            );
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(44.))
+                        .font(design::mono())
+                        .text_right()
+                        .text_size(px(11.))
+                        .text_color(if selected {
+                            theme.blue
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(if index < 9 {
+                            format!("Ctrl {}", index + 1)
+                        } else {
+                            String::new()
+                        }),
+                )
+            });
         base.child(line).into_any_element()
     }
 
     fn list(&self, cx: &Context<Self>) -> AnyElement {
         if self.total == 0 {
-            let theme = cx.theme();
-            let (title, hint) = if let Some(error) = &self.error {
-                ("无法显示结果", error.as_str())
-            } else if self.pending.contains(&0) {
-                ("正在检索…", "")
-            } else if self.filter.scope.alias.is_some() {
-                ("未找到此快捷别名", "输入 /q 和完整别名，或按 F4 设置别名")
-            } else if self.filter.query.terms.is_empty() {
-                (
-                    "还没有剪贴板记录",
-                    "复制文本、图片或文件后，会在这里看到历史记录",
-                )
-            } else {
-                (
-                    "未找到匹配记录",
-                    "试试更短的关键词，或使用 type:img、app:code、pin:true",
-                )
-            };
-            return div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .items_center()
-                .gap(px(9.))
-                .child(
-                    Icon::new(IconName::Copy)
-                        .with_size(px(28.))
-                        .text_color(theme.blue),
-                )
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(hint.to_owned()),
-                )
-                .into_any_element();
+            return self.empty(cx);
         }
         let list = uniform_list(
             "history",
             self.total,
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                 if !range.is_empty() {
                     this.request(range.start / PAGE * PAGE);
                     let end = (range.end + 16).min(this.total).saturating_sub(1);
                     this.request(end / PAGE * PAGE);
                 }
                 let now = Timestamp::now().as_millisecond();
-                range.map(|i| this.row(i, now, cx)).collect()
+                let width = window.viewport_size().width;
+                let compact = width < px(if this.preview_open { 848. } else { 528. });
+                range.map(|i| this.row(i, now, compact, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -849,124 +970,13 @@ impl QuickPasteWindow {
 
 impl Render for QuickPasteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.refresh_pending && !self.interacting() {
+            self.reload(cx);
+        }
         self.sync_preview(window, cx);
         let theme = cx.theme();
-        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let header = div()
-            .flex()
-            .items_center()
-            .flex_none()
-            .h(px(49.))
-            .px(px(14.))
-            .gap(px(10.))
-            .border_b_1()
-            .border_color(if focused { theme.ring } else { theme.border })
-            .child(
-                Icon::new(IconName::Search)
-                    .with_size(px(19.))
-                    .text_color(if focused {
-                        theme.ring
-                    } else {
-                        theme.muted_foreground
-                    }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(Input::new(&self.input).appearance(false).cleanable(true)),
-            )
-            .child(
-                div()
-                    .window_control_area(WindowControlArea::Drag)
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{} 条", self.total)),
-            )
-            .child(
-                div()
-                    .id("settings-button")
-                    .flex_none()
-                    .size(px(30.))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.execute(Command::Settings, window, cx)
-                    }))
-                    .child(Icon::new(IconName::Settings).with_size(px(17.))),
-            );
-        let status = if self.paused {
-            "监听已暂停".to_owned()
-        } else if self.selection.waiting {
-            "正在选择…".to_owned()
-        } else if !self.selection.ids.is_empty() {
-            format!("已选 {} 条", self.selection.ids.len())
-        } else {
-            if self.queue.entries().is_empty() {
-                "DittoRS".into()
-            } else {
-                format!("队列 {} 条", self.queue.entries().len())
-            }
-        };
-        let footer = div()
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .items_center()
-            .flex_none()
-            .h(px(38.))
-            .px(px(16.))
-            .gap(px(14.))
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.muted.opacity(0.5))
-            .text_color(theme.muted_foreground)
-            .text_size(px(11.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .min_w_0()
-                    .child(div().size(px(6.)).rounded_full().bg(if self.paused {
-                        theme.warning
-                    } else {
-                        theme.green
-                    }))
-                    .child(div().truncate().child(status)),
-            )
-            .children(
-                [
-                    ("↑ ↓", "选择"),
-                    ("↵", "粘贴"),
-                    ("Shift ↵", "纯文本"),
-                    ("Ctrl ↵", "仅复制"),
-                    ("Esc", "关闭"),
-                ]
-                .into_iter()
-                .map(|(key, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.background)
-                                .px(px(4.))
-                                .rounded(px(4.))
-                                .text_color(theme.foreground)
-                                .child(key),
-                        )
-                        .child(label)
-                }),
-            );
+        let header = self.header(window, cx);
+        let footer = self.footer(window.viewport_size().width, cx);
         div()
             .flex()
             .flex_col()
@@ -974,13 +984,18 @@ impl Render for QuickPasteWindow {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .rounded(px(10.))
+            .font(design::ui())
+            .text_size(px(14.))
+            .rounded(px(12.))
             .border_1()
             .border_color(theme.border)
             .relative()
-            .gap(px(3.))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
-                if !this.private.open && this.settings.focus.is_none() {
+                if !this.private.open
+                    && this.settings.focus.is_none()
+                    && this.panel.is_none()
+                    && !this.queue_panel
+                {
                     let _ = this.ui.try_send(Message::DropFiles(paths.paths().to_vec()));
                 }
             }))
@@ -995,30 +1010,9 @@ impl Render for QuickPasteWindow {
                 }
             }))
             .child(header)
+            .children(self.filters(cx))
             .child(self.breadcrumbs(cx))
-            .when_some(self.error.as_ref().or(self.notice.as_ref()), |el, text| {
-                el.child(
-                    div()
-                        .id("notice")
-                        .w_full()
-                        .px(px(15.))
-                        .py(px(3.))
-                        .text_size(px(12.))
-                        .bg(theme.muted.opacity(0.7))
-                        .text_color(if self.error.is_some() {
-                            theme.red
-                        } else {
-                            theme.blue
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            this.notice = None;
-                            cx.notify();
-                        }))
-                        .child(text.clone()),
-                )
-            })
+            .children(self.import_progress(cx))
             .child(
                 div()
                     .flex()
@@ -1034,7 +1028,13 @@ impl Render for QuickPasteWindow {
                             .h_full()
                             .child(self.list(cx)),
                     )
-                    .when(self.preview_open, |d| d.child(self.sidebar(window, cx))),
+                    .when(
+                        self.preview_open
+                            && self.total > 0
+                            && self.settings.focus.is_none()
+                            && !self.private.open,
+                        |d| d.child(self.sidebar(window, cx)),
+                    ),
             )
             .child(footer)
             .when(self.queue_panel, |el| el.child(self.queue_view(cx)))
@@ -1043,6 +1043,27 @@ impl Render for QuickPasteWindow {
                 el.child(self.settings_panel(cx))
             })
             .when(self.private.open, |el| el.child(self.private_panel(cx)))
+            .when_some(self.error.as_ref().or(self.notice.as_ref()), |d, text| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(design::FOOTER + 8.))
+                        .right(px(12.))
+                        .max_w(relative(0.90))
+                        .rounded(px(design::CORNER))
+                        .shadow_md()
+                        .id("popup-toast")
+                        .occlude()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            this.notice = None;
+                            this.toast_timeout = None;
+                            cx.notify();
+                        }))
+                        .child(crate::overlay::toast(text, self.error.is_some(), cx)),
+                )
+            })
     }
 }
 

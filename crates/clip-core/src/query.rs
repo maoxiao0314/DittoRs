@@ -30,12 +30,37 @@ pub enum QueryError {
 
 impl Query {
     pub fn parse(input: &str) -> Result<Self, QueryError> {
+        let mut terms = Vec::new();
+        Self::visit(input, |_, term| terms.push(term))?;
+        Ok(Self { terms })
+    }
+
+    /// Keep the original spelling, quotes and whitespace of the other terms.
+    pub fn remove_term(input: &str, index: usize) -> Result<String, QueryError> {
+        let mut range = None;
+        let mut position = 0;
+        Self::visit(input, |span, _| {
+            if position == index {
+                range = Some(span);
+            }
+            position += 1;
+        })?;
+        let mut result = input.to_owned();
+        if let Some(span) = range {
+            result.replace_range(span, "");
+        }
+        Ok(result.trim().to_owned())
+    }
+
+    fn visit(
+        input: &str,
+        mut emit: impl FnMut(std::ops::Range<usize>, Term),
+    ) -> Result<(), QueryError> {
         if input.contains('\0') {
             return Err(QueryError::Nul);
         }
-        let mut terms = Vec::new();
-        let mut chars = input.chars().peekable();
-        while let Some(first) = chars.next() {
+        let mut chars = input.char_indices().peekable();
+        while let Some((start, first)) = chars.next() {
             if first.is_whitespace() {
                 continue;
             }
@@ -46,9 +71,9 @@ impl Query {
             } else {
                 first.to_string()
             };
-            while let Some(c) = chars.next() {
+            while let Some((_, c)) = chars.next() {
                 match c {
-                    '"' if quoted && chars.peek() == Some(&'"') => {
+                    '"' if quoted && chars.peek().is_some_and(|(_, c)| *c == '"') => {
                         chars.next();
                         token.push('"');
                     }
@@ -61,14 +86,18 @@ impl Query {
                 return Err(QueryError::UnclosedQuote);
             }
             if !token.is_empty() {
-                terms.push(if literal {
-                    Term::Text(token)
-                } else {
-                    parse_term(token)?
-                });
+                let end = chars.peek().map_or(input.len(), |(i, _)| *i);
+                emit(
+                    start..end,
+                    if literal {
+                        Term::Text(token)
+                    } else {
+                        parse_term(token)?
+                    },
+                );
             }
         }
-        Ok(Self { terms })
+        Ok(())
     }
 }
 
@@ -103,6 +132,20 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_one_chip_preserves_literals_quoted_groups_and_duplicate_filters() {
+        let input = r#""pin:true" type:img group:"中 文""组" pin:true pin:true"#;
+        let removed = Query::remove_term(input, 2).unwrap();
+        assert_eq!(removed, r#""pin:true" type:img pin:true pin:true"#);
+        assert_eq!(
+            Query::remove_term(&removed, 3).unwrap(),
+            r#""pin:true" type:img pin:true"#
+        );
+        assert_eq!(Query::remove_term("   type:text 搜索", 0).unwrap(), "搜索");
+        assert_eq!(Query::remove_term("pin:false", 0).unwrap(), "");
+        assert!(Query::remove_term("group:\"未完成", 0).is_err());
+    }
 
     #[test]
     fn phrases_and_filters_preserve_unicode_and_paths() {

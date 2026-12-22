@@ -71,6 +71,9 @@ impl Media {
                             }
                             let result =
                                 preview::build(&previews, id, original, &theme).map(Box::new);
+                            if ticket != current.load(Ordering::Relaxed) {
+                                continue;
+                            }
                             Message::Inspected(ticket, result)
                         }
                         Request::Pin(id) => match previews.picture(id, None) {
@@ -112,6 +115,9 @@ impl Media {
                         Err(error) => {
                             log_ocr(&log, &error.to_string());
                             engine = None;
+                            if how != Recognition::Automatic {
+                                let _ = ui.try_send(Message::Error(format!("OCR 未完成，{error}")));
+                            }
                         }
                     }
                 }

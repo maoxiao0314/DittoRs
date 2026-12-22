@@ -458,17 +458,7 @@ impl Windows {
         this.repair(false)?;
         if let Err(error) = registration {
             let message = error.to_string();
-            if this.interactive && windows_history(hotkey) {
-                // The system can silence tray notifications. Keep the clipboard pump responsive.
-                let detail = message.clone();
-                if thread::Builder::new()
-                    .name("hotkey-conflict".into())
-                    .spawn(move || crate::show_error(&detail))
-                    .is_err()
-                {
-                    notify(this.shell, &message);
-                }
-            } else if !matches!(mode, Mode::Probe) {
+            if matches!(mode, Mode::Watch) {
                 notify(this.shell, &message);
             }
             this.conflict = Some(message);
@@ -479,8 +469,10 @@ impl Windows {
                 .replace(this.listener, Binding::Queue, Some(*key))
         {
             let message = format!("粘贴队列热键未启用，请检查 queue_hotkey。{error}");
-            notify(this.shell, &message);
-            this.conflict.get_or_insert(message);
+            this.conflict = Some(match this.conflict.take() {
+                Some(main) => format!("{main}\n{message}"),
+                None => message,
+            });
         }
         Ok(this)
     }

@@ -3,9 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod design;
 mod history;
 mod media;
+mod onboarding;
 mod overlay;
+mod preferences;
 mod preview;
 mod quick_paste;
 mod settings;
@@ -52,14 +55,16 @@ enum Message {
     Ocr(i64),
     CapturedImage(i64),
     Recognized(i64, String, media::Recognition),
-    Indexed(i64, bool),
+    Indexed(i64, bool, media::Recognition),
     SecretCommand(secrets::Command),
     Private(secrets::Update),
     Enqueue(Vec<i64>),
     Queued(Vec<(i64, String)>),
     Drag(i64),
     DropFiles(Vec<PathBuf>),
-    Configured(Box<Config>),
+    Configured(Option<u64>, Box<Config>),
+    Change(u64, preferences::Change),
+    PreferenceFailed(u64, String),
     Changed,
     Groups(Vec<Group>, Option<i64>),
     Page(u64, clip_store::Result<Page>),
@@ -74,11 +79,15 @@ enum Message {
     },
     HideAfterWrite(mpsc::Sender<clip_win32::Result<()>>),
     Import,
+    ImportDetected(PathBuf),
+    Detected(Option<PathBuf>),
+    DialogClosed,
     Picked(Result<Option<PathBuf>>),
     ImportProgress(Progress),
     Imported(Result<Progress, ImportError>),
     Escape,
     Blur,
+    Notice(String),
     Error(String),
 }
 
@@ -195,6 +204,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             let reload = daemon.controls();
             let watcher = config::watch(
                 &dir,
+                config.clone(),
                 move |config| reload.reload(config),
                 background.clone(),
             )?;
@@ -208,21 +218,29 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Result::<_>::Ok((paths, config, daemon, watcher, secrets, history))
         })
         .await?;
-    cx.update(|cx| config::apply_theme(&config, cx));
-    let options = overlay::popup_options(620., 468.);
+    cx.update(|cx| design::apply(&config, cx.window_appearance(), cx));
+    let mut preview = config.preview;
+    let (width, height) = Popup::logical_size(preview);
+    let options = overlay::popup_options(width as f32, height as f32);
     let actions = ui.clone();
+    let initial = config.clone();
     let (handle, view) = cx
         .update(|cx| {
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("DittoRS QuickPaste");
-                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, window, cx))
+                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
             })
         })
         .await?;
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
-    popup.prepare()?;
+    popup.prepare(preview)?;
+    // Lay out and shape the first frame while hidden, without presenting or activating it.
+    handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+    if let Some(reason) = daemon.status.hotkey_error.take() {
+        let _ = ui.try_send(Message::Error(reason));
+    }
 
     let controls = daemon.controls();
     bridge(&mut daemon, ui.clone())?;
@@ -232,11 +250,12 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     let mut loading: Option<Pending> = None;
     let mut writing: Option<(Vec<i64>, bool)> = None;
     let mut hud = overlay::Hud::default();
-    let mut preview = config.preview;
-    view.update(cx, |v, cx| v.set_preview(preview, cx));
     let mut importing = false;
     let mut archiving = false;
+    let mut picking = false;
+    let mut discovered = false;
     while let Ok(message) = messages.recv().await {
+        let notice = matches!(message, Message::Notice(_));
         match message {
             Message::System(Event::Stopped) => break,
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
@@ -249,28 +268,37 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |v, cx| v.warn("已有数据任务正在运行".into(), cx));
                 } else {
                     archiving = true;
+                    picking = true;
                     view.update(cx, |v, cx| v.archiving(Some(action), cx));
                     paths.archive(action, ui.clone(), cx);
                 }
             }
+            Message::DialogClosed => picking = false,
             Message::Archived(result) => {
+                picking = false;
                 archiving = false;
                 view.update(cx, |v, cx| v.archiving(None, cx));
                 match result {
                     Ok(Completed::Restart) => break,
                     Ok(Completed::Cancelled) => {}
                     Ok(Completed::Exported(text)) => {
-                        if !popup.is_visible() {
-                            controls.notify(&text);
-                        }
-                        view.update(cx, |v, cx| v.status(text, cx));
+                        let _ = ui.try_send(Message::Notice(text));
                     }
                     Err(e) => {
                         let _ = ui.try_send(Message::Error(format!("备份或恢复失败，{e}")));
                     }
                 }
             }
-            Message::Configured(next) => {
+            Message::Change(id, change) => {
+                if let Err(e) = watcher.change(id, change) {
+                    let _ = ui.try_send(Message::PreferenceFailed(id, e.to_string()));
+                }
+            }
+            Message::PreferenceFailed(id, reason) => {
+                view.update(cx, |v, cx| v.preference_failed(id, cx));
+                let _ = ui.try_send(Message::Error(reason));
+            }
+            Message::Configured(revision, next) => {
                 if next.preview != config.preview {
                     let _ = ui.try_send(Message::Preview(next.preview));
                 }
@@ -284,12 +312,24 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         ))
                         .map_err(|_| Error::Stopped)?;
                 }
+                let palette_changed = (config.theme, config.colors) != (next.theme, next.colors);
                 config = *next;
-                cx.update(|cx| config::apply_theme(&config, cx));
-                view.update(cx, |view, cx| {
-                    view.set_preview(preview, cx);
-                    view.status("配置已重载".into(), cx);
-                });
+                handle.update(cx, |_, window, cx| {
+                    if palette_changed {
+                        design::apply(&config, window.appearance(), cx);
+                    }
+                    view.update(cx, |v, cx| {
+                        v.config = config.clone();
+                        if palette_changed {
+                            v.theme_changed(cx);
+                        }
+                        if let Some(id) = revision {
+                            v.preference_saved(id, window, cx);
+                        } else {
+                            v.status("配置已重载".into(), cx);
+                        }
+                    });
+                })?;
             }
             Message::Preview(enabled) => {
                 if popup.is_visible() {
@@ -314,13 +354,26 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 media.recognize(id, media::Recognition::Copy, config.sensitive_policy)?
             }
             Message::Ocr(id) => {
+                view.update(cx, |v, cx| v.status("正在离线识别图片…".into(), cx));
                 media.recognize(id, media::Recognition::Manual, config.sensitive_policy)?
             }
             Message::Recognized(id, text, how) => jobs
                 .send(Job::Index(id, text, how))
                 .await
                 .map_err(|_| Error::Stopped)?,
-            Message::Indexed(id, empty) => view.update(cx, |v, cx| v.indexed(id, empty, cx)),
+            Message::Indexed(id, empty, how) => {
+                view.update(cx, |v, cx| v.indexed(id, cx));
+                if how != media::Recognition::Automatic
+                    && (empty || how == media::Recognition::Manual)
+                {
+                    let text = if empty {
+                        "OCR 未识别到文字"
+                    } else {
+                        "OCR 已完成，搜索索引已更新"
+                    };
+                    let _ = ui.try_send(Message::Notice(text.into()));
+                }
+            }
             Message::Copy(item) => daemon.copy(ClipboardCopy::Item(item))?,
             Message::SecretCommand(command) => secrets.send(command).map_err(|_| Error::Stopped)?,
             Message::Private(secrets::Update::State(state)) => {
@@ -337,11 +390,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 }
             }
             Message::System(Event::Copied) => {
-                if popup.is_visible() {
-                    view.update(cx, |v, cx| v.status("已复制到剪贴板".into(), cx));
-                } else {
-                    let _ = hud.show("已复制到剪贴板".into(), cx).await;
-                }
+                let _ = ui.try_send(Message::Notice("已复制到剪贴板".into()));
             }
             Message::Enqueue(ids) => jobs
                 .send(Job::Enqueue(ids))
@@ -379,53 +428,69 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 })
                 .detach();
             }
-            Message::System(Event::ImportDitto) | Message::Import => {
+            Message::Detected(path) => view.update(cx, |v, cx| {
+                v.migration.candidate = path;
+                cx.notify();
+            }),
+            Message::System(Event::ImportDitto) | Message::Import | Message::ImportDetected(_) => {
                 if importing || archiving {
-                    controls.notify("已有数据任务正在运行，打开主窗口可查看进度");
+                    let _ = ui.try_send(Message::Error("已有数据任务正在运行".into()));
+                    continue;
+                }
+                importing = true;
+                if let Message::ImportDetected(path) = message {
+                    let _ = ui.try_send(Message::Picked(Ok(Some(path))));
                 } else {
-                    importing = true;
+                    picking = true;
                     pick_database(ui.clone(), cx);
                 }
             }
-            Message::Picked(Ok(Some(path))) => {
-                view.update(cx, |view, cx| view.status("正在读取 Ditto.db…".into(), cx));
-                jobs.send(Job::Import(path))
-                    .await
-                    .map_err(|_| Error::Stopped)?;
-            }
             Message::Picked(result) => {
-                importing = false;
-                if let Err(e) = result {
-                    let _ = ui.try_send(Message::Error(e.to_string()));
+                picking = false;
+                match result {
+                    Ok(Some(path)) => {
+                        view.update(cx, |v, cx| {
+                            v.migration.running = true;
+                            v.migration.progress = Some(Progress::default());
+                            cx.notify();
+                        });
+                        jobs.send(Job::Import(path))
+                            .await
+                            .map_err(|_| Error::Stopped)?;
+                    }
+                    other => {
+                        importing = false;
+                        if let Err(e) = other {
+                            let _ = ui.try_send(Message::Error(e.to_string()));
+                        }
+                    }
                 }
             }
             Message::ImportProgress(p) => {
-                let text = format!(
-                    "导入中 · {} 组 · 已扫描 {} · 新增 {} · 跳过 {}",
-                    p.groups, p.scanned, p.imported, p.skipped
-                );
-                if p.batches == 0 && p.groups < 500
-                    || p.batches == 1
-                    || p.batches > 0 && p.batches.is_multiple_of(100)
-                {
-                    controls.notify(&text);
-                }
-                view.update(cx, |view, cx| view.status(text, cx));
+                view.update(cx, |v, cx| {
+                    v.migration.progress = Some(p);
+                    cx.notify();
+                });
             }
             Message::Imported(result) => {
                 importing = false;
-                let text = match result {
-                    Ok(p) => format!(
-                        "导入完成 · {} 组 · 新增 {} · 已有 {} · 跳过 {}",
-                        p.groups,
+                view.update(cx, |v, cx| {
+                    v.migration.running = false;
+                    v.migration.progress = result.as_ref().ok().copied();
+                    cx.notify();
+                });
+                let message = match result {
+                    Ok(p) => Message::Notice(format!(
+                        "导入完成 · 新增 {} 条 · 跳过 {} 条",
                         p.imported,
-                        p.existing,
                         p.skipped + p.skipped_groups
-                    ),
-                    Err(e) => format!("导入失败，{e}"),
+                    )),
+                    Err(ImportError::PendingWal) => {
+                        Message::Error("请先退出 Ditto，待写入完成后再导入离线数据库。".into())
+                    }
+                    Err(e) => Message::Error(format!("导入失败，{e}")),
                 };
-                controls.notify(&text);
-                view.update(cx, |view, cx| view.status(text, cx));
+                let _ = ui.try_send(message);
             }
             Message::Edit(edit) => {
                 jobs.send(Job::Edit(edit))
@@ -433,7 +498,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     .map_err(|_| Error::Stopped)?;
             }
             Message::System(Event::Hotkey(snapshot)) => {
-                if writing.is_some() || loading.is_some() {
+                if picking || writing.is_some() || loading.is_some() {
                     continue;
                 }
                 if popup.is_foreground() && popup.is_visible() {
@@ -449,7 +514,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |view, cx| view.focus(window, cx));
                 })?;
             }
-            Message::Blur if archiving || !config.hide_on_blur || popup.is_foreground() => {}
+            Message::Blur if picking || !config.hide_on_blur || popup.is_foreground() => {}
             Message::Escape | Message::Blur => {
                 if target.is_none() {
                     continue;
@@ -472,7 +537,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }
 
             Message::System(Event::ItemHotkey { .. } | Event::QueueHotkey { .. })
-                if writing.is_some() || loading.is_some() => {}
+                if picking || writing.is_some() || loading.is_some() => {}
             Message::System(event @ (Event::ItemHotkey { .. } | Event::QueueHotkey { .. })) => {
                 let direct = !popup.is_foreground();
                 let (id, previous, sequence, queued) = match event {
@@ -483,7 +548,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     } => (id, target, sequence, false),
                     Event::QueueHotkey { target, sequence } => {
                         let Some(id) = view.update(cx, |v, _| v.queue.reserve()) else {
-                            let _ = hud.show("粘贴队列为空".into(), cx).await;
+                            let _ = ui.try_send(Message::Notice("粘贴队列为空".into()));
                             continue;
                         };
                         (id, target, sequence, true)
@@ -598,14 +663,21 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 })?;
             }
             Message::System(Event::Pasted { item, outcome, .. }) => {
+                let queued = writing.as_ref().is_some_and(|(_, queued)| *queued);
+                if let Some(reason) = outcome.notice() {
+                    let suffix = if queued { "，已保留队首" } else { "" };
+                    let _ = ui.try_send(Message::Error(format!("{reason}{suffix}")));
+                } else if outcome == PasteOutcome::Copied {
+                    let _ = ui.try_send(Message::Notice("已复制到剪贴板".into()));
+                }
                 if let Some((ids, queued)) = writing.take() {
                     if queued {
                         let sent = outcome == PasteOutcome::Sent;
                         let progress = view.update(cx, |v, cx| v.queue_finished(sent, cx));
                         if let Some((done, total)) = progress {
-                            let _ = hud.show(format!("顺序粘贴   {done}/{total}"), cx).await;
+                            let _ =
+                                ui.try_send(Message::Notice(format!("顺序粘贴   {done}/{total}")));
                         } else {
-                            let _ = hud.show("未自动粘贴 · 已保留队首".into(), cx).await;
                             continue;
                         }
                     }
@@ -621,7 +693,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 let _ = ui.try_send(Message::Error(error.to_string()));
             }
             Message::System(Event::Warning(error)) => {
-                view.update(cx, |view, cx| view.warn(error.to_string(), cx));
+                let _ = ui.try_send(Message::Error(error.to_string()));
             }
             Message::System(Event::Paused(paused)) => {
                 view.update(cx, |view, cx| view.pause(paused, cx))
@@ -636,7 +708,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if target.is_none() {
                     idle = Some(trim_after_idle(popup, cx));
                 }
-                view.update(cx, |view, cx| view.reload(cx));
+                view.update(cx, |view, cx| view.refresh(cx));
             }
 
             Message::Groups(groups, enter) => {
@@ -646,13 +718,33 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 view.update(cx, |view, cx| view.range(version, ticket, ids, cx));
             }
             Message::Page(version, result) => {
-                view.update(cx, |view, cx| view.receive(version, result, cx));
-            }
-            Message::Error(error) | Message::Private(secrets::Update::Error(error)) => {
-                if !popup.is_visible() {
-                    controls.notify(&error);
+                let empty = view.update(cx, |v, cx| {
+                    v.receive(version, result, cx);
+                    v.empty_history()
+                });
+                if !discovered && empty {
+                    discovered = true;
+                    let ui = ui.clone();
+                    cx.background_spawn(async move {
+                        let _ = ui.try_send(Message::Detected(onboarding::discover()));
+                    })
+                    .detach();
                 }
-                view.update(cx, |view, cx| view.warn(error, cx));
+            }
+            Message::Notice(text)
+            | Message::Error(text)
+            | Message::Private(secrets::Update::Error(text)) => {
+                if popup.is_visible() && popup.is_foreground() {
+                    view.update(cx, |v, cx| {
+                        if notice {
+                            v.status(text, cx)
+                        } else {
+                            v.warn(text, cx)
+                        }
+                    });
+                } else if hud.show(text.clone(), !notice, cx).await.is_err() {
+                    controls.notify(&text);
+                }
             }
         }
     }

@@ -8,13 +8,13 @@ DittoRS 是一款用于 Windows 11 x64 的本地剪贴板管理器。按 **Ctrl 
 
 - **便携版 ZIP** — 完整解压到可写的本地磁盘，运行 `dittors.exe`。保留程序旁的 `portable.flag`，历史保存在同级 `data\` 目录。
 - **安装版 MSI** — 为当前用户安装，从开始菜单启动。历史保存在 `%LOCALAPPDATA%\DittoRS`。
-- **设置** — 按 `Ctrl+,` 管理登录自启、定位 `config.toml` 或备份历史。[主题、快捷键和各应用的粘贴规则](docs/windows-config.example.toml)保存后自动生效。主热键被占用时，可从托盘菜单打开窗口。
+- **设置** — 按 `Ctrl+,` 打开常规、粘贴、隐私和数据四个分区，管理热键、主题、自启、应用规则、凭据策略及备份。偏好写入 [config.toml](docs/windows-config.example.toml) 后立即生效。主热键被占用时，可从托盘菜单打开窗口。
 
 两个程序均支持 `--data-dir`。命令行指定的目录优先于 `DITTORS_DATA_DIR` 和上述默认值。请把 SQLite 数据保存在本地磁盘。若 Windows 提示缺少 `VCRUNTIME140.dll`，请安装 Microsoft Visual C++ x64 可再发行组件。
 
 ## 搜索与粘贴
 
-用 `app:code pin:true` 查找指定应用的置顶内容，`type:img ocr:发票` 查找带“发票”字样的截图，`file:.rs` 搜索复制的文件路径。文件条目引用原文件，移动或删除原文件后可能无法粘贴。
+用 `app:code pin:true` 查找指定应用的置顶内容，`type:img ocr:发票` 查找带“发票”字样的截图，`file:.rs` 搜索复制的文件路径。点击搜索框下方的标签可以单独移除一项筛选条件。文件条目引用原文件，移动或删除原文件后可能无法粘贴。
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -27,6 +27,7 @@ DittoRS 是一款用于 Windows 11 x64 的本地剪贴板管理器。按 **Ctrl 
 | Ctrl+G / Ctrl+M / Ctrl+T | 浏览分组、移动条目、切换置顶 |
 | F4 / Alt+Q / F6 | 设置别名、查找别名、绑定单条全局热键 |
 | F3 / Ctrl+I / Ctrl+R | 预览、贴图到桌面、重新识别图片文字 |
+| Ctrl+0 / Ctrl+滚轮 | 切换适应窗口和原图、在原图模式下缩放 |
 | Ctrl+Q / Ctrl+Shift+Q / Ctrl+Shift+G | 加入队列、调整队列、在目标应用粘贴下一条 |
 | Ctrl+Shift+L / Ctrl+L | 打开保险库、在库内锁定 |
 | Ctrl+O / Ctrl+, | 从 Ditto 导入、打开设置 |
@@ -35,7 +36,7 @@ DittoRS 是一款用于 Windows 11 x64 的本地剪贴板管理器。按 **Ctrl 
 
 ## 从 Ditto 迁入
 
-请使用数据已完整写入的离线 `Ditto.db` 备份。按 `Ctrl+O` 选择文件，或在程序目录中用 PowerShell 执行以下命令。第一条抽样导入最新的 1,000 条，第二条从同一份未改动的快照继续导入。
+请使用数据已完整写入的离线 `Ditto.db` 备份。历史为空时，若检测到本机数据库，可点击“只读导入”。也可按 `Ctrl+O` 选择文件，或在程序目录中用 PowerShell 执行以下命令。第一条抽样导入最新的 1,000 条，第二条从同一份未改动的快照继续导入。
 
 ```powershell
 .\dittors-cli.exe import-ditto .\Ditto.db --limit 1000

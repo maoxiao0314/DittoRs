@@ -8,15 +8,11 @@ use std::{
 };
 
 use async_channel::Sender;
-use clip_win32::{Colors, Config, ThemeMode};
-use gpui_kit::{
-    App, Global, Hsla, Result, Window,
-    component::{Theme, ThemeMode as Appearance},
-    rgb,
-};
+use clip_win32::Config;
+use gpui_kit::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::Message;
+use crate::{Message, preferences::Change};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
@@ -31,85 +27,29 @@ pub fn settings(dir: &Path) -> Result<Config> {
     Ok(Config::parse(&fs::read_to_string(path)?)?)
 }
 
-struct SystemPalette(Option<Colors>);
-impl Global for SystemPalette {}
-
-pub fn apply_theme(config: &Config, cx: &mut App) {
-    let mode = match config.theme {
-        ThemeMode::System => cx.window_appearance().into(),
-        ThemeMode::Light => Appearance::Light,
-        ThemeMode::Dark => Appearance::Dark,
-    };
-    cx.set_global(SystemPalette(
-        (config.theme == ThemeMode::System).then_some(config.colors),
-    ));
-    set_palette(mode, config.colors, cx);
+pub struct SettingsWatcher {
+    _watcher: RecommendedWatcher,
+    requests: mpsc::Sender<Option<(u64, Change)>>,
 }
 
-pub fn sync_appearance(window: &Window, cx: &mut App) {
-    if let Some(colors) = cx.try_global::<SystemPalette>().and_then(|p| p.0) {
-        set_palette(window.appearance().into(), colors, cx);
+impl SettingsWatcher {
+    pub fn change(&self, id: u64, change: Change) -> Result<()> {
+        self.requests
+            .send(Some((id, change)))
+            .map_err(|_| clip_win32::Error::Stopped)?;
+        Ok(())
     }
-}
-
-fn set_palette(mode: Appearance, colors: Colors, cx: &mut App) {
-    Theme::change(mode, None, cx);
-    Theme::update(cx, |theme| {
-        let color = |light, dark| -> Hsla { rgb(if mode.is_dark() { dark } else { light }).into() };
-        let accent = colors
-            .accent
-            .map_or(color(0x315dcf, 0x91b3ff), |v| rgb(v.0).into());
-        let c = &mut theme.colors;
-        c.background = colors
-            .background
-            .map_or(color(0xfbfcfe, 0x191c23), |v| rgb(v.0).into());
-        c.foreground = colors
-            .foreground
-            .map_or(color(0x192231, 0xe8edf6), |v| rgb(v.0).into());
-        c.muted = colors
-            .muted
-            .map_or(color(0xeef1f6, 0x252a34), |v| rgb(v.0).into());
-        c.muted_foreground = colors
-            .muted_foreground
-            .map_or(color(0x566477, 0xa5afc1), |v| rgb(v.0).into());
-        c.border = colors
-            .border
-            .map_or(color(0xdce2ea, 0x343b48), |v| rgb(v.0).into());
-        c.blue = accent;
-        c.cyan = color(0x087189, 0x73d2e9);
-        c.magenta = color(0x884594, 0xdca1ef);
-        c.green = color(0x167050, 0x75d8ac);
-        c.warning = color(0x925500, 0xf3bd69);
-        c.red = color(0xb83242, 0xff929a);
-        c.primary = accent;
-        c.primary_foreground = c.background;
-        c.ring = accent;
-        c.caret = accent;
-        c.input = c.border;
-        c.popover = c.background;
-        c.popover_foreground = c.foreground;
-        c.list_hover = c.muted;
-        c.list_active = colors.selection.map_or_else(
-            || {
-                c.background
-                    .blend(accent.opacity(if mode.is_dark() { 0.17 } else { 0.11 }))
-            },
-            |v| rgb(v.0).into(),
-        );
-        c.list_active_border = accent;
-        c.selection = accent.opacity(0.27);
-        c.scrollbar_thumb = c.muted_foreground.opacity(0.4);
-        c.scrollbar_thumb_hover = c.muted_foreground.opacity(0.75);
-    });
 }
 
 pub fn watch(
     dir: &Path,
+    mut active: Config,
     apply: impl Fn(Config) -> clip_win32::Result<()> + Send + 'static,
     ui: Sender<Message>,
-) -> Result<RecommendedWatcher> {
+) -> Result<SettingsWatcher> {
     let path = dir.join("config.toml");
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (requests, rx) = mpsc::channel::<Option<(u64, Change)>>();
+    let tx = requests.clone();
     let errors = ui.clone();
     let mut watcher =
         notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
@@ -120,41 +60,62 @@ pub fn watch(
                             .is_some_and(|n| n.eq_ignore_ascii_case("config.toml"))
                     }) =>
             {
-                let _ = tx.try_send(());
+                let _ = tx.send(None);
             }
             Err(e) => {
                 let _ = errors.try_send(Message::Error(format!("配置监听失败，{e}")));
             }
             _ => {}
         })?;
-    // Watch the parent directory so an editor's atomic file replacement is observed too.
+    // Monitor the directory so replacing config.toml never detaches the watcher.
     watcher.watch(dir, RecursiveMode::NonRecursive)?;
     thread::Builder::new()
         .name("config-reload".into())
         .spawn(move || {
-            while rx.recv().is_ok() {
-                loop {
+            let mut last_applied = None;
+            while let Ok(mut change) = rx.recv() {
+                // Coalesce file system events, but never delay or discard an edit from the UI.
+                while change.is_none() {
                     match rx.recv_timeout(Duration::from_millis(200)) {
-                        Ok(()) => continue,
+                        Ok(next) => change = next,
                         Err(RecvTimeoutError::Disconnected) => return,
                         Err(RecvTimeoutError::Timeout) => break,
                     }
                 }
-                let reload = || -> Result<Config> {
-                    let config = Config::parse(&fs::read_to_string(&path)?)?;
+                let revision = change.as_ref().map(|(id, _)| *id);
+                let reload = || -> Result<Option<(Config, String)>> {
+                    let source = fs::read_to_string(&path)?;
+                    if let Some((_, edit)) = change {
+                        return edit.save(&path, &source, &active, &apply).map(Some);
+                    }
+                    if last_applied.as_ref() == Some(&source) {
+                        return Ok(None);
+                    }
+                    let config = Config::parse(&source)?;
                     apply(config.clone())?;
-                    Ok(config)
+                    Ok(Some((config, source)))
                 };
                 let message = match reload() {
-                    Ok(config) => Message::Configured(Box::new(config)),
-                    Err(e) => Message::Error(format!("配置未生效，继续使用原设置。{e}")),
+                    Ok(Some((config, text))) => {
+                        active = config.clone();
+                        last_applied = Some(text);
+                        Message::Configured(revision, Box::new(config))
+                    }
+                    Ok(None) => continue,
+                    Err(e) => match revision {
+                        Some(id) => Message::PreferenceFailed(id, format!("设置未保存，{e}")),
+                        None => Message::Error(format!("配置未生效，{e}")),
+                    },
                 };
                 if ui.try_send(message).is_err() {
                     break;
                 }
             }
         })?;
-    Ok(watcher)
+    Ok(SettingsWatcher {
+        _watcher: watcher,
+        requests,
+    })
 }
 
 #[cfg(test)]
@@ -178,11 +139,12 @@ mod tests {
     #[test]
     fn watcher_survives_invalid_settings_conflicts_and_atomic_replacement() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        settings(dir.path())?;
+        let initial = settings(dir.path())?;
         let path = dir.path().join("config.toml");
         let (tx, rx) = async_channel::unbounded();
-        let _watcher = watch(
+        let watcher = watch(
             dir.path(),
+            initial,
             |config| {
                 if config.hotkey.to_string() == "Ctrl+F6" {
                     return Err(clip_win32::Error::Invalid("busy"));
@@ -223,15 +185,31 @@ mod tests {
         "#,
         )?;
         fs::rename(temporary, path)?;
-        let Message::Configured(config) = next() else {
+        let Message::Configured(None, config) = next() else {
             panic!("reload failed")
         };
         assert_eq!(config.hotkey.to_string(), "Ctrl+F9");
-        assert_eq!(config.theme, ThemeMode::Dark);
+        assert_eq!(config.theme, clip_win32::ThemeMode::Dark);
         assert_eq!(config.colors.accent.map(|c| c.0), Some(0x97b6f4));
         assert_eq!(config.separator, " | ");
         assert_eq!(config.rule("PWSH.EXE").keys, clip_win32::PasteKeys::CtrlV);
         assert_eq!(config.rule("pwsh.exe").delay_ms, 85);
+        watcher.change(1, Change::Toggle("plain_text", true))?;
+        watcher.change(2, Change::Toggle("hide_on_blur", false))?;
+        assert!(matches!(next(), Message::Configured(Some(1), c) if c.plain_text));
+        assert!(
+            matches!(next(), Message::Configured(Some(2), c) if c.plain_text && !c.hide_on_blur)
+        );
+        watcher.change(3, Change::Toggle("plain_text", true))?;
+        assert!(matches!(next(), Message::Configured(Some(3), c) if c.plain_text));
+        watcher.change(4, Change::Text("hotkey", "Ctrl+F6".into()))?;
+        assert!(matches!(next(), Message::PreferenceFailed(4, reason) if reason.contains("busy")));
+        let saved = settings(dir.path())?;
+        assert!(!saved.hide_on_blur && saved.plain_text);
+        assert_eq!(saved.hotkey.to_string(), "Ctrl+F9");
+        assert_eq!(saved.rule("pwsh.exe").delay_ms, 85);
+        thread::sleep(Duration::from_millis(350));
+        assert!(rx.is_empty(), "own writes re-triggered a reload");
         Ok(())
     }
 }

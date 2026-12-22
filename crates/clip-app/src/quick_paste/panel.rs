@@ -215,7 +215,7 @@ impl QuickPasteWindow {
             cursor,
             scroll,
         }));
-        window.blur(cx);
+        window.focus(&self.modal, cx);
         cx.notify();
     }
 
@@ -227,7 +227,7 @@ impl QuickPasteWindow {
         cx: &mut Context<Self>,
     ) {
         if matches!(field, Field::Delete(_)) {
-            window.blur(cx);
+            window.focus(&self.modal, cx);
         } else {
             self.editor.update(cx, |input, cx| {
                 input.set_value(initial.clone(), window, cx);
@@ -261,7 +261,9 @@ impl QuickPasteWindow {
                         Edit::MoveGroup(id, parent)
                     }
                     (MenuKind::MoveItems, Command::Open(parent)) => {
-                        Edit::MoveClips(self.ids(), parent)
+                        let ids = self.ids();
+                        self.selection.clear(self.selected);
+                        Edit::MoveClips(ids, parent)
                     }
                     (_, command) => return self.execute(command, window, cx),
                 }
@@ -335,9 +337,9 @@ impl QuickPasteWindow {
             .id(label)
             .cursor_pointer()
             .flex_none()
-            .px(px(7.))
-            .py(px(3.))
-            .rounded(px(5.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
             .when(command == Command::Preview && self.preview_open, |d| {
                 d.bg(cx.theme().list_active).text_color(cx.theme().blue)
             })
@@ -356,14 +358,16 @@ impl QuickPasteWindow {
         div()
             .flex()
             .items_center()
-            .h(px(30.))
+            .h(px(36.))
+            .mb(px(4.))
+            .border_b_1()
+            .border_color(theme.border)
             .flex_none()
-            .px(px(9.))
-            .gap(px(2.))
+            .px(px(8.))
+            .gap(px(4.))
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
-            .child(self.button("分组 ▾", Command::Groups, cx))
-            .child(self.button("全部", Command::Open(None), cx))
+            .child(self.button("全部历史", Command::Open(None), cx))
             .when(start > 0, |el| {
                 el.child(self.button("…", Command::Groups, cx))
             })
@@ -372,9 +376,9 @@ impl QuickPasteWindow {
                 div()
                     .id(("crumb", id as u64))
                     .min_w_0()
-                    .max_w(px(115.))
+                    .max_w(px(116.))
                     .truncate()
-                    .px(px(3.))
+                    .px(px(4.))
                     .cursor_pointer()
                     .text_color(if Some(id) == self.group {
                         theme.blue
@@ -386,9 +390,18 @@ impl QuickPasteWindow {
                     )
                     .child(format!("›  {}", g.name))
             }))
-            .child(div().flex_1())
-            .child(self.button("＋ 新建", Command::New, cx))
-            .child(self.button("特殊粘贴", Command::Special, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .when(self.total > 0, |el| {
+                el.child(self.button("特殊粘贴", Command::Special, cx))
+            })
+            .when(self.total == 0, |el| {
+                el.child(self.button("新建分组", Command::New, cx))
+            })
             .child(self.button(
                 if self.preview_open {
                     "收起预览"
@@ -398,8 +411,6 @@ impl QuickPasteWindow {
                 Command::Preview,
                 cx,
             ))
-            .child(self.button("队列", Command::QueuePanel, cx))
-            .child(self.button("保险库", Command::Vault, cx))
             .child(self.button("操作 ⋯", Command::Menu, cx))
     }
 
@@ -436,9 +447,9 @@ impl QuickPasteWindow {
                                 .flex()
                                 .items_center()
                                 .h(px(32.))
-                                .px(px(10.))
-                                .gap(px(10.))
-                                .rounded_md()
+                                .px(px(12.))
+                                .gap(px(8.))
+                                .rounded(px(crate::design::CORNER))
                                 .cursor_pointer()
                                 .when(i == menu.cursor, |el| {
                                     el.bg(theme.list_active).text_color(theme.blue)
@@ -459,6 +470,7 @@ impl QuickPasteWindow {
                                     div()
                                         .text_size(px(11.))
                                         .text_color(theme.muted_foreground)
+                                        .font(crate::design::mono())
                                         .child(choice.key.clone()),
                                 ),
                         )
@@ -471,13 +483,13 @@ impl QuickPasteWindow {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.))
+                    .px(px(12.))
                     .py(px(4.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
@@ -528,13 +540,13 @@ impl QuickPasteWindow {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(10.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .id("cancel")
                             .px(px(12.))
-                            .py(px(5.))
-                            .rounded_md()
+                            .py(px(4.))
+                            .rounded(px(crate::design::CORNER))
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted))
                             .on_click(cx.listener(|this, _, w, cx| this.close_panel(w, cx)))
@@ -544,11 +556,19 @@ impl QuickPasteWindow {
                         div()
                             .id("submit")
                             .px(px(12.))
-                            .py(px(5.))
-                            .rounded_md()
+                            .py(px(4.))
+                            .rounded(px(crate::design::CORNER))
                             .cursor_pointer()
-                            .bg(if deleting { theme.red } else { theme.blue })
-                            .text_color(white())
+                            .bg(if deleting {
+                                theme.danger
+                            } else {
+                                theme.primary
+                            })
+                            .text_color(if deleting {
+                                theme.danger_foreground
+                            } else {
+                                theme.primary_foreground
+                            })
                             .on_click(cx.listener(|this, _, w, cx| this.submit(None, w, cx)))
                             .child(if deleting { "确认删除" } else { "保存" }),
                     ),
@@ -566,18 +586,19 @@ impl QuickPasteWindow {
             .absolute()
             .inset_0()
             .occlude()
+            .track_focus(&self.modal)
             .flex()
             .items_center()
             .justify_center()
             .bg(black().opacity(0.19))
             .child(
                 div()
-                    .w(px(362.))
+                    .w(px(368.))
                     .max_w_full()
-                    .p(px(9.))
-                    .rounded(px(10.))
+                    .p(px(8.))
+                    .rounded(px(12.))
                     .shadow_lg()
-                    .bg(theme.background)
+                    .bg(theme.popover)
                     .border_1()
                     .border_color(theme.border)
                     .text_size(px(13.))

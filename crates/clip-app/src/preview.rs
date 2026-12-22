@@ -22,12 +22,14 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use crate::Message;
+use crate::{Message, QuickPasteWindow, design};
 
 pub struct Preview {
     pub id: i64,
     pub image: Option<Arc<RenderImage>>,
     original: bool,
+    zoom: f32,
+    paths: bool,
     dimensions: Option<(u32, u32)>,
     caption: String,
     color: Option<u32>,
@@ -103,7 +105,14 @@ pub fn build(db: &Reader, id: i64, original: bool, theme: &HighlightTheme) -> Re
         };
         (details.ocr_text, caption)
     } else {
-        (details.text, details.kind.as_str().to_owned())
+        let label = match details.kind {
+            FormatKind::Text => "文本",
+            FormatKind::Files => "文件路径",
+            FormatKind::Rtf => "RTF",
+            FormatKind::Html => "HTML",
+            _ => "自定义格式",
+        };
+        (details.text, label.to_owned())
     };
     let color = color::parse(&text);
     let body = Body::new(text, theme);
@@ -115,6 +124,8 @@ pub fn build(db: &Reader, id: i64, original: bool, theme: &HighlightTheme) -> Re
         id,
         image,
         original,
+        zoom: 1.,
+        paths: details.kind == FormatKind::Files,
         dimensions,
         caption,
         color,
@@ -263,7 +274,7 @@ impl Body {
         StyledText::new(line.to_owned()).with_highlights(spans)
     }
 
-    fn render(self: &Arc<Self>, id: i64) -> impl IntoElement + use<> {
+    fn render(self: &Arc<Self>, id: i64, paths: bool) -> impl IntoElement + use<> {
         let body = Arc::clone(self);
         uniform_list(
             ("preview-lines", id as u64),
@@ -286,12 +297,25 @@ impl Body {
         .h(px((self.starts.len().min(12) * 20) as f32))
         .flex_none()
         .text_size(px(13.))
-        .when(self.language.is_some(), |d| d.font_family("Consolas"))
+        .when(self.language.is_some() || paths, |d| d.font(design::mono()))
     }
 }
 
+fn zoom_step(scale: f32, delta: f32) -> f32 {
+    (scale * 2.0_f32.powf(delta / 320.)).clamp(0.125, 4.)
+}
+
 impl Preview {
-    pub fn render(&self, ui: &Sender<Message>, window: &mut Window, cx: &App) -> AnyElement {
+    pub fn zoom_by(&mut self, delta: f32) {
+        self.zoom = zoom_step(self.zoom, delta);
+    }
+
+    pub fn render(
+        &self,
+        ui: &Sender<Message>,
+        window: &mut Window,
+        cx: &Context<QuickPasteWindow>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let id = self.id;
         let button = |label: &'static str, event: fn(i64) -> Message| {
@@ -299,10 +323,10 @@ impl Preview {
             div()
                 .id(label)
                 .cursor_pointer()
-                .rounded_md()
-                .px(px(6.))
-                .py(px(3.))
-                .bg(theme.muted)
+                .rounded(px(design::SMALL))
+                .px(px(8.))
+                .py(px(4.))
+                .bg(theme.popover)
                 .text_color(theme.blue)
                 .hover(|s| s.bg(theme.list_active))
                 .on_click(move |_, _, _| {
@@ -310,30 +334,75 @@ impl Preview {
                 })
                 .child(label)
         };
-        let scale = window.scale_factor();
+        let height = (f32::from(window.viewport_size().height) * 0.4).clamp(128., 240.);
+        let card = || {
+            div()
+                .flex_none()
+                .rounded(px(design::CORNER))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(9.))
-            .p(px(12.))
+            .gap(px(12.))
+            .px(px(12.))
+            .pb(px(12.))
             .text_size(px(12.))
             .text_color(theme.foreground)
             .child(
                 div()
                     .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.caption.clone()),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(design::GRID))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(
+                                self.dimensions.is_some() || self.body.language.is_some(),
+                                |d| d.font(design::mono()),
+                            )
+                            .child(self.caption.clone()),
+                    )
+                    .when(self.original && self.image.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{:.0}% · Ctrl + 滚轮", self.zoom * 100.)),
+                        )
+                    }),
             )
             .when_some(self.color, |d, value| {
+                let [r, g, b, a] = value.to_be_bytes();
+                let hex = if a == 255 {
+                    format!("#{:06X}", value >> 8)
+                } else {
+                    format!("#{value:08X}")
+                };
                 d.child(
-                    div()
-                        .h(px(76.))
-                        .flex_none()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(rgba(value)),
+                    card().child(div().h(px(88.)).bg(rgba(value))).child(
+                        div()
+                            .p(px(8.))
+                            .font(design::mono())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(design::GRID))
+                            .child(hex)
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("rgb({r}, {g}, {b})")),
+                            ),
+                    ),
                 )
             })
             .when_some(
@@ -341,32 +410,48 @@ impl Preview {
                 |d, (image, (w, h))| {
                     let picture = img(image.clone())
                         .object_fit(ObjectFit::Contain)
+                        .size_full()
                         .flex_none();
                     let picture = if self.original {
+                        let factor = self.zoom / window.scale_factor();
                         div()
                             .w_full()
-                            .h(px(214.))
-                            .child(picture.w(px(w as f32 / scale)).h(px(h as f32 / scale)))
+                            .h(px(height))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(w as f32 * factor))
+                                    .h(px(h as f32 * factor))
+                                    .on_scroll(cx.listener(
+                                        move |view, event: &ScrollEvent, _, cx| {
+                                            if event.modifiers.control {
+                                                view.zoom_image(
+                                                    id,
+                                                    event.delta.pixel_delta(px(16.)).y.into(),
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    ))
+                                    .child(picture),
+                            )
                             .overflow_scrollbar()
                             .id(("original", id as u64))
                             .into_any_element()
                     } else {
-                        picture.w_full().h(px(180.)).into_any_element()
-                    };
-                    d.child(
                         div()
-                            .flex_none()
-                            .rounded_md()
-                            .bg(theme.muted)
-                            .overflow_hidden()
-                            .child(picture),
-                    )
-                    .child(
+                            .w_full()
+                            .h(px(height))
+                            .child(picture)
+                            .into_any_element()
+                    };
+                    d.child(card().child(picture)).child(
                         div()
                             .flex()
                             .flex_none()
                             .flex_wrap()
-                            .gap(px(5.))
+                            .gap(px(design::GRID))
                             .child(button(if self.original { "适应" } else { "1:1" }, |_| {
                                 Message::ToggleZoom
                             }))
@@ -379,7 +464,10 @@ impl Preview {
                 },
             )
             .when(!self.body.text.is_empty(), |d| {
-                d.child(self.body.render(id))
+                d.when(self.image.is_some(), |d| {
+                    d.child(div().text_color(theme.muted_foreground).child("识别文字"))
+                })
+                .child(card().p(px(8.)).child(self.body.render(id, self.paths)))
             })
             .child(div().flex_none().border_t_1().border_color(theme.border))
             .children(self.metadata.iter().map(|(key, value)| {
@@ -388,10 +476,10 @@ impl Preview {
                     .flex_none()
                     .flex_wrap()
                     .justify_between()
-                    .gap(px(4.))
+                    .gap(px(design::GRID))
                     .text_size(px(12.))
                     .child(div().text_color(theme.muted_foreground).child(key.clone()))
-                    .child(div().child(value.clone()))
+                    .child(div().font(design::mono()).child(value.clone()))
             }))
             .overflow_y_scrollbar()
             .id(("preview", id as u64))
@@ -406,6 +494,15 @@ mod tests {
     use clip_store::Store;
     use gpui_kit::Result;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn zoom_changes_continuously_with_scroll_and_clamps_extremes() {
+        assert_eq!(super::zoom_step(1., 0.), 1.);
+        assert_eq!(super::zoom_step(1., 320.), 2.);
+        assert_eq!(super::zoom_step(2., -320.), 1.);
+        assert_eq!(super::zoom_step(1., 4096.), 4.);
+        assert_eq!(super::zoom_step(1., -4096.), 0.125);
+    }
 
     #[test]
     fn preview_converts_rgba_once_and_preserves_alpha() {

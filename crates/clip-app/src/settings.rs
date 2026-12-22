@@ -93,13 +93,18 @@ impl Paths {
     pub fn archive(&self, action: Archive, ui: Sender<Message>, cx: &mut AsyncApp) {
         let paths = self.clone();
         cx.spawn(async move |cx| {
-            let result = paths.pick_and_run(action, cx).await;
+            let result = paths.pick_and_run(action, &ui, cx).await;
             let _ = ui.try_send(Message::Archived(result));
         })
         .detach();
     }
 
-    async fn pick_and_run(self, action: Archive, cx: &mut AsyncApp) -> Result<Completed> {
+    async fn pick_and_run(
+        self,
+        action: Archive,
+        ui: &Sender<Message>,
+        cx: &mut AsyncApp,
+    ) -> Result<Completed> {
         let file = match action {
             Archive::Export => {
                 let suggested = format!("DittoRS-{}.tar", jiff::Timestamp::now().as_second());
@@ -118,6 +123,7 @@ impl Paths {
                 .await??
                 .and_then(|mut paths| paths.pop()),
         };
+        let _ = ui.try_send(Message::DialogClosed);
         let Some(file) = file else {
             return Ok(Completed::Cancelled);
         };

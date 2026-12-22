@@ -306,7 +306,8 @@ pub(crate) fn run(
                     },
                     |sequence| target.send(&config.rule(&target.app), sequence, stopping, direct),
                 );
-                if let Ok(Event::Pasted { outcome, .. }) = &result
+                if sink.is_none()
+                    && let Ok(Event::Pasted { outcome, .. }) = &result
                     && let Some(text) = outcome.notice()
                 {
                     pump::notify(HWND(owner as _), text);

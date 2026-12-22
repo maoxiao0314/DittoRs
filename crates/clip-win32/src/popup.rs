@@ -58,21 +58,16 @@ impl Popup {
         Ok(hwnd)
     }
 
+    pub fn logical_size(preview: bool) -> (u32, u32) {
+        (if preview { 960 } else { 620 }, 468)
+    }
+
     /// Size the hidden swap chain without activation. Call outside GPUI updates, as
     /// native size and visibility changes synchronously re-enter GPUI's callbacks.
-    pub fn prepare(&self) -> Result<()> {
+    pub fn prepare(&self, preview: bool) -> Result<()> {
         let hwnd = self.hwnd()?;
-        let round = DWMWCP_ROUND;
-        // SAFETY: The verified GPUI window outlives this call. DWM copies the typed preference.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const round).cast(),
-                size_of_val(&round) as u32,
-            )?;
-        }
-        position(hwnd, POINT::default(), None, false)
+        round_corners(hwnd)?;
+        position(hwnd, POINT::default(), None, preview)
     }
 
     pub fn show(&self, target: &Target, anchor: Anchor, preview: bool) -> Result<()> {
@@ -173,9 +168,10 @@ impl Popup {
         let (work, dpi) = work_dpi(pointer()?)?;
         let (width, height) = (scaled(width, dpi), scaled(height, dpi));
         let point = POINT {
-            x: work.left.midpoint(work.right) - width / 2,
-            y: work.bottom - height - scaled(42, dpi),
+            x: work.right - width - scaled(20, dpi),
+            y: work.bottom - height - scaled(20, dpi),
         };
+        round_corners(hwnd)?;
         // SAFETY: Prevent activation even if the user clicks through the transient popup.
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -274,10 +270,8 @@ fn scaled(pixels: u32, dpi: u32) -> i32 {
 }
 
 fn placement(work: RECT, dpi: u32, origin: Option<POINT>, preview: bool) -> Result<Placement> {
-    let (width, height) = (
-        scaled(if preview { 960 } else { 620 }, dpi),
-        scaled(468, dpi),
-    );
+    let (width, height) = Popup::logical_size(preview);
+    let (width, height) = (scaled(width, dpi), scaled(height, dpi));
     let origin = origin.unwrap_or_else(|| POINT {
         x: work.left.midpoint(work.right) - width / 2,
         y: work.top.midpoint(work.bottom) - height / 2,
@@ -291,6 +285,20 @@ fn work_dpi(point: POINT) -> Result<(RECT, u32)> {
     // SAFETY: monitor was just queried and both DPI outputs are writable.
     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy)? };
     Ok((work, dx))
+}
+
+fn round_corners(hwnd: HWND) -> Result<()> {
+    let round = DWMWCP_ROUND;
+    // SAFETY: The verified GPUI window outlives this call. DWM copies the typed preference.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            size_of_val(&round) as u32,
+        )?;
+    }
+    Ok(())
 }
 
 fn position(hwnd: HWND, point: POINT, origin: Option<POINT>, preview: bool) -> Result<()> {

@@ -50,6 +50,7 @@ percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = "1.2"
+toml_edit = "0.25.22"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tempfile = "3"
 tar = { version = "0.4.46", default-features = false }

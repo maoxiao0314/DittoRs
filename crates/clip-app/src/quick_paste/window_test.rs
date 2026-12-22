@@ -3,8 +3,8 @@ use crate::history::{self, History};
 use clip_core::model::{ClipItem, GroupNode, PasteTransform};
 use clip_store::Store;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Entity, Keystroke, Result, Task, WindowOptions,
-    assets::Assets,
+    AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, Result, Task,
+    WindowOptions, assets::Assets,
 };
 use std::{io, sync::mpsc};
 
@@ -40,7 +40,16 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
             ..Default::default()
         };
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| QuickPasteWindow::new(search, groups, ui, window, cx))
+            cx.new(|cx| {
+                QuickPasteWindow::new(
+                    search,
+                    groups,
+                    ui,
+                    clip_win32::Config::default(),
+                    window,
+                    cx,
+                )
+            })
         });
         cx.spawn(async move |cx| {
             let _ = done.send(exercise(opening, events, group, ids, cx).await);
@@ -92,6 +101,12 @@ async fn exercise(
         }
     }
     press("shift-down", cx)?;
+    view.update(cx, |v, cx| {
+        let version = v.version;
+        v.refresh(cx);
+        assert!(v.selection.waiting && v.refresh_pending);
+        assert_eq!(version, v.version);
+    });
     let Message::Range(version, ticket, result) = events.recv().await? else {
         return Err(io::Error::other("expected range").into());
     };
@@ -126,6 +141,16 @@ async fn exercise(
         return Err(io::Error::other("reverse paste lost the selection order").into());
     }
     press("shift-f10", cx)?;
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.modal.is_focused(window));
+            let groups = v.tree.rows.iter().map(|(group, _)| group.clone()).collect();
+            v.groups(groups, None, cx);
+            assert!(v.panel.is_some() && v.refresh_pending);
+            assert_eq!(v.selection.ids, [ids[2], ids[1]]);
+        });
+        window.draw(cx).clear(cx);
+    })?;
     press("down", cx)?;
     press("down", cx)?;
     press("right", cx)?;
@@ -139,6 +164,12 @@ async fn exercise(
     press("ctrl-shift-v", cx)?;
     press("escape", cx)?;
     press("f4", cx)?;
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.focus(window, cx);
+            assert!(v.editor.read(cx).focus_handle(cx).is_focused(window));
+        });
+    })?;
     press("enter", cx)?;
     if !matches!(events.try_recv()?, Message::Edit(Edit::Alias(id, None)) if id == ids[1]) {
         return Err(io::Error::other("alias form targeted the wrong row").into());
@@ -162,7 +193,17 @@ async fn exercise(
     assert!(
         matches!(events.try_recv()?,Message::Inspect(crate::media::Request::Inspect{id,original:false,..}) if id == ids[1])
     );
-    view.update(cx, |v, cx| v.set_preview(false, cx));
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            let ticket = v.preview_ticket;
+            v.inspected(ticket, Err(io::Error::other("decode").into()), cx);
+            v.error = None;
+            assert!(v.preview_failed);
+            v.set_preview(false, cx);
+        });
+        window.draw(cx).clear(cx);
+    })?;
+    assert!(view.read_with(cx, |v, _| !v.preview_failed));
     press("ctrl-shift-l", cx)?;
     assert!(matches!(
         events.try_recv()?,
@@ -176,14 +217,21 @@ async fn exercise(
             Message::SecretCommand(crate::secrets::Command::Lock)
         ));
     }
-    assert!(view.read_with(cx, |v, _| !v.private.open));
+    handle.update(cx, |_, window, cx| {
+        let v = view.read(cx);
+        assert!(!v.private.open);
+        assert!(v.input.read(cx).focus_handle(cx).is_focused(window));
+    })?;
     press("ctrl-,", cx)?;
     assert!(matches!(events.try_recv()?, Message::Startup(None)));
     view.update(cx, |v, cx| v.startup_status(Ok(false), cx));
+    press("right", cx)?;
+    press("left", cx)?;
+    assert!(events.is_empty());
     for mode in ["light", "dark", "system"] {
         let config = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
         handle.update(cx, |_, window, cx| {
-            crate::config::apply_theme(&config, cx);
+            crate::design::apply(&config, window.appearance(), cx);
             window.draw(cx).clear(cx);
         })?;
     }
@@ -203,7 +251,11 @@ async fn exercise(
     ));
     view.update(cx, |v, cx| v.archiving(None, cx));
     press("escape", cx)?;
-    assert!(view.read_with(cx, |v, _| v.settings.focus.is_none()));
+    handle.update(cx, |_, window, cx| {
+        let v = view.read(cx);
+        assert!(v.settings.focus.is_none());
+        assert!(v.input.read(cx).focus_handle(cx).is_focused(window));
+    })?;
     press("alt-q", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
         return Err(io::Error::other("alias search was not activated").into());

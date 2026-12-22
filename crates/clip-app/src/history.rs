@@ -281,7 +281,7 @@ impl Writer {
                             .ui
                             .try_send(Message::Copy(Box::new(ClipItem::text(&text))));
                     }
-                    Message::Indexed(id, how != Recognition::Automatic && text.is_empty())
+                    Message::Indexed(id, text.is_empty(), how)
                 }
                 Job::Copy(id) => Message::Copy(Box::new(db.load(id)?)),
                 Job::Drag(id) => {

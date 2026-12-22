@@ -1,7 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use async_channel::Sender;
-use gpui_kit::{component::ActiveTheme, *};
+use gpui_kit::{
+    component::{ActiveTheme, Icon, IconName, Sizable},
+    *,
+};
 
 use crate::{Message, native_popup};
 
@@ -51,8 +54,13 @@ pub async fn pin(
                 cx.new(|cx: &mut Context<PinOverlayWindow>| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    cx.on_release(|pin, cx| cx.drop_image(pin.image.clone(), None))
-                        .detach();
+                    let bitmap = Arc::downgrade(&image);
+                    window.on_window_should_close(cx, move |window, cx| {
+                        if let Some(image) = bitmap.upgrade() {
+                            cx.drop_image(image, Some(window));
+                        }
+                        true
+                    });
                     PinOverlayWindow {
                         id,
                         image,
@@ -87,6 +95,12 @@ fn zoom(source: Size<DevicePixels>, viewport: Size<Pixels>, dpi: f32, grow: bool
 }
 
 impl PinOverlayWindow {
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Release against the current atlas before GPUI detaches this window.
+        cx.drop_image(self.image.clone(), Some(window));
+        window.remove_window();
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
@@ -94,7 +108,7 @@ impl PinOverlayWindow {
             return;
         }
         match (key.key.as_str(), m.control, m.shift) {
-            ("escape", false, false) => window.remove_window(),
+            ("escape", false, false) => self.close(window, cx),
             ("c", true, false) => {
                 let _ = self.ui.try_send(Message::CopyImage(self.id));
             }
@@ -160,11 +174,11 @@ impl Render for PinOverlayWindow {
             .on_scroll(cx.listener(Self::scroll))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     // Leave a single press to the native caption drag loop.
                     if event.click_count == 2 {
                         cx.stop_propagation();
-                        window.remove_window();
+                        this.close(window, cx);
                     }
                 }),
             )
@@ -190,30 +204,37 @@ pub struct Hud {
 }
 
 impl Hud {
-    pub async fn show(&mut self, text: String, cx: &mut AsyncApp) -> Result<()> {
-        const WIDTH: u32 = 224;
-        const HEIGHT: u32 = 42;
+    pub async fn show(&mut self, text: String, warning: bool, cx: &mut AsyncApp) -> Result<()> {
+        let units: u32 = text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        let width = (units.saturating_mul(8).saturating_add(56)).clamp(160, 392);
+        let lines = units
+            .div_ceil(40)
+            .max(text.lines().count() as u32)
+            .clamp(1, 4);
+        let height = 22 + 18 * lines;
         self.timeout.take();
         let handle = if let Some((handle, weak)) = &self.active
             && let Some(view) = weak.upgrade()
         {
             view.update(cx, |progress, cx| {
-                progress.0 = text;
+                *progress = Progress(text, warning);
                 cx.notify();
             });
             *handle
         } else {
-            let options = popup_options(WIDTH as f32, HEIGHT as f32);
+            let options = popup_options(width as f32, height as f32);
             let (handle, view) = cx
                 .update(|cx| {
-                    gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Progress(text)))
+                    gpui_kit::open_window(options, cx, move |_, cx| {
+                        cx.new(|_| Progress(text, warning))
+                    })
                 })
                 .await?;
             self.active = Some((handle, view.downgrade()));
             handle
         };
-        show(handle, cx, |popup| popup.show_hud(WIDTH, HEIGHT))?;
-        let delay = cx.background_executor().timer(Duration::from_secs(1));
+        show(handle, cx, |popup| popup.show_hud(width, height))?;
+        let delay = cx.background_executor().timer(duration(warning));
         self.timeout = Some(cx.spawn(async move |cx| {
             delay.await;
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -222,24 +243,40 @@ impl Hud {
     }
 }
 
-struct Progress(String);
+pub fn duration(warning: bool) -> Duration {
+    Duration::from_millis(if warning { 5500 } else { 1900 })
+}
+
+struct Progress(String, bool);
+
+pub fn toast(text: &str, warning: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (icon, color) = if warning {
+        (IconName::TriangleAlert, theme.warning)
+    } else {
+        (IconName::CircleCheck, theme.success)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(crate::design::CORNER))
+        .bg(theme.popover)
+        .font(crate::design::ui())
+        .text_color(theme.foreground)
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .child(Icon::new(icon).with_size(px(16.)).text_color(color))
+        .child(div().min_w_0().line_clamp(4).child(text.to_owned()))
+}
 
 impl Render for Progress {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(9.))
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
-            .text_size(px(14.))
-            .text_color(theme.foreground)
-            .child(div().size(px(7.)).rounded_full().bg(theme.blue))
-            .child(self.0.clone())
+        toast(&self.0, self.1, cx).size_full().justify_center()
     }
 }
 

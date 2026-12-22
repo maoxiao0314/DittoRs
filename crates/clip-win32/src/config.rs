@@ -314,6 +314,9 @@ impl Config {
                     .app_debounce
                     .push((app.clone(), Duration::from_millis(ms.into())));
             }
+            if entry.keys.is_none() && entry.delay_ms.is_none() {
+                continue;
+            }
             let mut rule = config.rule(&app);
             if let Some(keys) = entry.keys {
                 rule.keys = keys;
@@ -324,6 +327,12 @@ impl Config {
             config.app_rules.insert(app, rule);
         }
         Ok(config)
+    }
+
+    pub fn app_rules(&self) -> impl Iterator<Item = (&str, PasteRule)> {
+        self.app_rules
+            .iter()
+            .map(|(name, rule)| (name.as_str(), *rule))
     }
 
     pub fn rule(&self, app: &str) -> PasteRule {
