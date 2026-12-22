@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
-"""Package a Windows x64 release with Python 3.11+ and optionally wixl."""
+"""Package a Windows x64 release with Python 3.11+ and WiX Toolset 3.14."""
 
 import argparse
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -12,13 +12,13 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE = ROOT / "target/x86_64-pc-windows-msvc/release"
 DIST = ROOT / "target/dist"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="expected Git tag, e.g. v0.1.0")
+    parser.add_argument("--tag", help="expected Git tag, e.g. v0.2.0")
+    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
     parser.add_argument(
         "--zip-only", action="store_true", help="skip the MSI installer"
     )
@@ -38,7 +38,7 @@ def main() -> None:
         stage = Path(tmp)
         binaries = ("dittors.exe", "dittors-cli.exe")
         for path in binaries:
-            shutil.copy(RELEASE / path, stage / path)
+            shutil.copy(args.bin_dir / path, stage / path)
         docs = (
             "LICENSE",
             "README.md",
@@ -62,17 +62,20 @@ def main() -> None:
         if not args.zip_only:
             msi = stage / f"DittoRS-{version}-windows-x64.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
+            wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
             subprocess.run(
                 [
-                    "wixl",
-                    "-a",
+                    wix / "candle.exe",
+                    "-arch",
                     "x64",
-                    "-D",
-                    f"Version={version}",
-                    "-o",
-                    msi.name,
+                    f"-dVersion={version}",
                     "dittors.wxs",
                 ],
+                cwd=stage,
+                check=True,
+            )
+            subprocess.run(
+                [wix / "light.exe", "-out", msi.name, "dittors.wixobj"],
                 cwd=stage,
                 check=True,
             )

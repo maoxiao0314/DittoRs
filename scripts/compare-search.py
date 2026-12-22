@@ -1,4 +1,4 @@
-"""Compare two Linux release CLIs on the same disposable history. Requires GNU time."""
+"""Compare two release CLIs on the same disposable history."""
 
 import argparse
 import re
@@ -10,7 +10,6 @@ from statistics import median
 
 
 def compare(binaries, profile, query, limit, count_only):
-    rss = profile.parent / "peak-kib"
     args = ["--data-dir", profile, "search", query, "--limit", str(limit)]
     if count_only:
         args.append("--count-only")
@@ -18,9 +17,9 @@ def compare(binaries, profile, query, limit, count_only):
     expected = None
     for run in range(10):
         for side in (run % 2, 1 - run % 2):
-            cmd = ["/usr/bin/time", "-o", rss, "-f", "%M", binaries[side], *args]
+            cmd = [binaries[side], *args]
             start = time.perf_counter()
-            output = subprocess.check_output(cmd, text=True)
+            output = subprocess.check_output(cmd, encoding="utf-8")
             wall = round((time.perf_counter() - start) * 1000, 3)
             timer = re.search(r"elapsed_ms=([0-9.]+)", output)
             if not timer:
@@ -33,7 +32,7 @@ def compare(binaries, profile, query, limit, count_only):
                     f"Results differ for {query!r}, count_only={count_only}"
                 )
             if run:
-                samples[side].append((float(timer[1]), wall, int(rss.read_text())))
+                samples[side].append((float(timer[1]), wall))
     label = f"{query or '(all)'}{' [count]' if count_only else ''}"
     print(
         label,
@@ -49,6 +48,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--count", type=int, default=100_000)
     args = parser.parse_args()
+    if args.count < 1:
+        parser.error("--count must be positive")
     binaries = [path.resolve(strict=True) for path in (args.baseline, args.candidate)]
     with tempfile.TemporaryDirectory(prefix="dittors-comparison-") as tmp:
         profile = Path(tmp) / "synthetic"
@@ -57,9 +58,7 @@ def main():
             check=True,
             stdout=subprocess.DEVNULL,
         )
-        print(
-            "query\tlimit\tbase_ms\tbase_wall_ms\tbase_KiB\tnew_ms\tnew_wall_ms\tnew_KiB"
-        )
+        print("query\tlimit\tbase_ms\tbase_wall_ms\tnew_ms\tnew_wall_ms")
         for query in (
             "",
             "剪贴板",

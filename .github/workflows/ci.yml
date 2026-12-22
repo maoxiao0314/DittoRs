@@ -4,6 +4,7 @@ on:
   push:
     branches: ['**']
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -26,8 +27,7 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
-      # Override the WSL Interop runner for native Windows tests.
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: cmd.exe /d /c
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,16 +35,11 @@ jobs:
       - name: Install Rust with Clippy and rustfmt
         run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all -- --check
-      - name: Prepare Windows SDK resources and GPUI shaders
+      - name: Check Windows scripts and packaging
         run: |
-          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $rc = Get-ChildItem "$sdk\*\x64\rc.exe" -File |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
-            Select-Object -First 1
-          if (!$rc) { throw 'Windows SDK x64 resource compiler missing' }
-          "RC_x86_64_pc_windows_msvc=$($rc.FullName)" >> $env:GITHUB_ENV
-          "RC_PATH=$($rc.FullName)" >> $env:GITHUB_ENV
-          $rc.DirectoryName >> $env:GITHUB_PATH
-          ./scripts/prepare-gpui-shaders.ps1
-      - run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-      - run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
+          Get-ChildItem scripts -Filter '*.ps1' | ForEach-Object {
+            $null = [scriptblock]::Create((Get-Content -Raw -LiteralPath $_.FullName))
+          }
+          python scripts/test_package.py
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace

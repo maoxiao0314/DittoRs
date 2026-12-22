@@ -1,25 +1,32 @@
 # DittoRS
 
-English · [简体中文](README_zh.md)
+[English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/Dittors/releases) · [Contribute](CONTRIBUTING.md)
 
-DittoRS is a local clipboard manager for Windows 11 x64. Press **Ctrl + backtick** to search your history, then **Enter** to paste into the previous window. You can import a Ditto database, search text in screenshots with offline Windows OCR, and queue several clips for pasting one at a time.
+A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRS reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. This is an independent project. The interface is currently in Chinese.
+
+[**Download the installer**](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/Dittors/releases/download/v0.2.0/SHA256SUMS.txt)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
   <img src="assets/screenshots/quick-paste-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
 </picture>
 
-v0.1.0 on Windows 11 at 150% scaling · [Light](assets/screenshots/quick-paste-light.png) · [Dark](assets/screenshots/quick-paste-dark.png). Both captures use 11 synthetic clips and sample application labels. The interface is in Chinese.
+*Quick Paste with a pinned JSON clip on Windows 11 at 150% scaling. [Light](assets/screenshots/quick-paste-light.png) · [Dark](assets/screenshots/quick-paste-dark.png). Captured with sample data in v0.1.0.*
 
 ## Get started
 
-For v0.1.0, compare the SHA-256 of `dittors-v0.1.0-x86_64-pc-windows-msvc.zip` or the MSI with its entry in `SHA256SUMS.txt`. In PowerShell, run `Get-FileHash .\dittors-v0.1.0-x86_64-pc-windows-msvc.zip`.
+1. Install the MSI for your account and launch **DittoRS** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
+2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
+3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
 
-- **Portable ZIP** — Extract the whole folder to a writable local drive and run `dittors.exe`. Keep `portable.flag` beside the executable to store history in `data\`.
-- **MSI** — Install for the current user and launch DittoRS from Start. History lives in `%LOCALAPPDATA%\DittoRS`.
-- **Settings** — Press `Ctrl+,` to set shortcuts, appearance, startup, paste rules and privacy or to import and back up history. Preferences are saved to [config.toml](docs/windows-config.example.toml) and applied immediately. If the shortcut is busy, open the tray menu.
+| Edition | Configuration and history |
+| --- | --- |
+| Installer | `%LOCALAPPDATA%\DittoRS` |
+| Portable | `data` beside `dittors.exe` when `portable.flag` is present |
 
-Both programs accept `--data-dir`, which takes precedence over `DITTORS_DATA_DIR` and the defaults above. Use a local disk for SQLite. If Windows reports a missing `VCRUNTIME140.dll`, install the Microsoft Visual C++ x64 Redistributable.
+Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
+
+The downloads are unsigned. Compare `Get-FileHash .\DittoRS-0.2.0-windows-x64.msi` with the matching entry in `SHA256SUMS.txt`. For a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 ## Find and paste
 
@@ -62,25 +69,7 @@ The importer reads the source in batches and preserves groups, sticky order, not
 
 The last search skips 20 matching clips and prints the next 20. Add `--count-only` to count just that page without printing clipboard text. The default limit is 20.
 
-### v0.1.0 · A 25 GB migration
-
-One offline snapshot (25,434,718,208 bytes) yielded **38,088 clips and 90,234 formats** in 77 batches, with no skipped clips. The release CLI on WSL2/ext4 took **74.20 s** and peaked at **45.97 MiB RSS**. A second pass recognized all 38,088 clips. Source size and modification time stayed unchanged. The integrity check found 86,932 blobs and no orphans.
-
-On Windows 11, `dittors-cli.exe` read the same snapshot over the WSL network share and wrote to local NTFS. Its completion report showed **27 min 2.85 s** and identical clip, format and payload totals. This timing includes the cost of reading across the WSL boundary.
-
-BLAKE3 deduplication saved 0.37% of the 25,331,370,893 payload bytes. Zstd and lossless WebP saved 92.93% of the unique bytes. Stored payloads totaled **1,783,083,195 bytes**, a **92.96% reduction** excluding SQLite and filesystem overhead. Savings depend on the clips.
-
-| Query | Plan | Median | p95 |
-| --- | --- | ---: | ---: |
-| `剪贴板` | FTS5 trigram | 0.138 ms | 0.160 ms |
-| `中文` | LIKE | 3.962 ms | 4.156 ms |
-| `type:img` | Format filter | 0.065 ms | 0.084 ms |
-
-Search timings are from WSL2/ext4 with a warm cache and a 20-result limit. We discarded two warm-ups per query and timed 31 runs inside the CLI, excluding process startup, database opening and rendering. See [test procedure](docs/TESTING.md#measure-a-migration).
-
-### Windows background use
-
-With Argus running on Windows 11, we sampled the desktop process every five seconds for ten minutes. We used the 11-clip screenshot profile with OCR disabled and capture budgets set to zero. During the final 532 seconds of uninterrupted hidden time (107 samples), Windows reported a **12.47 MiB median working set** (13.10 MiB peak) and **97.78 MiB median private bytes**. Handles ranged from 641 to 649 and GDI objects stayed at 54. DittoRS trims its working set after hiding. This short observation covers a quiet desktop only.
+One read-only import of a 25.43 GB snapshot preserved 38,088 clips and 90,234 formats. Deduplication and lossless compression reduced the payloads to 1.78 GB. The original snapshot was unchanged. See [measurements and limits](docs/PERFORMANCE.md).
 
 ## Privacy and recovery
 
@@ -98,16 +87,16 @@ The CLI accepts a new archive name and restores only to a new or empty directory
 
 For a suspected privacy issue, see [private reporting](SECURITY.md). The [performance guide](docs/PERFORMANCE.md) explains how to compare versions using synthetic data.
 
-## Build from WSL2
+## Build on Windows
 
-Use Rust 1.100.1 or newer, the MSVC x64 target, cargo-xwin, LLVM and the Windows SDK. The shader script calls `fxc.exe` through WSL Interop.
+Install [Rust with rustup](https://rustup.rs/) and Visual Studio Build Tools with **Desktop development with C++**, MSVC x64 and the Windows 11 SDK. Open PowerShell at the repository root.
 
-```bash
-bash scripts/prepare-gpui-shaders.sh
-source scripts/release-env.sh
-cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
+```powershell
+cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
+cargo test --locked --workspace
+cargo build --locked --release
 ```
 
-Find both binaries in `target/x86_64-pc-windows-msvc/release/`. The Rust workspace keeps the GPUI Kit interface and Win32 integration separate from the portable storage, search and migration code.
+Exit the test instance from the tray before running the next command. Both executables are in `target\release`. The [contributor guide](CONTRIBUTING.md) maps common changes to crates, tests and Windows tools.
 
-[Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [GPL-3.0-only](LICENSE)
+[Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Changelog](CHANGELOG.md) · [GPL-3.0-only](LICENSE)

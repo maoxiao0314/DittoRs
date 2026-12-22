@@ -1,20 +1,19 @@
 # Testing DittoRS
 
-Run the [automated checks](../CONTRIBUTING.md) first. Use a Windows 11 desktop for clipboard, tray and focus checks. Close other instances and save any clipboard contents you need. The tests share the real system clipboard even with an isolated history directory.
+Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRS instance.
 
-## Windows regression log
+## Optional paste test
 
-After building both release binaries, save your work and close Notepad. From a WSL2 terminal on an unlocked desktop, run `bash scripts/verify-windows.sh --with-paste`. This runs the MSVC workspace tests, then imports one synthetic JSON record into a temporary profile. **The paste check replaces the Windows clipboard.** If a new test window stays in the background, click its blank field within 20 seconds. Leave the keyboard and clipboard alone until the check finishes. Close any remaining synthetic Notepad tab without saving.
+**This test replaces the Windows clipboard with synthetic JSON.** Save anything you need and close Notepad. Use PowerShell 7 and Python 3.11 or newer from the repository root.
 
-The script posts a hotkey message to the test listener and confirms the selected clip in the test popup. It checks the actual text and restored focus in WinForms and Notepad. Test the physical global shortcut separately. A skipped target or failed check returns a nonzero exit code. Omit `--with-paste` for workspace tests alone, or use `--paste-only` to retry the desktop checks.
-
-Read the latest summary in WSL2 with the following commands. The same directory contains the individual logs and any captured warning from the test instance.
-
-```bash
-run=$(cat target/verification/phase-c/host-latest.txt)
-cat "$run/status.txt"
-cat "$run/run.log"
+```powershell
+cargo build --locked --release
+pwsh -NoProfile -STA -File .\scripts\Test-QuickPaste.ps1 -WithPaste
 ```
+
+The script starts a private test profile and checks the pasted text and restored focus in WinForms and Notepad. If needed, click inside the new blank test window within 20 seconds. Leave the keyboard and clipboard alone until the check finishes. Close any remaining synthetic tab without saving.
+
+The script sends a hotkey message directly to the test listener. Verify the physical shortcut separately. Look in `target\verification\quick-paste-<id>\run.log` for the result. Review logs and captured notices for personal details before sharing.
 
 ## Start with synthetic history
 

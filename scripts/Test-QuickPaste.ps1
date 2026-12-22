@@ -1,6 +1,41 @@
-# Invoked by verify-windows.sh in a fresh Windows temporary directory.
-param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Logs)
+#Requires -Version 7.0
+param(
+    [switch]$WithPaste,
+    [string]$BinDir = (Join-Path $PSScriptRoot '..\target\release')
+)
+
 $ErrorActionPreference = 'Stop'
+if (!$WithPaste) {
+    throw 'This test replaces the clipboard with synthetic JSON. Pass -WithPaste to opt in.'
+}
+if (!$IsWindows -or [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+    throw 'Run this script on an unlocked Windows desktop with pwsh -STA.'
+}
+if (Get-Process -Name Notepad -ErrorAction SilentlyContinue) {
+    throw 'Save your work and close Notepad before running this test.'
+}
+$release = (Resolve-Path -LiteralPath $BinDir).Path
+$null = Get-Item -LiteralPath "$release\dittors.exe", "$release\dittors-cli.exe"
+$null = Get-Command python -CommandType Application
+
+function New-TestSample([string]$Folder) {
+    @'
+import sqlite3, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+text = '{"window": "Quick paste", "theme": "system", "preview": true, "shortcuts": ["Ctrl+G", "F3"]}'
+(folder / "sample.json").write_text(text, encoding="ascii")
+with sqlite3.connect(folder / "sample.db") as db:
+    db.executescript("""
+        CREATE TABLE Main(lID INTEGER PRIMARY KEY, mText TEXT, lDate INTEGER);
+        CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+    """)
+    db.execute("INSERT INTO Main VALUES(1, ?, 1700000000)", (text,))
+    db.execute("INSERT INTO Data VALUES(1,1,'CF_UNICODETEXT',?)", ((text + "\0").encode("utf-16le"),))
+'@ | python -I - $Folder
+    if ($LASTEXITCODE) { throw "Synthetic database creation exited with $LASTEXITCODE" }
+}
+
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
@@ -162,21 +197,29 @@ function Test-Notepad {
     }
 }
 
-$expected = [IO.File]::ReadAllText("$Logs\sample.json")
-$sequence = [QuickPasteTest]::GetClipboardSequenceNumber()
-$work = Join-Path $PSScriptRoot 'profile-test'
+$run = 'quick-paste-' + [guid]::NewGuid().ToString('N')
+$Logs = Join-Path $PSScriptRoot "..\target\verification\$run"
+$work = Join-Path ([IO.Path]::GetTempPath()) $run
 $profileDir = Join-Path $work 'data'
-$release = Join-Path $Root 'target\x86_64-pc-windows-msvc\release'
-$null = New-Item -ItemType Directory -Path $work
+$null = New-Item -ItemType Directory -Path $Logs -Force
+$null = Start-Transcript -LiteralPath "$Logs\run.log"
 $app = $null
 $form = $null
 $listener = [IntPtr]::Zero
 $failures = 0
+$passed = $false
+$created = $false
 try {
-    $argus = @(Get-Process -Name Argus -ErrorAction SilentlyContinue).Count
-    Write-Host "windows=$([Environment]::OSVersion.Version) argus_count=$argus"
+    Write-Host "Logs: $Logs"
+    Write-Host "windows=$([Environment]::OSVersion.Version) binaries=$release"
+    Write-Host 'Replacing the clipboard with synthetic JSON. Keep the test windows focused.'
+    $sequence = [QuickPasteTest]::GetClipboardSequenceNumber()
+    $null = New-Item -ItemType Directory -Path $work
+    $created = $true
+    New-TestSample $work
+    $expected = [IO.File]::ReadAllText("$work\sample.json")
     Copy-Item -LiteralPath "$release\dittors.exe" -Destination $work
-    & "$release\dittors-cli.exe" import-ditto "$Logs\sample.db" --out $profileDir
+    & "$release\dittors-cli.exe" import-ditto "$work\sample.db" --out $profileDir
     if ($LASTEXITCODE) { throw "Synthetic import exited with $LASTEXITCODE" }
     [IO.File]::WriteAllText("$profileDir\config.toml", @'
 hotkey = "Ctrl+Shift+Alt+F22"
@@ -224,14 +267,31 @@ ocr_enabled = false
     if ([QuickPasteTest]::IsWindowVisible($popup)) { throw 'Test popup remained open. Stopping before Notepad.' }
     try { Test-Notepad }
     catch { $failures++; Write-Host "notepad_error=$($_.Exception.Message) line=$($_.InvocationInfo.ScriptLineNumber)" }
+    if ($failures) { throw "$failures desktop checks failed or were skipped" }
+    $passed = $true
+} catch {
+    Write-Host "desktop_result=FAIL error=$($_.Exception.Message)"
+    throw
 } finally {
-    if ($app -and !$app.HasExited) {
-        if ($listener -eq [IntPtr]::Zero) { $listener = [QuickPasteTest]::Find($app.Id, 'listener') }
-        if ($listener -ne [IntPtr]::Zero) { [QuickPasteTest]::Post($listener, $app.Id, 0x10, 0, 0) }
-        if (!$app.WaitForExit(8000)) { $failures++; Write-Host "Test instance still running. pid=$($app.Id)" }
+    try {
+        if ($form) { $form.Dispose() }
+        if ($app -and !$app.HasExited) {
+            if ($listener -eq [IntPtr]::Zero) { $listener = [QuickPasteTest]::Find($app.Id, 'listener') }
+            if ($listener -ne [IntPtr]::Zero) {
+                try { [QuickPasteTest]::Post($listener, $app.Id, 0x10, 0, 0) }
+                catch { Write-Warning $_.Exception.Message }
+            }
+            if (!$app.WaitForExit(8000)) {
+                $app.Kill()
+                $app.WaitForExit()
+                $failures++
+                Write-Host 'desktop_result=FAIL test instance did not shut down cleanly'
+            }
+        }
+        if ($created) { Remove-Item -LiteralPath $work -Recurse -Force }
+        if ($passed -and !$failures) { Write-Host 'desktop_result=PASS' }
+    } finally {
+        $null = Stop-Transcript
     }
-    if ($form) { $form.Dispose() }
-    if (!$app -or $app.HasExited) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
-if ($failures) { throw "$failures desktop checks failed or were skipped" }
-Write-Host 'desktop_result=PASS'
+if ($failures) { throw 'Test instance required forced termination' }

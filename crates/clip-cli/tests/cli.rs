@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn cli() -> Command {
-    // xwin embeds a rooted Linux path. On Windows, join keeps the running test's WSL share.
+    // Keep the test executable's drive or UNC share for a rooted path without a prefix.
     let test = std::env::current_exe().unwrap();
     Command::new(test.join(env!("CARGO_BIN_EXE_dittors-cli")))
 }

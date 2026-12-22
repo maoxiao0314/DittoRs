@@ -402,8 +402,8 @@ mod tests {
     fn sqlite_snapshot_uri_keeps_unc_hosts_in_the_path() {
         for (input, expected) in [
             (
-                "file://wsl.localhost/Ubuntu/Ditto%20%23.db",
-                "file:////wsl.localhost/Ubuntu/Ditto%20%23.db",
+                "file://fileserver/Backups/Ditto%20%23.db",
+                "file:////fileserver/Backups/Ditto%20%23.db",
             ),
             (
                 "file:///C:/Backup/Ditto%3F.db",

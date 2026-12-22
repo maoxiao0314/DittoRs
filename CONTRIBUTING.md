@@ -1,44 +1,64 @@
 # Contributing to DittoRS
 
-Start with the [architecture](docs/ARCHITECTURE.md) and [Windows integration checks](docs/WINDOWS_PITFALLS.md). For a bug, include the Windows build, source and target applications, keyboard layout, scaling and a small synthetic reproduction. Redact usernames, paths, screenshots and diagnostic output. Never attach real clipboard databases, keys, vaults or backups.
+Bug reports, documentation fixes, regression tests and code changes are welcome. You can write issues and pull requests in English or Chinese. 欢迎用中文提问、报告问题或提交改动。
 
-## Local development
+For a bug, include your Windows build, source and target apps, keyboard layout, display scaling and a small reproduction. Use sample text. Follow the [private reporting guide](SECURITY.md) for privacy or security issues.
 
-Use the [private reporting guidance](SECURITY.md) for security issues. For search performance changes, compare release builds with the [synthetic benchmark](docs/PERFORMANCE.md).
+## Run from source on Windows
 
-Use stable Rust 1.100.1 or newer with rustfmt, Clippy and the `x86_64-pc-windows-msvc` target. Keep the checkout on the WSL2 Linux filesystem. Install cargo-xwin, Clang, LLVM, LLD and Python 3. Install the Windows SDK on the host so `fxc.exe` is available through WSL Interop.
+1. Install [Git for Windows](https://git-scm.com/download/win) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/). Select **Desktop development with C++** with the MSVC x64/x86 build tools and a Windows 11 SDK.
+2. Install [rustup](https://rustup.rs/) with the default x64 MSVC toolchain. Use stable Rust 1.100.1 or newer. The repository requests rustfmt and Clippy.
+3. Open PowerShell on Windows 11 x64. Clone your fork, or use the commands below to try the upstream project.
 
-Run the portable checks from the repository root.
+```powershell
+git clone https://github.com/maoxiao0314/Dittors.git
+Set-Location Dittors
+rustc -Vv
+cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
+```
 
-```bash
+Check that `rustc -Vv` reports `host: x86_64-pc-windows-msvc`. The first build compiles the renderer and its shaders. If Cargo cannot locate `link.exe`, `rc.exe` or `fxc.exe`, check the installed C++ workload and SDK in Visual Studio Installer, then reopen Developer PowerShell.
+
+The app starts in the tray. Exit any other DittoRS instance first so the default hotkey is free. Press **Ctrl + backtick** to show history. A separate profile keeps test data out of your regular history. The desktop clipboard is shared, so pause capture before copying sensitive material. Exit from the tray before rebuilding.
+
+## Pick a starting point
+
+| If you are changing… | Start in | Focused check |
+| --- | --- | --- |
+| Search syntax, privacy rules or paste transforms | [clip-core](crates/clip-core/src) | `cargo test -p clip-core` |
+| Ranking, blobs, backups or the vault | [clip-store](crates/clip-store/src) | `cargo test -p clip-store` |
+| Ditto import | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
+| Clipboard, hotkeys, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
+| Windows, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
+| Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |
+
+See the [architecture](docs/ARCHITECTURE.md) for the boundaries between these crates. For a larger feature, please open an issue first so others can discuss the behavior and avoid duplicate work.
+
+## Before submitting
+
+Create a topic branch from `main`. Keep each pull request focused on one change and include a regression test when fixing a bug. Run these checks from the repository root.
+
+```powershell
 cargo fmt --all -- --check
-cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli --all-targets -- -D warnings
-cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
-For the desktop build, run the following in WSL2 Bash with Windows Interop enabled. Regenerate shaders after cleaning the build directory or updating the renderer. If SDK discovery fails, set `GPUI_FXC_PATH` to the WSL path of the x64 compiler. If your LLVM installation uses an unversioned resource compiler, export both `RC_PATH=llvm-rc` and `RC_x86_64_pc_windows_msvc=llvm-rc` to override the LLVM 23 defaults.
+- Use generated fixtures for tests. Keep Ditto sources read-only. Never upload real history, vaults, credentials or unredacted logs.
+- Keep unsafe Rust inside `clip-win32`. Explain handle ownership and lifetimes with a `// SAFETY:` comment at each unsafe block. Use GPUI through GPUI Kit. Keep database I/O, image processing, OCR and expensive cryptography off the UI thread.
+- Describe which [Windows checks](docs/TESTING.md) you ran. For performance changes, include a [reproducible workload](docs/PERFORMANCE.md) and results from both versions.
+- For user-visible changes, update both READMEs and the Unreleased section of [CHANGELOG.md](CHANGELOG.md). Documentation-only fixes can skip the changelog.
 
-```bash
-export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=/usr/bin/env
-bash scripts/prepare-gpui-shaders.sh
-cargo xwin clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-cargo xwin test --locked --workspace --target x86_64-pc-windows-msvc
-source scripts/release-env.sh
-cargo xwin build --locked --release --workspace --target x86_64-pc-windows-msvc
+## Packaging
+
+A normal `cargo build --locked --release` creates both executables in `target\release`. Only packaging needs Python 3.11 or newer. The installer also needs WiX Toolset 3.14 with `WIX` set to its installation folder or its `bin` directory on `PATH`.
+
+```powershell
+python scripts/test_package.py
+python scripts/package.py --zip-only
+python scripts/package.py
 ```
 
-Use a checkout and Cargo home without spaces for the release flags. The release environment maps local source paths out of Rust panics and C assertions. Native Windows CI uses the x64 SDK's `rc.exe` for both `RC_PATH` and `RC_x86_64_pc_windows_msvc`.
+The last command creates the ZIP, per-user MSI and checksums in `target\dist`. Use `--bin-dir` for another binary directory. Maintainers publish by pushing a new `vX.Y.Z` tag matching the Cargo workspace version. The [release workflow](.github/workflows/release.yml) builds on Windows and checks installation, removal and backup recovery before publishing.
 
-For a portable package, use `python3 scripts/package.py --zip-only` with Python 3.11 or newer. Install `wixl` and omit `--zip-only` to include the MSI. Run `python3 scripts/test_package.py` and verify both artifacts with `(cd target/dist && sha256sum --strict -c SHA256SUMS.txt)`.
-
-Release tags must match the workspace version. Test the name locally with `python3 scripts/package.py --tag v0.1.0`. Pushing a matching `v*` tag starts the native MSVC build on Windows. The workflow packages both binaries, checks the portable archive and installer on Windows, then creates a GitHub Release with checksums.
-
-## Before opening a pull request
-
-- Add a regression test for the behavior you changed. Generate small synthetic databases in temporary directories. Keep migration sources read-only and test retries after failure.
-- Keep unsafe Rust inside `clip-win32`. Explain handle ownership, pointer lifetimes and thread assumptions with a `// SAFETY:` comment at each unsafe block.
-- Use GPUI through GPUI Kit. Keep database access, image work, OCR and expensive cryptography off the UI thread.
-- Keep dependencies and lockfile changes focused. Document new defaults, shortcuts and data format changes in both READMEs where relevant.
-- Follow the relevant [manual tests](docs/TESTING.md). Report commands run, results and anything you could not verify on a Windows desktop. Clearly distinguish a compiled test binary from a passing test.
-
-The project is distributed under [GPL-3.0-only](LICENSE).
+Contributions are distributed under [GPL-3.0-only](LICENSE).

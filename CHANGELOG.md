@@ -2,17 +2,33 @@
 
 ## Unreleased
 
-- Search by note, alias and retention, page through CLI results, and use the keyboard to jump to a page or either end of history.
-- Reduce work for frequent searches, plain-text paste, large text previews and offline imports without a parent index. See the [benchmark procedure](docs/PERFORMANCE.md).
-- Cancel stale range requests after a history change while preserving open menus and previously selected clips. Exclude unreferenced payloads awaiting garbage collection from backups.
-- Check NUL-separated text and MIME formats with parameters for credentials. Discard superseded captures. Generate token-shaped test samples at runtime.
-- Add Linux CI for the portable crates and [private reporting guidance](SECURITY.md).
+## v0.2.0 · First Windows release
 
-## v0.1.0
+**Windows 11 x64 · 中文界面** · [English guide](https://github.com/maoxiao0314/Dittors/blob/v0.2.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/Dittors/blob/v0.2.0/README_zh.md)
+
+Install `DittoRS-0.2.0-windows-x64.msi` for the current user or extract the entire portable ZIP and run `dittors.exe`. The binaries are unsigned. Compare the download with `SHA256SUMS.txt`. The app starts in the notification area.
+
+从开始菜单或便携目录启动后，按 **Ctrl + 反引号** 呼出历史，按 **Enter** 粘贴。用 **Ctrl+O** 选择已关闭的 Ditto 离线数据库，按 **Ctrl+,** 打开设置。普通历史和导入内容未加密。
+
+### Highlights
+
+- Search history by app, note, alias and retention. Search text in images using offline Windows OCR. Preview or pin an image on the desktop.
+- Organize clips into groups, paste multiple selections in order or queue them for separate pastes. Use Ctrl+Shift+P for pinned clips and Shift with Page Up or Page Down to extend a selection.
+- Import an offline Ditto database in read-only batches, preserving groups, aliases and original clipboard formats. Snapshots with pending writes are rejected.
+- Skip detected credentials, hold them briefly in memory or use an encrypted vault. Ordinary history and imported clips remain unencrypted.
+
+### Changes since the source snapshot
+
+- Speed up frequent searches, bounded counts, text previews and imports without a usable parent index. Keep rare and newest-first search results in display order.
+- Preserve selections and menus during background refreshes. Cancel stale ranges before pasting. Read plain text and previews independently of unrelated damaged payloads.
+- Check text after embedded terminators and MIME parameters for credentials. Discard superseded captures and omit unreferenced blobs from backups.
+- Build and test directly with Cargo on Windows. The installer and portable ZIP are built and checked on Windows before publication.
+
+## v0.1.0 · Source snapshot
 
 ### Windows 11 x64
 
-The [dark](assets/screenshots/quick-paste-dark.png) and [light](assets/screenshots/quick-paste-light.png) screenshots show the Windows 11 release build at 150% scaling with a pinned JSON clip. The 11 clips and application labels are synthetic.
+The [dark](assets/screenshots/quick-paste-dark.png) and [light](assets/screenshots/quick-paste-light.png) screenshots show the Windows 11 build at 150% scaling with a pinned JSON clip. The 11 clips and application labels are synthetic.
 
 - Search local clipboard history by text, application, format, group, pin state, file path or offline OCR. Remove individual filters from the search bar.
 - Organize clips into nested groups, transform text, bind shortcuts, paste a selection or advance through a queue. Open menus and selections survive a background refresh.
@@ -29,14 +45,4 @@ The [dark](assets/screenshots/quick-paste-dark.png) and [light](assets/screensho
 - Encode UNC hosts in the SQLite path for read-only imports. Keep spaces and reserved characters escaped.
 - Match the CLI version banner to `dittors-cli.exe`. Both Windows executables use the workspace version. Tagged builds produce a portable ZIP, an MSI and `SHA256SUMS.txt`.
 
-### Migration measurements
-
-A 25,434,718,208-byte offline database imported in 74.20 s on WSL2/ext4 with 45.97 MiB peak CLI RSS. All 38,088 clips and 90,234 formats were imported. A repeat found every clip already present. Deduplication saved 0.37%, then lossless compression saved 92.93% of the unique bytes. Payloads fell from 25,331,370,893 to 1,783,083,195 bytes (92.96% saved), excluding SQLite and filesystem overhead.
-
-The Windows 11 CLI reported 27 min 2.85 s for the same snapshot read over the WSL share and imported to local NTFS. Its clip count, format count and payload sizes matched the WSL2 run.
-
-On WSL2/ext4, warm-cache median / p95 search times were 0.138 / 0.160 ms for `剪贴板`, 3.962 / 4.156 ms for `中文` and 0.065 / 0.084 ms for `type:img`. Each query ran 31 times after two warm-ups with a 20-result limit. See the [measurement procedure](docs/TESTING.md#measure-a-migration).
-
-### Windows desktop measurements
-
-The ten-minute session used the synthetic screenshot profile with Argus running, OCR disabled and capture budgets at zero. The last 107 Windows process samples covered 532 consecutive seconds with the popup hidden. Working set was 12.47 MiB at the median and 13.10 MiB at peak. Private bytes were 97.78 MiB at the median. Handle counts stayed between 641 and 649, with 54 GDI objects and 42–44 USER objects.
+See the [Windows measurements](docs/PERFORMANCE.md#windows-11-reference-measurements) for the 25 GB migration and the idle session.

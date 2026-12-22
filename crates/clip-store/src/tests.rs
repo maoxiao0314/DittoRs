@@ -15,8 +15,8 @@ fn ids(reader: &Reader, query: &str) -> Vec<i64> {
 
 #[test]
 fn database_paths_and_wal_readers_stay_bound_to_the_opened_store() -> Result<()> {
-    // WSL Interop sets a UNC working directory. Exercise the same relative path
-    // and WAL assertions on a local drive without changing other tests' cwd.
+    // Exercise WAL on a local drive even when the checkout is on a network share.
+    // A child process isolates the working directory from concurrent tests.
     #[cfg(windows)]
     if std::env::var_os("DITTORS_WAL_TEST_CHILD").is_none() {
         let local = tempfile::tempdir()?;

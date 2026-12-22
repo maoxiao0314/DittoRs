@@ -7,25 +7,20 @@ on:
 permissions:
   contents: read
 
-env:
-  RUSTUP_TOOLCHAIN: '1.100.1'
-  CARGO_TERM_COLOR: always
-
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      # Override the WSL Interop runner for native Windows tests.
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: cmd.exe /d /c
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust with Clippy and rustfmt
-        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
       - name: Match the tag to the workspace version
         run: |
           $meta = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
@@ -35,84 +30,18 @@ jobs:
               throw "Tag $env:GITHUB_REF_NAME must match $name v$($package.version)"
             }
           }
-      - run: cargo fmt --all -- --check
-      - name: Prepare Windows SDK resources and GPUI shaders
-        run: |
-          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $rc = Get-ChildItem "$sdk\*\x64\rc.exe" -File |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
-            Select-Object -First 1
-          if (!$rc) { throw 'Windows SDK x64 resource compiler missing' }
-          "RC_x86_64_pc_windows_msvc=$($rc.FullName)" >> $env:GITHUB_ENV
-          "RC_PATH=$($rc.FullName)" >> $env:GITHUB_ENV
-          $rc.DirectoryName >> $env:GITHUB_PATH
-          ./scripts/prepare-gpui-shaders.ps1
-      - run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-      - run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
-      - name: Build native Windows binaries
+      - name: Build the Windows app and CLI
         run: |
           $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=."
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p clip-app -p clip-cli
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-executables
-          path: |
-            target/x86_64-pc-windows-msvc/release/dittors.exe
-            target/x86_64-pc-windows-msvc/release/dittors-cli.exe
-          if-no-files-found: error
-          compression-level: 0
-
-  # wixl packages the unmodified Windows binaries on Linux.
-  package:
-    needs: build
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-executables
-          path: target/x86_64-pc-windows-msvc/release
-      - name: Install packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y wixl msitools
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
-      - run: python3 scripts/test_package.py
-      - name: Package and verify
-        run: |
-          python3 scripts/package.py --tag "$GITHUB_REF_NAME"
-          cd target/dist || exit 1
-          sha256sum --strict -c SHA256SUMS.txt
-          unzip -t ./*.zip
-          msiinfo export ./*.msi File
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-x64
-          path: |
-            target/dist/SHA256SUMS.txt
-            target/dist/*.zip
-            target/dist/*.msi
-            target/dist/*.sha256
-          if-no-files-found: error
-          compression-level: 0
-
-  smoke:
-    needs: package
-    runs-on: windows-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: windows-x64
-          path: dist
+          cargo build --locked --release --workspace
+      - name: Package the portable ZIP and per-user installer
+        run: python scripts/package.py --tag "$env:GITHUB_REF_NAME"
       - name: Verify Windows CLI, portable data and installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $zip = "dist/dittors-$env:GITHUB_REF_NAME-x86_64-pc-windows-msvc.zip"
+          $zip = "target/dist/dittors-$env:GITHUB_REF_NAME-x86_64-pc-windows-msvc.zip"
           Expand-Archive -LiteralPath $zip -DestinationPath portable
           $app = Get-Item '.\portable\DittoRS\dittors.exe'
           $info = $app.VersionInfo
@@ -135,7 +64,7 @@ jobs:
           & $cli --data-dir restored restore test.tar
           $stats = & $cli --data-dir restored stats
           if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Invalid restore: $stats" }
-          $msi = (Get-Item dist/*.msi).FullName
+          $msi = (Get-Item target/dist/*.msi).FullName
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart"
           if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\DittoRS'
@@ -157,21 +86,46 @@ jobs:
           }
           if (Test-Path "$dir\dittors.exe") { throw 'Uninstall left dittors.exe behind' }
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: target/dist/
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: smoke
-    runs-on: ubuntu-24.04
+    needs: [checks, build]
+    runs-on: windows-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: windows-x64
           path: dist
-      - name: Create GitHub release
+      - name: Verify checksums and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist || exit 1
-          sha256sum --strict -c SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes ./*.zip ./*.msi ./*.sha256 SHA256SUMS.txt
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          $notes = (Get-Content -Raw CHANGELOG.md) -split '(?m)^## ' |
+            Where-Object { $_.StartsWith("$tag ") }
+          if (!$notes) { throw "Missing release notes for $tag" }
+          ($notes -split '\r?\n', 2)[1].Trim() | Set-Content -Encoding utf8 release-notes.md
+          $files = @("dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRS-$($tag.Substring(1))-windows-x64.msi")
+          $sums = Get-Content dist/SHA256SUMS.txt
+          $assets = @('dist/SHA256SUMS.txt')
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 "dist/$file").Hash.ToLowerInvariant()
+            $line = "$hash  $file"
+            if ($line -cnotin $sums -or (Get-Content "dist/$file.sha256") -cne $line) {
+              throw "Checksum mismatch for $file"
+            }
+            $assets += "dist/$file", "dist/$file.sha256"
+          }
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --verify-tag --title "DittoRS $tag" --notes-file release-notes.md @assets
