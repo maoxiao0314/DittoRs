@@ -2,14 +2,14 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicU32, Ordering},
-        mpsc::{self, Sender, SyncSender},
+        mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
 };
 
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::{
             Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
             DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener},
@@ -25,19 +25,41 @@ use windows::{
                 HOT_KEY_MODIFIERS, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_V,
             },
             Shell::{
-                NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NOTIFYICONDATAW, Shell_NotifyIconW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+                NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, HSTRING, PCWSTR, w},
+    core::{BOOL, HSTRING, Owned, PCWSTR, w},
 };
 
-use crate::{Error, Event, Hotkey, Result, Status, clipboard, snapshot, worker::Work};
+use crate::{
+    Error, Event, Hotkey, Result, Status, clipboard, snapshot,
+    worker::{CaptureGate, Work},
+};
 
 const HOTKEY_ID: i32 = 1;
 const RETRY: usize = 1;
+const TRAY: u32 = WM_APP + 1;
+const TRAY_POSTED: u32 = WM_APP + 2;
+
+pub(crate) enum Mode {
+    Probe,
+    Watch,
+    App(CaptureGate),
+}
+
+impl Mode {
+    fn generation(&self) -> Option<u32> {
+        match self {
+            Self::Probe => None,
+            Self::Watch => Some(0),
+            Self::App(gate) => gate.generation(),
+        }
+    }
+}
+
 static CONSOLE_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn taskbar_created() -> u32 {
@@ -69,15 +91,15 @@ pub(crate) struct Thread {
 impl Thread {
     pub fn start(
         hotkey: Hotkey,
-        watch: bool,
+        mode: Mode,
         commands: Sender<Work>,
-        events: SyncSender<Event>,
+        events: Sender<Event>,
     ) -> Result<(Self, Status)> {
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new()
             .name("clipboard-messages".into())
             .spawn(move || {
-                let mut windows = match Windows::create(hotkey, watch) {
+                let mut windows = match Windows::create(hotkey, &mode) {
                     Ok(windows) => windows,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -97,8 +119,8 @@ impl Thread {
                 {
                     return;
                 }
-                if let Err(error) = windows.run(watch, commands, &events) {
-                    let _ = events.try_send(Event::Warning(error));
+                if let Err(error) = windows.run(mode, commands, &events) {
+                    let _ = events.send(Event::Warning(error));
                 }
                 let _ = events.send(Event::Stopped);
             })?;
@@ -139,6 +161,15 @@ impl Drop for Thread {
         }
         if let Some(join) = self.join.take() {
             if !join.is_finished() {
+                // SAFETY: Cancel any modal tray menu before joining its owner thread.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(self.owner as _)),
+                        WM_CANCELMODE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
                 post(self.id, WM_QUIT, WPARAM(0));
             }
             let _ = join.join();
@@ -148,6 +179,22 @@ impl Drop for Thread {
 
 // Sent broadcasts enter the window procedure directly, bypassing the GetMessage return path.
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == TRAY {
+        // SAFETY: A synchronous Shell callback carries only a numeric icon ID and mouse message.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), TRAY_POSTED, wp, lp);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_HOTKEY && wp.0 == HOTKEY_ID as usize {
+        // SAFETY: A hotkey dispatched inside TrackPopupMenu must return to the outer pump.
+        unsafe {
+            if EndMenu().is_ok() {
+                let _ = PostMessageW(Some(hwnd), msg, wp, lp);
+            }
+        }
+        return LRESULT(0);
+    }
     if matches!(msg, WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_CLOSE)
         || msg == taskbar_created()
     {
@@ -198,9 +245,13 @@ fn set_text(buf: &mut [u16], text: &str) {
     }
 }
 
-fn show_icon(hwnd: HWND) -> bool {
+fn show_icon(hwnd: HWND, interactive: bool) -> bool {
     let mut data = icon(hwnd);
     data.uFlags = NIF_ICON | NIF_TIP;
+    if interactive {
+        data.uFlags |= NIF_MESSAGE;
+        data.uCallbackMessage = TRAY;
+    }
     set_text(&mut data.szTip, "DittoRS");
     // SAFETY: The shared system icon needs no destruction. Shell copies this initialized structure.
     unsafe {
@@ -225,8 +276,46 @@ pub(crate) fn notify(hwnd: HWND, text: &str) {
     }
 }
 
+const OPEN: i32 = 1;
+const TOGGLE: i32 = 2;
+const QUIT: i32 = 3;
+
+fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
+    let mut point = POINT::default();
+    let toggle = if paused {
+        w!("恢复监听")
+    } else {
+        w!("暂停监听")
+    };
+    // SAFETY: The pump owns hwnd and the unattached popup menu. All item labels are static.
+    unsafe {
+        GetCursorPos(&mut point)?;
+        let menu = Owned::new(CreatePopupMenu()?);
+        AppendMenuW(*menu, MF_STRING, OPEN as usize, w!("打开"))?;
+        AppendMenuW(*menu, MF_STRING, TOGGLE as usize, toggle)?;
+        AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+        AppendMenuW(*menu, MF_STRING, QUIT as usize, w!("退出"))?;
+        let _ = SetForegroundWindow(hwnd);
+        let choice = TrackPopupMenu(
+            *menu,
+            TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+            point.x,
+            point.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        Ok(choice.0)
+    }
+}
+
+fn windows_history(hotkey: Hotkey) -> bool {
+    hotkey.modifiers == MOD_WIN.0 && hotkey.vk == u32::from(VK_V.0)
+}
+
 fn conflict(hotkey: Hotkey) -> String {
-    if hotkey.modifiers == MOD_WIN.0 && hotkey.vk == u32::from(VK_V.0) {
+    if windows_history(hotkey) {
         "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。".into()
     } else {
         format!("{hotkey} 注册失败，请检查其他程序的全局快捷键或修改 config.toml 中的 hotkey。")
@@ -243,11 +332,12 @@ struct Windows {
     session: bool,
     tray: bool,
     bound: bool,
+    interactive: bool,
     conflict: Option<String>,
 }
 
 impl Windows {
-    fn create(hotkey: Hotkey, watch: bool) -> Result<Self> {
+    fn create(hotkey: Hotkey, mode: &Mode) -> Result<Self> {
         // SAFETY: The module is borrowed for this process's lifetime. Class name lives until Drop.
         let (instance, class, taskbar) = unsafe {
             let module = GetModuleHandleW(None)?;
@@ -278,6 +368,7 @@ impl Windows {
             session: false,
             tray: false,
             bound: false,
+            interactive: matches!(mode, Mode::App(_)),
             conflict: None,
         };
         let create_window = |parent| {
@@ -317,7 +408,17 @@ impl Windows {
         this.repair(false)?;
         if let Err(error) = registration {
             let message = format!("{} ({:?})", conflict(hotkey), error.code());
-            if watch {
+            if this.interactive && windows_history(hotkey) {
+                // The system can silence tray notifications. Keep the clipboard pump responsive.
+                let detail = message.clone();
+                if thread::Builder::new()
+                    .name("hotkey-conflict".into())
+                    .spawn(move || crate::show_error(&detail))
+                    .is_err()
+                {
+                    notify(this.shell, &message);
+                }
+            } else if !matches!(mode, Mode::Probe) {
                 notify(this.shell, &message);
             }
             this.conflict = Some(message);
@@ -339,7 +440,7 @@ impl Windows {
                 self.session =
                     WTSRegisterSessionNotification(self.shell, NOTIFY_FOR_THIS_SESSION).is_ok();
             }
-            self.tray = show_icon(self.shell);
+            self.tray = show_icon(self.shell, self.interactive);
             if self.listening && self.session && self.tray {
                 let _ = KillTimer(Some(self.shell), RETRY);
             } else if SetTimer(Some(self.shell), RETRY, 2000, None) == 0 {
@@ -349,12 +450,43 @@ impl Windows {
         Ok(())
     }
 
-    fn run(
-        &mut self,
-        watch: bool,
-        commands: Sender<Work>,
-        events: &SyncSender<Event>,
-    ) -> Result<()> {
+    fn tray_event(&self, click: u32, gate: &CaptureGate, commands: &Sender<Work>) -> Option<Event> {
+        if click == WM_LBUTTONDBLCLK {
+            return Some(snapshot().map_or_else(Event::Warning, Event::Hotkey));
+        }
+        if click != WM_RBUTTONUP {
+            return None;
+        }
+        let target = snapshot();
+        let before = clipboard::sequence();
+        let choice = tray_menu(self.shell, gate.generation().is_none());
+        // The nested menu loop can consume clipboard updates. Recheck just the latest.
+        if let Some(generation) = gate.generation() {
+            let sequence = clipboard::sequence();
+            if sequence != before {
+                let _ = commands.send(Work::Changed {
+                    sequence,
+                    generation,
+                });
+            }
+        }
+        let event = match choice {
+            Ok(OPEN) => return Some(target.map_or_else(Event::Warning, Event::Hotkey)),
+            Ok(QUIT) => return Some(Event::Stopped),
+            Ok(TOGGLE) => Some(Event::Paused(gate.toggle())),
+            Err(err) => Some(Event::Warning(err)),
+            _ => None,
+        };
+        // SAFETY: Compare borrowed window identities. A click elsewhere keeps focus.
+        if unsafe { GetForegroundWindow() } == self.shell
+            && let Ok(target) = target
+        {
+            target.restore();
+        }
+        event
+    }
+
+    fn run(&mut self, mode: Mode, commands: Sender<Work>, events: &Sender<Event>) -> Result<()> {
         let mut msg = MSG::default();
         loop {
             // SAFETY: An initialized writable MSG receives messages for this thread only.
@@ -367,21 +499,32 @@ impl Windows {
             if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
                 self.repair(true)?;
                 if self.listening && self.tray && self.session {
-                    let _ = events.try_send(Event::Recovered(reason));
+                    let _ = events.send(Event::Recovered(reason));
                 }
                 continue;
             }
             match message {
-                WM_CLIPBOARDUPDATE if watch && msg.hwnd == self.listener => {
-                    let _ = commands.send(Work::Changed(clipboard::sequence()));
+                WM_CLIPBOARDUPDATE if msg.hwnd == self.listener => {
+                    if let Some(generation) = mode.generation() {
+                        let _ = commands.send(Work::Changed {
+                            sequence: clipboard::sequence(),
+                            generation,
+                        });
+                    }
+                }
+                TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
+                    let Mode::App(gate) = &mode else { continue };
+                    if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
+                        let _ = events.send(event);
+                    }
                 }
                 WM_HOTKEY
-                    if watch
+                    if !matches!(mode, Mode::Probe)
                         && self.bound
                         && msg.hwnd == self.listener
                         && msg.wParam.0 == HOTKEY_ID as usize =>
                 {
-                    let _ = events.try_send(snapshot().map_or_else(Event::Warning, Event::Hotkey));
+                    let _ = events.send(snapshot().map_or_else(Event::Warning, Event::Hotkey));
                 }
                 WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
                     self.repair(false)?
@@ -432,11 +575,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_app_capture_is_controlled_by_the_tray() {
+        let gate = CaptureGate::default();
+        let mode = Mode::App(gate.clone());
+        assert_eq!(mode.generation(), Some(0));
+        gate.toggle();
+        assert_eq!(mode.generation(), None);
+        assert_eq!(Mode::Watch.generation(), Some(0));
+        assert_eq!(Mode::Probe.generation(), None);
+        gate.toggle();
+        assert_eq!(mode.generation(), Some(2));
+    }
+
+    #[test]
     fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<()> {
         use std::time::Duration;
         let (commands, _) = mpsc::channel();
-        let (tx, rx) = mpsc::sync_channel(4);
-        let (pump, _) = Thread::start("Ctrl+Alt+F24".parse()?, false, commands, tx)?;
+        let (tx, rx) = mpsc::channel();
+        let (pump, _) = Thread::start("Ctrl+Alt+F24".parse()?, Mode::Probe, commands, tx)?;
         // SAFETY: Registration uses the same static Shell notification name as the pump.
         let taskbar = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         for (msg, reason, expected) in [

@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod config;
+mod popup;
 mod pump;
 mod target;
 mod worker;
@@ -19,7 +20,9 @@ use std::{
 use clip_core::model::ClipItem;
 use thiserror::Error;
 
+pub use clipboard::PasteGuard;
 pub use config::{Config, Hotkey, PasteKeys, PasteRule};
+pub use popup::{Anchor, Popup, show_error};
 pub use target::{Placement, Target, enable_dpi, snapshot};
 use worker::Work;
 
@@ -40,6 +43,13 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteMode {
+    Original,
+    PlainText,
+    CopyOnly,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
@@ -72,11 +82,13 @@ pub enum Event {
     },
     Ignored,
     Hotkey(Target),
+    Paused(bool),
     Pasted {
         sequence: u32,
         item: Box<ClipItem>,
         outcome: PasteOutcome,
     },
+    PasteFailed(Error),
     Recovered(&'static str),
     Warning(Error),
     Stopped,
@@ -101,24 +113,43 @@ impl Daemon {
     /// Check registration and release everything without opening the clipboard.
     pub fn probe(hotkey: Hotkey) -> Result<Status> {
         enable_dpi()?;
-        let (events, _) = mpsc::sync_channel(1);
+        let (events, _) = mpsc::channel();
         let (commands, _) = mpsc::channel();
-        let (_, status) = pump::Thread::start(hotkey, false, commands, events)?;
+        let (_, status) = pump::Thread::start(hotkey, pump::Mode::Probe, commands, events)?;
         Ok(status)
     }
 
     pub fn start(config: Config) -> Result<Self> {
+        Self::launch(config, None)
+    }
+
+    /// Called on the clipboard worker after releasing the clipboard. Return false to stop.
+    /// Close a bounded receiver before dropping the daemon to unblock any pending send.
+    pub fn start_app(
+        config: Config,
+        capture: impl Fn(Box<ClipItem>) -> bool + Send + 'static,
+    ) -> Result<Self> {
+        Self::launch(config, Some(Box::new(capture)))
+    }
+
+    fn launch(config: Config, capture: Option<worker::CaptureSink>) -> Result<Self> {
         enable_dpi()?;
-        let (events_tx, events) = mpsc::sync_channel(2);
+        let gate = worker::CaptureGate::default();
+        let mode = if capture.is_some() {
+            pump::Mode::App(gate.clone())
+        } else {
+            pump::Mode::Watch
+        };
+        let (events_tx, events) = mpsc::channel();
         let (commands, rx) = mpsc::channel();
         let (pump, status) =
-            pump::Thread::start(config.hotkey, true, commands.clone(), events_tx.clone())?;
+            pump::Thread::start(config.hotkey, mode, commands.clone(), events_tx.clone())?;
         let owner = pump.owner;
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopping);
         let worker = thread::Builder::new()
             .name("clipboard-io".into())
-            .spawn(move || worker::run(owner, config, rx, events_tx, &cancel))?;
+            .spawn(move || worker::run(owner, config, rx, events_tx, &cancel, gate, capture))?;
         Ok(Self {
             events,
             status,
@@ -127,6 +158,10 @@ impl Daemon {
             worker: Some(worker),
             pump,
         })
+    }
+
+    pub fn take_events(&mut self) -> Receiver<Event> {
+        std::mem::replace(&mut self.events, mpsc::channel().1)
     }
 
     pub fn stop_on_ctrl_c(&mut self) -> Result<()> {
@@ -138,16 +173,16 @@ impl Daemon {
         &self,
         target: Target,
         item: Box<ClipItem>,
-        expected: Option<u32>,
-        copy_only: bool,
+        guard: PasteGuard,
+        mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
         self.commands
             .send(Work::Paste {
                 target,
                 item,
-                expected,
-                copy_only,
+                guard,
+                mode,
                 hide: Box::new(hide),
             })
             .map_err(|_| Error::Stopped)
@@ -158,7 +193,6 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         // Keep the owner and its message loop alive until the last clipboard guard is closed.
         self.stopping.store(true, Ordering::Release);
-        self.events = mpsc::channel().1;
         let _ = self.commands.send(Work::Stop);
         if let Some(thread) = self.worker.take() {
             let _ = thread.join();

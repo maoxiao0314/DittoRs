@@ -1,7 +1,8 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, SyncSender},
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     time::Instant,
 };
@@ -15,24 +16,46 @@ use jiff::Timestamp;
 use windows::Win32::Foundation::HWND;
 
 use crate::{
-    Config, Event, PasteOutcome, Result, Target,
+    Config, Event, PasteGuard, PasteMode, PasteOutcome, Result, Target,
     clipboard::{self, Capture, SelfWrites},
     pump, target,
 };
 
+// A pause invalidates work already queued or blocked in a delayed clipboard read.
+// Odd generations are paused. A quick resume must not resurrect stale payloads.
+#[derive(Clone, Default)]
+pub(crate) struct CaptureGate(Arc<AtomicU32>);
+
+impl CaptureGate {
+    pub fn generation(&self) -> Option<u32> {
+        let value = self.0.load(Ordering::Acquire);
+        (value & 1 == 0).then_some(value)
+    }
+
+    pub fn toggle(&self) -> bool {
+        self.0.fetch_add(1, Ordering::AcqRel) & 1 == 0
+    }
+}
+
+pub(crate) type CaptureSink = Box<dyn Fn(Box<ClipItem>) -> bool + Send>;
+
 pub(crate) enum Work {
-    Changed(u32),
+    Changed {
+        sequence: u32,
+        generation: u32,
+    },
     Paste {
         target: Target,
         item: Box<ClipItem>,
-        expected: Option<u32>,
-        copy_only: bool,
+        guard: PasteGuard,
+        mode: PasteMode,
         hide: Box<dyn FnOnce() -> Result<()> + Send>,
     },
     Stop,
 }
 
 struct Pending {
+    generation: u32,
     sequence: u32,
     app: String,
     due: Instant,
@@ -45,9 +68,17 @@ struct Debounce {
 }
 
 impl Debounce {
-    fn changed(&mut self, policy: &CapturePolicy, sequence: u32, app: String, now: Instant) {
+    fn changed(
+        &mut self,
+        policy: &CapturePolicy,
+        generation: u32,
+        sequence: u32,
+        app: String,
+        now: Instant,
+    ) {
         self.last = Some(sequence);
         self.pending = policy.capture_delay(&app, &[]).map(|delay| Pending {
+            generation,
             sequence,
             app,
             due: now + delay,
@@ -60,7 +91,8 @@ impl Debounce {
     }
 }
 
-fn paste_formats(item: &ClipItem, plain: bool) -> &[ClipFormat] {
+fn paste_formats(item: &ClipItem, mode: PasteMode, default_plain: bool) -> &[ClipFormat] {
+    let plain = mode == PasteMode::PlainText || (mode == PasteMode::Original && default_plain);
     if plain && plain_text(item.primary_kind, Some(&item.preview_text)).is_some() {
         for name in ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"] {
             if let Some(text) = item
@@ -103,8 +135,10 @@ pub(crate) fn run(
     owner: isize,
     config: Config,
     rx: Receiver<Work>,
-    events: SyncSender<Event>,
+    events: Sender<Event>,
     stopping: &AtomicBool,
+    gate: CaptureGate,
+    sink: Option<CaptureSink>,
 ) {
     let writes = SelfWrites::default();
     let mut debounce = Debounce::default();
@@ -118,23 +152,54 @@ pub(crate) fn run(
         }
         let event = match command {
             Ok(Work::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Work::Changed(sequence)) => {
+            Ok(Work::Changed {
+                sequence,
+                generation,
+            }) => {
+                if gate.generation() != Some(generation) {
+                    continue;
+                }
                 if sequence != 0 && debounce.last == Some(sequence) {
                     continue;
                 }
                 let app = target::owner_app().unwrap_or_default();
-                debounce.changed(&config.policy, sequence, app, Instant::now());
+                debounce.changed(&config.policy, generation, sequence, app, Instant::now());
                 if debounce.pending.is_some() {
                     continue;
                 }
                 Event::Ignored
             }
             Err(RecvTimeoutError::Timeout) => {
-                let Some(Pending { sequence, app, .. }) = debounce.pending.take() else {
+                let Some(Pending {
+                    sequence,
+                    generation,
+                    app,
+                    ..
+                }) = debounce.pending.take()
+                else {
                     continue;
                 };
-                match clipboard::capture(&config.policy, &app, &writes, sequence) {
-                    Ok(Capture::Item(item)) => Event::Captured { sequence, item },
+                if gate.generation() != Some(generation) {
+                    continue;
+                }
+                let capture = clipboard::capture(&config.policy, &app, &writes, sequence);
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                if gate.generation() != Some(generation) {
+                    continue;
+                }
+                match capture {
+                    Ok(Capture::Item(item)) => {
+                        if let Some(submit) = &sink {
+                            if !submit(item) {
+                                let _ = events.send(Event::Stopped);
+                                break;
+                            }
+                            continue;
+                        }
+                        Event::Captured { sequence, item }
+                    }
                     Ok(Capture::Ignored | Capture::Empty) => Event::Ignored,
                     Ok(Capture::Own | Capture::Stale) => continue,
                     Err(e) => Event::Warning(e),
@@ -143,24 +208,31 @@ pub(crate) fn run(
             Ok(Work::Paste {
                 target,
                 item,
-                expected,
-                copy_only,
+                guard,
+                mode,
                 hide,
             }) => {
                 let result = execute(
                     item,
-                    copy_only,
+                    mode == PasteMode::CopyOnly,
                     |item| {
                         let sequence = clipboard::write(
                             HWND(owner as _),
-                            paste_formats(item, config.plain_text),
+                            paste_formats(item, mode, config.plain_text),
                             &writes,
-                            expected,
+                            guard,
+                            stopping,
                         )?;
                         debounce.written(sequence);
                         Ok(sequence)
                     },
-                    hide,
+                    || {
+                        hide()?;
+                        if mode == PasteMode::CopyOnly {
+                            target.restore();
+                        }
+                        Ok(())
+                    },
                     |sequence| target.send(&config.rule(&target.app), sequence, stopping),
                 );
                 if let Ok(Event::Pasted { outcome, .. }) = &result
@@ -168,7 +240,7 @@ pub(crate) fn run(
                 {
                     pump::notify(HWND(owner as _), text);
                 }
-                result.unwrap_or_else(Event::Warning)
+                result.unwrap_or_else(Event::PasteFailed)
             }
         };
         if events.send(event).is_err() {
@@ -184,19 +256,33 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn resume_never_replays_pending_or_inflight_captures() {
+        let gate = CaptureGate::default();
+        let reader = gate.clone();
+        let pending = reader.generation();
+        assert_eq!(pending, Some(0));
+        assert!(gate.toggle());
+        assert_eq!(reader.generation(), None);
+        assert!(!gate.toggle());
+        assert_ne!(reader.generation(), pending);
+        assert_eq!(reader.generation(), Some(2));
+    }
+
+    #[test]
     fn browser_burst_replaces_deadline_and_blocked_updates_cancel_pending_reads() {
         use std::time::Duration;
         let mut policy = Config::default().policy;
         policy.blocked_apps.push("secret.exe".into());
         let mut state = Debounce::default();
         let start = Instant::now();
-        state.changed(&policy, 1, "notepad.exe".into(), start);
+        state.changed(&policy, 0, 1, "notepad.exe".into(), start);
         assert_eq!(
             state.pending.as_ref().unwrap().due,
             start + Duration::from_millis(40)
         );
         state.changed(
             &policy,
+            0,
             2,
             "chrome.exe".into(),
             start + Duration::from_millis(20),
@@ -206,6 +292,7 @@ mod tests {
         assert_eq!(pending.due, start + Duration::from_millis(100));
         state.changed(
             &policy,
+            0,
             3,
             "secret.exe".into(),
             start + Duration::from_millis(30),
@@ -213,6 +300,7 @@ mod tests {
         assert!(state.pending.is_none());
         state.changed(
             &policy,
+            0,
             4,
             "excel.exe".into(),
             start + Duration::from_millis(35),
@@ -233,17 +321,27 @@ mod tests {
         });
         for kind in [FormatKind::Html, FormatKind::Rtf, FormatKind::Text] {
             item.primary_kind = kind;
-            assert_eq!(paste_formats(&item, true).len(), 1);
-            assert_eq!(paste_formats(&item, true)[0].data.len(), 4098);
-            assert_eq!(paste_formats(&item, false).len(), 2);
+            assert_eq!(paste_formats(&item, PasteMode::PlainText, false).len(), 1);
+            assert_eq!(
+                paste_formats(&item, PasteMode::PlainText, false)[0]
+                    .data
+                    .len(),
+                4098
+            );
+            assert_eq!(paste_formats(&item, PasteMode::Original, false).len(), 2);
+            assert_eq!(paste_formats(&item, PasteMode::Original, true).len(), 1);
+            assert_eq!(paste_formats(&item, PasteMode::CopyOnly, true).len(), 2);
         }
         for kind in [FormatKind::Files, FormatKind::Image, FormatKind::Custom] {
             item.primary_kind = kind;
-            assert_eq!(paste_formats(&item, true).len(), 2);
+            assert_eq!(paste_formats(&item, PasteMode::PlainText, false).len(), 2);
         }
         item.formats.remove(0);
         item.primary_kind = FormatKind::Html;
-        assert_eq!(paste_formats(&item, true)[0].name, "HTML Format");
+        assert_eq!(
+            paste_formats(&item, PasteMode::PlainText, false)[0].name,
+            "HTML Format"
+        );
     }
 
     #[test]

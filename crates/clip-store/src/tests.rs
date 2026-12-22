@@ -277,3 +277,76 @@ fn a_duplicate_repairs_a_corrupted_blob_even_if_its_length_is_unchanged() -> Res
     assert!(store.formats(id)? == clip.formats);
     Ok(())
 }
+
+#[test]
+fn history_pages_share_query_semantics_and_load_only_on_demand() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut first = ClipItem::text(&format!("中文\r\n  摘要{}", "长".repeat(200)));
+    first.source_app = Some("Code.exe".into());
+    first.last_used_at_ms = 100;
+    let mut second = ClipItem::text("中文第二条");
+    second.last_used_at_ms = 100;
+    let mut pinned = ClipItem::text("中文置顶");
+    pinned.is_sticky = true;
+    let inserted = store.insert_batch(&[first.clone(), second, pinned])?;
+    let reader = store.reader()?;
+    for text in [
+        "中",
+        "中文",
+        "中文 app:code type:text pin:false",
+        "置顶 pin:true",
+    ] {
+        let q = Query::parse(text).unwrap();
+        let expected = ids(&reader, text);
+        assert_eq!(reader.count(&q)?, expected.len());
+        for (offset, id) in expected.iter().enumerate() {
+            let page = reader.history(&q, offset, 1)?;
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].id, *id);
+        }
+        assert!(reader.history(&q, expected.len(), 1)?.is_empty());
+    }
+    let all = Query::default();
+    let page = reader.history(&all, 0, 3)?;
+    assert!(page[0].sticky);
+    assert_eq!(page[1].id, inserted[1]);
+    assert!(page[2].preview.starts_with("中文 摘要"));
+    assert!(page[2].preview.chars().count() <= 160);
+    assert_eq!(page[2].source_app.as_deref(), Some("Code.exe"));
+    let stats = reader.stats()?;
+    store.record_use(inserted[0], 200)?;
+    let loaded = store.load(inserted[0])?;
+    assert_eq!(loaded.paste_count, 1);
+    assert_eq!(loaded.last_used_at_ms, 200);
+    assert_eq!(loaded.preview_text, first.preview_text);
+    assert!(loaded.formats == first.formats);
+    assert_eq!(reader.stats()?, stats);
+    assert_eq!(reader.history(&all, 1, 1)?[0].id, inserted[0]);
+    fs::remove_dir_all(dir.path().join("blobs"))?;
+    assert_eq!(reader.history(&all, 0, 3)?.len(), 3);
+    assert!(store.load(inserted[0]).is_err());
+    Ok(())
+}
+
+#[test]
+fn history_uses_image_dimensions_and_first_file_when_text_is_empty() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut image = ClipItem::text("");
+    image.primary_kind = FormatKind::Image;
+    image.image_width = Some(640);
+    image.image_height = Some(480);
+    let mut files = ClipItem::text("");
+    files.primary_kind = FormatKind::Files;
+    files.file_paths = vec!["一.txt".into(), "二.txt".into()];
+    let inserted = store.insert_batch(&[image, files])?;
+    let reader = store.reader()?;
+    let page = reader.history(&Query::parse("type:img").unwrap(), 0, 1)?;
+    assert_eq!(page[0].preview, "图片 · 640 × 480");
+    assert_eq!(page[0].kind, FormatKind::Image);
+    let page = reader.history(&Query::parse("file:二").unwrap(), 0, 1)?;
+    assert_eq!(page[0].preview, "一.txt");
+    assert_eq!(store.load(inserted[1])?.file_paths, ["一.txt", "二.txt"]);
+    Ok(())
+}

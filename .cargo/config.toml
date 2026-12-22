@@ -7,3 +7,5 @@ rustflags = ["-C", "link-arg=/STACK:8388608"]
 [env]
 # WSL 的 LLVM 23 安装包只在 PATH 中提供带版本号的资源编译器。
 RC_x86_64_pc_windows_msvc = "llvm-rc-23"
+# 由 bash scripts/prepare-gpui-shaders.sh 调用宿主机 Windows SDK 生成。
+GPUI_SHADERS_DIR = { value = "target/gpui-shaders", relative = true }

@@ -1,6 +1,25 @@
 # DittoRS
 
-当前实现到 M3。可在 WSL2 中导入 Ditto 备份、检索历史并维护 Blob 存储。Windows 版提供无头监听、诊断与粘贴实测。`clip-app` 仍为占位。
+当前实现到 M4。Windows 主程序提供常驻托盘、全局热键、历史搜索与粘贴。CLI 支持导入 Ditto 备份、检索历史、维护 Blob 存储和诊断 Windows 监听。
+
+## 启动 Windows 主程序
+
+在 WSL2 Bash 的仓库根目录执行。首次构建、执行过 `cargo clean` 或更新 GPUI 渲染器后，先生成着色器。脚本使用 Windows SDK 的 x64 `fxc.exe` 和 Cargo 锁定的 HLSL 源文件，通过 WSL Interop 生成 16 个 DXBC 文件。若 SDK 安装在其他目录，可将环境变量 `GPUI_FXC_PATH` 设为该可执行文件的 WSL 路径。
+
+```bash
+bash scripts/prepare-gpui-shaders.sh
+cargo xwin build --release -p clip-app --target x86_64-pc-windows-msvc
+./target/x86_64-pc-windows-msvc/release/clip-app.exe &
+```
+
+启动时预建一个隐藏的 GPUI 窗口。按 Ctrl 加反引号或双击托盘图标打开，右键菜单可打开窗口、暂停或恢复监听、退出程序。若热键已占用，用托盘打开，编辑配置中的 `hotkey`，例如 `"Ctrl+Alt+F10"`，然后通过托盘退出并重启。系统可能优先使用 Win+V。
+
+默认数据目录为 `%LOCALAPPDATA%\DittoRS`。首次运行自动创建 [config.toml](docs/windows-config.example.toml)、`history.db` 和 `blobs\`，保留已有配置。可通过 Windows 环境变量 `DITTORS_DATA_DIR` 指向独立的本地目录。请使用 Windows 本地磁盘存放 WAL 数据库。CLI 操作同一目录时需显式传入 `--data-dir` 并使用 Windows 版 CLI。
+
+- `anchor` 支持 `caret`、`mouse`、`center`、`last`。拖动底栏或结果计数可移动窗口，`last` 在当前会话中沿用上次位置。每次呼出都会根据目标显示器的 DPI 和工作区限制位置与尺寸。`hide_on_blur` 默认开启。
+- 搜索框支持中文短词和下文的结构化条件。方向键或 Ctrl+N、Ctrl+P 移动高亮，Ctrl 或 Alt 加 1 至 9 直接粘贴当前结果的前九项。
+- Enter 或点击列表项执行默认粘贴。Shift+Enter 只粘贴文本，图片和文件保持原格式。Ctrl+Enter 仅复制。Esc 隐藏并归还焦点。
+- 监听遵循 Windows 隐私标记和配置的黑名单。普通历史未加密，复制敏感信息前可在托盘中暂停监听。
 
 ## 运行
 
@@ -47,17 +66,19 @@ cargo run --release -p clip-cli -- --data-dir ./sample search type:img --limit 1
 
 ```bash
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=/usr/bin/env
+bash scripts/prepare-gpui-shaders.sh
 cargo fmt --all -- --check
 cargo test -p clip-core -p clip-store -p clip-migrate -p clip-cli
 cargo xwin check --workspace --target x86_64-pc-windows-msvc
 cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 cargo xwin test --workspace --target x86_64-pc-windows-msvc
+cargo xwin build --release -p clip-app --target x86_64-pc-windows-msvc
 cargo xwin build --release -p clip-cli --target x86_64-pc-windows-msvc
 cp target/x86_64-pc-windows-msvc/release/{dittors-cli.exe,clip-cli.exe}
 wslpath -w "$PWD"
 ```
 
-## Windows 宿主机实测
+## Windows 无头 CLI 实测
 
 在 Windows PowerShell 中进入上一条命令打印的项目路径，打开两个终端。以下路径以 WSL 发行版 Ubuntu 为例。
 

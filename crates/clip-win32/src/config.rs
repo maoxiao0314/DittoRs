@@ -6,7 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1, VK_F24, VK_OEM_3, VK_SPACE,
 };
 
-use crate::{Error, Result};
+use crate::{Anchor, Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum PasteKeys {
@@ -107,6 +107,8 @@ impl fmt::Display for Hotkey {
 
 #[derive(Debug)]
 pub struct Config {
+    pub anchor: Anchor,
+    pub hide_on_blur: bool,
     pub policy: CapturePolicy,
     pub hotkey: Hotkey,
     pub plain_text: bool,
@@ -142,6 +144,8 @@ impl Default for Config {
         .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
         .collect();
         Self {
+            anchor: Anchor::Caret,
+            hide_on_blur: true,
             policy,
             hotkey: Hotkey {
                 modifiers: MOD_CONTROL.0,
@@ -156,6 +160,8 @@ impl Default for Config {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
+    anchor: Anchor,
+    hide_on_blur: Option<bool>,
     hotkey: Option<String>,
     plain_text: bool,
     debounce_ms: Option<u32>,
@@ -179,6 +185,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let s: Settings = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
         let mut config = Self {
+            anchor: s.anchor,
+            hide_on_blur: s.hide_on_blur.unwrap_or(true),
             plain_text: s.plain_text,
             ..Self::default()
         };
@@ -238,6 +246,8 @@ mod tests {
     #[test]
     fn defaults_cover_terminals_remote_sessions_and_bursty_owners() {
         let cfg = Config::parse("").unwrap();
+        assert!(cfg.hide_on_blur);
+        assert_eq!(cfg.anchor, Anchor::Caret);
         assert_eq!(cfg.hotkey.to_string(), "Ctrl+`");
         assert!(!cfg.plain_text);
         assert_eq!(cfg.policy.debounce, Duration::from_millis(40));
@@ -262,6 +272,8 @@ mod tests {
         let cfg = Config::parse(
             r#"
             plain_text = true
+            anchor = "last"
+            hide_on_blur = false
             blocked_apps = ["secret.exe"]
             custom_formats = ["Vendor", "Denied"]
             blocked_formats = ["Denied"]
@@ -275,6 +287,8 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.plain_text);
+        assert_eq!(cfg.anchor, Anchor::Last);
+        assert!(!cfg.hide_on_blur);
         assert_eq!(
             cfg.policy.capture_delay("excel.exe", &[]),
             Some(Duration::from_millis(123))

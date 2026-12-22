@@ -1,9 +1,12 @@
 use std::fmt;
 
-use clip_core::query::{Query, Term};
+use clip_core::{
+    model::FormatKind,
+    query::{Query, Term},
+};
 use rusqlite::{params_from_iter, types::Value};
 
-use crate::{Reader, Result};
+use crate::{Reader, Result, kind};
 
 const COLUMNS: &[&str] = &[
     "preview_text",
@@ -33,6 +36,16 @@ impl fmt::Display for SearchPlan {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct HistoryRow {
+    pub id: i64,
+    pub kind: FormatKind,
+    pub preview: String,
+    pub source_app: Option<String>,
+    pub sticky: bool,
+    pub last_used_at_ms: i64,
+}
+
 #[derive(Debug)]
 pub struct SearchHit {
     pub id: i64,
@@ -54,7 +67,11 @@ fn like_pattern(text: &str) -> String {
 }
 
 impl Reader {
-    pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResult> {
+    fn select(
+        query: &Query,
+        columns: &str,
+        page: Option<(usize, usize)>,
+    ) -> (String, Vec<Value>, SearchPlan) {
         let mut conditions = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         let mut phrases = Vec::new();
@@ -115,13 +132,72 @@ impl Reader {
             conditions.push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
             values.push(phrases.join(" AND ").into());
         }
-        let mut sql = String::from("SELECT c.id, c.preview_text FROM clips c");
+        let mut sql = format!("SELECT {columns} FROM clips c");
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
         }
-        sql.push_str(" ORDER BY c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC LIMIT ?");
-        values.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+        if let Some((offset, limit)) = page {
+            sql.push_str(" ORDER BY c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC LIMIT ? OFFSET ?");
+            values.extend(
+                [limit, offset].map(|n| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))),
+            );
+        }
+        (sql, values, plan)
+    }
+
+    pub fn count(&self, query: &Query) -> Result<usize> {
+        let (sql, values, _) = Self::select(query, "count(*)", None);
+        Ok(self
+            .db
+            .prepare_cached(&sql)?
+            .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    pub fn history(&self, query: &Query, offset: usize, limit: usize) -> Result<Vec<HistoryRow>> {
+        let (sql, values, _) = Self::select(
+            query,
+            "c.id, c.primary_kind, substr(c.preview_text,1,160), c.source_app, c.is_sticky,
+             c.last_used_at_ms, c.image_width, c.image_height, substr(c.file_paths,1,160)",
+            Some((offset, limit)),
+        );
+        let rows = self
+            .db
+            .prepare_cached(&sql)?
+            .query_map(params_from_iter(values), |row| {
+                let kind = kind(&row.get::<_, String>(1)?);
+                let text: String = row.get(2)?;
+                let preview = match (kind, text.trim()) {
+                    (FormatKind::Image, "") => {
+                        match (row.get::<_, Option<u32>>(6)?, row.get::<_, Option<u32>>(7)?) {
+                            (Some(w), Some(h)) => format!("图片 · {w} × {h}"),
+                            _ => "图片".into(),
+                        }
+                    }
+                    (FormatKind::Files, "") => row
+                        .get::<_, String>(8)?
+                        .lines()
+                        .next()
+                        .unwrap_or("文件")
+                        .to_owned(),
+                    (_, "") => kind.as_str().to_owned(),
+                    (_, text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+                };
+                Ok(HistoryRow {
+                    id: row.get(0)?,
+                    kind,
+                    preview,
+                    source_app: row.get(3)?,
+                    sticky: row.get(4)?,
+                    last_used_at_ms: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResult> {
+        let (sql, values, plan) = Self::select(query, "c.id, c.preview_text", Some((0, limit)));
         let hits = self
             .db
             .prepare_cached(&sql)?

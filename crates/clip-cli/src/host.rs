@@ -9,7 +9,7 @@ use std::{
 };
 
 use clap::ValueEnum;
-use clip_win32::{Config, Daemon, Event, Hotkey, Status, snapshot};
+use clip_win32::{Config, Daemon, Event, Hotkey, PasteGuard, PasteMode, Status, snapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Action {
@@ -148,9 +148,12 @@ pub fn watch(
                     target.app, placement.x, placement.y
                 );
                 if let Some((sequence, item)) = last.take() {
-                    daemon.paste(target, item, Some(sequence), action == Action::Copy, || {
-                        Ok(())
-                    })?;
+                    let mode = if action == Action::Copy {
+                        PasteMode::CopyOnly
+                    } else {
+                        PasteMode::Original
+                    };
+                    daemon.paste(target, item, PasteGuard::replay(sequence), mode, || Ok(()))?;
                 } else if action != Action::Inspect {
                     println!("no eligible capture");
                 }
@@ -169,11 +172,12 @@ pub fn watch(
                 }
                 last = Some((sequence, item));
             }
-            Event::Warning(error) => {
+            Event::Warning(error) | Event::PasteFailed(error) => {
                 last = None;
                 eprintln!("warning={error}");
             }
             Event::Recovered(reason) => println!("recovered reason={reason}"),
+            Event::Paused(paused) => println!("paused={paused}"),
             Event::Stopped => break,
         }
     }

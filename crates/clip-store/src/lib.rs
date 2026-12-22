@@ -12,13 +12,13 @@ use std::{
 };
 
 use blob::StagedFormat;
-use clip_core::model::{ClipFormat, ClipItem, GroupNode, PREVIEW_CHARS};
+use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
 use import::ImportBytes;
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
 
-pub use search::{SearchHit, SearchPlan, SearchResult};
+pub use search::{HistoryRow, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -54,6 +54,17 @@ pub struct Stats {
     pub references: i64,
     pub raw_bytes: i64,
     pub stored_bytes: i64,
+}
+
+fn kind(name: &str) -> FormatKind {
+    match name {
+        "text" => FormatKind::Text,
+        "html" => FormatKind::Html,
+        "rtf" => FormatKind::Rtf,
+        "image" => FormatKind::Image,
+        "files" => FormatKind::Files,
+        _ => FormatKind::Custom,
+    }
 }
 
 impl Store {
@@ -143,6 +154,54 @@ impl Store {
             });
         }
         Ok(formats)
+    }
+
+    pub fn load(&self, id: i64) -> Result<ClipItem> {
+        let mut item = self
+            .db
+            .prepare_cached(
+                "SELECT group_id, primary_kind, preview_text, ocr_text, file_paths, note,
+                    quick_paste_key, source_app, source_title, image_width, image_height,
+                    is_sticky, sticky_order, dont_auto_delete, custom_hotkey, paste_count,
+                    created_at_ms, last_used_at_ms FROM clips WHERE id = ?",
+            )?
+            .query_row([id], |row| {
+                Ok(ClipItem {
+                    group_id: row.get(0)?,
+                    primary_kind: kind(&row.get::<_, String>(1)?),
+                    preview_text: row.get(2)?,
+                    ocr_text: row.get(3)?,
+                    file_paths: row
+                        .get::<_, String>(4)?
+                        .lines()
+                        .map(str::to_owned)
+                        .collect(),
+                    note: row.get(5)?,
+                    quick_paste_key: row.get(6)?,
+                    source_app: row.get(7)?,
+                    source_title: row.get(8)?,
+                    image_width: row.get(9)?,
+                    image_height: row.get(10)?,
+                    is_sticky: row.get(11)?,
+                    sticky_order: row.get(12)?,
+                    dont_auto_delete: row.get(13)?,
+                    custom_hotkey: row.get(14)?,
+                    paste_count: row.get(15)?,
+                    created_at_ms: row.get(16)?,
+                    last_used_at_ms: row.get(17)?,
+                    formats: Vec::new(),
+                })
+            })?;
+        item.formats = self.formats(id)?;
+        Ok(item)
+    }
+
+    pub fn record_use(&self, id: i64, at_ms: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE clips SET paste_count = paste_count + 1, last_used_at_ms = ? WHERE id = ?",
+            [at_ms, id],
+        )?;
+        Ok(())
     }
 
     pub fn delete(&self, id: i64) -> Result<bool> {

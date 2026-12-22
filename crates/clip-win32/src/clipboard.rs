@@ -1,5 +1,5 @@
 use std::{
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -27,7 +27,7 @@ use windows::{
     core::{Owned, PCWSTR},
 };
 
-use crate::{Error, Result};
+use crate::{Error, Popup, Result};
 
 const HISTORY: &str = "CanIncludeInClipboardHistory";
 const PREFIX: usize = 64 * 1024;
@@ -324,11 +324,46 @@ fn allocate(bytes: &[u8]) -> Result<Owned<HGLOBAL>> {
     }
 }
 
+pub struct PasteGuard {
+    expected: u32,
+    popup: Option<Popup>,
+}
+
+impl PasteGuard {
+    pub fn replay(sequence: u32) -> Self {
+        Self {
+            expected: sequence,
+            popup: None,
+        }
+    }
+
+    pub fn selection(popup: Popup) -> Self {
+        Self {
+            expected: sequence(),
+            popup: Some(popup),
+        }
+    }
+
+    fn check(&self, current: u32) -> Result<()> {
+        if self.expected != current || (self.popup.is_none() && current == 0) {
+            return Err(Error::Invalid("剪贴板已变化，已取消写回"));
+        }
+        if self
+            .popup
+            .is_some_and(|p| !p.is_visible() || !p.is_foreground())
+        {
+            return Err(Error::Invalid("焦点已变化，已取消写回"));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn write(
     owner: HWND,
     formats: &[ClipFormat],
     writes: &SelfWrites,
-    expected: Option<u32>,
+    guard: PasteGuard,
+    stopping: &AtomicBool,
 ) -> Result<u32> {
     if owner.is_invalid() || formats.is_empty() {
         return Err(Error::Invalid("missing clipboard owner or formats"));
@@ -343,11 +378,10 @@ pub(crate) fn write(
     }
 
     let _guard = Clipboard::open(Some(owner))?;
-    if expected.is_some_and(|seq| seq == 0 || seq != sequence()) {
-        return Err(Error::Invalid(
-            "clipboard changed before write, skipped stale replay",
-        ));
+    if stopping.load(Ordering::Acquire) {
+        return Err(Error::Stopped);
     }
+    guard.check(sequence())?;
     // SAFETY: The guard holds an exclusive open with a non-null clipboard owner.
     unsafe { EmptyClipboard()? };
     let result = prepared.into_iter().try_for_each(|(id, mem)| {
@@ -365,6 +399,14 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_change_during_load_or_backoff_invalidates_replay() {
+        let guard = PasteGuard::replay(8);
+        assert!(guard.check(8).is_ok());
+        assert!(guard.check(9).is_err());
+        assert!(PasteGuard::replay(0).check(0).is_err());
+    }
 
     #[test]
     fn native_global_memory_roundtrips_text_image_and_dropfiles() -> Result<()> {

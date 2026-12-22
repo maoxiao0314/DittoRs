@@ -1,4 +1,7 @@
-# Windows M3。按需复制为 config.toml，重启命令后生效。
+# DittoRS 启动时读取此文件，修改后请重启。
+# 弹窗位置可选 caret（输入光标）、mouse（鼠标）、center（居中）、last（上次位置）。
+anchor = "caret"
+hide_on_blur = true
 # 热键支持 Ctrl、Alt、Shift、Win 与字母、数字、反引号、Space 或 F1–F24 组合。
 hotkey = "Ctrl+`"
 plain_text = false

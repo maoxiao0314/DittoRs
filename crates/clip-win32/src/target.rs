@@ -8,7 +8,7 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, POINT, RECT},
         Graphics::Gdi::{
-            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
             MonitorFromPoint,
         },
         Security::{
@@ -48,7 +48,7 @@ pub struct Target {
     window: isize,
     focus: isize,
     tid: u32,
-    anchor: POINT,
+    pub(crate) anchor: POINT,
     pub app: String,
     pub pid: u32,
 }
@@ -72,7 +72,7 @@ pub fn enable_dpi() -> Result<()> {
     Ok(())
 }
 
-fn identity(hwnd: HWND) -> Option<(u32, u32)> {
+pub(crate) fn identity(hwnd: HWND) -> Option<(u32, u32)> {
     let mut pid = 0;
     // SAFETY: pid is writable and an expired HWND returns a zero thread ID.
     let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -164,7 +164,20 @@ pub fn snapshot() -> Result<Target> {
     })
 }
 
-fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result<Placement> {
+pub(crate) fn monitor_at(point: POINT) -> Result<(HMONITOR, RECT)> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: MonitorFromPoint borrows no memory. The output structure is writable and sized.
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).ok()?;
+        Ok((monitor, info.rcWork))
+    }
+}
+
+pub(crate) fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result<Placement> {
     let width = width.min(work.right.saturating_sub(work.left));
     let height = height.min(work.bottom.saturating_sub(work.top));
     if width <= 0 || height <= 0 {
@@ -181,16 +194,33 @@ fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result<Placement>
 impl Target {
     /// All dimensions and returned screen coordinates are physical pixels.
     pub fn placement(&self, width: i32, height: i32) -> Result<Placement> {
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: The snapshot point is passed by value. info is correctly sized and writable.
-        unsafe {
-            let monitor = MonitorFromPoint(self.anchor, MONITOR_DEFAULTTONEAREST);
-            GetMonitorInfoW(monitor, &mut info).ok()?;
+        let (_, work) = monitor_at(self.anchor)?;
+        clamp(self.anchor, work, width, height)
+    }
+
+    pub fn restore(&self) -> bool {
+        let hwnd = HWND(self.window as _);
+        if identity(hwnd) != Some((self.tid, self.pid)) {
+            return false;
         }
-        clamp(self.anchor, info.rcWork, width, height)
+        // SAFETY: We rechecked the captured process and thread. Windows decides activation rights.
+        unsafe { GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool() }
+    }
+
+    pub(crate) fn center(&self) -> POINT {
+        let hwnd = HWND(self.window as _);
+        let mut rect = RECT::default();
+        if identity(hwnd) == Some((self.tid, self.pid))
+            // SAFETY: rect is writable, and a vanished foreground window falls back to the snapshot.
+            && unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        {
+            POINT {
+                x: rect.left.midpoint(rect.right),
+                y: rect.top.midpoint(rect.bottom),
+            }
+        } else {
+            self.anchor
+        }
     }
 
     pub(crate) fn send(
@@ -210,12 +240,7 @@ impl Target {
         let Ok(other) = process(self.pid).and_then(|p| integrity(*p)) else {
             return Ok(PasteOutcome::InputBlocked);
         };
-        // SAFETY: The system checks activation rights. No input queues are attached.
-        unsafe {
-            if valid() && GetForegroundWindow() != hwnd {
-                let _ = SetForegroundWindow(hwnd);
-            }
-        }
+        self.restore();
         if other > own {
             return Ok(PasteOutcome::Elevated);
         }
@@ -409,6 +434,7 @@ mod tests {
             anchor: POINT::default(),
             app: String::new(),
         };
+        assert!(!stale.restore());
         let rule = PasteRule {
             keys: PasteKeys::CtrlV,
             delay_ms: 0,

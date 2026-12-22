@@ -1074,8 +1074,15 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "clip-app"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "clip-core",
+ "clip-store",
  "clip-win32",
  "gpui-kit",
+ "jiff 1.1.1",
+ "raw-window-handle",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
