@@ -62,11 +62,12 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | ↑ ↓ or Ctrl+P / Ctrl+N | Move through results |
 | Page Up / Page Down · Ctrl+Home / Ctrl+End | Move one page or to the first or last result. Hold Shift to extend a selection |
 | Ctrl+Shift+P / Ctrl+D | Show only pinned clips in the current search / toggle protection from automatic deletion |
-| Enter / Shift+Enter / Ctrl+Enter | Paste / paste plain text / copy only |
+| Enter / Shift+Enter / Ctrl+Enter | Paste with the default mode / use the other mode / copy only |
 | Alt+Enter / Ctrl+1–9 | Paste all formats / paste a numbered result |
 | Ctrl+click / Shift+click | Select in click order / select a range |
 | Ctrl+Shift+Enter / Ctrl+Shift+V | Paste in reverse order / transform text |
 | Ctrl+G / Ctrl+M / Ctrl+T | Browse groups / move clips / toggle pin |
+| F2 / Shift+F2 | Edit a text clip / rename the current group |
 | F4 / Alt+Q / F6 | Set an alias / find an alias / bind a global shortcut |
 | F3 / Ctrl+I / Ctrl+R | Preview / float an image on the desktop / run OCR again |
 | Ctrl+0 / Ctrl+wheel | Toggle fit and actual pixels / zoom in the original image view |
@@ -74,7 +75,11 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | Ctrl+Shift+L / Ctrl+L | Open the vault / lock it while inside |
 | Ctrl+O / Ctrl+, | Import from Ditto / open settings |
 
-Plain-text paste keeps images and files in their original formats. In the tray menu you can pause capture before copying confidential material.
+Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag the lower-right corner to resize. Plain-text mode leaves images and files intact.
+
+Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or neither. [Example configuration](docs/windows-config.example.toml)
+
+In the text editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
 
 ## Import from Ditto
 
@@ -95,9 +100,11 @@ The last search skips 20 matching clips and prints the next 20. Add `--count-onl
 
 **Ordinary history, screenshots and their backups are unencrypted.** The default policy skips detected credentials in live text. You can switch to `ephemeral` for temporary memory storage or initialize the vault and select `vault`. Detection can miss secrets. Existing clips and imports stay in ordinary history.
 
+In **Settings → Data**, count and age limits apply to ordinary history, including imports. Both default to unlimited. Pinned clips and clips marked Keep are exempt. Capture size limits apply to new copies. **Privacy** lets you ignore specific executables and, optionally, unknown sources.
+
 Settings can export a snapshot or restore a trusted archive into a new profile. Restoring restarts the app and retains the previous profile. Backups include configuration, a consistent database snapshot, referenced blobs and the encrypted vault if present. Keep your vault passphrase safe. A backup cannot recover it.
 
-The CLI accepts a new archive name and restores only to a new or empty directory. Quit the tray app before `doctor` so it can check both hotkeys.
+The CLI accepts a new archive name and restores only to a new or empty directory. Quit the tray app before `doctor` so it can check all configured global shortcuts.
 
 ```powershell
 .\dittors-cli.exe backup .\history.tar

@@ -19,6 +19,12 @@ The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/
 
 [Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. The Windows bridge resolves `auto` from the user's UI language. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
 
+## Settings and shortcuts
+
+The Windows [configuration schema](../crates/clip-win32/src/config.rs) owns defaults, process normalization, validation and TOML field names. The [shortcut table](../crates/clip-win32/src/keymap.rs) defines each action once, including its default binding and both labels. The popup resolves commands through this table. The Windows listener owns global registrations and checks per-clip bindings before changing them.
+
+The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI requests. It keeps the exact accepted file text separate from the active configuration. The [TOML editor](../crates/clip-app/src/preferences.rs) stages a comment-preserving edit, validates the candidate and checks registrations before publication. If the source changed or publication fails, it restores the previous runtime configuration. A reload invalidates open [form drafts](../crates/clip-app/src/quick_paste/settings.rs). [Profile operations](../crates/clip-app/src/settings.rs) own startup, export and restore.
+
 ## From capture to paste
 
 1. The message thread schedules work on clipboard updates. A worker debounces bursts, checks the owner, sequence and privacy markers, and requests approved formats within byte limits. [Windows edge cases](WINDOWS_PITFALLS.md) describe the ordering constraints.
@@ -33,6 +39,8 @@ The [schema](../crates/clip-store/src/schema.sql) and [connection settings](../c
 BLAKE3 over the original bytes identifies a blob. An object lives under `blobs/aa/bb/` using the first four hex digits of its digest. The default codec is Zstd. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
 
 FTS5 indexes previews, OCR text, file paths, notes, aliases and source applications. [Search](../crates/clip-store/src/search.rs) routes individual terms of at least three characters to the trigram index. Shorter terms use escaped `LIKE` predicates, including within mixed queries. Group, type, retention and pin filters narrow results. Pinned weight, last use and ID give rows a stable order.
+
+[Text edits and retention](../crates/clip-store/src/maintenance.rs) run on the history writer. An in-place edit replaces the paste formats and indexed text in one transaction. The editor rejects detected secrets on both read and save. Count and age limits use creation time, with ID as the tie-breaker. The application checks at startup, after import, after changes and every 15 minutes. Pins and protected clips do not count toward the limit. Readers and backups hold shared file locks while they need blob contents. Collection defers deletion when an exclusive lock is unavailable.
 
 ## Design decisions and limits
 
