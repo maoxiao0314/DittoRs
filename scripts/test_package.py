@@ -128,6 +128,7 @@ class PackageTest(unittest.TestCase):
                 "README_zh.md",
                 "CHANGELOG.md",
                 "docs/windows-config.example.toml",
+                "assets/screenshots/demo.gif",
                 "assets/screenshots/quick-paste-dark.png",
                 "assets/screenshots/quick-paste-light.png",
                 "assets/screenshots/quick-paste-en-dark.png",

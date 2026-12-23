@@ -81,7 +81,7 @@ jobs:
               'dittors.exe', 'dittors-cli.exe', 'README.md', 'README_zh.md', 'LICENSE', 'CHANGELOG.md',
               'docs\windows-config.example.toml', 'assets\screenshots\quick-paste-dark.png',
               'assets\screenshots\quick-paste-light.png', 'assets\screenshots\quick-paste-en-dark.png',
-              'assets\screenshots\quick-paste-en-light.png'
+              'assets\screenshots\quick-paste-en-light.png', 'assets\screenshots\demo.gif'
             )
             foreach ($file in $payload) {
               if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash "portable\DittoRs\$file").Hash) {

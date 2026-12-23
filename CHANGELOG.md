@@ -1,18 +1,39 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 · Clipboard capture and Quick Paste
 
-- Quick Paste keeps the previous results visible while typing. Search, results, preview and hints redraw independently. Keyboard navigation during a search applies to the new results.
-- Rapid wheel scrolling now follows the wheel immediately. Reversing direction cancels the remaining travel. New thumbnails load when scrolling stops.
-- Filter by links or code, see matched text and image thumbnails in history, and use per-row actions. Deleting a clip requires confirmation and removes its shortcut and queue entries.
-- Copy colors as HEX, RGB or HSL. Image previews reuse reduced pixels within a 24 MiB budget that clears on hide or vault lock.
-- Settings and the editor wrap long labels. Short transitions follow Windows animation preferences.
+**Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.0/README_zh.md)
+
+### Capture and privacy
+
+- Read each available clipboard update immediately and retry empty or busy reads. In a Windows 11 test, all ten commands copied from an Edge page at 20 ms intervals arrived in order. Windows cannot recover a copy overwritten before the first read.
+- Merge matching formats received within two seconds. A screenshot published as DIB, DIBV5 and PNG can now occupy one row. Text matching normalizes line endings, and file matching ignores list order. Recopying later brings the existing capture forward with fresh formats. Imported rows remain separate.
+- Fixed credential false positives for common shell commands. Check `capture.log` for skip reasons without clipboard text. You can now ignore unidentified sources under Privacy.
+- Fixed stale vault reveals after locking, revoked pending copies on failed reauthentication and tightened privacy checks on clipboard writes.
+
+### Quick Paste and settings
+
+- Click the tray icon to toggle history. Drag the title or an empty part of the header to move the window. Ctrl+Shift+K keeps it open across apps. Switching apps leaves settings, forms, menus and the editor open and locks the vault.
+- Record or reset 42 shortcuts, configure per-app rules, choose mouse actions, density and paste mode, and set retention and capture limits inline. Pinned and protected clips are exempt from cleanup. Active backups retain their payloads.
+- Press F2 to edit a text clip or save a new copy. Export images as PNG or WebP. Copy colors as HEX, RGB or HSL. Filter by link or code, see highlighted matches and use actions on hover. Deleting a queued clip no longer disrupts an active paste.
+- Keep results visible while typing and refresh the open list after capture. Rapid scrolling follows the wheel without accumulating extra travel. The 24 MiB thumbnail cache clears on hide or vault lock. Transitions follow Windows animation settings.
+- Updated GPUI Kit to 1.1.0 and added dependency, license and package integrity checks.
+
+### Upgrade
+
+Exit DittoRs from the tray. Run the new MSI, use `scoop update dittors` or preserve the existing `data` directory when replacing portable files. The downloads are unsigned. Verify them against `SHA256SUMS.txt`.
 
 ### 中文说明
 
-快速粘贴在连续输入时保留上一页，按区域更新列表和预览。快滚时列表跟随滚轮移动，反向立即取消原有惯性，停下后再加载可见行的缩略图。
+- 复制后立即读取，遇到空内容或占用时重试。Windows 11 上用 Edge 页面间隔 20 ms 连续复制 10 条命令，全部按序入库。若首次读取前内容已被覆盖，Windows 无法找回。
+- 两秒内收到同一内容的补充格式时原地合并。截图按像素和尺寸识别，文本统一换行，文件列表忽略顺序。稍后再次复制会更新原条目的格式和排序，导入记录独立保留。
+- 修复常见命令被误判为凭据的问题。可在隐私页忽略未知来源，在 `capture.log` 中查看跳过原因，日志不含剪贴板正文。修复保险库锁定后旧请求仍可能显示明文的问题，重新验证失败时撤销待处理的复制。
+- 单击托盘图标切换窗口，拖动标题或顶栏空白处移动窗口，Ctrl+Shift+K 固定窗口。切换应用时设置、表单、菜单和编辑器保持打开，保险库会锁定。
+- 支持录制和重置 42 项快捷键，按应用设置规则，调整鼠标动作、列表密度和默认粘贴模式。保留策略与捕获限制可直接填写。清理时保护置顶、永不清理条目及备份正在使用的载荷。
+- F2 编辑文本或另存为新条目，图片可导出 PNG 或 WebP，色卡可复制 HEX、RGB 或 HSL。新增链接与代码筛选、命中高亮、缩略图和悬停操作。删除队列项不再打断当前粘贴。
+- 输入时保留原列表，捕获后刷新当前窗口。快速滚动不再累积延迟位移。隐藏窗口或锁定保险库会清空 24 MiB 缩略图缓存，动效遵循系统设置。升级到 GPUI Kit 1.1.0，补充依赖、许可证和安装包完整性检查。
 
-新增链接与代码筛选、命中高亮、行内图片缩略图和悬停操作。删除单条记录需确认，并同步移除对应热键和队列项。色卡支持复制 HEX、RGB 与 HSL。隐藏窗口或锁定保险库会清空缩略图缓存。设置和编辑器适配长文案，动效遵循系统偏好。
+升级前请从托盘退出。安装版运行新版 MSI，Scoop 用户执行 `scoop update dittors`，便携版保留原有 `data` 目录。下载文件未签名，请核对 `SHA256SUMS.txt`。
 
 ## v0.4.0 · Windows distribution
 
