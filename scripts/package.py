@@ -1,4 +1,4 @@
-"""Package a Windows x64 release with Python 3.11+ and WiX Toolset 3.14."""
+"""Package Windows x64 and optional ARM64 releases with Python 3.11+ and WiX Toolset 3.14."""
 
 import argparse
 import hashlib
@@ -33,10 +33,21 @@ def stage_markdown(path: str, stage: Path, files: tuple[str, ...], base: str) ->
     (stage / path).write_text(text, encoding="utf-8", newline="\n")
 
 
+def check_machine(path: Path, expected: int) -> None:
+    with path.open("rb") as exe:
+        header = exe.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise SystemExit(f"Invalid PE header in {path}")
+        exe.seek(int.from_bytes(header[60:], "little"))
+        if exe.read(6) != b"PE\0\0" + expected.to_bytes(2, "little"):
+            raise SystemExit(f"Expected PE machine {expected:#06x} in {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="expected Git tag (vX.Y.Z)")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--arm64-bin-dir", type=Path, help="include ARM64 alongside x64")
     parser.add_argument("--dist", type=Path, default=ROOT / "target/dist")
     parser.add_argument(
         "--zip-only", action="store_true", help="skip the MSI installer"
@@ -58,8 +69,6 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         stage = Path(tmp)
         binaries = ("dittors.exe", "dittors-cli.exe")
-        for path in binaries:
-            shutil.copy(args.bin_dir / path, stage / path)
         docs = (
             "LICENSE",
             "README.md",
@@ -80,26 +89,30 @@ def main() -> None:
             else:
                 shutil.copyfile(ROOT / path, stage / path)
 
-        portable = stage / f"dittors-{tag}-x86_64-pc-windows-msvc.zip"
-        with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
-            for path in (*binaries, *docs):
-                archive.write(stage / path, f"DittoRs/{path}")
-            archive.writestr("DittoRs/portable.flag", b"")
-
-        artifacts = [portable]
+        builds = [("x86_64", "x64", 0x8664, args.bin_dir)]
+        if args.arm64_bin_dir:
+            builds.append(("aarch64", "arm64", 0xAA64, args.arm64_bin_dir))
         if not args.zip_only:
-            msi = stage / f"DittoRs-{version}-windows-x64.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
             shutil.copyfile(ROOT / "assets/dittors.ico", stage / "assets/dittors.ico")
             wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
+
+        artifacts = []
+        for cpu, arch, machine, binary_dir in builds:
+            for path in binaries:
+                shutil.copyfile(binary_dir / path, stage / path)
+                check_machine(stage / path, machine)
+            portable = stage / f"dittors-{tag}-{cpu}-pc-windows-msvc.zip"
+            with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
+                for path in (*binaries, *docs):
+                    archive.write(stage / path, f"DittoRs/{path}")
+                archive.writestr("DittoRs/portable.flag", b"")
+            artifacts.append(portable)
+            if args.zip_only:
+                continue
+            msi = stage / f"DittoRs-{version}-windows-{arch}.msi"
             subprocess.run(
-                [
-                    wix / "candle.exe",
-                    "-arch",
-                    "x64",
-                    f"-dVersion={version}",
-                    "dittors.wxs",
-                ],
+                [wix / "candle.exe", "-arch", arch, f"-dVersion={version}", "dittors.wxs"],
                 cwd=stage,
                 check=True,
             )

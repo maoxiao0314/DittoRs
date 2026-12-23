@@ -1,18 +1,26 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?if $(sys.BUILDARCH) = arm64 ?>
+    <?define AppGuid="EDF8B6BA-E27C-4ED9-9CD2-3CBC98776882" ?>
+    <?define CliGuid="E73DD60C-F58F-49F3-A34A-FBA0EF4AC213" ?>
+  <?else?>
+    <?define AppGuid="D3E7FDAE-24EF-4AF8-8AA7-156FAB455580" ?>
+    <?define CliGuid="84CA6524-C97A-4DA1-813A-92026F4FD0CD" ?>
+  <?endif?>
   <Product Id="*" Name="DittoRs" Manufacturer="DittoRs" Language="1033"
            Version="$(var.Version)" UpgradeCode="8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
     <Icon Id="DittoRs.ico" SourceFile="assets/dittors.ico"/>
     <Property Id="ARPPRODUCTICON" Value="DittoRs.ico"/>
-    <MajorUpgrade DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
+    <!-- The same release can replace an emulated x64 installation on ARM64. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
     <Media Id="1" Cabinet="dittors.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramMenuFolder"/>
       <Directory Id="LocalAppDataFolder">
         <Directory Id="Programs" Name="Programs">
           <Directory Id="INSTALLDIR" Name="DittoRS">
-            <Component Id="App" Guid="D3E7FDAE-24EF-4AF8-8AA7-156FAB455580" Win64="yes">
+            <Component Id="App" Guid="$(var.AppGuid)" Win64="yes">
               <File Id="ClipApp" Source="dittors.exe"/>
               <Shortcut Id="StartMenu" Name="DittoRs" Directory="ProgramMenuFolder"
                         Target="[INSTALLDIR]dittors.exe" WorkingDirectory="INSTALLDIR"/>
@@ -21,7 +29,7 @@
               <RemoveFolder Id="CleanInstallDir" On="uninstall"/>
               <RemoveFolder Id="CleanEmptyProgramsDir" Directory="Programs" On="uninstall"/>
             </Component>
-            <Component Id="Cli" Guid="84CA6524-C97A-4DA1-813A-92026F4FD0CD" Win64="yes">
+            <Component Id="Cli" Guid="$(var.CliGuid)" Win64="yes">
               <File Id="ClipCli" Source="dittors-cli.exe"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Cli"
                              Type="integer" Value="1" KeyPath="yes"/>

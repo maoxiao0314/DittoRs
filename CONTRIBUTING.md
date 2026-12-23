@@ -64,7 +64,7 @@ python scripts/package.py
 python scripts/update_scoop.py
 ```
 
-Packaging writes the ZIP, per-user MSI and checksums to `target\dist`. Use `--bin-dir` for another binary directory and `--dist` for a clean output directory. The last command checks the ZIP against the Scoop layout and both checksum files without changing the bucket.
+Packaging writes the ZIP, per-user MSI and checksums to `target\dist`. Use `--bin-dir` for another binary directory and `--dist` for a clean output directory. The last command checks the ZIP against the Scoop layout and both checksum files without changing the bucket. See [Windows targets](docs/SIGNING.md#windows-targets) to package x64 and ARM64 together.
 
 ## Publishing
 
@@ -86,7 +86,7 @@ Review the version, URL and SHA-256 and commit that file to `main` so `scoop upd
 
 ### WinGet
 
-On Windows, use the same release directory. The helper verifies the MSI checksum and reads its product code without installing it. Omit `-ReleaseDir` to download the MSI and checksums from GitHub instead.
+On Windows, use the same release directory. The helper verifies each MSI checksum and reads its product code without installing it. Omit `-ReleaseDir` to download the MSI and checksums from GitHub instead.
 
 ```powershell
 $dir = .\scripts\New-WinGetManifest.ps1 -Version $version -ReleaseDir $dist

@@ -11,34 +11,30 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
-  build:
+  package:
+    needs: checks
     runs-on: windows-latest
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
-      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Match the tag to the workspace version
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binaries-*
+          path: target
+      - name: Package the verified x64 and ARM64 binaries
+        run: python scripts/package.py --tag "$env:GITHUB_REF_NAME" --bin-dir target/binaries-x64 --arm64-bin-dir target/binaries-arm64
+      - name: Verify MSI platforms without installing ARM64 on x64
         run: |
-          $meta = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
-          foreach ($name in 'clip-app', 'clip-cli') {
-            $package = $meta.packages | Where-Object { $_.name -eq $name }
-            if ("v$($package.version)" -cne $env:GITHUB_REF_NAME) {
-              throw "Tag $env:GITHUB_REF_NAME must match $name v$($package.version)"
-            }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          foreach ($arch in 'x64', 'arm64') {
+            $file = Get-Item "target/dist/*-windows-$arch.msi"
+            $db = $installer.OpenDatabase($file.FullName, 0)
+            $summary = $db.SummaryInformation(0)
+            if ($summary.Property(7) -ne "$arch;1033") { throw "Wrong MSI architecture for $file" }
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
           }
-      - name: Build the Windows app and CLI
-        run: |
-          # Append to the repository's stack and static CRT flags.
-          $maps = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.") | ConvertTo-Json -Compress
-          cargo --config "target.x86_64-pc-windows-msvc.rustflags=$maps" build --locked --release --workspace
-      - name: Check runtime imports and report executable sizes
-        run: ./scripts/Test-ReleaseBinaries.ps1
-      - name: Package the portable ZIP and per-user installer
-        run: python scripts/package.py --tag "$env:GITHUB_REF_NAME"
       - name: Check package manager metadata against the candidate files
         run: |
           $ErrorActionPreference = 'Stop'
@@ -73,7 +69,7 @@ jobs:
           & $cli --data-dir restored restore test.tar
           $stats = & $cli --data-dir restored stats
           if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Invalid restore: $stats" }
-          $msi = (Get-Item target/dist/*.msi).FullName
+          $msi = (Get-Item target/dist/*-windows-x64.msi).FullName
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart"
           if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\DittoRS'
@@ -102,13 +98,13 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64
+          name: windows-packages
           path: target/dist/
           if-no-files-found: error
           compression-level: 0
 
   provenance:
-    needs: [checks, build]
+    needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -117,7 +113,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: windows-x64
+          name: windows-packages
           path: dist
       - name: Attest final Windows packages and checksums
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -139,7 +135,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: windows-x64
+          name: windows-packages
           path: dist
       - name: Verify checksums and publish
         env:
@@ -153,8 +149,12 @@ jobs:
             Where-Object { $_.StartsWith("$tag ") }
           if (!$notes) { throw "Missing release notes for $tag" }
           ($notes -split '\r?\n', 2)[1].Trim() | Set-Content -Encoding utf8 release-notes.md
-          $files = @("dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi")
+          $files = @(
+            "dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi",
+            "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-arm64.msi"
+          )
           $sums = Get-Content dist/SHA256SUMS.txt
+          if ($sums.Count -ne $files.Count) { throw 'Unexpected checksum count' }
           $assets = @('dist/SHA256SUMS.txt')
           foreach ($file in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 "dist/$file").Hash.ToLowerInvariant()

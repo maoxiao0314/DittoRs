@@ -19,6 +19,10 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def pe(machine):
+    return b"MZ".ljust(60, b"\0") + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little")
+
+
 def links(markdown):
     yield from re.findall(r"\]\(\s*([^\s)]+)", markdown)
     yield from re.findall(r"""(?:src|href)=["']([^"']+)""", markdown)
@@ -48,7 +52,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(product.get("Id"), "*")
         self.assertEqual(product.get("Name"), "DittoRs")
         self.assertEqual(product.find("{*}Package").get("InstallScope"), "perUser")
-        self.assertIsNotNone(product.find("{*}MajorUpgrade"))
+        self.assertEqual(product.find("{*}MajorUpgrade").get("AllowSameVersionUpgrades"), "yes")
         install = product.find(
             ".//{*}Directory[@Id='LocalAppDataFolder']/{*}Directory[@Name='Programs']"
             "/{*}Directory[@Id='INSTALLDIR']"
@@ -75,7 +79,7 @@ class PackageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for exe in ("dittors.exe", "dittors-cli.exe"):
-                (root / exe).write_bytes(b"test")
+                (root / exe).write_bytes(pe(0x8664))
             subprocess.run(
                 [sys.executable, str(ROOT / "scripts/package.py"), "--zip-only",
                  "--bin-dir", directory, "--dist", directory, "--tag", tag],
@@ -113,7 +117,11 @@ class PackageTest(unittest.TestCase):
             script.parent.mkdir()
             bucket.parent.mkdir()
             shutil.copyfile(ROOT / "scripts/update_scoop.py", script)
-            shutil.copyfile(ROOT / "bucket/dittors.json", bucket)
+            shutil.copyfile(ROOT / "scripts/package.py", root / "scripts/package.py")
+            old = json.loads((ROOT / "bucket/dittors.json").read_text())
+            for part in (old, old["autoupdate"]):
+                part["architecture"].pop("arm64", None)
+            bucket.write_text(json.dumps(old))
             before = bucket.read_bytes()
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
             package = root / "dittors-v1.2.3-x86_64-pc-windows-msvc.zip"
@@ -124,7 +132,7 @@ class PackageTest(unittest.TestCase):
             def build(*extra):
                 with ZipFile(package, "w") as archive:
                     for name in ["dittors.exe", "dittors-cli.exe", *extra]:
-                        archive.writestr(f"DittoRs/{name}", b"")
+                        archive.writestr(f"DittoRs/{name}", pe(0x8664) if name.endswith(".exe") else b"")
                 digest = hashlib.sha256(package.read_bytes()).hexdigest()
                 line = f"{digest}  {package.name}\n"
                 sums.write_text(line)
@@ -166,6 +174,104 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(actual["hash"], digest)
             self.assertEqual(actual["url"], f"{updated['homepage']}/releases/download/v1.2.3/{package.name}")
 
+            before = bucket.read_bytes()
+            arm = root / package.name.replace("x86_64", "aarch64")
+            arm_sidecar = root / f"{arm.name}.sha256"
+
+            def add_arm(machine):
+                with ZipFile(arm, "w") as archive:
+                    archive.writestr("DittoRs/dittors.exe", pe(machine))
+                    archive.writestr("DittoRs/dittors-cli.exe", pe(0xAA64))
+                    archive.writestr("DittoRs/portable.flag", b"")
+                arm_hash = hashlib.sha256(arm.read_bytes()).hexdigest()
+                arm_sidecar.write_text(f"{arm_hash}  {arm.name}\n")
+                sums.write_text(sidecar.read_text() + arm_sidecar.read_text())
+                return arm_hash
+
+            add_arm(0x8664)
+            rejected()
+            add_arm(0xAA64)
+            arm_sidecar.write_text("")
+            rejected()
+            add_arm(0xAA64)
+            sums.write_text(sidecar.read_text())
+            rejected()
+            arm_hash = add_arm(0xAA64)
+            subprocess.run([*verify, "--write"], check=True, capture_output=True)
+            dual = json.loads(bucket.read_text())
+            self.assertEqual(dual["architecture"]["64bit"], actual)
+            self.assertEqual(dual["architecture"]["arm64"]["hash"], arm_hash)
+            template = dual["autoupdate"]["architecture"]["arm64"]["url"]
+            self.assertEqual(template.replace("$version", "1.2.3"), dual["architecture"]["arm64"]["url"])
+            before = bucket.read_bytes()
+            arm.unlink()
+            arm_sidecar.unlink()
+            sums.write_text(sidecar.read_text())
+            rejected()
+
+    def test_multi_arch_release_checks_each_exe_and_hashes_both_packages(self):
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "dist"
+            command = [sys.executable, str(ROOT / "scripts/package.py"), "--dist", str(dist),
+                       "--bin-dir", str(root / "x64"), "--arm64-bin-dir", str(root / "arm64")]
+            for arch in ("x64", "arm64"):
+                (root / arch).mkdir()
+                for exe in ("dittors.exe", "dittors-cli.exe"):
+                    (root / arch / exe).write_bytes(pe(0x8664))
+            (root / "arm64/dittors.exe").write_bytes(pe(0xAA64))
+            result = subprocess.run([*command, "--zip-only"], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"dittors-cli.exe", result.stderr)
+            self.assertFalse(list(dist.glob("*")))
+            (root / "arm64/dittors-cli.exe").write_bytes(pe(0xAA64))
+            msi = os.environ.get("WIX") or shutil.which("candle.exe")
+            if not msi:
+                command.append("--zip-only")
+            subprocess.run(command, check=True, capture_output=True)
+            lines = (dist / "SHA256SUMS.txt").read_text().splitlines()
+            self.assertEqual(len(lines), 4 if msi else 2)
+            for cpu, arch in [("x86_64", "x64"), ("aarch64", "arm64")]:
+                package = dist / f"dittors-v{version}-{cpu}-pc-windows-msvc.zip"
+                with ZipFile(package) as archive:
+                    self.assertIn("DittoRs/portable.flag", archive.namelist())
+                    for exe in ("dittors.exe", "dittors-cli.exe"):
+                        self.assertEqual(archive.read(f"DittoRs/{exe}"), (root / arch / exe).read_bytes())
+                artifacts = [package]
+                if msi:
+                    artifacts.append(dist / f"DittoRs-{version}-windows-{arch}.msi")
+                for item in artifacts:
+                    line = f"{hashlib.sha256(item.read_bytes()).hexdigest()}  {item.name}"
+                    self.assertIn(line, lines)
+                    self.assertEqual((dist / f"{item.name}.sha256").read_text(), line + "\n")
+
+            if msi and shutil.which("pwsh"):
+                generate = [
+                    "pwsh", "-NoProfile", "-File", str(ROOT / "scripts/New-WinGetManifest.ps1"),
+                    "-Version", version, "-ReleaseDir", str(dist), "-OutputRoot", str(root / "winget"),
+                ]
+                subprocess.run(generate, check=True, capture_output=True)
+                folder = root / "winget/manifests/m/maoxiao0314/DittoRs" / version
+                manifest = (folder / "maoxiao0314.DittoRs.installer.yaml").read_text()
+                for arch in ("x64", "arm64"):
+                    self.assertIn(f"- Architecture: {arch}", manifest)
+                    self.assertIn(f"DittoRs-{version}-windows-{arch}.msi", manifest)
+                self.assertEqual(len(set(re.findall("ProductCode: (.+)", manifest))), 2)
+                arm = dist / f"DittoRs-{version}-windows-arm64.msi"
+                other = dist / f"DittoRs-{version}-windows-x64.msi"
+                shutil.copyfile(other, arm)
+                digest = hashlib.sha256(arm.read_bytes()).hexdigest()
+                lines = [line for line in lines if not line.endswith(arm.name)]
+                sums = dist / "SHA256SUMS.txt"
+                sums.write_text("\n".join(lines + [f"{digest}  {arm.name}"]) + "\n")
+                result = subprocess.run(generate, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"platform", result.stderr)
+                sums.write_text("\n".join(lines) + "\n")
+                self.assertNotEqual(subprocess.run(generate, capture_output=True).returncode, 0)
+
     def test_portable_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -195,7 +301,7 @@ class PackageTest(unittest.TestCase):
             for name in files:
                 path = (release if name.endswith(".exe") else root) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(name.encode())
+                path.write_bytes(pe(0x8664) if name.endswith(".exe") else name.encode())
             (release / "history.db").touch()
             (root / "assets/screenshots/private.png").touch()
 
@@ -214,7 +320,8 @@ class PackageTest(unittest.TestCase):
                     [f"DittoRs/{name}" for name in [*files, "portable.flag"]],
                 )
                 for name in files:
-                    self.assertEqual(archive.read(f"DittoRs/{name}"), name.encode())
+                    expected = (release / name).read_bytes() if name.endswith(".exe") else name.encode()
+                    self.assertEqual(archive.read(f"DittoRs/{name}"), expected)
                 self.assertEqual(archive.read("DittoRs/portable.flag"), b"")
             digest = hashlib.sha256(package.read_bytes()).hexdigest()
             self.assertEqual(
@@ -227,7 +334,7 @@ class PackageTest(unittest.TestCase):
             alternate = root / "custom output"
             alternate.mkdir()
             for exe in ("dittors.exe", "dittors-cli.exe"):
-                (alternate / exe).write_bytes(b"custom")
+                (alternate / exe).write_bytes(pe(0x8664) + b"custom")
             other = root / "other dist"
             subprocess.run(
                 [*command, tag, "--bin-dir", alternate, "--dist", other],
@@ -237,7 +344,7 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256(package.read_bytes()).hexdigest(), digest)
             with ZipFile(other / package.name) as archive:
                 for exe in ("dittors.exe", "dittors-cli.exe"):
-                    self.assertEqual(archive.read(f"DittoRs/{exe}"), b"custom")
+                    self.assertEqual(archive.read(f"DittoRs/{exe}"), pe(0x8664) + b"custom")
 
             if os.environ.get("WIX") or shutil.which("candle.exe"):
                 shutil.copyfile(ROOT / "scripts/dittors.wxs", script.with_name("dittors.wxs"))
@@ -260,6 +367,8 @@ class PackageTest(unittest.TestCase):
                     folder = root / "winget/manifests/m/maoxiao0314/DittoRs" / version
                     installer = (folder / "maoxiao0314.DittoRs.installer.yaml").read_text()
                     self.assertIn(f"InstallerSha256: {digest.upper()}", installer)
+                    self.assertIn("MinimumOSVersion: 10.0.19045.0", installer)
+                    self.assertIn("- Architecture: x64", installer)
 
 
 if __name__ == "__main__":

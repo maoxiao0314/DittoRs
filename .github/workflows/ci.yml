@@ -80,18 +80,58 @@ jobs:
       - run: cargo check --locked --workspace --all-targets
 
   release-size:
-    # The tag workflow checks the actual binaries it packages.
-    if: github.ref_type != 'tag'
     runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo build --locked --release --workspace
-      - run: ./scripts/Test-ReleaseBinaries.ps1
+      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target "$env:TARGET"
+      - name: Select the host shader compiler for cross builds
+        if: matrix.arch == 'arm64'
+        run: |
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem "$sdk\*\x64\fxc.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK x64 fxc.exe was not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - name: Check ARM64 targets with Clippy
+        if: matrix.arch == 'arm64'
+        run: cargo clippy --locked --workspace --all-targets --target "$env:TARGET" -- -D warnings
+      - name: Build the Windows app and CLI
+        run: |
+          # Append to the repository's stack and static CRT flags.
+          $maps = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.") | ConvertTo-Json -Compress
+          cargo --config "target.$env:TARGET.rustflags=$maps" build --locked --release --workspace --target "$env:TARGET"
+      - name: Check machine type, runtime imports and binary sizes
+        run: ./scripts/Test-ReleaseBinaries.ps1 -BinDir "target/$env:TARGET/release" -Architecture ${{ matrix.arch }}
+      - name: Check binary versions against the release tag
+        if: github.ref_type == 'tag'
+        run: |
+          $app = Get-Item "target/$env:TARGET/release/dittors.exe"
+          if ("v$($app.VersionInfo.FileVersion)" -cne $env:GITHUB_REF_NAME) { throw 'Wrong application version' }
+          $meta = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
+          $cli = $meta.packages | Where-Object name -eq 'clip-cli'
+          if ("v$($cli.version)" -cne $env:GITHUB_REF_NAME) { throw 'Wrong CLI version' }
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: binaries-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/dittors.exe
+            target/${{ matrix.target }}/release/dittors-cli.exe
+          if-no-files-found: error
+          retention-days: 3
 
   windows:
     runs-on: windows-latest
@@ -107,7 +147,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check Windows scripts and packaging
         run: |
-          Get-ChildItem scripts -Filter '*.ps1' | ForEach-Object {
+          Get-ChildItem scripts -Recurse -Filter '*.ps1' | ForEach-Object {
             $null = [scriptblock]::Create((Get-Content -Raw -LiteralPath $_.FullName))
           }
           python -m unittest discover -s scripts
