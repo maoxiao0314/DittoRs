@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Quick Paste keeps the previous results visible while typing. Search, results, preview and hints redraw independently. Keyboard navigation during a search applies to the new results.
+- Rapid wheel scrolling now follows the wheel immediately. Reversing direction cancels the remaining travel. New thumbnails load when scrolling stops.
+- Filter by links or code, see matched text and image thumbnails in history, and use per-row actions. Deleting a clip requires confirmation and removes its shortcut and queue entries.
+- Copy colors as HEX, RGB or HSL. Image previews reuse reduced pixels within a 24 MiB budget that clears on hide or vault lock.
+- Settings and the editor wrap long labels. Short transitions follow Windows animation preferences.
+
+### 中文说明
+
+快速粘贴在连续输入时保留上一页，按区域更新列表和预览。快滚时列表跟随滚轮移动，反向立即取消原有惯性，停下后再加载可见行的缩略图。
+
+新增链接与代码筛选、命中高亮、行内图片缩略图和悬停操作。删除单条记录需确认，并同步移除对应热键和队列项。色卡支持复制 HEX、RGB 与 HSL。隐藏窗口或锁定保险库会清空缩略图缓存。设置和编辑器适配长文案，动效遵循系统偏好。
+
 ## v0.4.0 · Windows distribution
 
 **Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.4.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.4.0/README_zh.md)
@@ -78,7 +92,7 @@ Install `DittoRS-0.2.0-windows-x64.msi` for the current user or extract the enti
 
 ### Windows 11 x64
 
-The [dark](assets/screenshots/quick-paste-dark.png) and [light](assets/screenshots/quick-paste-light.png) screenshots show the Windows 11 build at 150% scaling with a pinned JSON clip. The 11 clips and application labels are synthetic.
+The original Windows 11 screenshots at 150% scaling used 11 synthetic clips and application labels, including a pinned JSON clip.
 
 - Search local clipboard history by text, application, format, group, pin state, file path or offline OCR. Remove individual filters from the search bar.
 - Organize clips into nested groups, transform text, bind shortcuts, paste a selection or advance through a queue. Open menus and selections survive a background refresh.

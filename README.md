@@ -17,7 +17,7 @@ A native **Windows 11 x64** clipboard manager written in Rust. Keep [Ditto](http
   <img src="assets/screenshots/quick-paste-en-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
 </picture>
 
-*DittoRs v0.4.0 in English, previewing a pinned JSON clip. Windows 11 at 150% scaling, with synthetic data. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
+*Quick Paste in English, previewing a pinned JSON clip. Windows 11 at 150% scaling, with synthetic data. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
 
 ## Get started
 
@@ -51,6 +51,8 @@ scoop install dittors/dittors
 Open **DittoRs** from Start. Exit the tray app before running `scoop update dittors`. Scoop keeps the entire `data` folder, including history, settings and the vault. The MSI and Scoop editions use separate profiles. Back up before switching.
 
 ## Find and paste
+
+Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **All** clears the type while keeping other filters. Hover over a result to pin, copy, edit, float an image or delete the clip. Select a color to copy its HEX, RGB or HSL value from the preview.
 
 Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 

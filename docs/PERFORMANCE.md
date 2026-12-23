@@ -35,3 +35,28 @@ The [idle test](TESTING.md#focus-and-idle-resources) sampled a ten-minute sessio
 Use a fresh destination per build. Follow the [synthetic import procedure](TESTING.md#test-a-ditto-import) with and without an index on `Data.lParentID`. Compare the imported count, source hash, payload bytes and repeat import. Record where the source and destination live. Keep private databases out of the repository.
 
 Measure popup latency, scrolling and the memory retained after opening and closing large previews separately. Hold display scaling, theme and test profile constant. The CLI does not measure frame times.
+
+## Quick Paste interaction costs
+
+Measured on Windows 11 build 26300, Core i7-14700HX, 150% scaling, with 10,000 synthetic text rows. The hidden GPUI window measured about 1265 × 737 logical pixels. Temporary counters in test builds recorded CPU time spent in `window.draw(cx).clear(cx)`, excluding display presentation. Disk and power settings were not recorded. Each timing below is the median of three runs per build.
+
+| Workload | `45b342d` debug | `37054f6` debug | `37054f6` release |
+| --- | ---: | ---: | ---: |
+| Single-notch drawing, P50 / P95 | 6.814 / 7.339 ms | 2.310 / 5.134 ms | 0.367 / 0.588 ms |
+| Footer text measurements in 90 draws | 990 | 0 | 0 |
+| Page requests / stale replies for eight edits | 8 / 7 | 1 / 0 | 1 / 0 |
+| Empty list samples between edits | 8 | 0 | 0 |
+| Decodes / cache hits for 12 previews | 12 / 0 | 2 / 10 | 2 / 10 |
+| Preview loop | 1,359 ms | 299.8 ms | 26.3 ms |
+
+Warm up with six draws. Alternate six three-line wheel events and sample 15 draws per event at 8 ms intervals. For search, send successive prefixes of `Item 999` at a requested 6 ms interval, sampling the row count after each edit. Hold replies until the end to expose stale delivery. Both builds returned 16 results. The preview test alternates two 1280 × 800 PNGs at a 720 px maximum edge. The two reduced images occupied 2,592,000 bytes of the 24 MiB budget.
+
+### Rapid scrolling
+
+Dispatch three events before each of 100 draws at a target interval of 8.33 ms. Compare the requested distance with the list offset immediately after each draw. In a debug reproduction before the wheel fix, the list had moved only 4,328 of 20,700 px on release. The P95 position error was 15,759 px and the animation took another 117 ms to finish.
+
+The fixed build reached 20,700 px for line input and 18,000 px for pixel input at release in every run. Both had zero measured position error at P95, no further travel and no missing first visible row. Release P95 CPU time for three events plus a draw was 0.763 ms for lines and 1.342 ms for pixels. Pixel input ran second with warm pages. These timings exclude OS input delivery, GPU presentation and physical device latency.
+
+The [window regression](../crates/clip-app/src/quick_paste/window_test.rs) checks bursts, reversal, boundaries, reduced motion and switching to pixel input. The [cache tests](../crates/clip-app/src/media/thumbnails/tests.rs) check decoded byte limits, eviction, stale responses and sensitive image exclusions. Recheck on an unlocked Windows desktop using the [interaction checklist](TESTING.md).
+
+On a separate debug run, closing a 960 × 640 pin five times left 583 process handles after each close. Dedicated GPU allocations returned from about 55.3 MiB while pinned to 39.6 MiB after closing. A longer soak is needed to assess slow growth.

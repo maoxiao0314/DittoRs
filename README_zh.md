@@ -17,7 +17,7 @@ DittoRs 是用 Rust 编写的 **Windows 11 x64** 原生剪贴板管理器。保�
   <img src="assets/screenshots/quick-paste-light.png" alt="快速粘贴窗口中置顶的 JSON 条目、别名与右侧语法高亮预览">
 </picture>
 
-*DittoRs v0.4.0 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
+*快速粘贴 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
 
 ## 快速上手
 
@@ -51,6 +51,8 @@ scoop install dittors/dittors
 从开始菜单打开 **DittoRs**。更新前先从托盘退出，再运行 `scoop update dittors`。Scoop 保留整个 `data` 目录，包括历史、设置和保险库。安装版和 Scoop 使用独立目录，切换前请先备份。
 
 ## 搜索与粘贴
+
+点击**链接**或**代码**可添加 `type:link` 或 `type:code`。选择**全部**只清除类型，其余条件保留。悬停在条目上可置顶、复制、编辑、贴图或删除。选中色值后，可在预览里直接复制 HEX、RGB 或 HSL。
 
 用 `app:code pin:true` 查找指定应用的置顶内容，`type:img ocr:发票` 查找带“发票”字样的截图，`file:.rs` 搜索复制的文件路径。点击搜索框下方的标签可以单独移除一项筛选条件。文件条目引用原文件，移动或删除原文件后可能无法粘贴。
 

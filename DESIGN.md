@@ -18,7 +18,9 @@ Frequent keyboard users recall text by fragment and source. Developers check cod
 
 ## Information architecture
 
-Search and global tools share the first row. Scope and contextual actions sit above results. A preview opens alongside history. The footer shows state and available keys. Settings, queue, group commands and the locked vault use the same window.
+The 48 px search row holds the input and global tools. The 40 px scope row shows All, Text, Image, Files, Links and Code at the top level. A group uses this row for breadcrumbs and keeps the type controls on the filter strip. Reserve 36 px for the strip only when needed. A single common type lights its button. Uncommon and multiple types stay individually removable. Preserve quoted text and other terms when switching type.
+
+Keep the list and inspector side by side. The inspector takes at most 360 px or 44% of the popup. Leave 16 px below its scrolling content. Show only actions that apply to the selected content. Settings, editing and the vault replace history within the same window. The 34 px footer drops the least important hints first.
 
 ## Design principles
 
@@ -28,13 +30,23 @@ Give content the strongest contrast. Put related metadata together. Keep selecti
 
 Use neutral porcelain and charcoal surfaces, a blue accent, one-pixel separators and soft 6–12 px corners. Use Segoe UI Variable with Microsoft YaHei UI fallback, and monospace for code and keys. Work in 4 px increments. Use small line icons on tinted grounds to identify content. Use the Windows compositor for the outer frame and reserve local shadows for raised controls and overlays.
 
+| Token | Light | Dark |
+| --- | --- | --- |
+| History and search | `#FCFCFD` | `#1C1E22` |
+| Recessed inspector and footer | `#F3F5F8` | `#16181B` |
+| Raised content and menus | `#FFFFFF` | `#292C31` |
+| Divider | `#E2E5EB` | `#33373E` |
+| Focus and selection accent | `#215CB3` | `#94BDFF` |
+
 ## Components
 
 [Theme tokens](crates/clip-app/src/design.rs) own type, surfaces and contrast. The [popup](crates/clip-app/src/quick_paste.rs) owns selection. Use a clear search affordance, quiet toolbar icons, concise section headings, a restrained selection stripe and compact shortcut caps. Settings use segmented choices and labeled switches.
 
+History rows are 50 px or 40 px tall. Reserve a 32 px or 28 px square for the icon, thumbnail or swatch before any image is ready. Indicate transparency on a subtle checkerboard. Use a quiet blue background behind matched text. Keep the selection stripe visible when the pointer moves. Replace the number hint with row actions on hover. A delete confirmation always names one target. Color values can be copied as HEX, RGB or HSL with alpha preserved.
+
 ## Accessibility
 
-Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigation, visible focus, named controls and touch-friendly hit areas. Respect reduced motion. Never gate input on an animation.
+Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigation, visible focus, named controls and touch-friendly hit areas. The selection stripe, row controls, thumbnail, inspector and settings content ease out over 105 ms. An isolated wheel notch glides for 110 ms. A second notch within 72 ms or a larger wheel delta applies the accumulated distance immediately. Reversing discards the old target. Leave pixel scrolling to GPUI. During a burst, keep existing thumbnails visible and resume decoding for the current viewport after 72 ms of quiet. Honor the Windows animation setting on each open. Reduced motion draws the final state directly. Never gate input on an animation.
 
 ## Responsive behavior
 
@@ -52,6 +64,10 @@ Use short action verbs, sentence case and paired English and Simplified Chinese 
 
 Use GPUI Kit with a virtualized list and native Windows integration. Background workers own storage, image processing and OCR. Finish animations in a bounded interval and leave idle windows asleep. Verify the [synthetic profile](docs/TESTING.md#bilingual-screenshots) in both themes and languages.
 
-## Open questions
+## Render and resource ownership
 
-No blocking decisions. Revisit density with feedback from people using compact displays.
+- [Six GPUI entities](crates/clip-app/src/quick_paste/regions.rs) read one popup model through weak handles. Cache search, scope, history, inspector and footer independently. The secondary entity renders the current settings, editor or vault without caching private forms. A hover invalidates the list, a preview reply invalidates the inspector and a wheel glide leaves footer shaping alone.
+- [Search](crates/clip-app/src/quick_paste/search.rs) invalidates old reads immediately. Wait 30 ms on a first edit and 45 ms for edits less than 100 ms apart. Clearing, explicit filters and keyboard navigation flush the wait. Keep the last page drawn until the next first page arrives. Bind background-refresh actions to visible IDs. A new query resolves pending navigation against its own results.
+- Keep at most five 96-row pages, including the first and selected pages. Index selection order by ID. Build UTF-8 match spans alongside page reads on the worker. The list paints only visible summaries and never loads a blob.
+- [Thumbnails](crates/clip-app/src/media/thumbnails.rs) share a 24 MiB decoded-pixel LRU, capped at 512 entries. Key by image ID and edge (64 px for rows, 720 px for previews). Recheck content hashes on preview reads. Allow three row requests at a time and prioritize interactive work between decodes.
+- Admit only reduced, image-only results. Exclude vault items, known sensitive data, original pixels and mixed payloads. Keep unscaled small row images only while visible. Invalidate on deletion or OCR changes. Hiding the popup or locking the vault immediately clears entries and outstanding tickets. Release GPUI textures with `drop_image` on eviction, clearing and closing a pin. The budget excludes live originals, decoder scratch space and driver allocations.
