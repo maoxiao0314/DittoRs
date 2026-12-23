@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 pub struct PasteQueue {
     entries: VecDeque<(i64, ClipLabel)>,
     completed: usize,
-    in_flight: bool,
+    in_flight: Option<i64>,
 }
 
 impl PasteQueue {
@@ -17,32 +17,42 @@ impl PasteQueue {
         self.entries.extend(entries);
     }
 
+    pub fn remove(&mut self, id: i64) {
+        self.entries.retain(|&(entry, _)| entry != id);
+        if self.entries.is_empty() && self.in_flight.is_none() {
+            self.completed = 0;
+        }
+    }
+
     /// The next hotkey cannot take the same entry while the paste engine owns it.
     pub fn reserve(&mut self) -> Option<i64> {
         let id = self.entries.front()?.0;
-        if self.in_flight {
+        if self.in_flight.is_some() {
             return None;
         }
-        self.in_flight = true;
+        self.in_flight = Some(id);
         Some(id)
     }
 
     pub fn finish(&mut self, sent: bool) -> Option<(usize, usize)> {
-        if !std::mem::take(&mut self.in_flight) || !sent {
-            return None;
+        let id = self.in_flight.take()?;
+        if sent {
+            // The reserved clip may have been deleted while the paste was pending.
+            if self.entries.front().is_some_and(|entry| entry.0 == id) {
+                self.entries.pop_front();
+            }
+            self.completed += 1;
         }
-        self.entries.pop_front()?;
-        self.completed += 1;
         let progress = (self.completed, self.completed + self.entries.len());
         if self.entries.is_empty() {
             self.completed = 0;
         }
-        Some(progress)
+        sent.then_some(progress)
     }
 
     pub fn shift(&mut self, index: usize, delta: isize) -> Option<usize> {
         let next = index.checked_add_signed(delta)?;
-        if self.in_flight || next >= self.entries.len() || index >= self.entries.len() {
+        if self.in_flight.is_some() || next >= self.entries.len() || index >= self.entries.len() {
             return None;
         }
         self.entries.swap(index, next);
@@ -50,7 +60,7 @@ impl PasteQueue {
     }
 
     pub fn clear(&mut self) -> bool {
-        if self.in_flight {
+        if self.in_flight.is_some() {
             return false;
         }
         self.entries.clear();
@@ -62,6 +72,47 @@ impl PasteQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_duplicates_during_a_paste_never_consumes_the_next_entry() {
+        for sent in [false, true] {
+            let mut queue = PasteQueue::default();
+            queue.extend(
+                [4, 7, 4, 8]
+                    .map(|id| (id, ClipLabel::Text(id.to_string())))
+                    .into(),
+            );
+            assert_eq!(queue.reserve(), Some(4));
+            queue.remove(4);
+            assert_eq!(queue.entries().len(), 2);
+            assert_eq!(queue.reserve(), None);
+            assert_eq!(queue.finish(sent), sent.then_some((1, 3)));
+            assert_eq!(queue.reserve(), Some(7));
+            queue.remove(8);
+            assert_eq!(queue.finish(false), None);
+            assert_eq!(queue.reserve(), Some(7));
+            assert_eq!(queue.finish(true), Some(if sent { (2, 2) } else { (1, 1) }));
+            assert_eq!(queue.reserve(), None);
+        }
+    }
+
+    #[test]
+    fn removing_last_clip_resets_progress_even_if_its_paste_fails() {
+        let mut queue = PasteQueue::default();
+        queue.extend(
+            [1, 2]
+                .map(|id| (id, ClipLabel::Text(id.to_string())))
+                .into(),
+        );
+        assert_eq!(queue.reserve(), Some(1));
+        assert_eq!(queue.finish(true), Some((1, 2)));
+        assert_eq!(queue.reserve(), Some(2));
+        queue.remove(2);
+        assert_eq!(queue.finish(false), None);
+        queue.extend(vec![(3, ClipLabel::Text("new".into()))]);
+        assert_eq!(queue.reserve(), Some(3));
+        assert_eq!(queue.finish(true), Some((1, 1)));
+    }
 
     #[test]
     fn five_pastes_preserve_duplicates_order_and_progress() {
