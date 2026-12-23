@@ -26,7 +26,7 @@ pub(super) fn register(db: &Connection) -> Result<()> {
 const RANK: &str = "c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC";
 
 const COLUMNS: &[&str] = &[
-    "preview_text",
+    "search_body",
     "ocr_text",
     "file_paths",
     "note",

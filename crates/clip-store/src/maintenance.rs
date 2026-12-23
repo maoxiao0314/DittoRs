@@ -64,12 +64,13 @@ impl Store {
             insert(&tx, &root, &item, pending)?.0
         } else {
             tx.execute(
-                "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,total_bytes=?,
+                "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
                ocr_text='',file_paths='',image_width=NULL,image_height=NULL,thumbnail_hash=NULL
                WHERE id=?",
                 params![
                     blob::content_hash(&pending).to_hex().as_str(),
                     item.preview_text,
+                    super::index_text(&item),
                     pending.iter().map(|f| f.raw_size as i64).sum::<i64>(),
                     id
                 ],

@@ -2,13 +2,14 @@
 use blake3::{Hash, Hasher};
 use clip_core::{
     formats,
-    model::{ClipItem, FormatKind, PREVIEW_CHARS},
+    model::{ClipFormat, ClipItem, FormatKind, PREVIEW_CHARS},
+    policy::{CapturePolicy, process_matches},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError, blob, insert, media, publish_formats, stage_formats};
 
-fn fingerprint(item: &ClipItem) -> Option<Hash> {
+fn base_fingerprint(item: &ClipItem) -> Option<Hash> {
     let mut h = Hasher::new();
     match item.primary_kind {
         FormatKind::Image => {
@@ -30,48 +31,140 @@ fn fingerprint(item: &ClipItem) -> Option<Hash> {
                 h.update(&[0]);
             }
         }
-        kind if kind.is_text() => {
-            let wide = item
-                .formats
-                .iter()
-                .find(|f| f.name.eq_ignore_ascii_case("CF_UNICODETEXT"))?;
-            let mut text = wide.data.as_chunks::<2>().0;
-            if let Some(end) = text.iter().position(|&c| c == [0, 0]) {
-                text = &text[..end];
-            }
-            if text.is_empty() {
-                return None;
-            }
-            h.update(b"utf16");
-            // Ignore allocation padding and normalize line endings directly in UTF-16.
-            while let Some(i) = text.iter().position(|&c| c == [13, 0]) {
-                h.update(text[..i].as_flattened());
-                h.update(&[10, 0]);
-                text = &text[i + 1..];
-                text = text.strip_prefix(&[[10, 0]]).unwrap_or(text);
-            }
-            h.update(text.as_flattened());
-        }
+        kind if kind.is_text() => hash_text(&mut h, &item.formats)?,
         _ => return None,
     }
     Some(h.finalize())
 }
 
+fn image_key(pixels: Hash, formats: &[ClipFormat]) -> Hash {
+    let mut h = Hasher::new();
+    h.update(pixels.as_bytes());
+    if hash_text(&mut h, formats).is_some() {
+        return h.finalize();
+    }
+    for name in &formats::PLAIN_TEXT[1..] {
+        if let Some(f) = formats.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+            && hash_units(&mut h, name.as_bytes(), &f.data, [13], [10]).is_some()
+        {
+            return h.finalize();
+        }
+    }
+    pixels
+}
+
+fn hash_text(h: &mut Hasher, formats: &[ClipFormat]) -> Option<()> {
+    let wide = formats
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case("CF_UNICODETEXT"))?;
+    hash_units(h, b"utf16", &wide.data, [13, 0], [10, 0])
+}
+
+// Ignore allocation padding and normalize CR/LF without decoding or copying the payload.
+fn hash_units<const N: usize>(
+    h: &mut Hasher,
+    tag: &[u8],
+    data: &[u8],
+    cr: [u8; N],
+    lf: [u8; N],
+) -> Option<()> {
+    let mut text = data.as_chunks::<N>().0.split(|c| *c == [0; N]).next()?;
+    if text.is_empty() {
+        return None;
+    }
+    h.update(tag);
+    while let Some(i) = text.iter().position(|&c| c == cr) {
+        h.update(text[..i].as_flattened());
+        h.update(&lf);
+        text = &text[i + 1..];
+        text = text.strip_prefix(&[lf]).unwrap_or(text);
+    }
+    h.update(text.as_flattened());
+    Some(())
+}
+
+fn same_burst(db: &Connection, id: i64, last: i64, item: &ClipItem) -> Result<bool> {
+    let elapsed = item.created_at_ms.saturating_sub(last);
+    if !(0..=2000).contains(&elapsed) {
+        return Ok(false);
+    }
+    let source = db.query_row(
+        "SELECT source_app FROM capture_head h JOIN clips c ON c.id=h.clip_id WHERE h.clip_id=?",
+        [id],
+        |r| r.get::<_, Option<String>>(0),
+    ).optional()?;
+    let Some(source) = source else {
+        return Ok(false);
+    };
+    Ok(match (source.as_deref(), item.source_app.as_deref()) {
+        (Some(a), Some(b)) => process_matches(a, b),
+        // Browsers can publish an interim clipboard without an owner.
+        _ => elapsed <= 500,
+    })
+}
+
 impl Store {
+    // v0.5.0 keyed captioned images by pixels alone. Only load the caption of
+    // a matching legacy row, never the image payload or the rest of history.
+    fn legacy_caption(&self, pixels: Hash) -> Result<Option<(i64, Hash)>> {
+        let id = self
+            .db
+            .query_row(
+                "SELECT clip_id FROM capture_keys k WHERE fingerprint=? AND EXISTS (
+             SELECT 1 FROM clip_formats f WHERE f.clip_id=k.clip_id
+             AND upper(f.format_name) IN ('CF_UNICODETEXT','CF_TEXT','CF_OEMTEXT'))",
+                [pixels.as_bytes()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(None) };
+        for name in formats::PLAIN_TEXT {
+            let key = image_key(pixels, &self.read_formats(id, &[name])?);
+            if key != pixels {
+                return Ok(Some((id, key)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Commit a live capture without changing the identity of imports or explicit copies.
     pub fn capture(&mut self, item: &ClipItem) -> Result<i64> {
+        self.capture_with_limit(item, CapturePolicy::default().max_total_bytes)
+    }
+
+    pub fn capture_with_limit(&mut self, item: &ClipItem, max_total_bytes: usize) -> Result<i64> {
+        let remaining = item
+            .formats
+            .iter()
+            .try_fold(max_total_bytes, |budget, format| {
+                budget.checked_sub(format.data.len())
+            })
+            .ok_or(StoreError::InvalidClip)?;
         let root = self.dir.join("blobs");
         if item.formats.is_empty() || item.formats.iter().any(|f| f.name.is_empty()) {
             return Err(StoreError::InvalidClip);
         }
         // Decode and compress outside the SQLite write lock.
-        let key = fingerprint(item);
+        let base = base_fingerprint(item);
+        let (key, legacy) = match (item.primary_kind, base) {
+            (FormatKind::Image, Some(pixels)) => (
+                Some(image_key(pixels, &item.formats)),
+                self.legacy_caption(pixels)?,
+            ),
+            _ => (base, None),
+        };
         let pending = stage_formats(&root, item)?;
         let exact = blob::content_hash(&pending);
         let key = key.unwrap_or(exact);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let (Some(pixels), Some((id, captioned))) = (base, legacy) {
+            tx.execute(
+                "UPDATE capture_keys SET fingerprint=? WHERE clip_id=? AND fingerprint=?",
+                params![captioned.as_bytes(), id, pixels.as_bytes()],
+            )?;
+        }
         let existing = tx
             .query_row(
                 "SELECT clip_id,captured_ms FROM capture_keys WHERE fingerprint=?",
@@ -93,23 +186,18 @@ impl Store {
                 )
                 .optional()?,
         };
-        let id = if let Some((id, last)) = existing {
-            let staged = (0..=2000).contains(&item.created_at_ms.saturating_sub(last));
+        let (id, burst_start) = if let Some((id, last)) = existing {
+            let staged = same_burst(&tx, id, last, item)?;
             if staged {
-                let mut delete = tx.prepare_cached(
-                    "DELETE FROM clip_formats WHERE clip_id=? AND format_name=? COLLATE NOCASE",
-                )?;
-                for f in &pending {
-                    delete.execute(params![id, f.name])?;
-                }
+                retain_supplements(&tx, id, &pending, remaining)?;
             } else {
                 tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
             }
             publish_formats(&tx, &root, id, pending)?;
             refresh(&tx, id, item, staged)?;
-            id
+            (id, if staged { last } else { item.created_at_ms })
         } else {
-            insert(&tx, &root, item, pending)?.0
+            (insert(&tx, &root, item, pending)?.0, item.created_at_ms)
         };
         // Windows can report consecutive copies in one millisecond. Older IDs must
         // still sort above the newest row, without inheriting distant future dates.
@@ -128,11 +216,46 @@ impl Store {
         tx.execute(
             "INSERT INTO capture_keys(clip_id,fingerprint,captured_ms) VALUES (?,?,?)
              ON CONFLICT(clip_id) DO UPDATE SET fingerprint=excluded.fingerprint,captured_ms=excluded.captured_ms",
-            params![id, key.as_bytes(), item.created_at_ms],
+            params![id, key.as_bytes(), burst_start],
+        )?;
+        tx.execute(
+            "INSERT INTO capture_head(singleton,clip_id) VALUES (1,?)
+             ON CONFLICT(singleton) DO UPDATE SET clip_id=excluded.clip_id",
+            [id],
         )?;
         tx.commit()?;
         Ok(id)
     }
+}
+
+fn retain_supplements(
+    db: &Connection,
+    id: i64,
+    pending: &[blob::StagedFormat],
+    mut remaining: usize,
+) -> Result<()> {
+    let mut delete = db.prepare_cached(
+        "DELETE FROM clip_formats WHERE clip_id=? AND format_name=? COLLATE NOCASE",
+    )?;
+    for f in pending {
+        delete.execute(params![id, f.name])?;
+    }
+    // Preserve the complete new snapshot. Only older supplemental formats
+    // compete for the remaining raw bytes, in replay preference order.
+    let mut old = db.prepare_cached(
+        "SELECT id,raw_size FROM clip_formats WHERE clip_id=? ORDER BY priority DESC,id DESC",
+    )?;
+    let supplements = old
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (format_id, bytes) in supplements {
+        if let Some(rest) = remaining.checked_sub(bytes as usize) {
+            remaining = rest;
+        } else {
+            db.execute("DELETE FROM clip_formats WHERE id=?", [format_id])?;
+        }
+    }
+    Ok(())
 }
 
 fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()> {
@@ -162,7 +285,7 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
         "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind=?,preview_text=?,file_paths=?,
         source_app=coalesce(?,case when ?11 then source_app end),
         source_title=coalesce(?7,case when ?11 then source_title end),
-        created_at_ms=?8,last_used_at_ms=?9 WHERE id=?10",
+        created_at_ms=?8,last_used_at_ms=?9,index_text=?12 WHERE id=?10",
         params![
             hash.to_hex().as_str(),
             bytes,
@@ -174,8 +297,156 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
             item.created_at_ms,
             item.last_used_at_ms,
             id,
-            staged
+            staged,
+            super::index_text(item)
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn format(name: &str, data: Vec<u8>) -> ClipFormat {
+        ClipFormat {
+            name: name.into(),
+            data,
+            win_format_id: formats::standard_id(name),
+            priority: 1,
+        }
+    }
+
+    #[test]
+    fn independent_recopies_replace_rich_formats_even_with_equal_timestamps() -> Result<()> {
+        for interruption in ["capture", "insert", "source", "timeout"] {
+            let dir = tempfile::tempdir()?;
+            let mut db = Store::open(dir.path())?;
+            let mut plain = ClipItem::text("A");
+            plain.source_app = Some("browser.exe".into());
+            let mut rich = plain.clone();
+            rich.primary_kind = FormatKind::Html;
+            rich.formats
+                .push(format("HTML Format", b"<a>old</a>".to_vec()));
+            let id = db.capture(&rich)?;
+            let mut other = ClipItem::text("B");
+            other.created_at_ms = plain.created_at_ms;
+            other.last_used_at_ms = plain.created_at_ms;
+            match interruption {
+                "capture" => {
+                    db.capture(&other)?;
+                }
+                "insert" => {
+                    db.insert_batch(&[other])?;
+                }
+                "source" => plain.source_app = Some("editor.exe".into()),
+                _ => {
+                    plain.created_at_ms += 2001;
+                    plain.last_used_at_ms = plain.created_at_ms;
+                }
+            }
+            assert_eq!(db.capture(&plain)?, id);
+            assert_eq!(db.latest_id()?, Some(id));
+            assert_eq!(db.load(id)?.formats.len(), 1, "{interruption}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn staged_copies_do_not_extend_the_original_burst() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut plain = ClipItem::text("A");
+        plain.source_app = Some("browser.exe".into());
+        let mut rich = plain.clone();
+        rich.source_app = Some("Browser.EXE".into());
+        rich.formats
+            .push(format("HTML Format", b"<a>old</a>".to_vec()));
+        let id = db.capture(&rich)?;
+        for (elapsed, count) in [(2000, 2), (2001, 1)] {
+            plain.created_at_ms = rich.created_at_ms + elapsed;
+            plain.last_used_at_ms = plain.created_at_ms;
+            assert_eq!(db.capture(&plain)?, id);
+            assert_eq!(db.load(id)?.formats.len(), count);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn image_captions_distinguish_history_but_share_pixels_on_disk() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+        let captioned = |text| {
+            let mut item = ClipItem::text(text);
+            item.primary_kind = FormatKind::Image;
+            item.formats.push(format("PNG", png.get_ref().clone()));
+            item
+        };
+        let a = db.capture(&captioned("A\nB"))?;
+        let b = db.capture(&captioned("C"))?;
+        assert_ne!(a, b);
+        let stats = db.reader()?.stats()?;
+        assert_eq!((stats.clips, stats.blobs, stats.references), (2, 3, 4));
+        assert_eq!(db.capture(&captioned("A\r\nB"))?, a);
+        let mut bare = captioned("");
+        let empty = db.capture(&bare)?;
+        bare.formats.remove(0);
+        assert_eq!(db.capture(&bare)?, empty);
+        assert_ne!(empty, a);
+        bare.formats
+            .push(format("CF_TEXT", b"caption\r\nA\0".to_vec()));
+        let ansi = db.capture(&bare)?;
+        assert_ne!(empty, ansi);
+        bare.formats[1].data = b"caption\nA\0padding".to_vec();
+        assert_eq!(db.capture(&bare)?, ansi);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_pixel_key_does_not_overwrite_a_caption_on_upgrade() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+        let mut old = ClipItem::text("old caption");
+        old.primary_kind = FormatKind::Image;
+        old.formats.push(format("PNG", png.into_inner()));
+        let id = db.capture(&old)?;
+        let pixels = base_fingerprint(&old).ok_or(StoreError::InvalidClip)?;
+        db.db.execute(
+            "UPDATE capture_keys SET fingerprint=? WHERE clip_id=?",
+            params![pixels.as_bytes(), id],
+        )?;
+        let mut bare = old.clone();
+        bare.formats.remove(0);
+        bare.preview_text.clear();
+        assert_ne!(db.capture(&bare)?, id);
+        assert_eq!(db.load(id)?.preview_text, "old caption");
+        assert_eq!(db.capture(&old)?, id);
+        assert_eq!(db.reader()?.stats()?.clips, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_formats_share_one_uncompressed_byte_budget() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut first = ClipItem::text("A");
+        first
+            .formats
+            .push(format("HTML Format", vec![1; 660 * 1024]));
+        let mut second = first.clone();
+        second.formats[1] = format("Rich Text Format", vec![2; 660 * 1024]);
+        let id = db.capture_with_limit(&first, 1024 * 1024)?;
+        assert_eq!(db.capture_with_limit(&second, 1024 * 1024)?, id);
+        let clip = db.load(id)?;
+        assert_eq!(clip.formats.len(), 2);
+        assert!(clip.formats.iter().map(|f| f.data.len()).sum::<usize>() <= 1024 * 1024);
+        assert!(clip.formats.iter().any(|f| f.name == "CF_UNICODETEXT"));
+        assert!(clip.formats.iter().any(|f| f.name == "Rich Text Format"));
+        assert_eq!(db.reader()?.stats()?.references, 2);
+        Ok(())
+    }
 }

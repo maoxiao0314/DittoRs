@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 
 pub const PREVIEW_CHARS: usize = 2_000;
+pub const INDEX_CHARS: usize = 131_072;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FormatKind {

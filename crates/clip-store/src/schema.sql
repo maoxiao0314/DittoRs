@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS clips (
     group_id          INTEGER NULL REFERENCES groups(id) ON DELETE SET NULL,
     content_hash      TEXT NOT NULL,           -- 组合所有关键格式计算的 BLAKE3 去重键
     primary_kind      TEXT NOT NULL,           -- 'text'|'html'|'rtf'|'image'|'files'|'custom'
-    preview_text      TEXT NOT NULL DEFAULT '',-- 截取前 2000 字符用于列表与检索
+    preview_text      TEXT NOT NULL DEFAULT '',-- 列表摘要最多 2,000 字符
+    index_text        TEXT,                    -- 仅在索引正文与摘要不同时存储
+    search_body       TEXT GENERATED ALWAYS AS (coalesce(index_text,preview_text)) VIRTUAL,
     ocr_text          TEXT NOT NULL DEFAULT '',-- WinRT OCR 异步回写文本
     file_paths        TEXT NOT NULL DEFAULT '',-- CF_HDROP 文件路径换行拼接，供按文件名检索
     note              TEXT NOT NULL DEFAULT '',
@@ -62,6 +64,20 @@ CREATE TABLE IF NOT EXISTS capture_keys (
     captured_ms INTEGER NOT NULL
 );
 
+-- A later insert breaks the burst even if that clip is subsequently removed.
+CREATE TABLE IF NOT EXISTS capture_head (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE
+);
+
+CREATE TRIGGER IF NOT EXISTS clear_capture_head AFTER INSERT ON clips BEGIN
+    DELETE FROM capture_head;
+END;
+
+CREATE TRIGGER IF NOT EXISTS forget_capture_head AFTER DELETE ON capture_keys BEGIN
+    DELETE FROM capture_head WHERE clip_id = old.clip_id;
+END;
+
 CREATE TRIGGER IF NOT EXISTS invalidate_capture_key AFTER UPDATE OF content_hash ON clips
 WHEN new.content_hash <> old.content_hash BEGIN
     DELETE FROM capture_keys WHERE clip_id = new.id;
@@ -83,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_clips_thumbnail ON clips(thumbnail_hash) WHERE th
 
 -- FTS5 中文友好的 trigram 全文索引（<3 字符短查询由 clip-store 自动切换 LIKE）
 CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
-    preview_text,
+    search_body,
     ocr_text,
     file_paths,
     note,
@@ -96,20 +112,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
 
 -- 触发器保持 clips 与 clips_fts 严格同步
 CREATE TRIGGER IF NOT EXISTS clips_ai AFTER INSERT ON clips BEGIN
-    INSERT INTO clips_fts(rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
-    VALUES (new.id, new.preview_text, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+    INSERT INTO clips_fts(rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES (new.id, new.search_body, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
 END;
 
 CREATE TRIGGER IF NOT EXISTS clips_ad AFTER DELETE ON clips BEGIN
-    INSERT INTO clips_fts(clips_fts, rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
-    VALUES ('delete', old.id, old.preview_text, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
+    INSERT INTO clips_fts(clips_fts, rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES ('delete', old.id, old.search_body, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
 END;
 
-CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF preview_text, ocr_text, file_paths, note, quick_paste_key, source_app ON clips BEGIN
-    INSERT INTO clips_fts(clips_fts, rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
-    VALUES ('delete', old.id, old.preview_text, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
-    INSERT INTO clips_fts(rowid, preview_text, ocr_text, file_paths, note, quick_paste_key, source_app)
-    VALUES (new.id, new.preview_text, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF preview_text, index_text, ocr_text, file_paths, note, quick_paste_key, source_app ON clips BEGIN
+    INSERT INTO clips_fts(clips_fts, rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES ('delete', old.id, old.search_body, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
+    INSERT INTO clips_fts(rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES (new.id, new.search_body, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
 END;
 
 CREATE INDEX IF NOT EXISTS idx_clips_recent

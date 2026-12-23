@@ -46,7 +46,20 @@ pub(crate) fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
         .join(format!("{hex}.{ext}"))
 }
 
+// A Unicode scalar can occupy up to four bytes in either UTF-16 or UTF-8.
+pub(crate) fn text_prefix(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    zstd::stream::read::Decoder::new(File::open(path)?)?
+        .take((4 * clip_core::model::INDEX_CHARS) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl StagedFormat {
+    pub(crate) fn text_prefix(&self) -> io::Result<Vec<u8>> {
+        text_prefix(&self.path)
+    }
+
     pub(crate) fn stage(
         root: &Path,
         name: String,

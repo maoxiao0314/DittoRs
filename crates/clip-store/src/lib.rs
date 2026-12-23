@@ -6,6 +6,8 @@ mod capture;
 mod dib;
 mod i18n;
 pub mod import;
+mod index;
+use index::index_text;
 mod maintenance;
 pub mod media;
 mod organize;
@@ -91,8 +93,8 @@ impl Store {
         let mut db = Connection::open(dir.join("history.db"))?;
         db.execute_batch(PRAGMAS)?;
         organize::register_alias_fold(&db)?;
-        let tx = db.transaction()?;
-        tx.execute_batch(include_str!("schema.sql"))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        index::install(&tx, &dir.join("blobs"))?;
         tx.commit()?;
         Ok(Self { db, dir })
     }
@@ -293,8 +295,8 @@ fn insert(
             "INSERT INTO clips(group_id, content_hash, primary_kind, preview_text, ocr_text,
             file_paths, note, quick_paste_key, source_app, source_title, image_width, image_height,
             total_bytes, is_sticky, sticky_order, dont_auto_delete, custom_hotkey, paste_count,
-            created_at_ms, last_used_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            created_at_ms, last_used_at_ms, index_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?
         .insert(params![
             item.group_id,
@@ -316,7 +318,8 @@ fn insert(
             item.custom_hotkey,
             item.paste_count,
             item.created_at_ms,
-            item.last_used_at_ms
+            item.last_used_at_ms,
+            index::staged(item, &pending)?
         ])?;
     Ok((id, publish_formats(db, root, id, pending)?))
 }

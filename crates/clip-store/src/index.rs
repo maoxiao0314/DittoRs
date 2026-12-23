@@ -1,0 +1,120 @@
+use std::path::Path;
+
+use clip_core::{
+    formats::{PLAIN_TEXT, decoded_wide},
+    model::{ClipItem, INDEX_CHARS, PREVIEW_CHARS},
+    policy::detect_sensitive,
+};
+use rusqlite::{Connection, params};
+
+use crate::{Result, blob};
+
+fn body(name: &str, bytes: &[u8]) -> String {
+    if name.eq_ignore_ascii_case("CF_UNICODETEXT") {
+        decoded_wide(bytes)
+            .take_while(|&c| c != '\0')
+            .take(INDEX_CHARS)
+            .collect()
+    } else {
+        let bytes = &bytes[..bytes.len().min(4 * INDEX_CHARS)];
+        let bytes = bytes.split(|&b| b == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(bytes)
+            .chars()
+            .take(INDEX_CHARS)
+            .collect()
+    }
+}
+
+fn searchable(text: String, preview: &str) -> Option<String> {
+    if detect_sensitive(&text).is_some() || text != preview && detect_sensitive(preview).is_some() {
+        Some(String::new())
+    } else if text.chars().nth(PREVIEW_CHARS).is_some() {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+pub(super) fn index_text(item: &ClipItem) -> Option<String> {
+    let preview = &item.preview_text;
+    let payload = PLAIN_TEXT.iter().find_map(|name| {
+        item.formats
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+    });
+    if let Some(f) = payload.filter(|f| f.data.len() > PREVIEW_CHARS) {
+        return searchable(body(&f.name, &f.data), preview);
+    }
+    if preview.chars().nth(PREVIEW_CHARS).is_some() {
+        return searchable(preview.chars().take(INDEX_CHARS).collect(), preview);
+    }
+    detect_sensitive(preview).map(|_| String::new())
+}
+
+// Ditto imports stream formats into staging files. The title is often shorter
+// than the actual text, so consult the same bounded prefix used during upgrades.
+pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<Option<String>> {
+    if item.formats.is_empty()
+        && let Some(f) = PLAIN_TEXT
+            .iter()
+            .find_map(|name| pending.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
+        && f.raw_size > PREVIEW_CHARS
+    {
+        let bytes = f.text_prefix()?;
+        return Ok(searchable(body(&f.name, &bytes), &item.preview_text));
+    }
+    Ok(index_text(item))
+}
+
+pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
+    let upgrade = db
+        .prepare(
+            "SELECT 1 FROM pragma_table_info('clips') WHERE name='preview_text'
+         AND NOT EXISTS (SELECT 1 FROM pragma_table_info('clips') WHERE name='index_text')",
+        )?
+        .exists([])?;
+    if upgrade {
+        db.execute_batch(
+            "DROP TRIGGER IF EXISTS clips_ai;
+             DROP TRIGGER IF EXISTS clips_ad;
+             DROP TRIGGER IF EXISTS clips_au;
+             DROP TABLE IF EXISTS clips_fts;
+             ALTER TABLE clips ADD COLUMN index_text TEXT;
+             ALTER TABLE clips ADD COLUMN search_body TEXT GENERATED ALWAYS AS (coalesce(index_text,preview_text)) VIRTUAL;"
+        )?;
+        backfill(db, root)?;
+    }
+    db.execute_batch(include_str!("schema.sql"))?;
+    if upgrade {
+        db.execute("INSERT INTO clips_fts(clips_fts) VALUES ('rebuild')", [])?;
+    }
+    Ok(())
+}
+
+// Only the preferred text format is needed. Never hydrate an entire historical clip.
+fn backfill(db: &Connection, root: &Path) -> Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT c.id,c.preview_text,f.format_name,b.hash,b.compression
+         FROM clips c JOIN clip_formats f ON f.id=(
+             SELECT id FROM clip_formats WHERE clip_id=c.id AND
+             upper(format_name) IN ('CF_UNICODETEXT','CF_TEXT','CF_OEMTEXT')
+             ORDER BY upper(format_name)='CF_UNICODETEXT' DESC,priority LIMIT 1)
+         JOIN blobs b ON b.hash=f.blob_hash WHERE f.raw_size>?",
+    )?;
+    let mut rows = stmt.query([PREVIEW_CHARS as i64])?;
+    let mut update = db.prepare("UPDATE clips SET index_text=? WHERE id=?")?;
+    while let Some(row) = rows.next()? {
+        let preview: String = row.get(1)?;
+        let name: String = row.get(2)?;
+        let hash: String = row.get(3)?;
+        let codec: String = row.get(4)?;
+        if codec == "zstd"
+            && let Ok(key) = blake3::Hash::from_hex(&hash)
+            && let Ok(bytes) = blob::text_prefix(&blob::path(root, &key, &codec))
+            && let Some(text) = searchable(body(&name, &bytes), &preview)
+        {
+            update.execute(params![text, row.get::<_, i64>(0)?])?;
+        }
+    }
+    Ok(())
+}

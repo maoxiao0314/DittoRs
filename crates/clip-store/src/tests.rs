@@ -1030,3 +1030,56 @@ fn recopy_promotes_legacy_capture_even_with_tied_clock_and_leaves_imports_alone(
     assert_ne!(db.capture(&b)?, copied);
     Ok(())
 }
+
+#[test]
+fn long_text_fts_and_like_find_tail_without_expanding_preview() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let text = format!("startneedle{}endneedle尾词", "a".repeat(65_006));
+    assert_eq!(text.chars().count(), 65_028);
+    let id = store.capture(&ClipItem::text(&text))?;
+    let reader = store.reader()?;
+    for query in ["startneedle", "endneedle", "尾词", "startneedle 尾词"] {
+        let result = search(&reader, query);
+        assert_eq!(result.hits.len(), 1, "{query}");
+        assert_eq!(result.hits[0].preview_text.chars().count(), PREVIEW_CHARS);
+    }
+    let edit = format!("{}边界outside", "中".repeat(131_070));
+    store.edit_text(id, &edit, false)?;
+    assert!(ids(&reader, "endneedle").is_empty());
+    assert_eq!(ids(&reader, "边界"), [id]);
+    assert!(ids(&reader, "outside").is_empty());
+    assert_eq!(store.editable_text(id)?, edit);
+    store.edit_text(id, "short", false)?;
+    assert!(ids(&reader, "边界").is_empty());
+    Ok(())
+}
+
+#[test]
+fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let sample = format!("{}upgrade-tail", "中文".repeat(2048));
+    let secret = format!("sensitive-marker {} password=fake-test", " ".repeat(3000));
+    let id = store.insert_batch(&[ClipItem::text(&sample), ClipItem::text(&secret)])?[0];
+    let reader = store.reader()?;
+    assert!(ids(&reader, "sensitive-marker").is_empty());
+    drop(reader);
+    // Recreate the pre-upgrade table shape around real CAS objects.
+    store.db.execute_batch("DROP TRIGGER clips_ai; DROP TRIGGER clips_ad; DROP TRIGGER clips_au;
+        DROP TABLE clips_fts; ALTER TABLE clips DROP COLUMN search_body; ALTER TABLE clips DROP COLUMN index_text;")?;
+    drop(store);
+    for _ in 0..2 {
+        let store = Store::open(dir.path())?;
+        let reader = store.reader()?;
+        assert_eq!(ids(&reader, "upgrade-tail"), [id]);
+        assert!(ids(&reader, "sensitive-marker").is_empty());
+        assert!(ids(&reader, "fa").is_empty());
+        assert_eq!(store.editable_text(id)?, sample);
+        store.db.execute(
+            "INSERT INTO clips_fts(clips_fts,rank) VALUES ('integrity-check',1)",
+            [],
+        )?;
+    }
+    Ok(())
+}

@@ -462,3 +462,26 @@ fn indexed_and_unindexed_sources_preserve_distinct_ids_and_format_order()
     }
     Ok(())
 }
+
+#[test]
+fn long_import_indexes_payload_beyond_the_ditto_title() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    let text = format!("short title{}migration-needle", "句".repeat(65_000));
+    let bytes = clip_core::model::ClipItem::text(&text)
+        .formats
+        .remove(0)
+        .data;
+    let db = fixture(&source)?;
+    db.execute("INSERT INTO Main(lID,mText) VALUES(1,'short title')", [])?;
+    db.execute("INSERT INTO Data VALUES(1,1,'CF_UNICODETEXT',?)", [bytes])?;
+    drop(db);
+    import_ditto(&source, &output, None, |_| {})?;
+    let reader = Store::open(output)?.reader()?;
+    let query = clip_core::query::Query::parse("migration-needle").unwrap();
+    let hits = reader.search(&query, 20)?.hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].preview_text, "short title");
+    Ok(())
+}
