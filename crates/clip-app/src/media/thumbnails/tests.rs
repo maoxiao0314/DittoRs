@@ -51,17 +51,24 @@ fn thumbnail_budget_tracks_decoded_bytes_recency_and_hidden_generation() -> Resu
     ));
     assert_eq!(cache.bytes, cache.limit);
     let (ui, events) = async_channel::unbounded();
-    cache.request_rows([4, 5, 6, 7, 8], &ui);
-    cache.request_rows([4, 5, 6, 7, 8], &ui);
+    cache.request_rows([4, 5, 6, 7, 8], &ui, true);
+    cache.request_rows([4, 5, 6, 7, 8], &ui, true);
     assert_eq!(events.len(), MAX_IN_FLIGHT);
     let Ok(Message::Inspect(Request::Thumbnail { id, ticket })) = events.try_recv() else {
         return Err(std::io::Error::other("missing thumbnail request").into());
     };
+    cache.request_rows([5, 6, 7], &ui, true);
+    assert_eq!(ticket.strong_count(), 0);
+    assert_eq!(cache.pending.len(), MAX_IN_FLIGHT);
+    assert!(cache.pending.contains_key(&7));
+    cache.request_rows([], &ui, false);
+    assert!(cache.pending.is_empty());
     cache.clear_cache(|image| removed.push(image));
     assert_eq!(removed.len(), 3);
     assert_eq!(cache.bytes, 0);
     assert!(cache.entries.is_empty());
-    cache.request_rows([id], &ui);
+    assert_eq!(ticket.strong_count(), 0);
+    cache.request_rows([id], &ui, true);
     assert!(!cache.accept(id, ticket, Some(thumb), |_| {}));
     assert!(cache.row(id).is_none());
     Ok(())
@@ -142,23 +149,26 @@ fn thumbnail_queue_does_not_hold_old_pixels_or_retry_failed_visible_rows() -> Re
     assert!(cache.inspect(1, 7, false, HighlightTheme::default_dark(), &ui));
     let Ok(Message::Inspect(Request::Inspect {
         cached: Some(queued),
+        active,
         ..
     })) = events.try_recv()
     else {
         return Err(std::io::Error::other("expected cached preview request").into());
     };
     assert!(queued.upgrade().is_some());
+    assert_eq!(active.strong_count(), 1);
     cache.clear_cache(drop);
     assert!(queued.upgrade().is_none() && pixels.upgrade().is_none());
-    cache.request_rows([11], &ui);
+    assert_eq!(active.strong_count(), 0);
+    cache.request_rows([11], &ui, true);
     let Ok(Message::Inspect(Request::Thumbnail { id, ticket })) = events.try_recv() else {
         return Err(std::io::Error::other("expected row decode").into());
     };
     assert!(cache.accept(id, ticket, None, drop));
-    cache.request_rows([11], &ui);
+    cache.request_rows([11], &ui, true);
     assert!(events.is_empty());
     cache.private.insert(12);
-    cache.request_rows([12], &ui);
+    cache.request_rows([12], &ui, true);
     assert!(events.is_empty());
     Ok(())
 }

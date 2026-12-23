@@ -78,6 +78,7 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn clear_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.thumbs.cancel_preview();
         self.preview_ticket += 1;
         self.preview_failed = false;
         self.inspecting = None;
@@ -88,15 +89,17 @@ impl QuickPasteWindow {
         }
     }
 
+    fn preview_visible(&self) -> bool {
+        self.active
+            && self.preview_open
+            && self.text_edit.is_none()
+            && !self.private.open
+            && self.settings.focus.is_none()
+    }
+
     fn preview_id(&self) -> Option<i64> {
         self.get(self.selected)
-            .filter(|_| {
-                self.active
-                    && self.preview_open
-                    && self.text_edit.is_none()
-                    && !self.private.open
-                    && self.settings.focus.is_none()
-            })
+            .filter(|_| self.preview_visible())
             .map(|r| r.id)
     }
 
@@ -104,13 +107,7 @@ impl QuickPasteWindow {
         if !self.can_hover() {
             self.hover_task = None;
         }
-        if self.replacing()
-            && self.active
-            && self.preview_open
-            && self.text_edit.is_none()
-            && !self.private.open
-            && self.settings.focus.is_none()
-        {
+        if self.replacing() && self.preview_visible() {
             return;
         }
         let selected = self.preview_id();

@@ -6,11 +6,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Once,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Once, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -36,11 +32,12 @@ pub enum Request {
         id: i64,
         original: bool,
         theme: Arc<HighlightTheme>,
-        cached: Option<std::sync::Weak<Thumbnail>>,
+        cached: Option<Weak<Thumbnail>>,
+        active: Weak<()>,
     },
     Thumbnail {
         id: i64,
-        ticket: u64,
+        ticket: Weak<()>,
     },
     Pin(i64),
     Export(i64, PathBuf),
@@ -57,15 +54,13 @@ pub struct Media {
     ui: Sender<Message>,
     render: mpsc::Sender<Request>,
     row_failure: Once,
-    latest: Arc<AtomicU64>,
     ocr: mpsc::Sender<(i64, Recognition, SensitivePolicy)>,
 }
 
 // Keep a single decoder and give direct actions priority between row decodes.
 fn next_request(
     requests: &mpsc::Receiver<Request>,
-    rows: &mut VecDeque<(i64, u64)>,
-    ui: &Sender<Message>,
+    rows: &mut VecDeque<(i64, Weak<()>)>,
     release: impl Fn(),
 ) -> Option<Request> {
     loop {
@@ -75,9 +70,12 @@ fn next_request(
             match requests.try_recv() {
                 Ok(request) => request,
                 Err(mpsc::TryRecvError::Empty) => {
-                    return rows
-                        .pop_front()
-                        .map(|(id, ticket)| Request::Thumbnail { id, ticket });
+                    if let Some((id, ticket)) = rows.pop_front()
+                        && ticket.strong_count() != 0
+                    {
+                        return Some(Request::Thumbnail { id, ticket });
+                    }
+                    continue;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return None,
             }
@@ -85,12 +83,12 @@ fn next_request(
         let Request::Thumbnail { id, ticket } = request else {
             return Some(request);
         };
-        if rows.len() == thumbnails::MAX_IN_FLIGHT
-            && let Some((old, ticket)) = rows.pop_front()
-        {
-            let _ = ui.try_send(Message::Thumbnail(RowImage::Loaded(old, ticket, None)));
+        // The view owns at most MAX_IN_FLIGHT live rows. Don't let cancelled
+        // work from a previous viewport displace one of them.
+        if ticket.strong_count() != 0 {
+            rows.retain(|(_, queued)| queued.strong_count() != 0);
+            rows.push_back((id, ticket));
         }
-        rows.push_back((id, ticket));
     }
 }
 
@@ -100,15 +98,13 @@ impl Media {
         let images = store.reader()?;
         let mut log = MediaLog::new(store.directory().join("ocr.log"));
         let mut row_log = MediaLog::new(store.directory().join("thumbnail.log"));
-        let latest = Arc::new(AtomicU64::new(0));
-        let current = Arc::clone(&latest);
         let updates = ui.clone();
         let (render, requests) = mpsc::channel();
         thread::Builder::new()
             .name("history-preview".into())
             .spawn(move || {
                 let mut rows = VecDeque::new();
-                while let Some(request) = next_request(&requests, &mut rows, &updates, || {
+                while let Some(request) = next_request(&requests, &mut rows, || {
                     let _ = previews.release_memory();
                 }) {
                     let message = match request {
@@ -118,14 +114,15 @@ impl Media {
                             original,
                             theme,
                             cached,
+                            active,
                         } => {
-                            if ticket != current.load(Ordering::Relaxed) {
+                            if active.strong_count() == 0 {
                                 continue;
                             }
                             let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
                             let result = preview::build(&previews, id, original, &theme, cached)
                                 .map(Box::new);
-                            if ticket != current.load(Ordering::Relaxed) {
+                            if active.strong_count() == 0 {
                                 continue;
                             }
                             Message::Inspected(ticket, result)
@@ -190,15 +187,11 @@ impl Media {
             ui,
             render,
             row_failure: Once::new(),
-            latest,
             ocr,
         })
     }
 
     pub fn request(&self, request: Request) {
-        if let Request::Inspect { ticket, .. } = &request {
-            self.latest.store(*ticket, Ordering::Relaxed);
-        }
         if let Err(mpsc::SendError(request)) = self.render.send(request) {
             let error = clip_win32::Error::Invalid(t::media_stopped());
             let message = match request {
@@ -432,22 +425,36 @@ mod tests {
     #[test]
     fn interactive_work_overtakes_queued_row_decodes() {
         let (tx, rx) = mpsc::channel();
-        let (ui, events) = async_channel::unbounded();
         let mut pending = VecDeque::new();
+        let active = Arc::new(());
         for id in 0..3 {
-            assert!(tx.send(Request::Thumbnail { id, ticket: 1 }).is_ok());
+            assert!(
+                tx.send(Request::Thumbnail {
+                    id,
+                    ticket: Arc::downgrade(&active)
+                })
+                .is_ok()
+            );
         }
         assert!(tx.send(Request::Pin(42)).is_ok());
+        assert!(
+            tx.send(Request::Thumbnail {
+                id: 99,
+                ticket: Weak::new()
+            })
+            .is_ok()
+        );
         assert!(matches!(
-            next_request(&rx, &mut pending, &ui, || {}),
+            next_request(&rx, &mut pending, || {}),
             Some(Request::Pin(42))
         ));
         for expected in 0..3 {
             assert!(
-                matches!(next_request(&rx, &mut pending, &ui, || {}), Some(Request::Thumbnail { id,.. }) if id == expected)
+                matches!(next_request(&rx, &mut pending, || {}), Some(Request::Thumbnail { id,.. }) if id == expected)
             );
         }
-        assert!(events.is_empty());
+        drop(tx);
+        assert!(next_request(&rx, &mut pending, || {}).is_none());
     }
 
     #[test]
@@ -458,10 +465,10 @@ mod tests {
             render: mpsc::channel().0,
             row_failure: Once::new(),
             ocr: mpsc::channel().0,
-            latest: Arc::default(),
         };
         media.request(Request::Inspect {
             ticket: 7,
+            active: Weak::new(),
             id: 21,
             original: false,
             theme: HighlightTheme::default_dark(),
@@ -471,8 +478,11 @@ mod tests {
             events.try_recv(),
             Ok(Message::Inspected(7, Err(_)))
         ));
-        for ticket in 0..3 {
-            media.request(Request::Thumbnail { id: 21, ticket });
+        for _ in 0..3 {
+            media.request(Request::Thumbnail {
+                id: 21,
+                ticket: Weak::new(),
+            });
         }
         assert!(matches!(
             events.try_recv(),
