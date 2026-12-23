@@ -43,6 +43,8 @@ image = { version = "0.25.10", default-features = false, features = ["webp", "bm
 html5ever = "0.40.1"
 curve25519-dalek = "5.1.0"
 same-file = "1"
+flate2 = "1.1"
+sha2 = "0.11"
 url = "2"
 zstd = "0.14.6"
 argon2 = { version = "0.6", features = ["zeroize"] }

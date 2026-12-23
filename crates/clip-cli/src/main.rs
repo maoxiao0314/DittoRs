@@ -14,7 +14,7 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use clip_core::{model::ClipItem, query::Query};
-use clip_migrate::{Progress, import_ditto};
+use clip_migrate::{ImportKind, Progress};
 use clip_store::{Store, backup, profile};
 
 #[derive(Parser)]
@@ -50,16 +50,10 @@ enum Command {
         #[arg(long)]
         seconds: Option<std::num::NonZeroU32>,
     },
-    /// Import a read-only Ditto database, newest clips first.
-    ImportDitto {
-        path: PathBuf,
-        /// Destination directory, overriding --data-dir.
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Sample at most this many clips, excluding group rows.
-        #[arg(long)]
-        limit: Option<usize>,
-    },
+    #[command(flatten)]
+    Import(ImportCommand),
+    /// Export ordinary history to a new JSONL file and its assets. Excludes the vault.
+    ExportJsonl { path: PathBuf },
     /// Append synthetic records and time two searches.
     Bench {
         #[arg(long, default_value = "10000")]
@@ -81,6 +75,63 @@ enum Command {
     Stats,
     /// Reclaim unreferenced blobs.
     Gc,
+}
+
+#[derive(clap::Args)]
+struct ImportArgs {
+    path: PathBuf,
+    /// Destination directory, overriding --data-dir.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Sample at most this many clips, excluding group rows.
+    #[arg(long)]
+    limit: Option<usize>,
+}
+
+#[derive(Subcommand)]
+enum ImportCommand {
+    /// Import a read-only Ditto database, newest clips first.
+    #[command(name = "import-ditto")]
+    Ditto(ImportArgs),
+    /// Import a JSONL file with its adjacent assets.
+    #[command(name = "import-jsonl")]
+    Jsonl(ImportArgs),
+    /// Import a CopyQ archive, JSON, text file or directory.
+    #[command(name = "import-copyq")]
+    CopyQ(ImportArgs),
+    /// Import an offline EcoPaste SQLite database.
+    #[command(name = "import-ecopaste")]
+    EcoPaste(ImportArgs),
+    /// Import an offline ClipboardX SQLite database.
+    #[command(name = "import-clipboardx")]
+    ClipboardX(ImportArgs),
+}
+
+impl ImportCommand {
+    fn run(self, root: &Path) -> Result<(), Box<dyn Error>> {
+        let (kind, args) = match self {
+            Self::Ditto(args) => (ImportKind::Ditto, args),
+            Self::Jsonl(args) => (ImportKind::Jsonl, args),
+            Self::CopyQ(args) => (ImportKind::CopyQ, args),
+            Self::EcoPaste(args) => (ImportKind::EcoPaste, args),
+            Self::ClipboardX(args) => (ImportKind::ClipboardX, args),
+        };
+        let dir = profile::active(args.out.as_deref().unwrap_or(root))?;
+        let start = Instant::now();
+        let report = clip_migrate::import(kind, &args.path, &dir, args.limit, |p| {
+            let _ = writeln!(
+                io::stderr(),
+                "progress {}",
+                import_stats(p, start.elapsed())
+            );
+        })?;
+        writeln!(
+            io::stdout(),
+            "complete {}",
+            import_stats(&report, start.elapsed())
+        )?;
+        Ok(())
+    }
 }
 
 fn main() -> ExitCode {
@@ -107,8 +158,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         None => profile::default_root()?,
     };
     let dir = match &cli.command {
-        Command::Restore { .. } => root,
-        Command::ImportDitto { out: Some(out), .. } => profile::active(out)?,
+        Command::Restore { .. } | Command::Import(_) => root,
         _ => profile::active(&root)?,
     };
     match cli.command {
@@ -146,19 +196,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         } => {
             host::watch(settings.load(&dir)?, on_hotkey, seconds)?;
         }
-        Command::ImportDitto { path, limit, .. } => {
-            let start = Instant::now();
-            let report = import_ditto(&path, &dir, limit, |p| {
-                let _ = writeln!(
-                    io::stderr(),
-                    "progress {}",
-                    import_stats(p, start.elapsed())
-                );
-            })?;
+        Command::Import(command) => command.run(&dir)?,
+        Command::ExportJsonl { path } => {
+            let p = clip_migrate::export_jsonl(&dir, &path)?;
             writeln!(
                 io::stdout(),
-                "complete {}",
-                import_stats(&report, start.elapsed())
+                "exported={} groups={} formats={} skipped={}",
+                p.imported,
+                p.groups,
+                p.formats,
+                p.skipped + p.skipped_groups
             )?;
         }
         Command::Bench { count } => bench(&mut Store::open(&dir)?, count.get())?,

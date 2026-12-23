@@ -5,7 +5,7 @@ use clip_core::model::{ClipItem, GroupNode};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
-use crate::{Result, Store, insert};
+use crate::{Result, Store, insert, stage_formats};
 
 #[derive(Default)]
 pub struct ImportBytes {
@@ -111,6 +111,11 @@ impl ImportBatch<'_> {
         StagedFormat::stage(&self.root, name, win_id, 0, size, data)
     }
 
+    pub fn item(&self, row: SourceRow, item: ClipItem) -> Result<ImportBytes> {
+        let formats = stage_formats(&self.root, &item)?;
+        self.clip(row, item, formats)
+    }
+
     pub fn clip(
         &self,
         row: SourceRow,
@@ -130,4 +135,51 @@ impl ImportBatch<'_> {
     pub fn commit(self) -> Result<()> {
         Ok(self.tx.commit()?)
     }
+}
+
+pub enum HistoryEntry {
+    Group(i64, GroupNode, i64),
+    Clip(i64, Box<ClipItem>),
+}
+
+/// Hold the read transaction and the GC lease across the entire ordinary-history export.
+pub fn visit_history(
+    dir: &std::path::Path,
+    max_payload: u64,
+    mut emit: impl FnMut(HistoryEntry) -> std::io::Result<()>,
+) -> Result<()> {
+    let _lease = crate::blob::snapshot(&dir.join("blobs"))?;
+    let store = Store {
+        db: crate::backup::read_only(&dir.join("history.db"))?,
+        dir: dir.to_owned(),
+    };
+    let mut groups = store.db.prepare(
+        "SELECT id, parent_id, name, sort_order, color, hotkey, created_at_ms FROM groups ORDER BY id",
+    )?;
+    let mut rows = groups.query([])?;
+    while let Some(r) = rows.next()? {
+        emit(HistoryEntry::Group(
+            r.get(0)?,
+            GroupNode {
+                parent_id: r.get(1)?,
+                name: r.get(2)?,
+                sort_order: r.get(3)?,
+                color: r.get(4)?,
+                hotkey: r.get(5)?,
+            },
+            r.get(6)?,
+        ))?;
+    }
+    let mut ids = store
+        .db
+        .prepare("SELECT id, total_bytes FROM clips ORDER BY id")?;
+    let mut rows = ids.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if row.get::<_, i64>(1)? as u64 > max_payload {
+            return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into());
+        }
+        emit(HistoryEntry::Clip(id, Box::new(store.load(id)?)))?;
+    }
+    Ok(())
 }

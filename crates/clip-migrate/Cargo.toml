@@ -18,9 +18,12 @@ clip-core.workspace = true
 clip-store.workspace = true
 rusqlite = { workspace = true, features = ["blob"] }
 same-file.workspace = true
+flate2.workspace = true
+sha2.workspace = true
+jiff.workspace = true
+image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

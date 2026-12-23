@@ -28,7 +28,7 @@ use clip_core::{
     i18n::{Locale, language, set_language},
     model::{ClipItem, ClipLabel},
 };
-use clip_migrate::{ImportError, Progress};
+use clip_migrate::{ImportError, ImportKind, Progress};
 use clip_store::{Group, vault::worker as secrets};
 use clip_win32::{
     Captured, ClipboardCopy, Config, Daemon, Error, Event, Instance, PasteGuard, PasteMode,
@@ -88,11 +88,12 @@ enum Message {
         item: Result<Box<ClipItem>>,
     },
     HideAfterWrite(mpsc::Sender<clip_win32::Result<()>>),
-    Import,
+    Import(ImportKind),
+    ImportCopyQFolder,
     ImportDetected(PathBuf),
     Detected(Option<PathBuf>),
     DialogClosed,
-    Picked(Result<Option<PathBuf>>),
+    Picked(ImportKind, Result<Option<PathBuf>>),
     ImportProgress(Progress),
     Imported(Result<Progress, ImportError>),
     Escape,
@@ -108,18 +109,18 @@ struct Pending {
     queued: bool,
 }
 
-fn pick_database(ui: Sender<Message>, cx: &mut AsyncApp) {
+fn pick_history(kind: ImportKind, folder: bool, ui: Sender<Message>, cx: &mut AsyncApp) {
     let pick = cx.update(|cx| {
         cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
-            prompt: Some(t::choose_backup().into()),
+            prompt: Some(t::settings::import().into()),
         })
     });
     cx.spawn(async move |_| {
         let result = async { Ok(pick.await??.and_then(|mut paths| paths.pop())) }.await;
-        let _ = ui.try_send(Message::Picked(result));
+        let _ = ui.try_send(Message::Picked(kind, result));
     })
     .detach();
 }
@@ -645,20 +646,28 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                 v.migration.candidate = path;
                 cx.notify();
             }),
-            Message::System(Event::ImportDitto) | Message::Import | Message::ImportDetected(_) => {
+            Message::System(Event::ImportDitto)
+            | Message::Import(_)
+            | Message::ImportCopyQFolder
+            | Message::ImportDetected(_) => {
                 if importing || archiving || picking {
                     let _ = ui.try_send(Message::Error(t::data_busy().into()));
                     continue;
                 }
                 importing = true;
-                if let Message::ImportDetected(path) = message {
-                    let _ = ui.try_send(Message::Picked(Ok(Some(path))));
-                } else {
-                    picking = true;
-                    pick_database(ui.clone(), cx);
-                }
+                let (kind, folder) = match message {
+                    Message::ImportDetected(path) => {
+                        let _ = ui.try_send(Message::Picked(ImportKind::Ditto, Ok(Some(path))));
+                        continue;
+                    }
+                    Message::Import(kind) => (kind, false),
+                    Message::ImportCopyQFolder => (ImportKind::CopyQ, true),
+                    _ => (ImportKind::Ditto, false),
+                };
+                picking = true;
+                pick_history(kind, folder, ui.clone(), cx);
             }
-            Message::Picked(result) => {
+            Message::Picked(kind, result) => {
                 picking = false;
                 match result {
                     Ok(Some(path)) => {
@@ -667,7 +676,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                             v.migration.progress = Some(Progress::default());
                             cx.notify();
                         });
-                        jobs.send(Job::Import(path))
+                        jobs.send(Job::Import(kind, path))
                             .await
                             .map_err(|_| Error::Stopped)?;
                     }

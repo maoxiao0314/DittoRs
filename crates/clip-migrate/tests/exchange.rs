@@ -1,0 +1,297 @@
+use std::{error::Error, fs};
+
+use clip_core::{
+    model::{ClipFormat, ClipItem, GroupNode},
+    query::Query,
+    transform,
+};
+use clip_migrate::{ImportError, ImportKind, export_jsonl, import, import_into};
+use clip_store::Store;
+use serde_json::json;
+
+type Test = Result<(), Box<dyn Error>>;
+
+#[test]
+fn jsonl_round_trip_keeps_group_tree_metadata_priorities_and_shared_assets() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("source");
+    let mut store = Store::open(&input)?;
+    let parent = store.add_group(&GroupNode {
+        name: "开发".into(),
+        ..Default::default()
+    })?;
+    let child = store.add_group(&GroupNode {
+        name: "嵌套".into(),
+        parent_id: Some(parent),
+        color: Some("#123456".into()),
+        sort_order: 2.5,
+        ..Default::default()
+    })?;
+    let text = "第一行\n".repeat(900) + "final marker";
+    let mut item = ClipItem::text(&text);
+    item.formats.push(ClipFormat {
+        name: "Sample private format".into(),
+        data: vec![0, 255, 34, 0],
+        win_format_id: None,
+        priority: -17,
+    });
+    item.group_id = Some(child);
+    item.quick_paste_key = Some("alias".into());
+    item.note = "a note".into();
+    item.is_sticky = true;
+    item.sticky_order = 9.25;
+    item.dont_auto_delete = true;
+    item.paste_count = 12;
+    item.source_app = Some("sample.exe".into());
+    store.insert_batch(&[item.clone(), item.clone()])?;
+    let archive = tmp.path().join("history.jsonl");
+    let p = export_jsonl(&input, &archive)?;
+    assert_eq!((p.groups, p.imported, p.formats), (2, 2, 4));
+    assert_eq!(
+        fs::read_dir(tmp.path().join("history.jsonl.assets"))?.count(),
+        2
+    );
+    let original = fs::read(&archive)?;
+    assert!(export_jsonl(&input, &archive).is_err());
+    let dest = tmp.path().join("dest");
+    let mut target = Store::open(&dest)?;
+    target.add_group(&GroupNode {
+        name: "existing".into(),
+        ..Default::default()
+    })?;
+    let p = import_into(ImportKind::Jsonl, &archive, &mut target, None, |_, _| true)?;
+    assert_eq!((p.imported, p.groups, p.formats), (2, 2, 4));
+    let actual = target.load(1)?;
+    let groups = target.groups()?;
+    let child = groups.iter().find(|g| g.name == "嵌套").unwrap();
+    assert_eq!(
+        child.parent_id,
+        groups.iter().find(|g| g.name == "开发").map(|g| g.id)
+    );
+    assert_eq!(actual.group_id, Some(child.id));
+    assert_eq!(transform::plain_text(&actual)?, text);
+    assert!(actual.formats == item.formats);
+    assert_eq!(actual.quick_paste_key, item.quick_paste_key);
+    assert_eq!(actual.note, item.note);
+    assert_eq!(actual.created_at_ms, item.created_at_ms);
+    assert_eq!(actual.last_used_at_ms, item.last_used_at_ms);
+    assert_eq!(actual.source_app, item.source_app);
+    assert!(actual.is_sticky && actual.dont_auto_delete);
+    assert_eq!(actual.sticky_order, 9.25);
+    assert_eq!(actual.paste_count, 12);
+    assert_eq!(
+        target
+            .reader()?
+            .search(&Query::parse("marker")?, 10)?
+            .hits
+            .len(),
+        2
+    );
+    let retry = import(ImportKind::Jsonl, &archive, &dest, None, |_| {})?;
+    assert_eq!((retry.imported, retry.existing), (0, 2));
+    assert_eq!(fs::read(&archive)?, original);
+    Ok(())
+}
+
+#[test]
+fn jsonl_filters_credentials_metadata_and_private_mime_before_writing_any_assets() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("source");
+    let mut store = Store::open(&input)?;
+    let marker = format!("{}={}", "password", "only-a-test");
+    fs::write(input.join("vault.db"), &marker)?;
+    fs::write(input.join("config.toml"), &marker)?;
+    let mut items = vec![ClipItem::text("normal"), ClipItem::text(&marker)];
+    let mut note = ClipItem::text("not exported");
+    note.note = marker.clone();
+    items.push(note);
+    for name in [
+        "text/csv",
+        "application/json",
+        "text/uri-list",
+        "ExcludeClipboardContentFromMonitorProcessing",
+        &marker,
+    ] {
+        let mut item = ClipItem::text("not exported");
+        item.formats.push(ClipFormat {
+            name: name.into(),
+            data: marker.as_bytes().to_vec(),
+            win_format_id: None,
+            priority: 5,
+        });
+        items.push(item);
+    }
+    store.insert_batch(&items)?;
+    let out = tmp.path().join("export.jsonl");
+    let p = export_jsonl(&input, &out)?;
+    assert_eq!((p.imported, p.skipped), (1, 7));
+    assert!(!fs::read_to_string(&out)?.contains(&marker));
+    assert_eq!(
+        fs::read_dir(tmp.path().join("export.jsonl.assets"))?.count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(input.join("vault.db"))?, marker);
+    Ok(())
+}
+
+#[test]
+fn jsonl_skips_tampering_traversal_inconsistent_format_ids_and_credentials() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("test.jsonl");
+    let assets = tmp.path().join("test.jsonl.assets");
+    fs::create_dir(&assets)?;
+    let hash = blake3::hash(b"data").to_hex().to_string();
+    fs::write(assets.join(&hash), b"data")?;
+    let record = |id, asset: &str| {
+        json!({"formats":[{"name":"CF_UNICODETEXT","asset":asset,"win_format_id":id}]}).to_string()
+    };
+    fs::write(
+        &archive,
+        [
+            record(2, &hash),
+            record(13, "../../no"),
+            record(13, &"0".repeat(64)),
+            json!({"text":format!("password={}", "synthetic")}).to_string(),
+            "bad json".into(),
+            json!({"text":"visible"}).to_string(),
+        ]
+        .join("\n"),
+    )?;
+    let out = tmp.path().join("out");
+    let p = import(ImportKind::Jsonl, &archive, &out, None, |_| {})?;
+    assert_eq!((p.scanned, p.imported, p.skipped), (6, 1, 5));
+    assert_eq!(Store::open(out)?.load(1)?.preview_text, "visible");
+    fs::write(&archive, r#"{"version":77,"text":"newer"}"#)?;
+    assert!(matches!(
+        import(
+            ImportKind::Jsonl,
+            &archive,
+            &tmp.path().join("other"),
+            None,
+            |_| {}
+        ),
+        Err(ImportError::Schema(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn new_imports_cancel_at_a_committed_page_and_resume_without_replay() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("history.jsonl");
+    let body = (0..502)
+        .map(|i| json!({"text":format!("sample {i}")}).to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, &body)?;
+    let mut db = Store::open(tmp.path().join("out"))?;
+    let result = import_into(ImportKind::Jsonl, &path, &mut db, None, |p, _| {
+        p.batches == 0
+    });
+    assert!(matches!(result, Err(ImportError::Cancelled)));
+    assert_eq!(db.reader()?.stats()?.clips, 500);
+    let p = import_into(ImportKind::Jsonl, &path, &mut db, Some(501), |_, _| true)?;
+    assert_eq!((p.scanned, p.existing, p.imported), (501, 500, 1));
+    db.release_memory()?;
+    assert_eq!(db.reader()?.stats()?.clips, 501);
+    assert_eq!(fs::read_to_string(path)?, body);
+    Ok(())
+}
+
+#[test]
+fn foreign_snapshot_open_is_read_only_refuses_wal_and_self_import() -> Test {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("foreign.db");
+    let dest = dir.path().join("destination");
+    rusqlite::Connection::open(&path)?.execute_batch("CREATE TABLE unknown(id);")?;
+    let original = fs::read(&path)?;
+    for kind in [ImportKind::EcoPaste, ImportKind::ClipboardX] {
+        assert!(matches!(
+            import(kind, &path, &dest, None, |_| {}),
+            Err(ImportError::Schema(_))
+        ));
+        assert_eq!(fs::read(&path)?, original);
+        assert!(!dir.path().join("foreign.db-shm").exists());
+        assert!(matches!(
+            import(kind, &dest.join("history.db"), &dest, None, |_| {}),
+            Err(ImportError::SameFile)
+        ));
+    }
+    fs::write(dir.path().join("foreign.db-wal"), b"pending")?;
+    assert!(matches!(
+        import(ImportKind::EcoPaste, &path, &dest, None, |_| {}),
+        Err(ImportError::PendingWal)
+    ));
+    Ok(())
+}
+
+#[test]
+fn oversized_export_aborts_before_loading_assets_and_leaves_no_partial_manifest() -> Test {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path().join("source");
+    let mut store = Store::open(&data)?;
+    store.insert_batch(&[ClipItem::text("first"), ClipItem::text("last")])?;
+    rusqlite::Connection::open(data.join("history.db"))?
+        .execute("UPDATE clips SET total_bytes=134217729 WHERE id=2", [])?;
+    let output = dir.path().join("out.jsonl");
+    assert!(export_jsonl(&data, &output).is_err());
+    assert!(!output.exists());
+    assert!(!dir.path().join("out.jsonl.assets").exists());
+    Ok(())
+}
+
+#[test]
+fn jsonl_forward_groups_survive_bad_rows_and_clip_ids_cannot_shadow_lines() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("test.jsonl");
+    fs::write(
+        &input,
+        r#"{"id":2,"group":{"name":"child","parent_id":1}}
+broken
+{"id":1,"group":{"name":"parent"}}
+{"id":5,"text":"first","item":{"group_id":2}}
+{"text":"second"}
+"#,
+    )?;
+    let out = tmp.path().join("out");
+    let p = import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
+    assert_eq!((p.imported, p.skipped, p.existing), (2, 1, 0));
+    let db = Store::open(&out)?;
+    let groups = db.groups()?;
+    let child = groups.iter().find(|g| g.name == "child").unwrap();
+    assert_eq!(
+        child.parent_id,
+        groups.iter().find(|g| g.name == "parent").map(|g| g.id)
+    );
+    assert_eq!(db.load(1)?.group_id, Some(child.id));
+    assert_eq!(db.load(2)?.preview_text, "second");
+    let resumed = import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
+    assert_eq!((resumed.imported, resumed.existing), (0, 2));
+    Ok(())
+}
+
+#[test]
+fn jsonl_many_tiny_assets_are_rejected_without_affecting_later_records() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("test.jsonl");
+    let assets = tmp.path().join("test.jsonl.assets");
+    fs::create_dir(&assets)?;
+    let digest = blake3::hash(b"x").to_hex().to_string();
+    fs::write(assets.join(&digest), b"x")?;
+    let formats = (0..1025)
+        .map(|i| json!({"name":format!("X-{i}"),"asset":digest}))
+        .collect::<Vec<_>>();
+    fs::write(
+        &input,
+        format!("{}\n{}\n", json!({"formats":formats}), json!({"text":"ok"})),
+    )?;
+    let p = import(
+        ImportKind::Jsonl,
+        &input,
+        &tmp.path().join("out"),
+        None,
+        |_| {},
+    )?;
+    assert_eq!((p.skipped, p.imported), (1, 1));
+    Ok(())
+}

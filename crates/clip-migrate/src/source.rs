@@ -37,55 +37,65 @@ fn snapshot_uri(mut url: Url) -> String {
     uri
 }
 
+pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
+    for file in [
+        "history.db",
+        "history.db-wal",
+        "history.db-shm",
+        "history.db-journal",
+    ] {
+        let target = output.join(file);
+        if target.try_exists()? && same_file::is_same_file(path, &target)? {
+            return Err(ImportError::SameFile);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String)> {
+    let path = fs::canonicalize(path)?;
+    check_destination(&path, output)?;
+    // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() != 0 {
+        return Err(ImportError::PendingWal);
+    }
+    // immutable=1 also ignores rollback journals. PERSIST leaves a zeroed header.
+    let mut journal = path.as_os_str().to_owned();
+    journal.push("-journal");
+    if Path::new(&journal).try_exists()? && fs::metadata(&journal)?.len() > 512 {
+        let mut first = [0];
+        fs::File::open(journal)?.read_exact(&mut first)?;
+        if first[0] != 0 {
+            return Err(ImportError::PendingJournal);
+        }
+    }
+    let uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
+    let file = fs::metadata(&path)?;
+    let modified = file
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut identity = blake3::Hasher::new();
+    identity.update(uri.as_str().as_bytes());
+    identity.update(&file.len().to_le_bytes());
+    identity.update(&modified.as_nanos().to_le_bytes());
+    let key = identity.finalize().to_hex().to_string();
+    let db = Connection::open_with_flags(
+        snapshot_uri(uri),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    db.execute_batch(
+        "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;
+             PRAGMA mmap_size=0; PRAGMA temp_store=FILE;",
+    )?;
+    Ok((db, key))
+}
+
 impl Source {
     pub fn open(path: &Path, output: &Path) -> Result<Self> {
-        let path = fs::canonicalize(path)?;
-        for file in [
-            "history.db",
-            "history.db-wal",
-            "history.db-shm",
-            "history.db-journal",
-        ] {
-            let target = output.join(file);
-            if target.try_exists()? && same_file::is_same_file(&path, &target)? {
-                return Err(ImportError::SameFile);
-            }
-        }
-        // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
-        let mut wal = path.as_os_str().to_owned();
-        wal.push("-wal");
-        if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() != 0 {
-            return Err(ImportError::PendingWal);
-        }
-        // immutable=1 also ignores rollback journals. PERSIST leaves a zeroed header.
-        let mut journal = path.as_os_str().to_owned();
-        journal.push("-journal");
-        if Path::new(&journal).try_exists()? && fs::metadata(&journal)?.len() > 512 {
-            let mut first = [0];
-            fs::File::open(journal)?.read_exact(&mut first)?;
-            if first[0] != 0 {
-                return Err(ImportError::PendingJournal);
-            }
-        }
-        let uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
-        let file = fs::metadata(&path)?;
-        let modified = file
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let mut identity = blake3::Hasher::new();
-        identity.update(uri.as_str().as_bytes());
-        identity.update(&file.len().to_le_bytes());
-        identity.update(&modified.as_nanos().to_le_bytes());
-        let key = identity.finalize().to_hex().to_string();
-        let db = Connection::open_with_flags(
-            snapshot_uri(uri),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        db.execute_batch(
-            "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;
-             PRAGMA mmap_size=0; PRAGMA temp_store=FILE;",
-        )?;
+        let (db, key) = snapshot(path, output)?;
         let main = columns(&db, "Main")?;
         let data = columns(&db, "Data")?;
         if !main.contains("lid") || !data.contains("lparentid") || !data.contains("oodata") {

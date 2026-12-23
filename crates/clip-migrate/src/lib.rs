@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod copyq;
+mod exchange;
+mod foreign;
 mod i18n;
+mod intake;
 mod source;
+
+pub use exchange::export_jsonl;
+pub use intake::{ImportKind, import, import_into};
 
 use std::{
     io::{self, Read},
@@ -114,17 +121,6 @@ pub fn import_ditto(
         }
         true
     })
-}
-
-/// Reuse the application's single writer. The callback can service queued jobs
-/// between committed batches, or return false to stop at a resumable boundary.
-pub fn import_into(
-    path: &Path,
-    store: &mut Store,
-    checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
-) -> Result<Progress> {
-    let source = Source::open(path, store.directory())?;
-    stream(source, store, None, checkpoint)
 }
 
 fn stream(

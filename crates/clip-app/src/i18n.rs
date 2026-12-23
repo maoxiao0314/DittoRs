@@ -41,11 +41,10 @@ clip_core::messages! {
     select_group => "Open the group you want to manage.", "请先进入要管理的分组";
     select_item => "Select a group or clip first.", "请先选择相应的分组或条目";
 
-    choose_backup => "Select an offline Ditto.db backup", "选择离线 Ditto.db 备份";
     data_busy => "A data operation is already in progress.", "已有数据任务正在运行";
     archive_failed(error: impl Display) => "Backup or restore failed. {error}", "备份或恢复失败，{error}";
     imported(added: u64, skipped: u64) => "Import complete · Added {added} · Skipped {skipped}", "导入完成 · 新增 {added} 条 · 跳过 {skipped} 条";
-    offline_only => "Quit Ditto and wait for it to finish writing before importing.", "请先退出 Ditto，待写入完成后再导入离线数据库。";
+    offline_only => "Close the source application and wait for it to finish writing before importing.", "请先退出来源应用，待写入完成后再导入离线数据库。";
     import_failed(error: impl Display) => "Import failed. {error}", "导入失败，{error}";
     import_busy => "An import is already running.", "已有导入正在运行";
     importing => "Importing", "导入中";

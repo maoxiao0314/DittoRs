@@ -122,9 +122,8 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
         "CF_DSPTEXT",
         "HTML Format",
         "Rich Text Format",
-        "text/html",
-        "text/rtf",
-        "text/plain",
+        "application/json",
+        "application/xml",
     ];
     // Prefer Unicode, but do not assume the different representations agree.
     for format in &item.formats {
@@ -137,9 +136,12 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
     for format in &item.formats {
         let (name, parameters) = format.name.split_once(';').unwrap_or((&format.name, ""));
         let name = name.trim();
-        if !BYTE_FORMATS
-            .iter()
-            .any(|kind| name.eq_ignore_ascii_case(kind))
+        if !name
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("text/"))
+            && !BYTE_FORMATS
+                .iter()
+                .any(|kind| name.eq_ignore_ascii_case(kind))
         {
             continue;
         }
@@ -205,7 +207,15 @@ mod tests {
     #[test]
     fn scans_all_stored_text_but_returns_only_the_sensitive_segment() {
         let text = "public\0password=synthetic;\0ignored";
-        for name in ["CF_UNICODETEXT", "CF_DSPTEXT", "text/plain", "HTML Format"] {
+        for name in [
+            "CF_UNICODETEXT",
+            "CF_DSPTEXT",
+            "text/plain",
+            "HTML Format",
+            "Text/CSV",
+            "application/json",
+            "text/uri-list",
+        ] {
             let mut item = ClipItem::text("public");
             let mut format = ClipItem::text(text).formats.remove(0);
             if name != "CF_UNICODETEXT" {

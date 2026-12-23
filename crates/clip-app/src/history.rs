@@ -18,6 +18,7 @@ use clip_core::{
     query::{Query, QueryError},
     transform,
 };
+use clip_migrate::ImportKind;
 use clip_store::{Group, HistoryRow, Reader, Scope, Sticky, Store};
 use clip_win32::{Hotkey, PasteMode};
 use gpui_kit::Result;
@@ -193,7 +194,7 @@ pub enum Job {
     },
     Used(Vec<i64>, i64),
     Edit(Edit),
-    Import(PathBuf),
+    Import(ImportKind, PathBuf),
 }
 
 pub struct History {
@@ -405,7 +406,7 @@ impl Writer {
                     mode: paste.mode,
                 },
                 Job::Edit(edit) => return self.edit(db, edit),
-                Job::Import(_) => Message::Error(t::import_busy().into()),
+                Job::Import(..) => Message::Error(t::import_busy().into()),
             }))
         })();
         if let Some(message) = result.unwrap_or_else(|e| Some(Message::Error(e.to_string()))) {
@@ -415,22 +416,24 @@ impl Writer {
 
     fn run(mut self, mut db: Store, jobs: Receiver<Job>) {
         while let Ok(job) = jobs.recv_blocking() {
-            if let Job::Import(path) = job {
-                let result = clip_migrate::import_into(&path, &mut db, |progress, db| {
-                    let _ = self.ui.try_send(Message::ImportProgress(*progress));
-                    // Service captures and paste requests with the same writer between batches.
-                    for _ in 0..jobs.len() {
-                        if let Ok(job) = jobs.try_recv() {
-                            self.process(db, job);
+            if let Job::Import(kind, path) = job {
+                let result =
+                    clip_migrate::import_into(kind, &path, &mut db, None, |progress, db| {
+                        let _ = self.ui.try_send(Message::ImportProgress(*progress));
+                        // Service captures and paste requests with the same writer between batches.
+                        for _ in 0..jobs.len() {
+                            if let Ok(job) = jobs.try_recv() {
+                                self.process(db, job);
+                            }
                         }
-                    }
-                    !jobs.is_closed()
-                });
+                        !jobs.is_closed()
+                    });
                 let groups = db
                     .groups()
                     .map(|g| Message::Groups(g, None))
                     .unwrap_or_else(|e| Message::Error(e.to_string()));
                 let _ = self.ui.try_send(groups);
+                let _ = db.release_memory();
                 let _ = self.ui.try_send(Message::Imported(result));
             } else {
                 self.process(&mut db, job);
@@ -720,6 +723,54 @@ mod tests {
         Ok(())
     }
 
+    fn imported_one(rx: &Receiver<Message>) -> Result<Vec<Group>> {
+        let mut progress = false;
+        let mut groups = None;
+        loop {
+            match rx.recv_blocking()? {
+                Message::ImportProgress(p) => progress |= p.imported == 1,
+                Message::Groups(updated, _) => groups = Some(updated),
+                Message::Imported(result) => {
+                    assert_eq!(result?.imported, 1);
+                    assert!(progress);
+                    return Ok(groups.expect("refresh groups after import"));
+                }
+                Message::Error(e) => panic!("{e}"),
+                _ => panic!("unexpected import event"),
+            }
+        }
+    }
+
+    #[test]
+    fn copyq_folder_reaches_the_history_writer_and_refreshes_search() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("copyq");
+        std::fs::create_dir(&source)?;
+        std::fs::write(source.join("tab.txt"), "Synthetic folder entry\n")?;
+        let (tx, rx) = async_channel::unbounded();
+        let (jobs, work) = async_channel::bounded(4);
+        let History { search, writer, .. } = open(
+            &dir.path().join("profile"),
+            tx,
+            work,
+            Box::new(|_, _| Ok(())),
+        )?;
+        assert!(
+            jobs.send_blocking(Job::Import(ImportKind::CopyQ, source))
+                .is_ok()
+        );
+        assert!(imported_one(&rx)?.is_empty());
+        let filter = Arc::new(Filter::parse("Synthetic", None)?);
+        assert!(search.request(search.reset(), &filter, Read::Page(0)));
+        let Message::Page(_, page) = rx.recv_blocking()? else {
+            panic!("expected refreshed search result")
+        };
+        assert_eq!(page?.rows.len(), 1);
+        drop(jobs);
+        assert!(writer.join().is_ok());
+        Ok(())
+    }
+
     #[test]
     fn background_import_reports_groups_aliases_and_lossless_originals() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -737,26 +788,13 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let (jobs, work) = async_channel::bounded(4);
         let History { search, writer, .. } = open(&out, tx, work, Box::new(|_, _| Ok(())))?;
-        assert!(jobs.send_blocking(Job::Import(source.clone())).is_ok());
-        let mut group = None;
-        let mut progress = false;
-        loop {
-            match rx.recv_blocking()? {
-                Message::ImportProgress(p) => progress |= p.imported == 1,
-                Message::Groups(groups, _) => {
-                    assert_eq!(groups[0].name, "收件箱");
-                    group = Some(groups[0].id);
-                }
-                Message::Imported(p) => {
-                    assert_eq!(p?.imported, 1);
-                    break;
-                }
-                Message::Error(e) => panic!("{e}"),
-                _ => panic!("unexpected import event"),
-            }
-        }
-        assert!(progress && group.is_some());
-        let filter = Arc::new(Filter::parse("/q 签名", group)?);
+        assert!(
+            jobs.send_blocking(Job::Import(ImportKind::Ditto, source.clone()))
+                .is_ok()
+        );
+        let groups = imported_one(&rx)?;
+        assert_eq!(groups[0].name, "收件箱");
+        let filter = Arc::new(Filter::parse("/q 签名", Some(groups[0].id))?);
         assert!(search.request(search.reset(), &filter, Read::Page(0)));
         let Message::Page(_, page) = rx.recv_blocking()? else {
             panic!()

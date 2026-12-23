@@ -254,3 +254,36 @@ fn doctor_reports_host_and_storage_without_clipboard_previews() {
         registered && report.contains("tray=true wts=true")
     );
 }
+
+#[test]
+fn migration_commands_expose_the_same_destination_and_sampling_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    for source in ["ditto", "jsonl", "copyq", "ecopaste", "clipboardx"] {
+        let help = success(dir.path(), &[&format!("import-{source}"), "--help"]);
+        for flag in ["--out", "--data-dir", "--limit"] {
+            assert!(help.contains(flag), "{source} missing {flag}");
+        }
+    }
+}
+
+#[test]
+fn jsonl_round_trip_keeps_text_out_of_reports_and_respects_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = tmp.path().join("original");
+    let dest = tmp.path().join("merged");
+    let archive = tmp.path().join("history.jsonl");
+    let path = archive.to_str().unwrap();
+    success(&original, &["bench", "--count", "12"]);
+    let export = success(&original, &["export-jsonl", path]);
+    assert!(export.contains("exported=12"));
+    assert!(!export.contains("剪贴板"));
+    let import = success(
+        &original,
+        &["import-jsonl", path, "--out", dest.to_str().unwrap()],
+    );
+    assert!(import.contains("imported=12"));
+    assert!(!import.contains("剪贴板"));
+    assert!(success(&dest, &["search", "中文"]).contains("returned=3 "));
+    let retry = success(&dest, &["import-jsonl", path, "--limit", "2"]);
+    assert!(retry.contains("existing=2 "));
+}

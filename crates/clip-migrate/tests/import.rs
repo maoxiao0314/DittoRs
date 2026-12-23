@@ -7,7 +7,7 @@ use rusqlite::Connection;
 #[test]
 fn application_import_yields_the_writer_and_resumes_after_cancellation()
 -> Result<(), Box<dyn Error>> {
-    use clip_migrate::{ImportError, import_into};
+    use clip_migrate::{ImportError, ImportKind, import_into};
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("Ditto.db");
     fixture(&source)?.execute_batch(
@@ -17,7 +17,7 @@ fn application_import_yields_the_writer_and_resumes_after_cancellation()
     )?;
     let original = std::fs::read(&source)?;
     let mut store = Store::open(dir.path().join("out"))?;
-    let result = import_into(&source, &mut store, |p, db| {
+    let result = import_into(ImportKind::Ditto, &source, &mut store, None, |p, db| {
         if p.batches == 0 {
             return true;
         }
@@ -27,13 +27,13 @@ fn application_import_yields_the_writer_and_resumes_after_cancellation()
         false
     });
     assert!(matches!(result, Err(ImportError::Cancelled)));
-    let result = import_into(&source, &mut store, |_, _| true)?;
+    let result = import_into(ImportKind::Ditto, &source, &mut store, None, |_, _| true)?;
     assert_eq!((result.existing, result.imported), (500, 1));
     assert_eq!(store.reader()?.stats()?.clips, 502);
     assert_eq!(std::fs::read(&source)?, original);
     let own = store.directory().join("history.db");
     assert!(matches!(
-        import_into(&own, &mut store, |_, _| true),
+        import_into(ImportKind::Ditto, &own, &mut store, None, |_, _| true),
         Err(ImportError::SameFile)
     ));
     Ok(())

@@ -6,7 +6,7 @@ DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window rea
 | --- | --- |
 | [clip-core](../crates/clip-core/src/lib.rs) | Clip and group models, capture policy, credential detection, queries, transforms and FIFO semantics |
 | [clip-store](../crates/clip-store/src/lib.rs) | SQLite, content-addressed blobs, search, vault, backup and profile selection |
-| [clip-migrate](../crates/clip-migrate/src/lib.rs) | Read-only mapping from Ditto databases into the store |
+| [clip-migrate](../crates/clip-migrate/src/lib.rs) | Read-only history adapters, JSONL exchange and batch coordination |
 | [clip-win32](../crates/clip-win32/src/lib.rs) | Window messages, clipboard handles, foreground tracking, DPI, global shortcuts, tray, startup and WinRT OCR |
 | [clip-app](../crates/clip-app/src/main.rs) | `dittors.exe`, search UI, previews, desktop pins, settings and background jobs |
 | [clip-cli](../crates/clip-cli/src/main.rs) | `dittors-cli.exe`, scripted history operations and host diagnostics |
@@ -60,9 +60,12 @@ The six crates separate Windows handle ownership, rendering, data access and por
 | Decode on demand | The default paste mode is resolved when the request starts. Plain text prefers Unicode, ANSI, then OEM. Full-format fallback preserves images, files and clips without plain text. Multi-paste consumes one source at a time. The combined output still grows with selection size. |
 | Sparse text previews | The preview stores one byte position per 128 visual rows. Locating the first visible row may walk 127 preceding rows. Subsequent visible rows share an iterator. The complete text remains available and still costs memory. |
 
-## Two ways to bring in data
+## Import, exchange and profile restore
 
 - **Ditto import** merges history. The [source reader](../crates/clip-migrate/src/source.rs) rejects output aliases and a nonempty WAL before opening an offline snapshot with read-only, immutable SQLite flags. It discovers historical columns, restores groups and reads the newest clips first. Pages hold up to 500 records. Large fields stream into the store. A damaged clip can be skipped as a unit. A destination failure rolls back the current batch. Source path, length and modification time identify the snapshot for retries. The app services other writer jobs between batches.
+- **[Other imports](MIGRATION.md)** use the same writer. CopyQ streams records from archives or ordered export files. EcoPaste and ClipboardX use the same immutable SQLite opener as Ditto. The [batch writer](../crates/clip-migrate/src/intake.rs) checkpoints after 500 records or about 8 MiB of pending data. A single larger clip stays intact. Item failures are counted separately from schema errors.
+- **JSONL export** uses one read transaction on ordinary history and holds a GC lease while reading formats. The manifest is published last. The writer excludes the vault, filters detected credentials and shares each original payload by digest.
+
 - **DittoRs restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
 
 If a Ditto snapshot lacks an index starting with `Data.lParentID`, the first new clip triggers one scan to build a temporary mapping of parent IDs to row IDs. SQLite may spill it to disk. A small sample can still require a full pass over that table. The source stays read-only. A pending rollback journal also blocks import until the source application can finish recovery.

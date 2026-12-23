@@ -824,7 +824,9 @@ impl QuickPasteWindow {
             Settings => return self.open_settings(window, cx),
             Vault => return self.open_private(window, cx),
             Import => {
-                let _ = self.ui.try_send(Message::Import);
+                let _ = self
+                    .ui
+                    .try_send(Message::Import(clip_migrate::ImportKind::Ditto));
                 return;
             }
             New => return self.prompt(Field::New(self.group), String::new(), window, cx),

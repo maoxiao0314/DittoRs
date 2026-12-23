@@ -1,9 +1,11 @@
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 pub const PREVIEW_CHARS: usize = 2_000;
 pub const INDEX_CHARS: usize = 131_072;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FormatKind {
     #[default]
     Text,
@@ -47,10 +49,12 @@ pub struct ClipFormat {
     pub priority: i32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ClipItem {
     pub group_id: Option<i64>,
     pub primary_kind: FormatKind,
+    #[serde(skip)] // Binary representations travel as separate content-addressed assets.
     pub formats: Vec<ClipFormat>,
     pub preview_text: String,
     pub ocr_text: String,
@@ -93,7 +97,8 @@ impl ClipItem {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GroupNode {
     pub parent_id: Option<i64>,
     pub name: String,

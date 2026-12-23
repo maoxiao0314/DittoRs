@@ -1,6 +1,7 @@
 use super::QuickPasteWindow;
 use crate::{Message, design, i18n::settings as t, preferences::Change, settings::Archive};
 use clip_core::{i18n::Locale, privacy::SensitivePolicy};
+use clip_migrate::ImportKind;
 use clip_win32::{
     Anchor, Config, Density, Event, Hotkey, MiddleClick, NumberKeys, PasteKeys, Shortcut,
     ThemeMode, config_fields as fields, normalize_process,
@@ -1024,17 +1025,28 @@ impl QuickPasteWindow {
             })
             .child(
                 group(IconName::FolderOpen, t::migration(), cx)
-                    .child(row().child(t::choose_db()).map(|el| {
-                        if self.migration.running {
-                            el.child(hint(t::importing(), cx))
-                        } else {
-                            el.child(button(t::import(), cx).on_click(cx.listener(
-                                |this, _, _, _| {
-                                    let _ = this.ui.try_send(Message::Import);
-                                },
-                            )))
-                        }
-                    }))
+                    .when(!self.migration.running, |el| {
+                        let files = [
+                            (t::ditto_file(), ImportKind::Ditto),
+                            (t::jsonl_file(), ImportKind::Jsonl),
+                            (t::ecopaste_file(), ImportKind::EcoPaste),
+                            (t::clipboardx_file(), ImportKind::ClipboardX),
+                            (t::copyq_file(), ImportKind::CopyQ),
+                        ];
+                        el.child(
+                            choices()
+                                .children(files.into_iter().map(|(label, kind)| {
+                                    button(label, cx).on_click(cx.listener(move |this, _, _, _| {
+                                        let _ = this.ui.try_send(Message::Import(kind));
+                                    }))
+                                }))
+                                .child(button(t::copyq_folder(), cx).on_click(cx.listener(
+                                    |this, _, _, _| {
+                                        let _ = this.ui.try_send(Message::ImportCopyQFolder);
+                                    },
+                                ))),
+                        )
+                    })
                     .child(hint(
                         self.migration
                             .summary()

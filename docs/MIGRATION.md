@@ -1,0 +1,40 @@
+# Moving clipboard history
+
+Use **Settings → Data → Migrate history**, or run one of the commands below in PowerShell. Close the source application first. Preserve its directory layout, including external payloads. Work from a trusted offline copy and try a new destination first. Imported hotkeys, paths and custom clipboard formats may become active in the destination.
+
+```powershell
+.\dittors-cli.exe import-ditto .\Ditto.db --out .\trial --limit 100
+.\dittors-cli.exe import-copyq .\tabs.cpq --out .\trial
+.\dittors-cli.exe import-ecopaste .\EcoPaste\db\clipboard.db --out .\trial
+.\dittors-cli.exe import-clipboardx .\ClipboardX\history.db --out .\trial
+.\dittors-cli.exe --data-dir .\trial export-jsonl .\history.jsonl
+.\dittors-cli.exe import-jsonl .\history.jsonl --out .\roundtrip
+.\dittors-cli.exe --data-dir .\roundtrip stats
+```
+
+All imports support `--limit N` and `--out DIR`. The limit counts inspected clips, including skipped ones. Without an output override the current profile is updated. Rerun against the **same unchanged input** to resume committed batches. Moving or editing an input can create a new source identity. Keep every input file unchanged during the run. A parse error stops the current import and preserves completed batches.
+
+## Source formats
+
+- [Ditto](../README.md#import-from-ditto) keeps its dedicated streaming path, including historical columns and original representations. The other importers map public data to ordinary clips. They do not copy an application's configuration or run its scripts.
+- [CopyQ](IMPORT_COPYQ.md) accepts unencrypted v1–v4 exports, exported tab directories and common text or JSON archives. Export encrypted tabs as unencrypted data in a controlled location first.
+- [EcoPaste](https://github.com/EcoPasteHub/EcoPaste/blob/ee2ab3d1c99c43f84fb6eae6873c2c1f8f65b0f3/internal/database/schema.sql) expects the 1.1/2.x `clipboard_items` layout. Select the SQLite file and keep [original PNGs](https://github.com/EcoPasteHub/EcoPaste/blob/ee2ab3d1c99c43f84fb6eae6873c2c1f8f65b0f3/internal/storage/images.go) under `resources/clipboard-images/origin/xx/<digest>.png` beside the database or its `db` directory. Favorites map to protection from cleanup. Pins retain their pinned state.
+- [ClipboardX](https://github.com/GXSZone/ClipboardX/blob/8b349e303b0f433ae91538aa3c75f9184e0a9f0a/crates/cbx-storage/src/migrations.rs) accepts `history.db` schema versions 1–4. Keep `blobs/xx/<digest>.blob` beside it. The reader verifies raw and CXPZ payloads and prefers canonical formats. It maps favorites to protection and pin slots to sticky ordering.
+
+SQLite inputs open read-only and immutable. A pending WAL or rollback journal blocks import. Let the owning app close cleanly, without deleting sidecars. The two new SQLite readers skip unavailable, damaged, masked or unsupported rows and limit the resulting formats to 25 MiB per item. They never fetch remote assets or substitute thumbnails for missing originals. Unknown schemas return an error. Check the reported counts before retiring an old profile.
+
+## JSONL v1
+
+A UTF-8 file contains one object per line. Scripts can start with plain text. Put groups before clips. A group's positive ID is local to the manifest, and `parent_id` can refer forward to another group. Clip IDs are informational. Retries identify clips by physical line number.
+
+```jsonl
+{"version":1,"id":1,"group":{"name":"Recipes"}}
+{"text":"plain text"}
+{"text":"line one\nline two","item":{"group_id":1,"note":"sample","quick_paste_key":"example","is_sticky":true,"dont_auto_delete":true}}
+```
+
+For a full round trip, keep both `history.jsonl` and `history.jsonl.assets/`. Export creates both paths and refuses to overwrite existing files. The binary assets are ordinary **unencrypted** bytes, shared by BLAKE3 digest. A format entry has `name`, optional `win_format_id`, integer `priority` and `asset` (64 hexadecimal digits). Paths, links, missing files and mismatched hashes are rejected. No external files are read from file-drop paths.
+
+The [item fields](../crates/clip-core/src/model.rs) include timestamps in Unix milliseconds, preview, OCR, source, tags such as alias and note, and pin metadata. Formats carry the original bytes. With formats present the optional `text` field is a convenience copy capped at 1 MiB. Edit the assets and their hashes to change that content. Without formats, `text` generates CF_UNICODETEXT. The reader permits up to 16 MiB per line, 500,000 structural JSON tokens, 1,024 formats and 128 MiB of assets per clip. Export fails if a record cannot fit. Invalid rows count as skipped on import. An unsupported version fails the import.
+
+Export reads a consistent ordinary-history snapshot while holding a blob lease. It never opens the vault or reads a master password. Ephemeral items, configuration and source-specific import bookkeeping are excluded. The exchange path filters privacy markers and detected credentials in recognized text and metadata. Arbitrary binary formats can still carry private data. Review the archive before sharing it. Use [profile backup](../README.md#privacy-and-recovery) for full disaster recovery.
