@@ -26,13 +26,6 @@ pub enum TransformError {
     Json(#[from] serde_json::Error),
 }
 
-fn payload<'a>(item: &'a ClipItem, name: &str) -> Option<&'a [u8]> {
-    item.formats
-        .iter()
-        .find(|f| f.name.eq_ignore_ascii_case(name))
-        .map(|f| f.data.as_slice())
-}
-
 pub fn plain_text(item: &ClipItem) -> Result<String, TransformError> {
     let mut text = String::new();
     append_text(&mut text, item)?;
@@ -43,7 +36,9 @@ fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError>
     if !item.primary_kind.is_text() {
         return Err(TransformError::Unsupported);
     }
-    if let Some(bytes) = payload(item, "CF_UNICODETEXT") {
+    let format = item.preferred_text().ok_or(TransformError::Unsupported)?;
+    let bytes = &format.data;
+    if format.name.eq_ignore_ascii_case("CF_UNICODETEXT") {
         for c in char::decode_utf16(formats::wide(bytes)) {
             let c = c.map_err(|_| TransformError::InvalidText)?;
             if c == '\0' {
@@ -55,9 +50,6 @@ fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError>
             return Err(TransformError::InvalidText);
         }
     } else {
-        let bytes = payload(item, "CF_TEXT")
-            .or_else(|| payload(item, "CF_OEMTEXT"))
-            .ok_or(TransformError::Unsupported)?;
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         text.push_str(std::str::from_utf8(&bytes[..end]).map_err(|_| TransformError::InvalidText)?);
     }
@@ -77,8 +69,11 @@ fn merge_files<T: Borrow<ClipItem>, E: From<TransformError>>(
         if item.primary_kind != FormatKind::Files {
             return Err(TransformError::Unsupported.into());
         }
-        let (wide, names) = payload(item, "CF_HDROP")
-            .and_then(formats::drop_list)
+        let (wide, names) = item
+            .formats
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case("CF_HDROP"))
+            .and_then(|f| formats::drop_list(&f.data))
             .ok_or(TransformError::InvalidFiles)?;
         if data.len() > 20 && (data[16] != 0) != wide {
             return Err(TransformError::InvalidFiles.into());
@@ -161,6 +156,31 @@ pub fn try_combine<T: Borrow<ClipItem>, E: From<TransformError>>(
     Ok(ClipItem::text(&text))
 }
 
+/// A small, deeply nested document can expand by orders of magnitude when indented.
+/// Keep the original valid JSON if it would exceed the preview budget.
+pub fn preview_json(text: &mut String, budget: usize) -> bool {
+    use std::fmt::{self, Write};
+
+    struct Output(String, usize);
+    impl Write for Output {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            if s.len() > self.1 - self.0.len() {
+                return Err(fmt::Error);
+            }
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let mut output = Output(String::new(), budget);
+    if write!(output, "{value:#}").is_ok() {
+        *text = output.0;
+    }
+    true
+}
+
 pub fn apply(input: &str, steps: &[PasteTransform]) -> Result<String, TransformError> {
     apply_owned(input.to_owned(), steps)
 }
@@ -170,7 +190,11 @@ fn apply_owned(mut text: String, steps: &[PasteTransform]) -> Result<String, Tra
     for step in steps {
         text = match step {
             PlainText => text,
-            Trim => text.trim().to_owned(),
+            Trim => {
+                text.truncate(text.trim_end().len());
+                text.drain(..text.len() - text.trim_start().len());
+                text
+            }
             JoinLines => {
                 let mut joined = String::new();
                 for line in text

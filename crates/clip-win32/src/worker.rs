@@ -117,16 +117,11 @@ fn private_copy(text: &str) -> Box<ClipItem> {
 }
 
 fn paste_formats(item: &ClipItem, mode: PasteMode, default_plain: bool) -> &[ClipFormat] {
-    if mode.resolve(default_plain) == PasteMode::PlainText && item.primary_kind.is_text() {
-        for name in clip_core::formats::PLAIN_TEXT {
-            if let Some(text) = item
-                .formats
-                .iter()
-                .find(|f| f.name.eq_ignore_ascii_case(name))
-            {
-                return std::slice::from_ref(text);
-            }
-        }
+    if mode.resolve(default_plain) == PasteMode::PlainText
+        && item.primary_kind.is_text()
+        && let Some(text) = item.preferred_text()
+    {
+        return std::slice::from_ref(text);
     }
     &item.formats
 }
