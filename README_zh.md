@@ -45,7 +45,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理�
 
 从托盘退出后再升级。安装版运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
 
-当前安装包和程序未签名。在 PowerShell 中执行 `Get-FileHash -LiteralPath (Read-Host '文件路径')`，输入下载文件的路径，将哈希值与 `SHA256SUMS.txt` 的同名记录核对。如提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+当前安装包和程序未签名。在 PowerShell 中执行 `Get-FileHash -LiteralPath (Read-Host '文件路径')`，输入下载文件的路径，将哈希值与 `SHA256SUMS.txt` 的同名记录核对。本分支的 Windows x64 构建已静态链接运行库。若旧版提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
 ### Scoop
 
@@ -112,6 +112,12 @@ scoop install dittors/dittors
 迁移器以只读方式分批读取，保留分组、置顶顺序、备注、别名、格式名和原始载荷字节。请核对 `skipped` 和 `skipped_groups` 中跳过的损坏记录数，确认结果前保留源备份。
 
 最后一条搜索跳过前 20 条匹配记录，再显示 20 条。加上 `--count-only` 可只统计这一页的记录数，隐藏剪贴板正文。默认每页最多 20 条。
+
+### 从其他工具迁入与 JSONL 交换
+
+使用本分支构建的程序时，可在 **设置 → 数据 → 迁移历史** 选择 CopyQ 导出文件、EcoPaste 或 ClipboardX 离线数据库，也可以导入 JSONL。请保留数据库旁的原始资源目录。[迁移指南](docs/MIGRATION.md) 列出了支持的版本和命令示例。
+
+用 `dittors-cli.exe export-jsonl history.jsonl` 导出普通历史。请将 JSONL 和同名的 `.assets` 文件夹一起保存。两者均未加密，导出内容不包含保险库。
 
 ## 隐私与恢复
 

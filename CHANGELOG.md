@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Windows x64 builds link the Visual C++ runtime statically. CI checks runtime imports, reports executable sizes and checks Rust 1.100.0. The release workflow adds build provenance for the MSI, ZIP and checksums.
+- Settings and the CLI can import offline CopyQ, EcoPaste and ClipboardX history. JSONL exchange keeps ordinary clip formats in a companion asset folder and excludes the vault.
+- SQL preview uses a bounded lexer for syntax colors. Inactive history pages and SQLite caches are released after use.
+- Added a synthetic Windows benchmark with separate CLI timings and assisted desktop trials.
+
 ## v0.5.2 · Credential detection and tray clicks
 
 **Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.2/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.2/README_zh.md)

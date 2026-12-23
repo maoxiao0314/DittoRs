@@ -67,6 +67,32 @@ jobs:
       - run: cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli --all-targets -- -D warnings
       - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
 
+  msrv:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo check --locked --workspace --all-targets
+
+  release-size:
+    # The tag workflow checks the actual binaries it packages.
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo build --locked --release --workspace
+      - run: ./scripts/Test-ReleaseBinaries.ps1
+
   windows:
     runs-on: windows-latest
     env:

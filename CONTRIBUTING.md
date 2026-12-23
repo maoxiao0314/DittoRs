@@ -4,6 +4,8 @@ Bug reports, documentation fixes, regression tests and code changes are welcome.
 
 For a bug, include your Windows build, source and target apps, keyboard layout, display scaling and a small reproduction. Use sample text. Follow the [private reporting guide](SECURITY.md) for privacy or security issues.
 
+Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, include the workload, machine and [measurements](docs/BENCHMARKS.md). See [release verification and signing](docs/SIGNING.md) for the packaging workflow.
+
 ## Run from source on Windows
 
 1. Install [Git for Windows](https://git-scm.com/download/win) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/). Select **Desktop development with C++** with the MSVC x64/x86 build tools and a Windows 11 SDK.
@@ -27,7 +29,7 @@ The app starts in the tray. Exit any other DittoRs instance first so the default
 | --- | --- | --- |
 | Search syntax, privacy rules or paste transforms | [clip-core](crates/clip-core/src) | `cargo test -p clip-core` |
 | Ranking, blobs, backups or the vault | [clip-store](crates/clip-store/src) | `cargo test -p clip-store` |
-| Ditto import | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
+| [History import and exchange](docs/MIGRATION.md) | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
 | Clipboard, hotkeys, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
 | Windows, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
 | Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |

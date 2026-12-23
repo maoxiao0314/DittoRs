@@ -45,7 +45,7 @@ Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the de
 
 Exit the tray app before upgrading. Run the new MSI or keep the existing `data` folder beside `dittors.exe` when updating the portable ZIP.
 
-The downloads are unsigned. Run `Get-FileHash -LiteralPath (Read-Host 'File path')` in PowerShell, enter the path to your download and compare the hash with its entry in `SHA256SUMS.txt`. For a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+The downloads are unsigned. Run `Get-FileHash -LiteralPath (Read-Host 'File path')` in PowerShell, enter the path to your download and compare the hash with its entry in `SHA256SUMS.txt`. Windows x64 builds from this branch link the runtime statically. If an older release reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 ### Scoop
 
@@ -112,6 +112,12 @@ Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-
 The importer reads the source in batches and preserves groups, sticky order, notes, aliases, format names and original payload bytes. Check `skipped` and `skipped_groups` for damaged records. Keep the source backup until you have checked the result.
 
 The last search skips 20 matching clips and prints the next 20. Add `--count-only` to count just that page without printing clipboard text. The default limit is 20.
+
+### Other history sources and JSONL
+
+In builds from this branch, choose **Settings → Data → Migrate history** to import a CopyQ export, an offline EcoPaste or ClipboardX database, or a JSONL file. The [migration guide](docs/MIGRATION.md) lists supported versions and examples. Keep the original asset folders alongside the database.
+
+Use `dittors-cli.exe export-jsonl history.jsonl` to exchange ordinary history. Keep the JSONL and its `.assets` folder together. Both are unencrypted. The vault is excluded.
 
 ## Privacy and recovery
 

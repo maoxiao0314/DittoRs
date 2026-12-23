@@ -32,8 +32,11 @@ jobs:
           }
       - name: Build the Windows app and CLI
         run: |
-          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=."
-          cargo build --locked --release --workspace
+          # Append to the repository's stack and static CRT flags.
+          $maps = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.") | ConvertTo-Json -Compress
+          cargo --config "target.x86_64-pc-windows-msvc.rustflags=$maps" build --locked --release --workspace
+      - name: Check runtime imports and report executable sizes
+        run: ./scripts/Test-ReleaseBinaries.ps1
       - name: Package the portable ZIP and per-user installer
         run: python scripts/package.py --tag "$env:GITHUB_REF_NAME"
       - name: Check package manager metadata against the candidate files
@@ -104,8 +107,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  publish:
+  provenance:
     needs: [checks, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64
+          path: dist
+      - name: Attest final Windows packages and checksums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: |
+            dist/*.msi
+            dist/*.zip
+            dist/SHA256SUMS.txt
+
+  publish:
+    needs: provenance
     runs-on: windows-latest
     permissions:
       contents: write
