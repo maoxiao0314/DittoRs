@@ -1389,3 +1389,87 @@ fn export_rejects_inconsistent_payload_accounting_before_emitting_a_clip() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn replay_is_bound_to_the_displayed_order_and_profile_not_just_content_hash() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let ids = db.insert_batch(&["alpha", "beta"].map(ClipItem::text))?;
+    let search = db.reader()?;
+    let loader = db.reader()?;
+    let query = Query::parse("").unwrap();
+    let scope = Scope::default();
+    let rows = search.history_in(&query, &scope, 0, 96)?;
+    let keys = search.replay_in(&query, &scope, 0, 96)?;
+    assert_eq!(keys, rows.iter().map(|row| row.replay).collect::<Vec<_>>());
+    let first = keys[0];
+    db.set_keep(first.id, true)?;
+    assert_eq!(
+        loader
+            .replay(&[first], ReplayMode::Original)?
+            .next()
+            .unwrap()?
+            .preview_text,
+        "beta"
+    );
+    assert!(matches!(
+        Store::open(dir.path())?
+            .reader()?
+            .replay(&keys, ReplayMode::Merge),
+        Err(StoreError::HistoryChanged)
+    ));
+    for column in ["priority", "win_format_id"] {
+        let keys = search.replay_in(&query, &scope, 0, 96)?;
+        db.db.execute(
+            &format!("UPDATE clip_formats SET {column}={column}+1 WHERE clip_id=?"),
+            [ids[0]],
+        )?;
+        assert!(matches!(
+            loader.replay(&keys, ReplayMode::Merge),
+            Err(StoreError::HistoryChanged)
+        ));
+    }
+    db.delete(first.id)?;
+    assert!(loader.replay(&[first], ReplayMode::Original).is_err());
+    Ok(())
+}
+
+#[test]
+fn replay_plan_ends_sql_snapshot_before_reading_ordered_inline_and_cas_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let batch = db.import_batch("replay")?;
+    batch.item(import_row(1), ClipItem::text("inline"))?;
+    batch.commit()?;
+    let cas = db.insert_batch(&[ClipItem::text("cas")])?[0];
+    let reader = db.reader()?;
+    let [a, b] = [reader.key(1)?, reader.key(cas)?];
+    let plan = reader.replay(&[a, b, a], ReplayMode::Merge)?;
+    assert!(reader.db.is_autocommit());
+    db.delete(cas)?;
+    let items = plan
+        .map(|item| Ok(item?.formats.remove(0).data))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(
+        items,
+        ["inline", "cas", "inline"].map(|text| ClipFormat::unicode(text).data)
+    );
+    Ok(())
+}
+
+#[test]
+fn revoked_capture_rolls_back_when_policy_changes_during_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let capture = PreparedCapture::new(dir.path(), Box::new(ClipItem::text("revoked")), 1024)?;
+    let current = std::cell::Cell::new(true);
+    assert!(matches!(
+        db.commit_capture(capture, || current.replace(false)),
+        Err(StoreError::HistoryChanged)
+    ));
+    assert_eq!(db.reader()?.stats()?.clips, 0);
+    assert!(db.latest_key()?.is_none());
+    db.gc()?;
+    assert_eq!(db.reader()?.stats()?.blobs, 0);
+    Ok(())
+}

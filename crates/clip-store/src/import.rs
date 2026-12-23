@@ -1,11 +1,13 @@
 //! Atomic import batches. Source-specific SQL and format interpretation live in clip-migrate.
-use std::{io::Read, path::PathBuf};
+mod prepare;
+pub use prepare::ImportPreparation;
+use std::path::{Path, PathBuf};
 
 use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
-use crate::{Result, Store, insert, stage_formats};
+use crate::{Result, Store, StoreError, blob, index, stage_formats};
 
 #[derive(Default)]
 pub struct ImportBytes {
@@ -117,54 +119,66 @@ impl ImportBatch<'_> {
         name: String,
         win_id: Option<u32>,
         size: usize,
-        data: impl Read,
+        data: impl std::io::Read,
     ) -> Result<StagedFormat> {
         StagedFormat::stage(&self.root, name, win_id, 0, size, data)
-    }
-
-    pub fn item(&self, row: SourceRow, item: ClipItem) -> Result<ImportBytes> {
-        // Only a canonical, complete UTF-16 payload may be reconstructed from the preview.
-        // A title, truncated preview, alternate format ID, priority or extra NUL stays in CAS.
-        if item.primary_kind == FormatKind::Text
-            && let [f] = item.formats.as_slice()
-            && crate::can_inline(&item.preview_text, f.data.len() as i64)
-            && *f == ClipFormat::unicode(&item.preview_text)
-        {
-            let bytes = f.data.len();
-            let stored = item.preview_text.len() as u64;
-            let digest = crate::unicode_digest(f);
-            let mut item = item;
-            self.resolve_parent(row.parent, &mut item)?;
-            let id = crate::insert_row(
-                &self.tx,
-                &item,
-                digest.as_bytes().as_slice().into(),
-                bytes,
-                clip_core::policy::detect_sensitive(&item.preview_text).map(|_| String::new()),
-            )?;
-            self.record(row, None, Some(id))?;
-            return Ok(ImportBytes {
-                raw_bytes: bytes as u64,
-                unique_bytes: bytes as u64,
-                stored_bytes: stored,
-                plain_bytes: stored,
-                ..Default::default()
-            });
-        }
-        let formats = stage_formats(&self.root, &item)?;
-        self.clip(row, item, formats)
     }
 
     pub fn clip(
         &self,
         row: SourceRow,
-        mut item: ClipItem,
+        item: ClipItem,
         formats: Vec<StagedFormat>,
     ) -> Result<ImportBytes> {
-        self.resolve_parent(row.parent, &mut item)?;
-        let (id, sizes) = insert(&self.tx, &self.root, &item, formats)?;
+        if formats.is_empty() {
+            return Err(StoreError::InvalidClip);
+        }
+        self.insert_prepared(row, PreparedClip::new(&self.root, item, formats)?)
+    }
+
+    pub fn item(&self, row: SourceRow, item: ClipItem) -> Result<ImportBytes> {
+        self.insert_prepared(row, PreparedClip::new(&self.root, item, Vec::new())?)
+    }
+
+    pub fn commit_group(&self, row: SourceRow, group: &GroupNode, created: i64) -> Result<()> {
+        if self.contains(row.id)? {
+            return self.repair(row.id, row.large_fields.into_iter());
+        }
+        self.group(row, group, created)
+    }
+
+    pub fn commit_clip(&self, row: SourceRow, clip: PreparedClip) -> Result<Option<ImportBytes>> {
+        if self.contains(row.id)? {
+            self.repair(row.id, row.large_fields.into_iter().chain(clip.formats))?;
+            return Ok(None);
+        }
+        self.insert_prepared(row, clip).map(Some)
+    }
+
+    fn insert_prepared(&self, row: SourceRow, mut clip: PreparedClip) -> Result<ImportBytes> {
+        self.resolve_parent(row.parent, &mut clip.item)?;
+        let hex = clip.digest.to_hex();
+        let inline = clip.formats.is_empty();
+        let digest = if inline {
+            rusqlite::types::ValueRef::Blob(clip.digest.as_bytes())
+        } else {
+            rusqlite::types::ValueRef::Text(hex.as_bytes())
+        };
+        let id = crate::insert_row(&self.tx, &clip.item, digest, clip.bytes, clip.index_text)?;
+        let bytes = if inline {
+            let stored = clip.item.preview_text.len() as u64;
+            ImportBytes {
+                raw_bytes: clip.bytes as u64,
+                unique_bytes: clip.bytes as u64,
+                stored_bytes: stored,
+                plain_bytes: stored,
+                ..Default::default()
+            }
+        } else {
+            crate::publish_formats(&self.tx, &self.root, id, clip.formats)?
+        };
         self.record(row, None, Some(id))?;
-        Ok(sizes)
+        Ok(bytes)
     }
 
     fn resolve_parent(&self, parent: Option<i64>, item: &mut ClipItem) -> Result<()> {
@@ -181,6 +195,76 @@ impl ImportBatch<'_> {
     }
 }
 
+pub struct PreparedClip {
+    item: ClipItem,
+    formats: Vec<StagedFormat>,
+    digest: blake3::Hash,
+    index_text: Option<String>,
+    bytes: usize,
+}
+
+impl PreparedClip {
+    fn new(root: &Path, mut item: ClipItem, mut formats: Vec<StagedFormat>) -> Result<Self> {
+        // Preserve non-canonical text and any additional representations in CAS.
+        if formats.is_empty()
+            && item.primary_kind == FormatKind::Text
+            && let [f] = item.formats.as_slice()
+            && crate::can_inline(&item.preview_text, f.data.len() as i64)
+            && *f == ClipFormat::unicode(&item.preview_text)
+        {
+            let bytes = f.data.len();
+            let digest = crate::unicode_digest(f);
+            let index_text =
+                clip_core::policy::detect_sensitive(&item.preview_text).map(|_| String::new());
+            item.formats.clear();
+            return Ok(Self {
+                item,
+                formats,
+                digest,
+                index_text,
+                bytes,
+            });
+        }
+        if formats.is_empty() {
+            formats = stage_formats(root, &item)?;
+        }
+        if formats.is_empty() || formats.iter().any(|f| f.name.is_empty()) {
+            return Err(StoreError::InvalidClip);
+        }
+        let bytes = formats.iter().map(|f| f.raw_size).sum();
+        let digest = blob::content_hash(&formats);
+        let index_text = index::staged(&item, &formats)?;
+        item.formats.clear();
+        Ok(Self {
+            item,
+            formats,
+            digest,
+            index_text,
+            bytes,
+        })
+    }
+
+    pub fn pending_bytes(&self) -> usize {
+        self.bytes
+            .saturating_add(self.item.preview_text.len())
+            .saturating_add(self.item.note.len())
+            .saturating_add(self.item.quick_paste_key.as_ref().map_or(0, String::len))
+            .saturating_add(self.index_text.as_ref().map_or(0, String::len))
+    }
+
+    pub fn format_count(&self) -> usize {
+        self.formats.len().max(1)
+    }
+}
+
+impl SourceRow {
+    pub fn pending_bytes(&self) -> usize {
+        self.large_fields
+            .iter()
+            .fold(self.metadata.len(), |n, f| n.saturating_add(f.raw_size))
+    }
+}
+
 pub enum HistoryEntry {
     Group(i64, GroupNode, i64),
     Clip(i64, Box<ClipItem>),
@@ -194,6 +278,7 @@ pub fn visit_history(
 ) -> Result<()> {
     let _lease = crate::blob::snapshot(&dir.join("blobs"))?;
     let store = Store {
+        generation: 0,
         db: crate::backup::read_only(&dir.join("history.db"))?,
         dir: dir.to_owned(),
     };

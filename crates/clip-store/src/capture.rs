@@ -103,6 +103,74 @@ fn same_burst(db: &Connection, id: i64, last: i64, item: &ClipItem) -> Result<bo
     })
 }
 
+/// Only classified regular captures can enter this stage. Dropping a prepared
+/// capture deletes its unpublished files without creating a history row.
+pub struct PreparedCapture {
+    item: CaptureData,
+    stage: Preparation,
+}
+
+struct CaptureData(Box<ClipItem>);
+
+impl Drop for CaptureData {
+    fn drop(&mut self) {
+        clip_core::privacy::wipe(&mut self.0);
+    }
+}
+
+impl PreparedCapture {
+    pub fn new(dir: &std::path::Path, item: Box<ClipItem>, limit: usize) -> Result<Self> {
+        let item = CaptureData(item);
+        let stage = Preparation::new(&std::path::absolute(dir)?, &item.0, limit)?;
+        Ok(Self { item, stage })
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.item.0.primary_kind == FormatKind::Image
+    }
+}
+
+struct Preparation {
+    remaining: usize,
+    root: std::path::PathBuf,
+    base: Option<Hash>,
+    key: Hash,
+    exact: Hash,
+    pending: Vec<blob::StagedFormat>,
+}
+
+impl Preparation {
+    fn new(dir: &std::path::Path, item: &ClipItem, max_total_bytes: usize) -> Result<Self> {
+        let remaining = item
+            .formats
+            .iter()
+            .try_fold(max_total_bytes, |budget, format| {
+                budget.checked_sub(format.data.len())
+            })
+            .ok_or(StoreError::InvalidClip)?;
+        let root = dir.join("blobs");
+        if item.formats.is_empty() || item.formats.iter().any(|f| f.name.is_empty()) {
+            return Err(StoreError::InvalidClip);
+        }
+        // Decode and compress outside the SQLite write lock.
+        let base = base_fingerprint(item);
+        let pending = stage_formats(&root, item)?;
+        let exact = blob::content_hash(&pending);
+        let key = match (item.primary_kind, base) {
+            (FormatKind::Image, Some(pixels)) => image_key(pixels, &item.formats),
+            _ => base.unwrap_or(exact),
+        };
+        Ok(Self {
+            remaining,
+            root,
+            base,
+            key,
+            exact,
+            pending,
+        })
+    }
+}
+
 impl Store {
     // v0.5.0 keyed captioned images by pixels alone. Only load the caption of
     // a matching legacy row, never the image payload or the rest of history.
@@ -133,29 +201,43 @@ impl Store {
     }
 
     pub fn capture_with_limit(&mut self, item: &ClipItem, max_total_bytes: usize) -> Result<i64> {
-        let remaining = item
-            .formats
-            .iter()
-            .try_fold(max_total_bytes, |budget, format| {
-                budget.checked_sub(format.data.len())
-            })
-            .ok_or(StoreError::InvalidClip)?;
-        let root = self.dir.join("blobs");
-        if item.formats.is_empty() || item.formats.iter().any(|f| f.name.is_empty()) {
-            return Err(StoreError::InvalidClip);
+        self.commit_live(
+            item,
+            Preparation::new(&self.dir, item, max_total_bytes)?,
+            || true,
+        )
+    }
+
+    pub fn commit_capture(
+        &mut self,
+        capture: PreparedCapture,
+        current: impl Fn() -> bool,
+    ) -> Result<i64> {
+        let PreparedCapture { item, stage } = capture;
+        self.commit_live(&item.0, stage, current)
+    }
+
+    fn commit_live(
+        &mut self,
+        item: &ClipItem,
+        stage: Preparation,
+        current: impl Fn() -> bool,
+    ) -> Result<i64> {
+        let Preparation {
+            remaining,
+            root,
+            base,
+            key,
+            exact,
+            pending,
+        } = stage;
+        if !current() || self.dir.join("blobs") != root {
+            return Err(StoreError::HistoryChanged);
         }
-        // Decode and compress outside the SQLite write lock.
-        let base = base_fingerprint(item);
-        let (key, legacy) = match (item.primary_kind, base) {
-            (FormatKind::Image, Some(pixels)) => (
-                Some(image_key(pixels, &item.formats)),
-                self.legacy_caption(pixels)?,
-            ),
-            _ => (base, None),
+        let legacy = match (item.primary_kind, base) {
+            (FormatKind::Image, Some(pixels)) => self.legacy_caption(pixels)?,
+            _ => None,
         };
-        let pending = stage_formats(&root, item)?;
-        let exact = blob::content_hash(&pending);
-        let key = key.unwrap_or(exact);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -223,6 +305,10 @@ impl Store {
              ON CONFLICT(singleton) DO UPDATE SET clip_id=excluded.clip_id",
             [id],
         )?;
+        // A lock or policy reload can race with acquiring the SQL write lock.
+        if !current() {
+            return Err(StoreError::HistoryChanged);
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -285,7 +371,8 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
         "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind=?,preview_text=?,file_paths=?,
         source_app=coalesce(?,case when ?11 then source_app end),
         source_title=coalesce(?7,case when ?11 then source_title end),
-        created_at_ms=?8,last_used_at_ms=?9,index_text=?12 WHERE id=?10",
+        created_at_ms=?8,last_used_at_ms=?9,index_text=?12,
+        ocr_text=CASE WHEN primary_kind=?3 THEN ocr_text ELSE '' END WHERE id=?10",
         params![
             hash.to_hex().as_str(),
             bytes,

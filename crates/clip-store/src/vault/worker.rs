@@ -24,6 +24,7 @@ pub enum Update {
 
 pub enum Command {
     Capture(Secret),
+    GuardedCapture(Secret, Box<dyn Fn() -> bool + Send>),
     Configure(Duration, Duration),
     List,
     Unlock(u64, Zeroizing<String>),
@@ -242,10 +243,27 @@ impl<F: Fn(Update)> Worker<F> {
         }
         let mut revealed = None;
         match command {
+            Command::GuardedCapture(secret, current) => {
+                return if current() {
+                    self.handle(Command::Capture(secret))
+                } else {
+                    Err(VaultError::Locked)
+                };
+            }
             Command::Capture(secret) => match secret.policy {
                 SensitivePolicy::Skip => return Ok(()),
                 SensitivePolicy::Ephemeral => {
                     if secret.captured_at.elapsed() < self.ttl {
+                        let bytes = self
+                            .temporary
+                            .values()
+                            .try_fold(secret.text.capacity(), |n, s| {
+                                n.checked_add(s.text.capacity())
+                            });
+                        if self.temporary.len() >= 1024 || bytes.is_none_or(|n| n > 64 << 20) {
+                            (self.emit)(Update::Error(i18n::temporary_full().into()));
+                            return Ok(());
+                        }
                         self.temporary.insert(self.next, secret);
                         self.next -= 1;
                     }
@@ -305,6 +323,34 @@ mod tests {
             panic!("expected a masked state")
         };
         state
+    }
+
+    #[test]
+    fn revoked_private_capture_cannot_reach_either_store() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let tx = start(
+            dir.path(),
+            move |event| {
+                let _ = ui.send(event);
+            },
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        )?;
+        assert!(state(&events).ids.is_empty());
+        for policy in [SensitivePolicy::Ephemeral, SensitivePolicy::Vault] {
+            assert!(
+                tx.send(Command::GuardedCapture(
+                    Secret::new("synthetic".into(), policy),
+                    Box::new(|| false)
+                ))
+                .is_ok()
+            );
+            assert!(state(&events).ids.is_empty());
+            assert!(matches!(next(&events), Update::Error(_)));
+        }
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
     }
 
     #[test]

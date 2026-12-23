@@ -1,4 +1,5 @@
 clip_core::messages! {
+    paste_limit => "Selection exceeds the paste memory budget.", "所选内容超出粘贴内存限额";
     history_changed => "History changed. Select the clips again.", "历史已变化，请重新选择";
     integrity => "Backup or integrity check", "备份或完整性检查";
     database => "History database", "历史数据库";
@@ -22,6 +23,7 @@ clip_core::messages! {
     unsupported_image => "No supported image format found", "未找到支持的图片格式";
     image_size => "Image too large or dimensions invalid", "图片载荷过大或尺寸无效";
 
+    temporary_full => "Temporary storage is full. Sensitive capture skipped.", "私密临时区已满，已跳过敏感内容";
     vault_open => "Cannot open the vault. Sensitive clips stay out of history.", "无法打开保险库，敏感内容不会写入历史";
     vault_list => "Cannot list vault entries", "无法读取保险库目录";
     vault_setup => "Capture skipped. Create or unlock the vault first.", "尚未启用加密捕获，已跳过。请先创建或解锁保险库";

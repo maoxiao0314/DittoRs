@@ -61,6 +61,7 @@ pub struct Scope {
 
 #[derive(Clone, Debug)]
 pub struct HistoryRow {
+    pub replay: crate::ReplayKey,
     pub id: i64,
     pub kind: FormatKind,
     pub preview: ClipLabel,
@@ -355,6 +356,12 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
+        if self.db.is_autocommit() {
+            let tx = self.db.unchecked_transaction()?;
+            let rows = self.history_in(query, scope, offset, limit)?;
+            tx.commit()?;
+            return Ok(rows);
+        }
         let (sql, values, _) = self.select(
             query,
             scope,
@@ -363,7 +370,7 @@ impl Reader {
              c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
             Some((offset, limit)),
         )?;
-        let rows = self
+        let mut rows: Vec<HistoryRow> = self
             .db
             .prepare_cached(&sql)?
             .query_map(params_from_iter(values), |row| {
@@ -389,6 +396,7 @@ impl Reader {
                     }
                 };
                 Ok(HistoryRow {
+                    replay: Default::default(),
                     id: row.get(0)?,
                     kind,
                     preview,
@@ -402,6 +410,10 @@ impl Reader {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
+            row.replay = key;
+        }
         Ok(rows)
     }
 
