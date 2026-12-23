@@ -178,8 +178,38 @@ async fn exercise(
                 window.dispatch_event(scroll(notch), cx);
                 assert!(view.read(cx).wheel.is_none());
                 assert!(list.offset().y < px(-8.));
+                cx.set_reduce_motion(false);
+                view.update(cx, |v, _| v.burst = None);
+                list.set_offset(point(px(0.), px(0.)));
+                let step = notch.pixel_delta(window.line_height()).y;
+                window.dispatch_event(scroll(notch), cx);
+                assert!(view.read(cx).wheel.is_some());
+                window.dispatch_event(scroll(notch), cx);
+                window.dispatch_event(scroll(notch), cx);
+                assert!(view.read(cx).burst.is_some());
+                assert_eq!(
+                    list.offset().y,
+                    step * 3.,
+                    "a burst must keep up before the next draw"
+                );
+                window.dispatch_event(scroll(ScrollDelta::Lines(point(0., 3.))), cx);
+                assert_eq!(list.offset().y, step * 2., "reverse without coasting");
+                assert!(view.read(cx).wheel.is_none());
+                window.dispatch_event(scroll(ScrollDelta::Lines(point(0., -99.))), cx);
+                assert_eq!(list.offset().y, -list.max_offset().y);
+                window.dispatch_event(scroll(ScrollDelta::Pixels(point(px(0.), px(13.)))), cx);
+                assert_eq!(list.offset().y, -list.max_offset().y + px(13.));
                 cx.set_reduce_motion(reduced);
             })?;
+            for _ in 0..20 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                if view.read_with(cx, |v, _| v.burst.is_none()) {
+                    break;
+                }
+            }
+            assert!(view.read_with(cx, |v, _| v.burst.is_none()));
             press("ctrl-g", cx)?;
             press("down", cx)?;
             press("enter", cx)?;

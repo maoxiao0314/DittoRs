@@ -146,6 +146,7 @@ pub struct QuickPasteWindow {
     selected: usize,
     scroll: UniformListScrollHandle,
     wheel: Option<wheel::Glide>,
+    burst: Option<wheel::Burst>,
     paused: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -180,6 +181,7 @@ impl QuickPasteWindow {
             if !window.is_window_active() {
                 this.hover_task = None;
                 this.wheel = None;
+                this.burst = None;
                 this.drag_source = None;
                 this.resizing = None;
                 this.settings.recording = None;
@@ -256,6 +258,7 @@ impl QuickPasteWindow {
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             wheel: None,
+            burst: None,
             paused: false,
             error: None,
             _subscriptions: vec![change, activation, appearance, keys],
@@ -293,6 +296,7 @@ impl QuickPasteWindow {
         self.resizing = None;
         self.text_edit = None;
         self.wheel = None;
+        self.burst = None;
         self.close_private(window, cx);
         self.settings.close();
         self.clear_toast();
@@ -633,7 +637,8 @@ impl QuickPasteWindow {
         use Command::*;
         self.wheel = None;
         self.hover_task = None;
-        if self.hovered.is_some() {
+        if self.burst.is_some() || self.hovered.is_some() {
+            self.burst = None;
             self.hovered = None;
             self.regions.list(cx);
         }

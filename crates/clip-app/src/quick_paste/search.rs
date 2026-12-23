@@ -41,6 +41,7 @@ impl QuickPasteWindow {
     fn cancel_reads(&mut self) {
         self.refresh_pending = false;
         self.wheel = None;
+        self.burst = None;
         self.hover_task = None;
         self.hovered = None;
         self.drag_source = None;

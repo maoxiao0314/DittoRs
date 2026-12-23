@@ -264,6 +264,7 @@ impl QuickPasteWindow {
                     if this.pointer.replace(event.position) != Some(event.position)
                         && window.is_window_active()
                         && !event.dragging()
+                        && this.burst.is_none()
                         && this.get(index).is_some_and(|row| row.id == id)
                     {
                         if this.hovered.replace(id) != Some(id) {
@@ -544,7 +545,8 @@ impl QuickPasteWindow {
                         .filter(|row| row.kind == FormatKind::Image)
                         .map(|row| row.id)
                         .collect();
-                    this.thumbs.retain_rows(images, &this.ui, window, cx, true);
+                    this.thumbs
+                        .retain_rows(images, &this.ui, window, cx, this.burst.is_none());
                 }
                 range.map(|i| this.row(i, now, compact, cx)).collect()
             }),

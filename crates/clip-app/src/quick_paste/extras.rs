@@ -10,7 +10,11 @@ use gpui_kit::{
 
 impl QuickPasteWindow {
     fn can_hover(&self) -> bool {
-        self.active && self.preview_open && self.wheel.is_none() && !self.interacting()
+        self.active
+            && self.preview_open
+            && self.wheel.is_none()
+            && self.burst.is_none()
+            && !self.interacting()
     }
 
     pub(super) fn hover_row(&mut self, index: usize, id: i64, cx: &mut Context<Self>) {
