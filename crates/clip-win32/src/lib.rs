@@ -25,6 +25,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use clip_core::model::ClipItem;
@@ -121,7 +122,10 @@ pub enum Event {
         item: Box<ClipItem>,
     },
     Ignored(&'static str),
-    TrayToggle(Result<Target>),
+    TrayToggle {
+        target: Result<Target>,
+        shell_press: Option<Instant>,
+    },
     Wake(Result<Target>),
     Settings(Result<Target>),
     OpenLogs,

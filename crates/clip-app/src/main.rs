@@ -131,32 +131,42 @@ enum TrayAction {
     Ignore,
 }
 
-const SHELL_GRACE: Duration = Duration::from_secs(2);
+const SHELL_SESSION_LIMIT: Duration = Duration::from_secs(10);
 
-// Stop extending the tray click grace period once another application takes focus.
-fn watch_taskbar(cx: &AsyncApp) -> Task<()> {
+enum TrayBlur {
+    Other(Duration),
+    Shell {
+        since: Instant,
+        left: Option<Instant>,
+    },
+}
+
+// Once focus leaves the taskbar, returning to it cannot revive this dismissal.
+fn watch_taskbar(cx: &AsyncApp) -> Task<Instant> {
     cx.spawn(async move |cx| {
         let started = Instant::now();
-        while started.elapsed() < SHELL_GRACE && clip_win32::taskbar_foreground() {
+        while started.elapsed() < SHELL_SESSION_LIMIT && clip_win32::taskbar_foreground() {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
         }
+        Instant::now()
     })
 }
 
-fn tray_action(visible: bool, since_blur: Option<Duration>, shell: bool) -> TrayAction {
+fn tray_action(visible: bool, blur: Option<TrayBlur>, shell_press: Option<Instant>) -> TrayAction {
     if visible {
-        TrayAction::Hide
-    } else if since_blur.is_some_and(|elapsed| {
-        elapsed
-            < if shell {
-                SHELL_GRACE
-            } else {
-                Duration::from_millis(300)
-            }
-    }) {
+        return TrayAction::Hide;
+    }
+    let dismissed = match blur {
+        Some(TrayBlur::Shell { since, left }) => shell_press.is_some_and(|press| {
+            press.duration_since(since) < SHELL_SESSION_LIMIT && left.is_none_or(|end| press < end)
+        }),
         // Explorer deactivates the popup on button down, before the tray sends button up.
+        Some(TrayBlur::Other(elapsed)) => elapsed < Duration::from_millis(300),
+        None => false,
+    };
+    if dismissed {
         TrayAction::Ignore
     } else {
         TrayAction::Show
@@ -325,7 +335,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
 
     let controls = daemon.controls();
     bridge(&mut daemon, ui.clone(), paths.current.join("capture.log"))?;
-    let mut last_blur: Option<(Instant, Option<Task<()>>)> = None;
+    let mut last_blur: Option<(Instant, Option<Task<Instant>>)> = None;
     let mut idle = None;
     let mut target: Option<Target> = None;
     let mut session = 0;
@@ -367,14 +377,24 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
             break;
         };
         let message = match message {
-            Message::System(Event::TrayToggle(snapshot)) => {
-                let blur = last_blur.take();
-                let shell = blur
-                    .as_ref()
-                    .and_then(|(_, task)| task.as_ref())
-                    .is_some_and(|task| !task.is_ready());
-                match tray_action(popup.is_visible(), blur.map(|(at, _)| at.elapsed()), shell) {
-                    TrayAction::Show => Message::System(Event::Wake(snapshot)),
+            Message::System(Event::TrayToggle {
+                target,
+                shell_press,
+            }) => {
+                let blur = match last_blur.take() {
+                    Some((since, Some(watch))) => Some(TrayBlur::Shell {
+                        since,
+                        left: if watch.is_ready() {
+                            Some(watch.await)
+                        } else {
+                            None
+                        },
+                    }),
+                    Some((at, None)) => Some(TrayBlur::Other(at.elapsed())),
+                    None => None,
+                };
+                match tray_action(popup.is_visible(), blur, shell_press) {
+                    TrayAction::Show => Message::System(Event::Wake(target)),
                     TrayAction::Hide => Message::Escape,
                     TrayAction::Ignore => continue,
                 }
@@ -1031,7 +1051,9 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Error, Message, SHELL_GRACE, TrayAction, popup_action, tray_action};
+    use super::{
+        Duration, Error, Instant, Message, TrayAction, TrayBlur, popup_action, tray_action,
+    };
 
     #[test]
     fn failed_window_operation_only_reports_the_failure() {
@@ -1048,28 +1070,47 @@ mod tests {
     }
 
     #[test]
-    fn tray_overflow_grace_ends_on_app_switch_or_timeout() {
-        let delayed = Some(Duration::from_millis(1550));
-        assert_eq!(tray_action(false, delayed, true), TrayAction::Ignore);
-        assert_eq!(tray_action(false, delayed, false), TrayAction::Show);
+    fn tray_overflow_slow_click_still_dismisses_the_popup() {
+        let since = Instant::now();
+        for ms in [850, 1550, 2760, 3000, 9999] {
+            let press = since + Duration::from_millis(ms);
+            for left in [None, Some(press + Duration::from_millis(10))] {
+                let blur = TrayBlur::Shell { since, left };
+                assert_eq!(
+                    tray_action(false, Some(blur), Some(press)),
+                    TrayAction::Ignore,
+                    "click at {ms} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tray_overflow_session_ends_on_app_switch_or_timeout() {
+        let since = Instant::now();
+        let left = Some(since + Duration::from_millis(30));
+        for press in [
+            None,
+            Some(since + Duration::from_millis(40)),
+            Some(since + Duration::from_secs(3)),
+        ] {
+            let blur = TrayBlur::Shell { since, left };
+            assert_eq!(tray_action(false, Some(blur), press), TrayAction::Show);
+        }
+        let blur = TrayBlur::Shell { since, left: None };
+        let timeout = since + Duration::from_secs(10);
         assert_eq!(
-            tray_action(false, Some(SHELL_GRACE), true),
+            tray_action(false, Some(blur), Some(timeout)),
             TrayAction::Show
         );
-        assert_eq!(tray_action(true, delayed, true), TrayAction::Hide);
     }
 
     #[test]
     fn tray_release_after_a_blur_does_not_reopen_the_popup() {
-        assert_eq!(tray_action(true, None, false), TrayAction::Hide);
-        assert_eq!(
-            tray_action(false, Some(Duration::from_millis(40)), false),
-            TrayAction::Ignore
-        );
-        assert_eq!(
-            tray_action(false, Some(Duration::from_secs(1)), false),
-            TrayAction::Show
-        );
-        assert_eq!(tray_action(false, None, false), TrayAction::Show);
+        assert_eq!(tray_action(true, None, None), TrayAction::Hide);
+        let blur = |ms| Some(TrayBlur::Other(Duration::from_millis(ms)));
+        assert_eq!(tray_action(false, blur(40), None), TrayAction::Ignore);
+        assert_eq!(tray_action(false, blur(1000), None), TrayAction::Show);
+        assert_eq!(tray_action(false, None, None), TrayAction::Show);
     }
 }

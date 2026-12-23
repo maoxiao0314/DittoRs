@@ -231,7 +231,7 @@ pub fn watch(
             Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }
-            | Event::TrayToggle(_)
+            | Event::TrayToggle { .. }
             | Event::Settings(_)
             | Event::OpenLogs
             | Event::Wake(_)

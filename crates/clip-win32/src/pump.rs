@@ -6,6 +6,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use windows::{
@@ -36,7 +37,7 @@ use windows::{
 use crate::{
     Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
     hotkeys::{Binding, Bindings},
-    i18n, snapshot,
+    i18n, snapshot, taskbar_foreground,
     worker::{CaptureGate, Work},
 };
 
@@ -425,14 +426,26 @@ pub(crate) fn conflict(hotkey: Hotkey) -> String {
 
 #[derive(Debug, PartialEq, Eq)]
 enum TrayClick {
-    Toggle,
+    Toggle(Option<Instant>),
     Menu,
 }
 
-fn tray_click(message: u32) -> Option<TrayClick> {
+fn tray_click(
+    message: u32,
+    press: &mut Option<Instant>,
+    shell_now: impl FnOnce() -> Option<Instant>,
+) -> Option<TrayClick> {
     match message {
-        WM_LBUTTONUP => Some(TrayClick::Toggle),
-        WM_RBUTTONUP => Some(TrayClick::Menu),
+        // Explorer may close the overflow panel before it delivers button up.
+        WM_LBUTTONDOWN => {
+            *press = shell_now();
+            None
+        }
+        WM_LBUTTONUP => Some(TrayClick::Toggle(press.take().or_else(shell_now))),
+        WM_RBUTTONUP => {
+            *press = None;
+            Some(TrayClick::Menu)
+        }
         _ => None,
     }
 }
@@ -446,6 +459,7 @@ struct Windows {
     listening: bool,
     session: bool,
     tray: bool,
+    shell_press: Option<Instant>,
     bindings: Bindings,
     requests: Arc<Requests>,
     interactive: bool,
@@ -483,6 +497,7 @@ impl Windows {
             listening: false,
             session: false,
             tray: false,
+            shell_press: None,
             bindings: Bindings::default(),
             requests: Arc::default(),
             interactive: matches!(mode, Mode::App(..)),
@@ -565,9 +580,19 @@ impl Windows {
         Ok(())
     }
 
-    fn tray_event(&self, click: u32, gate: &CaptureGate, commands: &Sender<Work>) -> Option<Event> {
-        if tray_click(click)? == TrayClick::Toggle {
-            return Some(Event::TrayToggle(snapshot()));
+    fn tray_event(
+        &mut self,
+        click: u32,
+        gate: &CaptureGate,
+        commands: &Sender<Work>,
+    ) -> Option<Event> {
+        let shell_now = || taskbar_foreground().then(Instant::now);
+        if let TrayClick::Toggle(shell_press) = tray_click(click, &mut self.shell_press, shell_now)?
+        {
+            return Some(Event::TrayToggle {
+                target: snapshot(),
+                shell_press,
+            });
         }
         let target = snapshot();
         let before = clipboard::sequence();
@@ -756,10 +781,14 @@ mod tests {
 
     #[test]
     fn tray_left_release_toggles_once_and_right_click_is_a_menu() {
-        assert_eq!(tray_click(WM_LBUTTONUP), Some(TrayClick::Toggle));
-        assert_eq!(tray_click(WM_LBUTTONDOWN), None);
-        assert_eq!(tray_click(WM_LBUTTONDBLCLK), None);
-        assert_eq!(tray_click(WM_RBUTTONUP), Some(TrayClick::Menu));
+        let mut press = None;
+        let mut click = |message, now| tray_click(message, &mut press, || now);
+        let down = Some(Instant::now());
+        assert_eq!(click(WM_LBUTTONDOWN, down), None);
+        assert_eq!(click(WM_LBUTTONUP, None), Some(TrayClick::Toggle(down)));
+        assert_eq!(click(WM_LBUTTONUP, None), Some(TrayClick::Toggle(None)));
+        assert_eq!(click(WM_LBUTTONDBLCLK, None), None);
+        assert_eq!(click(WM_RBUTTONUP, None), Some(TrayClick::Menu));
     }
 
     #[test]
