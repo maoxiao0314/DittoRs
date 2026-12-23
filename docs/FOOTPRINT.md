@@ -229,8 +229,10 @@ The inline path accepts a single imported CF_UNICODETEXT up to 4,096 bytes.
 The preview must hold the complete text within 2,000 characters. The name,
 format ID, priority, UTF-16 bytes and terminator must all round-trip. A binary
 BLAKE3 digest and length verify reconstruction before read or archive. Existing
-CAS rows, streamed Ditto records, live captures, noncanonical and multi-format
-items retain their payloads. Of the 1,000 PNG files, 976 use Zstd (315,459 bytes)
+CAS rows, live captures, noncanonical and multi-format items retain their
+payloads. The build measured here also stored streamed Ditto records in CAS.
+The [subsequent comparison](EFFICIENCY.md) covers new Ditto imports that
+qualify for inline storage. Of the 1,000 PNG files, 976 use Zstd (315,459 bytes)
 and 24 keep the smaller original bytes (7,972 bytes). These proportions are
 specific to small generated images.
 
