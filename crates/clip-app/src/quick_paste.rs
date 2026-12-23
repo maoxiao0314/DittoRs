@@ -297,6 +297,7 @@ impl QuickPasteWindow {
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.pages.retain(|page| page.offset == 0);
         self.hovered = None;
         self.debounce.cancel();
         self.resizing = None;

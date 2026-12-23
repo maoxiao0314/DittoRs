@@ -136,6 +136,9 @@ impl QuickPasteWindow {
         match result {
             Ok(page) => {
                 self.pending.remove(&page.offset);
+                if !self.active && page.offset != 0 {
+                    return;
+                }
                 let first = page.total.is_some();
                 let selected_page = page.offset / PAGE == self.selected / PAGE;
                 if let Some(total) = page.total {

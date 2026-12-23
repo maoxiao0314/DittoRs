@@ -179,6 +179,7 @@ pub enum Edit {
 pub enum Job {
     Capture(Box<ClipItem>, usize),
     Prune(usize, u32),
+    Reclaim(clip_win32::Popup),
     PlainLatest(u64),
     Enqueue(Vec<i64>),
     Index(i64, String, Recognition),
@@ -342,6 +343,12 @@ impl Writer {
     fn process(&mut self, db: &mut Store, job: Job) {
         let result: Result<Option<Message>> = (|| {
             Ok(Some(match job {
+                Job::Reclaim(popup) => {
+                    if !popup.is_visible() {
+                        db.release_memory()?;
+                    }
+                    return Ok(None);
+                }
                 Job::Prune(items, days) => return self.prune(db, items, days),
                 Job::PlainLatest(session) => {
                     let mut ids = Vec::new();
@@ -454,7 +461,11 @@ pub fn open(
         .name("history-search".into())
         .spawn(move || {
             let mut revision = None;
-            for request in rx {
+            // Release pages after an idle search burst, then sleep until the next request.
+            while let Ok(request) = rx.recv_timeout(std::time::Duration::from_secs(4)).or_else(|_| {
+                let _ = db.release_memory();
+                rx.recv()
+            }) {
                 if request.version != latest.load(Ordering::Relaxed)
                     || matches!(request.read, Read::Range { ticket, .. } if ticket != latest_range.load(Ordering::Relaxed))
                 {

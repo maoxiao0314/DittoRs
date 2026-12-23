@@ -10,7 +10,17 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError, blob, i18n, insert, publish_formats, stage_formats};
 
+impl crate::Reader {
+    pub fn release_memory(&self) -> Result<()> {
+        Ok(self.db.release_memory()?)
+    }
+}
+
 impl Store {
+    pub fn release_memory(&self) -> Result<()> {
+        Ok(self.db.release_memory()?)
+    }
+
     pub fn latest_id(&self) -> Result<Option<i64>> {
         Ok(self
             .db

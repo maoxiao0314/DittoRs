@@ -414,8 +414,20 @@ async fn exercise(
         view.update(cx, |v, cx| {
             let input = v.text_edit.as_ref().unwrap().input.clone().unwrap();
             input.update(cx, |state, cx| state.replace_all("unsaved", window, cx));
+            let distant = || history::Page {
+                offset: history::PAGE,
+                total: None,
+                rows: vec![],
+                highlights: vec![],
+            };
+            v.pages.push_back(distant());
             v.reset(window, cx);
             assert!(!v.active);
+            assert!(v.pages.iter().all(|page| page.offset == 0));
+            v.pending.insert(history::PAGE);
+            v.receive(v.version, Ok(distant()), cx);
+            assert!(!v.pending.contains(&history::PAGE));
+            assert!(v.page(history::PAGE).is_none());
             v.focus(window, cx);
             assert_eq!(v.text_edit.as_ref().unwrap().input.as_ref(), Some(&input));
             assert_eq!(input.read(cx).value().as_ref(), "unsaved");

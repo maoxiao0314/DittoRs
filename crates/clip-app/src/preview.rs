@@ -1,3 +1,5 @@
+mod sql;
+
 use std::{
     ops::Range,
     sync::{Arc, Once},
@@ -243,7 +245,15 @@ impl Body {
             None
         };
         let mut styles = Vec::new();
-        if let Some(lang) = language {
+        if language == Some("sql") {
+            // Bound style allocations even for a one-megabyte list of single-digit values.
+            styles = sql::tokens(&text)
+                .take(32_768)
+                .filter_map(|(range, name)| {
+                    theme.style.syntax.style(name).map(|style| (range, style))
+                })
+                .collect();
+        } else if let Some(lang) = language {
             static REGISTER: Once = Once::new();
             REGISTER.call_once(|| {
                 let registry = LanguageRegistry::singleton();
@@ -274,12 +284,12 @@ impl Body {
             let rope = Rope::from(text.as_str());
             if highlighter.update(None, &rope, Some(Duration::from_millis(150))) {
                 styles = highlighter.styles(&(0..text.len()), theme);
-                for (_, style) in &mut styles {
-                    style.color = style
-                        .color
-                        .map(|color| syntax_color(color, theme.appearance.is_dark()));
-                }
             }
+        }
+        for (_, style) in &mut styles {
+            style.color = style
+                .color
+                .map(|color| syntax_color(color, theme.appearance.is_dark()));
         }
         let mut blocks = Vec::new();
         let mut line_count = 0usize;
@@ -622,6 +632,25 @@ mod tests {
         let sizes = super::Metadata::new(details).sizes;
         assert!(sizes.ends_with(&format!("{} B", 3 * i128::from(i64::MAX))));
         Ok(())
+    }
+
+    #[test]
+    fn sql_preview_uses_both_theme_palettes_and_bounds_dense_lists() {
+        let sql = "SELECT count(名字), '值' FROM 记录 -- 注释";
+        for theme in [
+            HighlightTheme::default_dark(),
+            HighlightTheme::default_light(),
+        ] {
+            let body = Body::new(sql.into(), &theme);
+            assert_eq!(body.language, Some("sql"));
+            for token in ["SELECT", "count", "'值'", "-- 注释"] {
+                assert!(body.styles.iter().any(|(range, style)| &sql[range.clone()] == token && style.color.is_some()), "{token}");
+            }
+        }
+        let dense = format!("select {}", "1,".repeat(40_000));
+        let body = Body::new(dense.clone(), &HighlightTheme::default_light());
+        assert!(body.styles.len() <= 32_768);
+        assert_eq!(body.text, dense);
     }
 
     #[test]

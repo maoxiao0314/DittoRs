@@ -192,11 +192,16 @@ fn bridge(daemon: &mut Daemon, ui: Sender<Message>, log: PathBuf) -> io::Result<
     Ok(())
 }
 
-fn trim_after_idle(popup: Popup, cx: &AsyncApp) -> Task<()> {
-    // Trimming faults the whole process back in, including any visible desktop pins.
-    let idle = cx.background_executor().timer(Duration::from_secs(90));
+fn trim_after_idle(popup: Popup, jobs: &Sender<Job>, cx: &AsyncApp) -> Task<()> {
+    let jobs = jobs.clone();
     cx.spawn(async move |cx| {
-        idle.await;
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        if !popup.is_visible() && cx.update(|cx| cx.windows().len() == 1) {
+            let _ = jobs.try_send(Job::Reclaim(popup));
+        }
+        cx.background_executor()
+            .timer(Duration::from_secs(86))
+            .await;
         if cx.update(|cx| cx.windows().len() == 1) {
             popup.trim_if_hidden();
         }
@@ -771,7 +776,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                 }
                 last_blur = matches!(message, Message::Blur)
                     .then(|| (Instant::now(), shell.then(|| watch_taskbar(cx))));
-                idle = Some(trim_after_idle(popup, cx));
+                idle = Some(trim_after_idle(popup, &jobs, cx));
                 if let Some(previous) = target.take()
                     && restore
                 {
@@ -923,7 +928,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                     continue;
                 }
                 target = None;
-                idle = Some(trim_after_idle(popup, cx));
+                idle = Some(trim_after_idle(popup, &jobs, cx));
                 let _ = done.send(Ok(()));
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.reset(window, cx));
@@ -997,7 +1002,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                     }
                 }
                 if target.is_none() {
-                    idle = Some(trim_after_idle(popup, cx));
+                    idle = Some(trim_after_idle(popup, &jobs, cx));
                 }
                 view.update(cx, |view, cx| view.refresh(cx));
             }

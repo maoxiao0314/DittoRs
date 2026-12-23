@@ -28,7 +28,7 @@ clip-store = { path = "crates/clip-store" }
 clip-migrate = { path = "crates/clip-migrate" }
 clip-win32 = { path = "crates/clip-win32" }
 
-gpui-kit = { version = "=1.1.0", features = ["tree-sitter-rust", "tree-sitter-sql"] }
+gpui-kit = { version = "=1.1.0", features = ["tree-sitter-rust"] }
 tree-sitter-python = "0.25"
 tree-sitter-javascript = "0.25"
 async-channel = "2.5"
@@ -76,3 +76,10 @@ strip = "symbols"
 
 [profile.release.package."*"]
 codegen-units = 8
+
+# Keep the command parser and archive adapters compact. Leave UI, search and codecs at -O3.
+[profile.release.package.clip-cli]
+opt-level = "s"
+
+[profile.release.package.clip-migrate]
+opt-level = "s"
