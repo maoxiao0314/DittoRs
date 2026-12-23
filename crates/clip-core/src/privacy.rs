@@ -57,7 +57,15 @@ fn sensitive_wide(bytes: &[u8], big_endian: bool) -> Option<Zeroizing<String>> {
         if units.len() < MIN_SENSITIVE_UNITS {
             continue;
         }
-        let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
+        // Reserve once so growth never leaves a copy outside the zeroizing buffer.
+        // An unpaired surrogate needs three bytes, a pair needs four of its six.
+        let capacity = units
+            .iter()
+            .copied()
+            .map(decode)
+            .map(|u| 1 + usize::from(u >= 0x80) + usize::from(u >= 0x800))
+            .sum();
+        let mut text = Zeroizing::new(String::with_capacity(capacity));
         text.extend(
             char::decode_utf16(units.iter().copied().map(decode))
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
@@ -321,5 +329,24 @@ mod tests {
         item.ocr_text = format!("AKIA{}", "A".repeat(16));
         assert!(classify(Box::new(item), SensitivePolicy::Vault).is_err());
         assert!(classify(Box::new(ClipItem::text("普通文本")), SensitivePolicy::Vault).is_ok());
+    }
+
+    #[test]
+    fn wide_decoding_preserves_mixed_and_invalid_units() {
+        for big_endian in [false, true] {
+            let units = "ordinary\0字😀ß"
+                .encode_utf16()
+                .chain([0xd800])
+                .chain(" pwd=x\0end".encode_utf16());
+            let mut data: Vec<_> = units
+                .flat_map(if big_endian {
+                    u16::to_be_bytes
+                } else {
+                    u16::to_le_bytes
+                })
+                .collect();
+            data.push(1);
+            assert_eq!(*sensitive_wide(&data, big_endian).unwrap(), "字😀ß� pwd=x");
+        }
     }
 }
