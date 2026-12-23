@@ -2,18 +2,18 @@ use crate::model::ClipLabel;
 use std::collections::VecDeque;
 
 #[derive(Default)]
-pub struct PasteQueue {
-    entries: VecDeque<(i64, ClipLabel)>,
+pub struct PasteQueue<K = i64> {
+    entries: VecDeque<(K, ClipLabel)>,
     completed: usize,
-    in_flight: Option<i64>,
+    in_flight: Option<K>,
 }
 
-impl PasteQueue {
-    pub fn entries(&self) -> &VecDeque<(i64, ClipLabel)> {
+impl<K: Copy + Eq + PartialEq<i64>> PasteQueue<K> {
+    pub fn entries(&self) -> &VecDeque<(K, ClipLabel)> {
         &self.entries
     }
 
-    pub fn extend(&mut self, entries: Vec<(i64, ClipLabel)>) {
+    pub fn extend(&mut self, entries: Vec<(K, ClipLabel)>) {
         self.entries.extend(entries);
     }
 
@@ -25,7 +25,7 @@ impl PasteQueue {
     }
 
     /// The next hotkey cannot take the same entry while the paste engine owns it.
-    pub fn reserve(&mut self) -> Option<i64> {
+    pub fn reserve(&mut self) -> Option<K> {
         let id = self.entries.front()?.0;
         if self.in_flight.is_some() {
             return None;

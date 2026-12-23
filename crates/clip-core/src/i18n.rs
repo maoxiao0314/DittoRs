@@ -92,6 +92,7 @@ macro_rules! messages {
 messages! {
     no_selection => "Select a clip to paste.", "请先选择要粘贴的条目";
     unsupported => "Select clips with complete text or select files only.", "无法合并或转换这些格式，请选择带有完整文本的条目或仅选择文件";
+    paste_size => "Paste exceeds 512 MiB or memory is unavailable.", "粘贴数据超过 512 MiB 或内存不足";
     invalid_text => "Invalid text encoding or embedded NUL.", "文本编码无效或含有嵌入的空字符";
     invalid_files => "The file list is damaged or uses mixed encodings.", "文件列表损坏或编码不一致";
     invalid_escape => "Invalid URL percent escape.", "URL 百分号转义无效";
