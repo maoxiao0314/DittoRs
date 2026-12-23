@@ -8,6 +8,9 @@ clip_core::messages! {
     invalid_blob => "Blob length or BLAKE3 digest mismatch", "数据块长度或 BLAKE3 摘要不匹配";
     source_read => "Could not read a source payload", "无法读取源数据";
 
+    no_text => "Select a clip with a readable plain text format.", "请选择含可读纯文本格式的条目";
+    sensitive_edit => "Sensitive content cannot be edited or saved in history.", "敏感内容无法在普通历史中编辑或保存";
+    empty_text => "Enter nonempty text without NUL characters.", "文本不能为空或包含空字符";
     invalid_name => "Enter a name without NUL characters", "名称不能为空或包含空字符";
     entry_missing => "Clip or group no longer exists", "记录或分组已不存在";
     group_cycle => "A group cannot move into itself or a subgroup", "不能移入自身或子分组";

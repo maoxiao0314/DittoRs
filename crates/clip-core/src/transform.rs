@@ -33,6 +33,12 @@ fn payload<'a>(item: &'a ClipItem, name: &str) -> Option<&'a [u8]> {
         .map(|f| f.data.as_slice())
 }
 
+pub fn plain_text(item: &ClipItem) -> Result<String, TransformError> {
+    let mut text = String::new();
+    append_text(&mut text, item)?;
+    Ok(text)
+}
+
 fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError> {
     if !item.primary_kind.is_text() {
         return Err(TransformError::Unsupported);
@@ -254,6 +260,18 @@ mod tests {
         });
         let result: Result<_, Box<dyn std::error::Error>> = try_combine(items, "", false, &[]);
         assert_eq!(result.err().unwrap().to_string(), "read error");
+    }
+
+    #[test]
+    fn editing_uses_the_complete_text_and_rejects_malformed_utf16() {
+        let text = format!("{}尾部😀", "汉".repeat(2200));
+        let mut item = ClipItem::text(&text);
+        assert_eq!(plain_text(&item).unwrap(), text);
+        item.formats[0].data = vec![0, 0xd8];
+        assert!(matches!(
+            plain_text(&item),
+            Err(TransformError::InvalidText)
+        ));
     }
 
     #[test]

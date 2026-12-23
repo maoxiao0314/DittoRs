@@ -90,6 +90,7 @@ impl Reader {
         revision: &mut Option<i64>,
         read: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        let _lease = crate::blob::snapshot(&self.blobs)?;
         let tx = self.db.unchecked_transaction()?;
         let current = tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
         if revision.is_some_and(|v| v != current) {

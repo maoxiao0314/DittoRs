@@ -156,3 +156,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS import_fields_ad AFTER DELETE ON import_fields BEGIN
     UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.blob_hash;
 END;
+
+CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_blobs_unused ON blobs(hash) WHERE ref_count = 0;

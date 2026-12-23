@@ -93,6 +93,7 @@ impl Reader {
     }
 
     pub fn details(&self, id: i64) -> Result<Details> {
+        let _lease = blob::snapshot(&self.blobs)?;
         let formats = self.formats(id)?;
         let mut details = self
             .db
@@ -152,6 +153,7 @@ impl Reader {
 
     /// Prefer the lossless PNG representation; a broken alternate must not hide a valid bitmap.
     pub fn picture(&self, id: i64, max_edge: Option<u32>) -> Result<Picture> {
+        let _lease = blob::snapshot(&self.blobs)?;
         let mut formats = self.formats(id)?;
         formats.sort_by_key(|format| match format.name.to_ascii_uppercase().as_str() {
             "PNG" | "IMAGE/PNG" => 0,

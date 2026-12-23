@@ -5,6 +5,7 @@ mod blob;
 mod dib;
 mod i18n;
 pub mod import;
+mod maintenance;
 pub mod media;
 mod organize;
 pub mod profile;
@@ -136,20 +137,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
-            let formats = item
-                .formats
-                .iter()
-                .map(|f| {
-                    StagedFormat::stage(
-                        &root,
-                        f.name.clone(),
-                        f.win_format_id,
-                        f.priority,
-                        f.data.len(),
-                        f.data.as_slice(),
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let formats = stage_formats(&root, item)?;
             ids.push(insert(&tx, &root, item, formats)?.0);
         }
         tx.commit()?;
@@ -164,6 +152,7 @@ impl Store {
     // orders multiple copies of the same format, not Unicode vs legacy text.
     fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
         let root = self.dir.join("blobs");
+        let _lease = blob::snapshot(&root)?;
         let mut stmt = self.db.prepare_cached(
             "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
              FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
@@ -267,16 +256,22 @@ impl Store {
     pub fn delete(&self, id: i64) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM clips WHERE id = ?", [id])? != 0)
     }
+}
 
-    pub fn gc(&mut self) -> Result<usize> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM blobs WHERE ref_count = 0", [])?;
-        let removed = blob::sweep(&tx, &self.dir.join("blobs"))?;
-        tx.commit()?;
-        Ok(removed)
-    }
+fn stage_formats(root: &Path, item: &ClipItem) -> Result<Vec<StagedFormat>> {
+    item.formats
+        .iter()
+        .map(|f| {
+            StagedFormat::stage(
+                root,
+                f.name.clone(),
+                f.win_format_id,
+                f.priority,
+                f.data.len(),
+                f.data.as_slice(),
+            )
+        })
+        .collect()
 }
 
 fn insert(
@@ -321,6 +316,15 @@ fn insert(
             item.created_at_ms,
             item.last_used_at_ms
         ])?;
+    Ok((id, publish_formats(db, root, id, pending)?))
+}
+
+fn publish_formats(
+    db: &Connection,
+    root: &Path,
+    id: i64,
+    pending: Vec<StagedFormat>,
+) -> Result<ImportBytes> {
     let mut formats = db.prepare_cached(
         "INSERT INTO clip_formats(clip_id, format_name, win_format_id, blob_hash, raw_size, priority)
          VALUES (?, ?, ?, ?, ?, ?)"
@@ -341,7 +345,7 @@ fn insert(
             priority
         ])?;
     }
-    Ok((id, sizes))
+    Ok(sizes)
 }
 
 impl Reader {

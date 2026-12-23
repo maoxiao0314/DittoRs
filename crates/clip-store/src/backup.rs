@@ -113,7 +113,16 @@ fn audit(
 
 /// Never use Store::open for diagnostics: it can create tables and change journal mode.
 pub fn inspect(dir: &Path) -> Result<Health> {
-    audit(dir, dir, |_| Ok(()))
+    let root = dir.join("blobs");
+    let lease = blob::read_snapshot(&root)?;
+    let report = audit(dir, dir, |_| Ok(()));
+    // Legacy stores have no lease file. Retry under its lock if the first GC raced us.
+    if lease.is_none()
+        && let Some(_lease) = blob::read_snapshot(&root)?
+    {
+        return audit(dir, dir, |_| Ok(()));
+    }
+    report
 }
 
 // Hash the canonical path, length and actual bytes together. The footer detects corruption,
@@ -176,11 +185,8 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
-    if archive.try_exists()? {
-        return Err(Integrity(i18n::backup_exists()));
-    }
-    let tmp = tempdir_in(parent(archive))?;
+fn snapshot(dir: &Path, destination: &Path) -> Result<File> {
+    let lease = blob::snapshot(&dir.join("blobs"))?;
     for name in [HISTORY, VAULT] {
         let src = dir.join(name);
         if name == VAULT && !src.try_exists()? {
@@ -189,14 +195,23 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
         let db = read_only(&src)?;
         // Pin one read transaction across paged online backup, including uncheckpointed WAL.
         db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
-        db.backup(MAIN_DB, tmp.path().join(name), NO_PROGRESS)?;
+        db.backup(MAIN_DB, destination.join(name), NO_PROGRESS)?;
     }
     // Only prune the private snapshot. The live store may still be waiting for GC.
     // Enforce foreign keys so a damaged reference count cannot discard live data.
-    Connection::open_with_flags(tmp.path().join(HISTORY), OpenFlags::SQLITE_OPEN_READ_WRITE)?
+    Connection::open_with_flags(destination.join(HISTORY), OpenFlags::SQLITE_OPEN_READ_WRITE)?
         .execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; DELETE FROM blobs WHERE ref_count=0;",
         )?;
+    Ok(lease)
+}
+
+pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
+    if archive.try_exists()? {
+        return Err(Integrity(i18n::backup_exists()));
+    }
+    let tmp = tempdir_in(parent(archive))?;
+    let _lease = snapshot(dir, tmp.path())?;
     let mut out = NamedTempFile::new_in(parent(archive))?;
     let mut builder = tar::Builder::new(out.as_file_mut());
     let mut manifest = Manifest::default();

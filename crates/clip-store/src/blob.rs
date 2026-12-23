@@ -241,3 +241,42 @@ pub(crate) fn orphans(
     }
     Ok(count)
 }
+
+// WAL protects database pages, but a reader may still need a blob after its final
+// reference is deleted. Hold a separate file handle for each snapshot, across processes.
+const SNAPSHOTS: &str = ".snapshots";
+
+fn lease_file(root: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(SNAPSHOTS))
+}
+
+pub(crate) fn snapshot(root: &Path) -> io::Result<File> {
+    let lease = lease_file(root)?;
+    lease.lock_shared()?;
+    Ok(lease)
+}
+
+pub(crate) fn read_snapshot(root: &Path) -> io::Result<Option<File>> {
+    match File::open(root.join(SNAPSHOTS)) {
+        Ok(file) => {
+            file.lock_shared()?;
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn try_collect(root: &Path) -> io::Result<Option<File>> {
+    let lease = lease_file(root)?;
+    match lease.try_lock() {
+        Ok(()) => Ok(Some(lease)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}

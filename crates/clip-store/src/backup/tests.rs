@@ -30,6 +30,22 @@ fn audit_uses_indexes_for_each_blob_reference() -> Result<()> {
 }
 
 #[test]
+fn diagnostics_lock_only_existing_snapshot_files() -> Result<()> {
+    let dir = tempdir()?;
+    let _store = Store::open(dir.path())?;
+    let root = dir.path().join("blobs");
+    assert!(blob::read_snapshot(&root)?.is_none());
+    assert_eq!(inspect(dir.path())?.clips, 0);
+    assert!(blob::read_snapshot(&root)?.is_none());
+    drop(blob::snapshot(&root)?);
+    let guard = blob::read_snapshot(&root)?.unwrap();
+    assert!(blob::try_collect(&root)?.is_none());
+    drop(guard);
+    assert!(blob::try_collect(&root)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn doctor_reports_orphans_without_collecting_them() -> Result<()> {
     let dir = tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -209,5 +225,38 @@ fn rejects_traversal_links_and_duplicate_members() -> Result<()> {
         }
         assert!(!dest.exists() && !root.path().join("outside").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn backup_snapshot_pins_cas_against_another_process_until_archive_finishes() -> Result<()> {
+    const CHILD: &str = "DITTORS_BACKUP_GC_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut db = Store::open("live")?;
+        assert_eq!(db.prune(1, 0, 0)?, 1);
+        assert_eq!(db.gc()?, 0);
+        return Ok(());
+    }
+    let dir = tempdir()?;
+    let live = dir.path().join("live");
+    let mut store = Store::open(&live)?;
+    store.insert_batch(&[ClipItem::text("still in archive"), ClipItem::text("latest")])?;
+    let destination = tempdir()?;
+    let lease = snapshot(&live, destination.path())?;
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .current_dir(dir.path())
+        .arg("--exact")
+        .arg(std::thread::current().name().unwrap())
+        .env(CHILD, "1")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(store.reader()?.stats()?.clips, 1);
+    assert_eq!(audit(destination.path(), &live, |_| Ok(()))?.blobs, 2);
+    drop(lease);
+    assert_eq!(store.gc()?, 1);
     Ok(())
 }

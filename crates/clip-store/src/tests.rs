@@ -729,3 +729,133 @@ fn exact_alias_and_hotkey_conflicts_preserve_existing_bindings_and_fts() -> Resu
     assert!(!store.load(a)?.dont_auto_delete);
     Ok(())
 }
+
+#[test]
+fn editing_replaces_formats_and_fts_but_preserves_identity_and_metadata() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    assert_eq!(store.latest_id()?, None);
+    let group = store.add_group(&GroupNode {
+        name: "Work".into(),
+        ..Default::default()
+    })?;
+    let source = format!("oldneedle{}尾部", "文".repeat(PREVIEW_CHARS));
+    let mut item = ClipItem::text(&source);
+    item.primary_kind = FormatKind::Html;
+    item.formats.push(ClipFormat {
+        name: "HTML Format".into(),
+        data: b"<b>oldneedle</b>".to_vec(),
+        win_format_id: None,
+        priority: 2,
+    });
+    item.group_id = Some(group);
+    item.custom_hotkey = Some("Ctrl+H".into());
+    item.quick_paste_key = Some("alias".into());
+    item.is_sticky = true;
+    item.dont_auto_delete = true;
+    item.ocr_text = "staleocr".into();
+    item.created_at_ms = 1;
+    let id = store.insert_batch(&[item])?[0];
+    let reader = store.reader()?;
+    assert_eq!(store.editable_text(id)?, source);
+    assert_eq!(store.edit_text(id, "更改后的文本", false)?, id);
+    let saved = store.load(id)?;
+    assert!(saved.formats == ClipItem::text("更改后的文本").formats);
+    assert!(saved.is_sticky && saved.dont_auto_delete);
+    assert_eq!(saved.group_id, Some(group));
+    assert_eq!(saved.created_at_ms, 1);
+    assert_eq!(saved.custom_hotkey.as_deref(), Some("Ctrl+H"));
+    assert_eq!(saved.quick_paste_key.as_deref(), Some("alias"));
+    assert!(ids(&reader, "oldneedle").is_empty());
+    assert!(ids(&reader, "staleocr").is_empty());
+    assert_eq!(ids(&reader, "更改后"), [id]);
+    assert_eq!(ids(&reader, "文本"), [id]);
+    let copy = store.edit_text(id, "独立副本", true)?;
+    assert_ne!(copy, id);
+    assert_eq!(store.latest_id()?, Some(copy));
+    let new = store.load(copy)?;
+    assert_eq!(new.group_id, Some(group));
+    assert!(new.custom_hotkey.is_none() && new.quick_paste_key.is_none());
+    assert_eq!(store.editable_text(id)?, "更改后的文本");
+    assert_eq!(ids(&reader, "独立副本"), [copy]);
+    store.gc()?;
+    assert_eq!(backup::inspect(dir.path())?.blobs, 2);
+    Ok(())
+}
+
+#[test]
+fn editing_rejects_secondary_credentials_nontext_and_invalid_replacements() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let secret = format!("-----BEGIN {}-----", "PRIVATE KEY");
+    let mut sensitive = ClipItem::text("looks harmless");
+    sensitive.formats.push(ClipFormat {
+        name: "HTML Format".into(),
+        data: secret.as_bytes().to_vec(),
+        win_format_id: None,
+        priority: 0,
+    });
+    let mut image = ClipItem::text("image description");
+    image.primary_kind = FormatKind::Image;
+    let keys = store.insert_batch(&[sensitive, image, ClipItem::text("original")])?;
+    let before = store.reader()?.stats()?;
+    for &id in &keys[..2] {
+        assert!(store.editable_text(id).is_err());
+        assert!(store.edit_text(id, "modified", false).is_err());
+    }
+    for text in ["", "hidden\0suffix", &secret] {
+        for as_new in [false, true] {
+            assert!(store.edit_text(keys[2], text, as_new).is_err());
+        }
+    }
+    assert_eq!(store.reader()?.stats()?, before);
+    assert_eq!(store.editable_text(keys[2])?, "original");
+    assert_eq!(backup::inspect(dir.path())?.orphans, 0);
+    Ok(())
+}
+
+#[test]
+fn retention_exempts_keep_and_pinned_and_observes_cutoff_and_id_ties() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut clips =
+        ["keep", "pinned", "expired", "boundary", "first", "second"].map(ClipItem::text);
+    clips[0].dont_auto_delete = true;
+    clips[1].is_sticky = true;
+    for (item, when) in clips.iter_mut().zip([1, 2, 99, 100, 101, 101]) {
+        item.created_at_ms = when;
+    }
+    let keys = store.insert_batch(&clips)?;
+    assert_eq!(store.latest_id()?, Some(keys[5]));
+    assert_eq!(store.prune(0, 0, i64::MAX)?, 0);
+    assert_eq!(store.prune(0, 1, 86_400_100)?, 1);
+    assert_eq!(store.editable_text(keys[3])?, "boundary");
+    assert_eq!(store.prune(1, 0, i64::MAX)?, 2);
+    let reader = store.reader()?;
+    assert_eq!(reader.stats()?.clips, 3);
+    for i in [0, 1, 5] {
+        assert_eq!(store.editable_text(keys[i])?, clips[i].preview_text);
+    }
+    assert!(ids(&reader, "expired").is_empty());
+    assert_eq!(backup::inspect(dir.path())?.blobs, 3);
+    Ok(())
+}
+
+#[test]
+fn pruning_and_gc_defer_shared_blob_deletion_until_snapshot_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let keys = store.insert_batch(&[ClipItem::text("snapshot"), ClipItem::text("latest")])?;
+    let reader = store.reader()?;
+    let mut other = Store::open(dir.path())?;
+    reader.snapshot(&mut None, || {
+        assert_eq!(other.prune(1, 0, 0)?, 1);
+        assert_eq!(store.gc()?, 0);
+        assert_eq!(reader.details(keys[0])?.text, "snapshot");
+        Ok(())
+    })?;
+    assert_eq!(store.prune(1, 0, 0)?, 0);
+    assert_eq!(backup::inspect(dir.path())?.blobs, 1);
+    assert_eq!(store.gc()?, 0);
+    Ok(())
+}
