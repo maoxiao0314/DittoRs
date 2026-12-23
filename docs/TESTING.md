@@ -7,7 +7,7 @@ Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal 
 `python scripts/test_package.py` checks the WiX upgrade identity and package contents without installing anything.
 On a disposable Windows runner, [CI](../.github/workflows/ci.yml) verifies the published v0.2.0 MSI against its pinned SHA-256, installs it and seeds a test profile. The [upgrade test](../scripts/Test-MsiUpgrade.ps1) installs the current binaries, checks for a single replacement entry in Installed Apps and verifies the original files and default history. It then uninstalls the app and checks that the profile remains.
 
-While the workspace is still at 0.2.0, only the test MSI uses 0.3.0 to exercise a major upgrade. The test package stays in the runner's temporary directory.
+The test MSI uses the workspace version. Packaging checks that version against the app's Windows file version and writes the test package to the runner's temporary directory.
 
 ## Optional paste test
 

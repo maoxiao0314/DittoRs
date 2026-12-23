@@ -48,13 +48,9 @@ if ((Get-FileHash $old -Algorithm SHA256).Hash -ne 'bc82214fa134a5c509832c652b95
     throw 'Unexpected v0.2.0 installer digest.'
 }
 
-# Before the version bump, give only the isolated MSI a higher ProductVersion.
 $bin = (Resolve-Path 'target\debug').Path
 $version = (Get-Item "$bin\dittors.exe").VersionInfo.FileVersion
-if ($version -eq '0.2.0') { $version = '0.3.0' }
-Copy-Item scripts,assets,docs,LICENSE,README*.md,CHANGELOG.md -Destination $stage -Recurse
-('[workspace.package]' + [Environment]::NewLine + 'version = "' + $version + '"') |
-    Set-Content "$stage\Cargo.toml"
+Copy-Item scripts,assets,docs,LICENSE,README*.md,CHANGELOG.md,Cargo.toml -Destination $stage -Recurse
 python "$stage\scripts\package.py" --bin-dir $bin --tag "v$version"
 $new = Join-Path $stage "target\dist\DittoRs-$version-windows-x64.msi"
 

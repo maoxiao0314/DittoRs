@@ -1,12 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 · English and Simplified Chinese
 
-- Switch between English and Simplified Chinese in Settings without restarting. Existing profiles follow the Windows display language by default.
-- Give each history row a second line for its source, age and alias. Recognize links, colors and code at a glance, and keep the list width steady when opening the preview.
-- Smooth mouse wheel scrolling and respect the Windows animation setting. Keep touch gestures and keyboard navigation immediate.
-- Align shortcut columns, group settings into sections and dismiss toolbar tips when opening a different panel.
-- Use DittoRs for the Windows app, installer and repository. Existing profiles, backups, vaults and command names stay compatible.
+**Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.3.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.3.0/README_zh.md)
+
+DittoRs opens in Simplified Chinese on Chinese-language Windows systems and in English elsewhere. Press **Ctrl+,** and choose **General → Language** to switch immediately.
+
+### Quick Paste
+
+- Each row shows the source, age and alias on a second line. Links, colors and code have distinct icons. Opening a preview keeps the list width steady.
+- Smooth wheel scrolling follows the Windows animation setting. Touch gestures and keyboard navigation still respond immediately.
+- Settings are grouped by task. Shortcut labels line up, and toolbar tips close when you switch panels.
+
+### Installation and upgrades
+
+Exit DittoRs from the tray before upgrading. Run `DittoRs-0.3.0-windows-x64.msi` for a per-user install, or extract the complete portable ZIP and keep your existing `data` folder beside `dittors.exe`. Existing profiles, backups and vaults stay compatible. The binaries are unsigned. Check the download against `SHA256SUMS.txt`.
+
+### 中文说明
+
+按 **Ctrl+,** 打开 **设置 → 常规 → 语言**，可即时切换简体中文和英文。历史列表新增来源、时间和别名副行，打开预览时列表宽度保持稳定。滚轮平滑滚动遵循 Windows 动画设置，键盘选条即时响应。
+
+升级前请从托盘退出 DittoRs。安装版可直接运行新版 MSI，便携版请完整解压并保留原有的 `data` 目录。安装包未签名，下载后请核对 `SHA256SUMS.txt`。
 
 ## v0.2.0 · First Windows release
 

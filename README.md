@@ -4,9 +4,9 @@
 
 A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. DittoRs is an independent project.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/DittoRs-0.3.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/dittors-v0.3.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/SHA256SUMS.txt)
 
-**English and Simplified Chinese** are available in [builds from source](#build-on-windows). The switch was added after the v0.2.0 downloads above.
+Upgrading from v0.2.0? Exit DittoRs from the tray first. Run the new MSI or, for a portable copy, keep the existing `data` folder beside `dittors.exe`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-en-dark.png">

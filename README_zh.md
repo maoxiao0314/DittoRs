@@ -4,9 +4,9 @@
 
 DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/DittoRs-0.3.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/dittors-v0.3.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/SHA256SUMS.txt)
 
-**简体中文和英文** 可在[从源码构建](#在-windows-上构建)的版本中切换。上方 v0.2.0 下载包发布时尚未加入语言切换。
+从 v0.2.0 升级前，请先从托盘退出 DittoRs。安装版可直接运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
