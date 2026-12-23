@@ -3,14 +3,20 @@
 [![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-0078D4)
 
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是用 Rust 编写的 **Windows 11 x64** 原生剪贴板管理器。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
+DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理器，无需 WebView2。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/DittoRs-0.4.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/dittors-v0.4.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/DittoRs-0.5.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/dittors-v0.5.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/SHA256SUMS.txt) · [Scoop](#scoop)
+
+![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
+
+<details>
+<summary>简体中文界面 · 浅色与深色截图</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
@@ -19,10 +25,12 @@ DittoRs 是用 Rust 编写的 **Windows 11 x64** 原生剪贴板管理器。保�
 
 *快速粘贴 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
 
+</details>
+
 ## 快速上手
 
 1. 选择 [Scoop](#scoop) 或在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
-2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。隐藏后程序常驻系统托盘。
+2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。单击托盘图标也可显示或隐藏窗口，右键打开菜单。
 3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
 
 在 **设置 → 常规 → 语言** 中切换，立即生效。也可以编辑 `config.toml`。默认的 `language = "auto"` 会在 Windows 显示语言为中文时使用简体中文，其他语言使用英文。手动指定时填 `"en"` 或 `"zh-CN"`。
@@ -61,6 +69,7 @@ scoop install dittors/dittors
 | 快捷键 | 操作 |
 | --- | --- |
 | Ctrl + 反引号 / Esc | 呼出历史 / 返回上层或隐藏 |
+| Ctrl+Shift+K | 固定窗口，切换应用时保持显示 |
 | ↑ ↓ 或 Ctrl+P / Ctrl+N | 选择上一条、下一条 |
 | Page Up / Page Down · Ctrl+Home / Ctrl+End | 按页移动、跳到首条或末条，按住 Shift 可连续扩选 |
 | Ctrl+Shift+P / Ctrl+D | 在当前搜索中切换只看置顶、切换禁止自动删除 |
@@ -76,6 +85,8 @@ scoop install dittors/dittors
 | Ctrl+Q / Ctrl+Shift+Q / Ctrl+Shift+G | 加入队列、调整队列、在目标应用粘贴下一条 |
 | Ctrl+Shift+L / Ctrl+L | 打开保险库、在库内锁定 |
 | Ctrl+O / Ctrl+, | 从 Ditto 导入、打开设置 |
+
+拖动顶栏标题或空白处可移动窗口。切换应用时，设置、编辑器、表单和菜单保持打开，保险库会自动上锁。
 
 默认单击选中、双击粘贴。可在设置中启用单击粘贴，指定中键动作和列表密度。拖动右下角即可调整弹窗大小。纯文本模式仍保留图片和文件的原始格式。
 
@@ -102,7 +113,7 @@ scoop install dittors/dittors
 
 **普通历史、截图和备份中的普通内容均未加密。** 默认策略跳过实时文本中识别出的凭据。可切换到 `ephemeral` 在内存中限时暂存，或先创建保险库，再选择 `vault`。检测可能漏判。已有历史和导入记录仍保存在普通历史中。
 
-**设置 → 数据** 中的保留条数和天数默认不限，启用后也会清理超限的导入记录。置顶和永不清理条目不占额度。载荷体积上限只影响新捕获。**隐私** 页可以忽略指定进程或无法识别的来源。
+在 **设置 → 数据** 卡片中直接填写限制，按 Enter 保存或点击撤销。保留条数和天数默认不限，启用后也会清理超限的导入记录。置顶和永不清理条目不占额度。载荷体积上限只影响新捕获。**隐私** 页可以忽略指定进程或无法识别的来源。若某次复制没有出现，可查看数据目录中的 `capture.log`。日志只记录跳过原因，不含剪贴板正文。
 
 在设置页可以导出快照，或从可信归档恢复到新目录。恢复后程序重启并保留原目录。备份包含配置、一致的数据库快照、引用的载荷以及已有保险库的密文。请妥善保存主口令，备份无法找回遗失的口令。
 
@@ -115,6 +126,25 @@ scoop install dittors/dittors
 ```
 
 若发现隐私问题，请参阅[私密报告指南](SECURITY.md)。[性能测试说明](docs/PERFORMANCE.md)介绍了如何用合成数据比较两个版本。
+
+## 剪贴板工具对比
+
+下表按各项目公开说明列出典型用法。点击项目名可查看原文。
+
+| 工具 | 平台 | 典型用法 |
+| --- | --- | --- |
+| DittoRs | Windows 11 x64 | 只读迁入 Ditto，原样回放已保存的各格式，离线 OCR 搜图，顺序粘贴，独立加密保险库 |
+| [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | 在本地保存文本、图片、HTML 和自定义格式，粘回原窗口 |
+| [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows、macOS、Linux | 只读迁入 Ditto，离线 OCR，账号保险库，顺序粘贴与 WebDAV 同步 |
+| [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11、macOS 13+ | 分组搜索、富预览、按应用配置规则、备份恢复 |
+| [CopyQ](https://github.com/hluk/CopyQ#readme) | Windows、macOS、Linux | 在标签页中编辑条目，通过[脚本](https://copyq.readthedocs.io/en/stable/scripting-api.html)处理自定义格式 |
+| [Windows Win+V](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) | Windows 内置 | 最多 25 条文本、HTML 或位图，每条上限 4 MB，可固定和同步 |
+
+DittoRs 可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
+
+Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
+
+[Windows 11 快滚测试](docs/PERFORMANCE.md#rapid-scrolling)使用 10,000 条合成记录，连续发送 300 次滚动事件。按行和按像素滚动时，列表位置与请求位置的偏差 P95 均为 **0 px**。测试不含设备输入和屏幕显示延迟。
 
 ## 在 Windows 上构建
 

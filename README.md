@@ -3,14 +3,20 @@
 [![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-0078D4)
 
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native **Windows 11 x64** clipboard manager written in Rust. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
+A native **Windows 11 x64** clipboard manager built with Rust and GPUI. It runs without WebView2. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/DittoRs-0.4.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/dittors-v0.4.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/DittoRs-0.5.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/dittors-v0.5.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/SHA256SUMS.txt) · [Scoop](#scoop)
+
+![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
+
+<details>
+<summary>English interface · light and dark screenshots</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-en-dark.png">
@@ -19,10 +25,12 @@ A native **Windows 11 x64** clipboard manager written in Rust. Keep [Ditto](http
 
 *Quick Paste in English, previewing a pinned JSON clip. Windows 11 at 150% scaling, with synthetic data. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
 
+</details>
+
 ## Get started
 
 1. Use [Scoop](#scoop) or install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
-2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
+2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. You can also click the tray icon to show or hide history. Right-click for the menu.
 3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
 
 Choose **Settings → General → Language** to switch immediately. In `config.toml`, `language = "auto"` selects Simplified Chinese for Chinese Windows display languages and English otherwise. Use `"en"` or `"zh-CN"` to override it.
@@ -61,6 +69,7 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | Shortcut | Action |
 | --- | --- |
 | Ctrl + backtick / Esc | Open history / go back or hide |
+| Ctrl+Shift+K | Keep the window open while switching apps |
 | ↑ ↓ or Ctrl+P / Ctrl+N | Move through results |
 | Page Up / Page Down · Ctrl+Home / Ctrl+End | Move one page or to the first or last result. Hold Shift to extend a selection |
 | Ctrl+Shift+P / Ctrl+D | Show only pinned clips in the current search / toggle protection from automatic deletion |
@@ -76,6 +85,8 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | Ctrl+Q / Ctrl+Shift+Q / Ctrl+Shift+G | Enqueue / edit the queue / paste the next clip globally |
 | Ctrl+Shift+L / Ctrl+L | Open the vault / lock it while inside |
 | Ctrl+O / Ctrl+, | Import from Ditto / open settings |
+
+Drag the title or empty space in the header to move the window. Settings, the editor, forms and menus stay open when you switch apps. The vault locks on focus loss.
 
 Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag the lower-right corner to resize. Plain-text mode leaves images and files intact.
 
@@ -102,7 +113,7 @@ The last search skips 20 matching clips and prints the next 20. Add `--count-onl
 
 **Ordinary history, screenshots and their backups are unencrypted.** The default policy skips detected credentials in live text. You can switch to `ephemeral` for temporary memory storage or initialize the vault and select `vault`. Detection can miss secrets. Existing clips and imports stay in ordinary history.
 
-In **Settings → Data**, count and age limits apply to ordinary history, including imports. Both default to unlimited. Pinned clips and clips marked Keep are exempt. Capture size limits apply to new copies. **Privacy** lets you ignore specific executables and, optionally, unknown sources.
+Edit limits directly in **Settings → Data**. Press Enter to save or click Undo. Count and age limits apply to ordinary history, including imports. Both default to unlimited. Pinned clips and clips marked Keep are exempt. Capture size limits apply to new copies. **Privacy** lets you ignore specific executables and, optionally, unknown sources. If a copy is missing, check `capture.log` in the profile directory. It records skip reasons without clipboard contents.
 
 Settings can export a snapshot or restore a trusted archive into a new profile. Restoring restarts the app and retains the previous profile. Backups include configuration, a consistent database snapshot, referenced blobs and the encrypted vault if present. Keep your vault passphrase safe. A backup cannot recover it.
 
@@ -115,6 +126,25 @@ The CLI accepts a new archive name and restores only to a new or empty directory
 ```
 
 For a suspected privacy issue, see [private reporting](SECURITY.md). The [performance guide](docs/PERFORMANCE.md) explains how to compare versions using synthetic data.
+
+## Clipboard tools compared
+
+These examples cover workflows documented by each project. Follow the links for details.
+
+| Tool | Platform | Typical workflow |
+| --- | --- | --- |
+| DittoRs | Windows 11 x64 | Read-only Ditto import, replay of all saved formats, offline OCR, a paste queue and a separate encrypted vault |
+| [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | Store text, images, HTML and custom formats locally and paste back into the previous window |
+| [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows, macOS, Linux | Read-only Ditto import, offline OCR, account vault, sequential paste and WebDAV sync |
+| [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11, macOS 13+ | Group search, rich previews, per-app rules, backup and restore |
+| [CopyQ](https://github.com/hluk/CopyQ#readme) | Windows, macOS, Linux | Edit clips in tabs and automate custom formats with [scripts](https://copyq.readthedocs.io/en/stable/scripting-api.html) |
+| [Windows Win+V](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) | Built into Windows | Pin or sync text, HTML and bitmaps, with up to 25 entries and a 4 MB limit per item |
+
+DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
+
+In one Linux release run of `dittors-cli bench --count 10000` with synthetic data, the first 20 results took **0.558 ms** for `剪贴板` (FTS5) and **0.156 ms** for `中文` (LIKE). These are query times only.
+
+In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,000 synthetic clips and 300 events, the P95 difference between requested and actual list position was **0 px** for both line and pixel input. This excludes device and display latency.
 
 ## Build on Windows
 
