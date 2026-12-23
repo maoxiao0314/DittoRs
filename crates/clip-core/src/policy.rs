@@ -152,6 +152,7 @@ pub enum SensitiveKind {
     Aws,
     GitHub,
     OpenAi,
+    Slack,
     Jwt,
     Bearer,
     ConnectionString,
@@ -161,6 +162,13 @@ pub enum SensitiveKind {
 // Minimum number of input bytes or UTF-16 units that can match a rule below.
 pub(crate) const MIN_SENSITIVE_UNITS: usize = "pwd=x".len();
 
+// Allow adjacent CJK text and list markers, but not a prefix inside an ASCII identifier.
+macro_rules! credential {
+    ($pattern:literal) => {
+        concat!(r"(?:^|[^A-Za-z0-9_-]|(?:^|\s)-)", $pattern)
+    };
+}
+
 const RULES: &[(SensitiveKind, &str)] = &[
     (
         SensitiveKind::PrivateKey,
@@ -168,20 +176,24 @@ const RULES: &[(SensitiveKind, &str)] = &[
     ),
     (
         SensitiveKind::Aws,
-        r"(?:^|[^\w-])(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)",
+        credential!(r"(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)"),
     ),
     (
         SensitiveKind::GitHub,
-        r"(?:^|[^\w-])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}",
+        credential!(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}"),
     ),
-    (SensitiveKind::OpenAi, r"(?:^|[^\w-])sk-[A-Za-z0-9_-]{20,}"),
+    (SensitiveKind::OpenAi, credential!(r"sk-[A-Za-z0-9_-]{20,}")),
+    (
+        SensitiveKind::Slack,
+        credential!(r"(?:xox[abcprs]-|xoxe\.(?:xox[bp]|xapp)-|xoxe-1-)[A-Za-z0-9-]{20,}"),
+    ),
     (
         SensitiveKind::Jwt,
-        r"(?:^|[^\w-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+        credential!(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     ),
     (
         SensitiveKind::Bearer,
-        r"(?i)(?:^|[^\w-])bearer[ \t]+[a-z0-9._~+/-]+=*",
+        credential!(r"(?i)bearer[ \t]+[a-z0-9._~+/-]+=*"),
     ),
     (
         SensitiveKind::ConnectionString,
@@ -367,19 +379,66 @@ mod tests {
         let key = format!("sk-{}", "a".repeat(20));
         for command in [
             format!("EXE=ta{key}.exe"),
-            format!(r"export PATH=/opt/ta{key}/bin:\$PATH"),
+            format!("export PATH=/opt/ta{key}/bin:$PATH"),
+            format!("my-sk-build-artifact-{}", "a".repeat(20)),
             format!("test-{key}"),
+            format!("var_{key}"),
+            format!("v2{key}"),
             format!("test-ghp_{}", "a".repeat(20)),
             format!("test-AKIA{}", "A".repeat(16)),
+            format!("test-xoxb-{}", "a".repeat(20)),
             "test-eyJabc.def.ghi".into(),
         ] {
             assert_eq!(detect_sensitive(&command), None);
             assert!(classify(Box::new(ClipItem::text(&command)), SensitivePolicy::Skip).is_ok());
         }
-        for prefix in ["", "API_KEY=", "\"", "(", "[", "token:", " "] {
-            let value = format!("{prefix}{key}{}", if prefix == "\"" { "\"" } else { "" });
-            assert_eq!(detect_sensitive(&value), Some(SensitiveKind::OpenAi));
-            assert!(classify(Box::new(ClipItem::text(&value)), SensitivePolicy::Skip).is_err());
+    }
+
+    #[test]
+    fn credential_prefixes_after_non_ascii_text_and_list_markers_are_private() {
+        use crate::privacy::{SensitivePolicy, classify};
+        use SensitiveKind::*;
+
+        let suffix = "a".repeat(20);
+        for (token, kind) in [
+            (format!("sk-{}", "A".repeat(20)), OpenAi),
+            (format!("sk-{suffix}"), OpenAi),
+            (format!("sk-proj-{}", "QATESTONLY2026".repeat(4)), OpenAi),
+            (format!("ghp_{suffix}"), GitHub),
+            (format!("gho_{suffix}"), GitHub),
+            (format!("github_pat_{suffix}"), GitHub),
+            (format!("AKIA{}", "A".repeat(16)), Aws),
+            (format!("ASIA{}", "0".repeat(16)), Aws),
+            (format!("xoxb-{suffix}"), Slack),
+            (format!("xoxp-{suffix}"), Slack),
+            (format!("xoxe.xoxb-1-{suffix}"), Slack),
+            (format!("xoxe-1-{suffix}"), Slack),
+            ("eyJabc.def.ghi".into(), Jwt),
+            ("Bearer example-token".into(), Bearer),
+        ] {
+            for before in [
+                "",
+                "密钥",
+                "密钥 ",
+                "密钥：",
+                "-",
+                "  -",
+                "\n-",
+                "API_KEY=",
+                "\"",
+                "(",
+                "[",
+                "token:",
+                " ",
+            ] {
+                let text = format!("{before}{token}{}", if before == "\"" { "\"" } else { "" });
+                assert_eq!(
+                    detect_sensitive(&text),
+                    Some(kind),
+                    "{kind:?} after {before:?}"
+                );
+                assert!(classify(Box::new(ClipItem::text(&text)), SensitivePolicy::Skip).is_err());
+            }
         }
     }
 
