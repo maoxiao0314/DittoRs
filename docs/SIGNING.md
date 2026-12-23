@@ -13,6 +13,20 @@ Get-ChildItem -File -Path *.msi, *.zip, SHA256SUMS.txt | ForEach-Object {
 
 Check the workflow and tag in the result against the release you intended to download. Windows Authenticode signing is currently disabled. GitHub provenance alone does not give the files a Windows publisher identity.
 
+## Code signing policy
+
+**Application under review.** DittoRs releases are currently unsigned. The following credit applies once the SignPath Foundation approves the application.
+
+> Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Only Windows MSI installers and executable files built by GitHub Actions from official release tags in [this repository](https://github.com/maoxiao0314/DittoRs) will be eligible for signing.
+
+**Committers, Reviewers, and Approvers** · [@maoxiao0314](https://github.com/maoxiao0314) (project owner)
+
+The owner uses multi-factor authentication (MFA) on both GitHub and SignPath. A maintainer must review every external pull request before merging it. The approver must manually approve each signing request.
+
+[Privacy policy](../PRIVACY.md) · [SignPath Foundation terms](https://signpath.org/terms)
+
 ## Enabling SignPath in a future release
 
 1. Obtain an approved signing project and certificate. Configure [SignPath's GitHub integration](https://docs.signpath.io/trusted-build-systems/github) for this repository, GitHub-hosted runners and protected release tags. Restrict the trusted workflow, artifact names and permitted file types. Separate test and production policies and require reviewer approval for production.
