@@ -19,7 +19,7 @@ use clip_core::{
     query::{Query, QueryError},
 };
 use clip_migrate::ImportKind;
-use clip_store::{Group, PreparedCapture, ReplayKey, Scope, Sticky, Store};
+use clip_store::{Group, PreparedCapture, Reader, ReplayKey, Scope, Sticky, Store};
 use clip_win32::{Hotkey, PasteMode};
 use gpui_kit::Result;
 
@@ -336,6 +336,33 @@ impl Writer {
     }
 }
 
+/// Paste, preview and OCR each own a connection only during a burst of work.
+/// The search reader must stay open because data_version is connection-local.
+pub(crate) struct WorkerReader {
+    connect: Box<dyn Fn() -> clip_store::Result<Reader> + Send>,
+    reader: Option<Reader>,
+}
+
+impl WorkerReader {
+    pub fn new(store: &Store) -> Self {
+        Self {
+            connect: Box::new(store.reader_factory()),
+            reader: None,
+        }
+    }
+
+    pub fn get(&mut self) -> clip_store::Result<&Reader> {
+        if let Some(ref db) = self.reader {
+            return Ok(db);
+        }
+        Ok(self.reader.insert((self.connect)()?))
+    }
+
+    pub fn close(&mut self) {
+        self.reader = None;
+    }
+}
+
 // Run maintenance once at the end of a burst, then sleep until the next job.
 pub(crate) fn recv_idle<T>(
     rx: &mpsc::Receiver<T>,
@@ -443,6 +470,34 @@ mod tests {
         };
         assert_eq!(item?.preview_text, "entry 11");
         assert_eq!(Store::open(dir.path())?.reader()?.stats()?.clips, 12);
+        Ok(())
+    }
+
+    #[test]
+    fn worker_reader_retries_open_and_preserves_profile_identity_after_idle() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let id = store.insert_batch(&[ClipItem::text("item")])?[0];
+        let key = store.reader()?.key(id)?;
+        let mut worker = WorkerReader::new(&store);
+        let connect = worker.connect;
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::default());
+        let count = opens.clone();
+        worker.connect = Box::new(move || {
+            if count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                return Err(clip_store::StoreError::HistoryChanged);
+            }
+            connect()
+        });
+        assert!(worker.reader.is_none());
+        assert!(worker.get().is_err());
+        for _ in 0..2 {
+            assert_eq!(worker.get()?.key(id)?, key);
+        }
+        worker.close();
+        assert!(worker.reader.is_none());
+        assert_eq!(worker.get()?.key(id)?, key);
+        assert_eq!(opens.load(std::sync::atomic::Ordering::Relaxed), 3);
         Ok(())
     }
 

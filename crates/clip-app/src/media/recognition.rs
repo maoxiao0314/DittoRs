@@ -140,7 +140,7 @@ impl Queue {
     }
 
     pub(super) fn start(
-        images: Reader,
+        mut images: WorkerReader,
         updates: Sender<Message>,
         mut log: MediaLog,
         decoder: Arc<Mutex<()>>,
@@ -153,7 +153,7 @@ impl Queue {
                 let mut engine = None;
                 while recv_idle(&work, Duration::from_secs(30), || {
                     engine = None;
-                    let _ = images.release_memory();
+                    images.close();
                 })
                 .is_some()
                 {
@@ -168,7 +168,11 @@ impl Queue {
                         if !job.permit.active() {
                             continue;
                         }
-                        match recognize(&images, &mut engine, &job, &decoder) {
+                        match images
+                            .get()
+                            .map_err(Into::into)
+                            .and_then(|db| recognize(db, &mut engine, &job, &decoder))
+                        {
                             Ok((source, text, cached)) if job.permit.active() => {
                                 let result = OcrResult {
                                     job,
@@ -226,7 +230,7 @@ fn recognize(
         let text = Zeroizing::new(source.cached().to_owned());
         return Ok((source, text, true));
     }
-    let text = Zeroizing::new(engine_for_frame(engine)?.recognize(&picture.pixels)?);
+    let text = Zeroizing::new(engine_for_frame(engine)?.recognize(picture.pixels)?);
     Ok((source, text, false))
 }
 

@@ -1,6 +1,6 @@
 //! An OCR engine and its WinRT apartment belong to one background worker.
 
-use std::{marker::PhantomData, rc::Rc};
+use std::{borrow::Borrow, marker::PhantomData, rc::Rc};
 
 use image::RgbaImage;
 use windows::{
@@ -90,34 +90,14 @@ impl Engine {
         self.limit
     }
 
-    pub fn recognize(&mut self, pixels: &RgbaImage) -> Result<String> {
-        let (w, h) = pixels.dimensions();
-        if w == 0 || h == 0 || self.limit == 0 {
-            return Err(Error::Invalid(i18n::ocr_size()));
-        }
-        let resized;
-        let image = if w.max(h) > self.limit {
-            let scale = |n: u32| (n as u64 * self.limit as u64 / w.max(h) as u64).max(1) as u32;
-            resized = image::imageops::thumbnail(pixels, scale(w), scale(h));
-            &resized
-        } else {
-            pixels
-        };
-        let gray: Vec<_> = image
-            .pixels()
-            .map(|p| {
-                let [r, g, b, a] = p.0.map(u32::from);
-                let luma = (77 * r + 150 * g + 29 * b) >> 8;
-                (255 - (255 - luma) * a / 255) as u8
-            })
-            .collect();
+    /// Pass an owned frame to release its RGBA storage before creating WinRT copies.
+    pub fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
+        let (w, h, gray) = grayscale(pixels.borrow(), self.limit)?;
+        drop(pixels);
         let buffer = CryptographicBuffer::CreateFromByteArray(&gray)?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            &buffer,
-            BitmapPixelFormat::Gray8,
-            image.width() as i32,
-            image.height() as i32,
-        )?;
+        drop(gray);
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Gray8, w, h)?;
+        drop(buffer);
         let text = self
             .recognizer
             .RecognizeAsync(&bitmap)?
@@ -126,6 +106,33 @@ impl Engine {
             .to_string_lossy();
         Ok(join_han(&text))
     }
+}
+
+fn grayscale(pixels: &RgbaImage, limit: u32) -> Result<(i32, i32, Vec<u8>)> {
+    let (w, h) = pixels.dimensions();
+    if w == 0 || h == 0 || limit == 0 {
+        return Err(Error::Invalid(i18n::ocr_size()));
+    }
+    let resized;
+    let image = if w.max(h) > limit {
+        let scale = |n: u32| (n as u64 * limit as u64 / w.max(h) as u64).max(1) as u32;
+        resized = image::imageops::thumbnail(pixels, scale(w), scale(h));
+        &resized
+    } else {
+        pixels
+    };
+    let size = |_| Error::Invalid(i18n::ocr_size());
+    let width = i32::try_from(image.width()).map_err(size)?;
+    let height = i32::try_from(image.height()).map_err(size)?;
+    let gray: Vec<_> = image
+        .pixels()
+        .map(|p| {
+            let [r, g, b, a] = p.0.map(u32::from);
+            let luma = (77 * r + 150 * g + 29 * b) >> 8;
+            (255 - (255 - luma) * a / 255) as u8
+        })
+        .collect();
+    Ok((width, height, gray))
 }
 
 // Some Chinese language packs return a space between every pair of characters.
@@ -161,6 +168,31 @@ mod tests {
             join_han("中 文 截 图 GPUI Kit 1.0"),
             "中文截图 GPUI Kit 1.0"
         );
+    }
+
+    #[test]
+    fn grayscale_preserves_alpha_and_clamps_both_axes() -> Result<()> {
+        let rgba = RgbaImage::from_fn(5, 1, |x, _| {
+            image::Rgba(
+                [
+                    [255, 0, 0, 255],
+                    [0, 255, 0, 255],
+                    [0, 0, 255, 255],
+                    [0, 0, 0, 128],
+                    [0, 0, 0, 0],
+                ][x as usize],
+            )
+        });
+        assert_eq!(grayscale(&rgba, 5)?, (5, 1, vec![76, 149, 28, 127, 255]));
+        for (w, h, expected) in [(10, 1, (3, 1)), (1, 10, (1, 3)), (10, 7, (3, 2))] {
+            let (x, y, bytes) = grayscale(&RgbaImage::new(w, h), 3)?;
+            assert_eq!((x, y), expected);
+            assert_eq!(bytes, vec![255; (x * y) as usize]);
+        }
+        assert!(grayscale(&rgba, 0).is_err());
+        assert!(grayscale(&RgbaImage::new(0, 1), 5).is_err());
+        assert!(grayscale(&RgbaImage::new(1, 0), 5).is_err());
+        Ok(())
     }
 
     fn sample(text: &str) -> Result<RgbaImage> {
@@ -239,7 +271,9 @@ mod tests {
             2 => "HELLO",
             _ => return Ok(()),
         };
-        let text = engine.recognize(&sample(expected)?)?;
+        let pixels = sample(expected)?;
+        let text = engine.recognize(&pixels)?;
+        assert_eq!(engine.recognize(pixels)?, text);
         assert!(
             text.contains(expected),
             "OCR language={tag} expected={expected:?}"

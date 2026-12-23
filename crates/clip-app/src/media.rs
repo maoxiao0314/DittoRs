@@ -26,7 +26,11 @@ use clip_store::{Reader, ReplayKey, Store};
 use clip_win32::ocr::Engine;
 use gpui_kit::{Result, component::highlighter::HighlightTheme};
 
-use crate::{Message, history::recv_idle, preview, secrets};
+use crate::{
+    Message,
+    history::{WorkerReader, recv_idle},
+    preview, secrets,
+};
 
 pub enum Request {
     Inspect {
@@ -63,11 +67,11 @@ pub struct Media {
 fn next_request(
     requests: &mpsc::Receiver<Request>,
     rows: &mut VecDeque<(i64, Weak<()>)>,
-    release: impl Fn(),
+    mut release: impl FnMut(),
 ) -> Option<Request> {
     loop {
         let request = if rows.is_empty() {
-            recv_idle(requests, Duration::from_secs(4), &release)?
+            recv_idle(requests, Duration::from_secs(4), &mut release)?
         } else {
             match requests.try_recv() {
                 Ok(request) => request,
@@ -96,8 +100,8 @@ fn next_request(
 
 impl Media {
     pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
-        let previews = store.reader()?;
-        let images = store.reader()?;
+        let mut previews = WorkerReader::new(store);
+        let images = WorkerReader::new(store);
         let log = MediaLog::new(store.directory().join("ocr.log"));
         let decoder = Arc::new(std::sync::Mutex::new(()));
         let ocr = recognition::Queue::start(images, ui.clone(), log, decoder.clone())?;
@@ -108,9 +112,7 @@ impl Media {
             .name("history-preview".into())
             .spawn(move || {
                 let mut rows = VecDeque::new();
-                while let Some(request) = next_request(&requests, &mut rows, || {
-                    let _ = previews.release_memory();
-                }) {
+                while let Some(request) = next_request(&requests, &mut rows, || previews.close()) {
                     let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
                     if matches!(&request,Request::Thumbnail{ticket,..} if ticket.strong_count()==0)
                     {
@@ -129,7 +131,10 @@ impl Media {
                                 continue;
                             }
                             let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
-                            let result = preview::build(&previews, id, original, &theme, cached)
+                            let result = previews
+                                .get()
+                                .map_err(Into::into)
+                                .and_then(|db| preview::build(db, id, original, &theme, cached))
                                 .map(Box::new);
                             if active.strong_count() == 0 {
                                 continue;
@@ -139,11 +144,12 @@ impl Media {
                         Request::Thumbnail { id, ticket } => Message::Thumbnail(RowImage::Loaded(
                             id,
                             ticket,
-                            row_log.row(&previews, id),
+                            row_log.row(previews.get(), id),
                         )),
                         Request::Export(id, path) => {
                             match previews
-                                .picture(id, None)
+                                .get()
+                                .and_then(|db| db.picture(id, None))
                                 .map_err(Into::into)
                                 .and_then(|picture| write_image(&path, &picture.pixels))
                             {
@@ -151,7 +157,10 @@ impl Media {
                                 Err(_) => Message::Error(t::editor::export_failed().into()),
                             }
                         }
-                        Request::Pin(key) => match previews.selected_picture(key) {
+                        Request::Pin(key) => match previews
+                            .get()
+                            .and_then(|db| db.selected_picture(key))
+                        {
                             Ok(image) => Message::Pinned(key, preview::render_image(image.pixels)),
                             Err(e) => Message::Error(e.to_string()),
                         },
@@ -272,8 +281,8 @@ impl MediaLog {
         self.record("ocr", reason);
     }
 
-    fn row(&mut self, db: &Reader, id: i64) -> Option<Thumbnail> {
-        match row_image(db, id) {
+    fn row(&mut self, db: clip_store::Result<&Reader>, id: i64) -> Option<Thumbnail> {
+        match db.and_then(|reader| row_image(reader, id)) {
             Ok(entry) => entry,
             Err(_) => {
                 self.record("thumbnail", "cannot read source image");

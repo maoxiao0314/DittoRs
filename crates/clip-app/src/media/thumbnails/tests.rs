@@ -184,16 +184,21 @@ fn invalid_image_is_diagnosed_once_without_logging_private_content() -> Result<(
     bad.formats[0].data = b"private sample, not a PNG".to_vec();
     let mut secret = bad.clone();
     secret.ocr_text = "password=synthetic;".into();
-    let ids = db.insert_batch(&[bad, secret])?;
+    let ids = db.insert_batch(&[bad, secret, clip(16, 16, 27)?])?;
     let reader = db.reader()?;
     let path = dir.path().join("thumbnail.log");
     let mut log = MediaLog::new(path.clone());
     assert!(row_image(&reader, ids[0]).is_err());
     assert!(row_image(&reader, ids[1])?.is_none());
-    assert!(log.row(&reader, ids[1]).is_none());
+    assert!(log.row(Ok(&reader), ids[1]).is_none());
     assert!(!path.exists());
+    assert!(
+        log.row(Err(clip_store::StoreError::HistoryChanged), ids[2])
+            .is_none()
+    );
+    assert!(log.row(Ok(&reader), ids[2]).is_some());
     for _ in 0..4 {
-        assert!(log.row(&reader, ids[0]).is_none());
+        assert!(log.row(Ok(&reader), ids[0]).is_none());
     }
     let text = std::fs::read_to_string(path)?;
     assert_eq!(text.lines().count(), 1);

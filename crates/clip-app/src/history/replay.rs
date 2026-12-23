@@ -1,6 +1,6 @@
 //! Only pending, relevant commands delay a read. The UI never waits on the
 //! writer and a failed prerequisite cannot fall through to an adjacent clip.
-use super::{Edit, Job, Paste, recv_idle};
+use super::{Edit, Job, Paste, WorkerReader, recv_idle};
 use crate::{Message, i18n as t};
 use async_channel::{Receiver, Sender};
 use clip_core::{model::ClipItem, transform};
@@ -188,22 +188,16 @@ pub struct Loader(mpsc::SyncSender<Request>);
 
 impl Loader {
     pub fn start(db: &Store, ui: Sender<Message>) -> Result<Self> {
-        let connect = db.reader_factory();
+        let mut db = WorkerReader::new(db);
         let (tx, rx) = mpsc::sync_channel::<Request>(2);
         thread::Builder::new()
             .name("history-paste".into())
             .spawn(move || {
-                let mut db: Option<Reader> = None;
-                while let Some(request) = recv_idle(&rx, Duration::from_secs(4), || {
-                    db = None;
-                }) {
-                    let item = (|| {
-                        let reader = match &mut db {
-                            Some(reader) => reader,
-                            None => db.insert(connect()?),
-                        };
-                        request.run(reader)
-                    })();
+                while let Some(request) = recv_idle(&rx, Duration::from_secs(4), || db.close()) {
+                    let item = db
+                        .get()
+                        .map_err(Into::into)
+                        .and_then(|reader| request.run(reader));
                     let message = Message::Loaded {
                         operation: request.operation,
                         mode: request.paste.mode,
