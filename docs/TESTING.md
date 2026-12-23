@@ -104,6 +104,8 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | Search and display | Try `合成 type:text group:Child pin:false`. Remove one chip at a time. Check the empty result and clear action with an unknown keyword. Repeat in both themes at 125% and 200% scaling. |
 | Filters | Try `note:待复核 alias:bench` in synthetic history. Toggle **Only pinned** with Ctrl+Shift+P and verify the other terms survive. Protect one clip with Ctrl+D and search `keep:true`. Check that Alt+Q still searches for an exact alias. |
 | Settings and focus | Press Ctrl+, and switch tabs with the arrow keys. Change the Windows theme while following system appearance. Try a busy shortcut and check that the draft and previous binding survive. Cancel each file picker and close the vault with Esc. Typing should return to the intended field. |
+| Panel changes | Hover over each toolbar icon until its tip appears. Click to open Settings, the queue and the vault in turn. Check that the old tip disappears, then press Esc. Right-click a result and check that its menu highlight spans the row and shortcuts line up on the right. |
+| Scrolling | With a long history and F3 preview open, rest the pointer on a result. Move with the arrow keys, then scroll in both directions. Check that the pointer does not change selection while stationary. A wheel reversal should stop the previous motion. Check pixel scrolling on a touchpad. Turn off Windows animation effects, reopen history and repeat. |
 | Groups | Use Ctrl+G, Ctrl+F7 and F2 to navigate, create and rename. Ctrl+Shift+M must reject a move into a descendant. Ctrl+M moves clips. Deleting a group with Ctrl+Delete should move its contents up one level. |
 | Pinning | Pin two clips with Ctrl+T. Ctrl+Shift+↑ or ↓ changes their order only in that group. Toggle retention with Ctrl+D and confirm it survives a restart. |
 | Selections | Ctrl+click rows 3, 1 and 2. Enter pastes in that order. Ctrl+Shift+Enter reverses it. Change `separator` and repeat. Shift+select more than 96 rows to span pages. |
@@ -119,6 +121,21 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRs entry changes. |
 
 For privacy markers and sample formats, run [the sample script](../scripts/Send-ClipboardSamples.ps1) in Windows PowerShell with `-STA` while `dittors-cli.exe watch-stdout` runs in another terminal. Follow the [Windows checks](WINDOWS_PITFALLS.md) for focus, DPI, sleep and Explorer recovery.
+
+## Bilingual screenshots
+
+From the repository root in Windows PowerShell, create a new profile with eight synthetic clips. The example refuses an existing directory and sets both clipboard capture limits to zero. Quit other instances first to avoid hotkey conflicts.
+
+```powershell
+cargo build --locked --release -p clip-app
+$demo = Join-Path $env:TEMP ("DittoRs-" + [guid]::NewGuid())
+cargo run --locked -p clip-store --example screenshot -- $demo
+.\target\release\dittors.exe --data-dir $demo
+```
+
+Open history with Ctrl+Alt+F8. Keep the pinned JSON clip selected and the preview open. Press Ctrl+, and choose **General → Language** or **常规 → 语言**. Select English or 简体中文, switch themes, then press Esc to return. Wait for notifications to fade before capturing the window.
+
+Check the narrow layout with F3 at 100%, 125% and 150%. Search for `type:text app:Code pin:true`, remove one chip and add a long unmatched `group:` filter. Check that the clear action, settings shortcuts and tray labels stay readable. Return to Auto, then verify that editing `language` in the test profile updates an open view without deleting search text or changing selection.
 
 ## Focus and idle resources
 
@@ -142,7 +159,7 @@ $samples = do {
 $samples | Export-Csv (Join-Path $sample 'idle.csv') -NoTypeInformation
 ```
 
-Report the duration, sample count and working-set range separately from private bytes. The app trims its working set after hiding. Check CPU time and handle counts over the interval, then repeat after opening and closing several image pins. Inspect GDI and USER objects as well. A short stable sample cannot establish leak-free operation over days.
+Report the duration, sample count and working-set range separately from private bytes. The app schedules one working-set trim after 90 seconds hidden and skips it if another window is open. Compare reopening after five seconds and after two minutes. Check CPU time and handle counts over the interval, then repeat after opening and closing several image pins. Inspect GDI and USER objects as well. A short stable sample cannot establish leak-free operation over days.
 
 ## Verify recovery
 

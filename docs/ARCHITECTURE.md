@@ -15,6 +15,10 @@ Keep dependencies directed toward the domain model. The store and Windows bridge
 
 The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
 
+## Interface language
+
+[Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. The Windows bridge resolves `auto` from the user's UI language. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
+
 ## From capture to paste
 
 1. The message thread schedules work on clipboard updates. A worker debounces bursts, checks the owner, sequence and privacy markers, and requests approved formats within byte limits. [Windows edge cases](WINDOWS_PITFALLS.md) describe the ordering constraints.

@@ -222,6 +222,7 @@ try {
     & "$release\dittors-cli.exe" import-ditto "$work\sample.db" --out $profileDir
     if ($LASTEXITCODE) { throw "Synthetic import exited with $LASTEXITCODE" }
     [IO.File]::WriteAllText("$profileDir\config.toml", @'
+language = "en"
 hotkey = "Ctrl+Shift+Alt+F22"
 queue_hotkey = "Ctrl+Shift+Alt+F23"
 max_format_bytes = 0

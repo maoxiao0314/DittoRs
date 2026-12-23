@@ -2,22 +2,26 @@
 
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. This is an independent project. The interface is currently in Chinese.
+A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. DittoRs is an independent project.
 
 [**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
 
+**English and Simplified Chinese** are available in [builds from source](#build-on-windows). The switch was added after the v0.2.0 downloads above.
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
-  <img src="assets/screenshots/quick-paste-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-en-dark.png">
+  <img src="assets/screenshots/quick-paste-en-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
 </picture>
 
-*Quick Paste with a pinned JSON clip on Windows 11 at 150% scaling. [Light](assets/screenshots/quick-paste-light.png) · [Dark](assets/screenshots/quick-paste-dark.png). Captured with sample data in v0.1.0.*
+*Quick Paste with a pinned JSON clip on Windows 11 at 150% scaling. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png). Captured with a synthetic profile.*
 
 ## Get started
 
 1. Install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
 3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
+
+Choose **Settings → General → Language** to switch immediately. In `config.toml`, `language = "auto"` selects Simplified Chinese for Chinese Windows display languages and English otherwise. Use `"en"` or `"zh-CN"` to override it.
 
 | Edition | Configuration and history |
 | --- | --- |

@@ -47,6 +47,8 @@ def main() -> None:
             "docs/windows-config.example.toml",
             "assets/screenshots/quick-paste-dark.png",
             "assets/screenshots/quick-paste-light.png",
+            "assets/screenshots/quick-paste-en-dark.png",
+            "assets/screenshots/quick-paste-en-light.png",
         )
         for path in docs:
             (stage / path).parent.mkdir(parents=True, exist_ok=True)

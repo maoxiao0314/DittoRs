@@ -2,22 +2,26 @@
 
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护，当前界面为中文。
+DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护。
 
 [**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/DittoRS-0.2.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/dittors-v0.2.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.2.0/SHA256SUMS.txt)
+
+**简体中文和英文** 可在[从源码构建](#在-windows-上构建)的版本中切换。上方 v0.2.0 下载包发布时尚未加入语言切换。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
   <img src="assets/screenshots/quick-paste-light.png" alt="快速粘贴窗口中置顶的 JSON 条目、别名与右侧语法高亮预览">
 </picture>
 
-*Windows 11、150% 缩放下的主窗口，选中一条置顶的 JSON 记录。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)。截图来自 v0.1.0，使用合成数据。*
+*Windows 11、150% 缩放下的主窗口，选中一条置顶的 JSON 记录。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)。截图使用独立的合成数据。*
 
 ## 快速上手
 
 1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。隐藏后程序常驻系统托盘。
 3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
+
+在 **设置 → 常规 → 语言** 中切换，立即生效。也可以编辑 `config.toml`。默认的 `language = "auto"` 会在 Windows 显示语言为中文时使用简体中文，其他语言使用英文。手动指定时填 `"en"` 或 `"zh-CN"`。
 
 | 版本 | 配置与历史保存位置 |
 | --- | --- |

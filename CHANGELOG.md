@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Switch between English and Simplified Chinese in Settings without restarting. Existing profiles follow the Windows display language by default.
+- Give each history row a second line for its source, age and alias. Recognize links, colors and code at a glance, and keep the list width steady when opening the preview.
+- Smooth mouse wheel scrolling and respect the Windows animation setting. Keep touch gestures and keyboard navigation immediate.
+- Align shortcut columns, group settings into sections and dismiss toolbar tips when opening a different panel.
 - Use DittoRs for the Windows app, installer and repository. Existing profiles, backups, vaults and command names stay compatible.
 
 ## v0.2.0 · First Windows release

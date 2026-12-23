@@ -1,19 +1,29 @@
+# Language changes take effect on save. Use auto (Windows), en or zh-CN.
+# 语言可选 auto（跟随 Windows）、en 或 zh-CN，保存后立即生效。
+language = "auto"
+# Changes reload on save. Invalid settings or shortcut conflicts keep the previous configuration.
 # 保存后自动重载。配置无效或主热键冲突时继续使用原设置。
+# Theme options are system, light and dark.
 # 主题可选 system、light 或 dark。
 theme = "system"
+# F3 toggles preview. Manual OCR works even when automatic OCR is off.
 # F3 临时开关预览。关闭自动 OCR 后仍可手动识别选中的图片。
 preview = false
 ocr_enabled = true
 queue_hotkey = "Ctrl+Shift+G"
+# Use skip, ephemeral or vault. Set a master password before enabling vault storage.
 # 敏感内容可选 skip、ephemeral、vault。使用 vault 前先在保险库设置主口令。
 sensitive_policy = "skip"
 ephemeral_ttl_secs = 60
 vault_timeout_secs = 300
+# Separator for multi-paste. An empty string joins clips directly.
 # 多选粘贴的条目分隔符，空字符串表示直接拼接。
 separator = "\r\n"
+# Popup position can be caret, mouse, center or last.
 # 弹窗位置可选 caret（输入光标）、mouse（鼠标）、center（居中）、last（上次位置）。
 anchor = "caret"
 hide_on_blur = true
+# Combine Ctrl, Alt, Shift or Win with a letter, digit, backtick, Space or F1–F24.
 # 热键支持 Ctrl、Alt、Shift、Win 与字母、数字、反引号、Space 或 F1–F24 组合。
 hotkey = "Ctrl+`"
 plain_text = false
@@ -24,6 +34,7 @@ blocked_apps = []
 blocked_formats = []
 custom_formats = []
 
+# Optional #RRGGBB overrides. Unset colors follow the selected theme.
 # 可选配色，使用 #RRGGBB。未设置的颜色会跟随当前亮色或暗色主题。
 # [colors]
 # accent = "#305ECA"
@@ -34,6 +45,7 @@ custom_formats = []
 # border = "#DFE3EB"
 # selection = "#E6EAF7"
 
+# Match executable names case-insensitively. Omitted options retain the per-app defaults.
 # 键名使用进程文件名，忽略大小写。未指定的选项保留各进程默认值。
 [app_rules."excel.exe"]
 debounce_ms = 80

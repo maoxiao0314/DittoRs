@@ -52,6 +52,8 @@ class PackageTest(unittest.TestCase):
                 "docs/windows-config.example.toml",
                 "assets/screenshots/quick-paste-dark.png",
                 "assets/screenshots/quick-paste-light.png",
+                "assets/screenshots/quick-paste-en-dark.png",
+                "assets/screenshots/quick-paste-en-light.png",
             ]
             for name in files:
                 path = (release if name.endswith(".exe") else root) / name
