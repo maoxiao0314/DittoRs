@@ -361,12 +361,8 @@ impl Writer {
                     }
                 }
                 Job::Capture(item) => {
-                    let ids = db.insert_batch(std::slice::from_ref(&item))?;
-                    if item.primary_kind == clip_core::model::FormatKind::Image {
-                        Message::CapturedImage(ids[0])
-                    } else {
-                        Message::Changed
-                    }
+                    let image = item.primary_kind == clip_core::model::FormatKind::Image;
+                    Message::Captured(db.capture(&item)?, image)
                 }
                 Job::Enqueue(ids) => Message::Queued(db.queue_labels(&ids)?),
                 Job::Index(id, text, how) => {
@@ -529,6 +525,36 @@ mod tests {
         assert!(db.hotkeys()?.is_empty());
         assert!(db.load(id).is_err());
         assert!(db.load(ids[1]).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn ten_captures_and_a_recopy_notify_the_popup_after_each_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let (ui, events) = async_channel::unbounded();
+        let mut writer = Writer {
+            ui,
+            active: HashMap::new(),
+            bind: Box::new(|_, _| Ok(())),
+        };
+        let mut ids = Vec::new();
+        for i in (0..10).chain([0]) {
+            let sample = format!("copy number {i}");
+            writer.process(&mut db, Job::Capture(Box::new(ClipItem::text(&sample))));
+            let Message::Captured(id, false) = events.try_recv()? else {
+                return Err(std::io::Error::other("expected committed capture").into());
+            };
+            assert_eq!(db.load(id)?.preview_text, sample);
+            ids.push(id);
+        }
+        assert_eq!(ids[0], ids[10]);
+        assert_eq!(
+            ids.into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            10
+        );
         Ok(())
     }
 

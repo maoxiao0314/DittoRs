@@ -37,6 +37,8 @@ middle_click = "off"
 # true swaps the default and alternate paste modes for text.
 # 启用后互换文本的默认粘贴与备用粘贴模式。
 plain_text = false
+# Retry interval after an empty or busy clipboard. Readable updates are captured immediately.
+# 仅用于剪贴板为空或繁忙时的重试。内容可读时立即采集。
 debounce_ms = 40
 # History limits. Zero means unlimited. Pins and kept clips are protected.
 # 历史保留上限，0 表示不限。置顶与永不清理条目受保护。
@@ -82,6 +84,7 @@ copy = "Ctrl+Enter"
 all_formats = "Alt+Enter"
 reverse = "Ctrl+Shift+Enter"
 edit = "F2"
+keep_open = "Ctrl+Shift+K"
 preview = "F3"
 pin = "Ctrl+T"
 pin_image = "Ctrl+I"

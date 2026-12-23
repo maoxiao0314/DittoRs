@@ -79,6 +79,11 @@ async fn exercise(
             v.migration.candidate = Some("sample.db".into());
             v.pending.remove(&0);
             assert!(v.empty_history());
+            assert!(v.should_hide_on_blur(false));
+            assert!(!v.should_hide_on_blur(true));
+            v.config.hide_on_blur = false;
+            assert!(!v.should_hide_on_blur(false));
+            v.config.hide_on_blur = true;
         });
         window.draw(cx).clear(cx);
         view.update(cx, |v, _| {
@@ -98,6 +103,14 @@ async fn exercise(
         }
         Ok(())
     };
+    for expected in [true, false] {
+        press("ctrl-shift-k", cx)?;
+        assert_eq!(view.read_with(cx, |v, _| v.keep_open), expected);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.should_hide_on_blur(false)),
+            !expected
+        );
+    }
     for page in 0..2 {
         let Message::Page(version, result) = events.recv().await? else {
             return Err(io::Error::other("expected a history page").into());
@@ -300,6 +313,7 @@ async fn exercise(
             v.pending_enqueue = true;
             v.prompt(super::Field::Remove(ids[1]), String::new(), window, cx);
             assert!(v.pending_choice.is_none() && !v.pending_enqueue);
+            assert!(!v.should_hide_on_blur(false));
         });
         window.draw(cx).clear(cx);
     })?;
@@ -316,6 +330,7 @@ async fn exercise(
     }
     view.update(cx, |v, cx| v.warn("stale preview warning".into(), cx));
     press("f2", cx)?;
+    assert!(!view.read_with(cx, |v, _| v.should_hide_on_blur(false)));
     assert!(view.read_with(cx, |v, _| v.error.is_none() && v.toast_timeout.is_none()));
     let Message::Edit(Edit::ReadText(id, cancelled)) = events.try_recv()? else {
         return Err(io::Error::other("expected a text request").into());
@@ -511,6 +526,7 @@ async fn exercise(
     ));
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
+            assert!(!v.should_hide_on_blur(false));
             let password = v.private.password.clone().unwrap();
             password.update(cx, |field, cx| field.set_value("sample", window, cx));
             for (language, hint) in [
@@ -626,6 +642,7 @@ async fn exercise(
                         assert_eq!(crate::i18n::label(&ClipLabel::Text("图片".into())), "图片");
                         assert_eq!((v.group, v.selected, v.version), before);
                         assert!(v.settings.focus.is_some());
+                        assert!(!v.should_hide_on_blur(false));
                     });
                     window.draw(cx).clear(cx);
                     assert_eq!(window.scale_factor(), f32::from(dpi) / 96.);
@@ -672,6 +689,21 @@ async fn exercise(
         }
     }
     assert!(!popup.is_visible());
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| v.exercise_inline_limits(w, cx))
+    })?;
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Message::Change(
+            _,
+            crate::preferences::Change::Limits {
+                items: 250,
+                days: 30,
+                total: 26214400,
+                format: 5242880
+            }
+        ))
+    ));
     press("r", cx)?;
     assert!(events.is_empty());
     press("escape", cx)?;

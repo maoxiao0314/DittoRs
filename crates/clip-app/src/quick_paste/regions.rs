@@ -123,45 +123,54 @@ impl Regions {
                 .flex_none()
         };
         let scope = if v.has_filters() { 76. } else { 40. };
-        root.child(self.header.clone().cached(band(48.)))
-            .child(self.scope.clone().cached(band(scope)))
-            .children(v.import_progress(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(
-                        if v.wheel.is_some() || v.total == 0 {
-                            self.list.clone().into_any_element()
-                        } else {
-                            self.list
-                                .clone()
-                                .cached(StyleRefinement::default().size_full())
-                                .into_any_element()
-                        },
-                    ))
-                    .when(v.preview_open && (v.total > 0 || v.replacing()), |d| {
-                        d.child(
-                            div()
-                                .w(px(360.))
-                                .max_w(relative(0.44))
-                                .h_full()
-                                .flex_none()
-                                .child(
-                                    self.preview
-                                        .clone()
-                                        .cached(StyleRefinement::default().size_full()),
-                                )
-                                .with_animation("open-preview", design::transition(), |el, k| {
-                                    el.opacity(0.75 + k * 0.25)
-                                }),
-                        )
-                    }),
-            )
-            .child(self.footer.clone().cached(band(design::FOOTER)))
-            .when(v.queue_panel, |el| el.child(v.queue_view(cx)))
-            .when_some(v.panel.as_ref(), |el, panel| el.child(v.overlay(panel, cx)))
+        // GPUI reuses cached paint but clears native caption hitboxes each frame.
+        // Register the drag band outside the cache. Inputs and buttons occlude it.
+        root.child(
+            div()
+                .w_full()
+                .h(px(48.))
+                .flex_none()
+                .window_control_area(WindowControlArea::Drag)
+                .child(self.header.clone().cached(band(48.))),
+        )
+        .child(self.scope.clone().cached(band(scope)))
+        .children(v.import_progress(cx))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(
+                    if v.wheel.is_some() || v.total == 0 {
+                        self.list.clone().into_any_element()
+                    } else {
+                        self.list
+                            .clone()
+                            .cached(StyleRefinement::default().size_full())
+                            .into_any_element()
+                    },
+                ))
+                .when(v.preview_open && (v.total > 0 || v.replacing()), |d| {
+                    d.child(
+                        div()
+                            .w(px(360.))
+                            .max_w(relative(0.44))
+                            .h_full()
+                            .flex_none()
+                            .child(
+                                self.preview
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full()),
+                            )
+                            .with_animation("open-preview", design::transition(), |el, k| {
+                                el.opacity(0.75 + k * 0.25)
+                            }),
+                    )
+                }),
+        )
+        .child(self.footer.clone().cached(band(design::FOOTER)))
+        .when(v.queue_panel, |el| el.child(v.queue_view(cx)))
+        .when_some(v.panel.as_ref(), |el, panel| el.child(v.overlay(panel, cx)))
     }
 }

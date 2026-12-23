@@ -203,12 +203,16 @@ impl QuickPasteWindow {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(16.))
+            .px(px(16.))
+            .pb(px(16.))
             .gap(px(12.))
             .track_focus(&self.modal)
             .child(
                 div()
                     .flex_none()
+                    .pt(px(16.))
+                    .w_full()
+                    .window_control_area(WindowControlArea::Drag)
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr::edit_text()),

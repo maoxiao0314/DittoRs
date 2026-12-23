@@ -8,7 +8,7 @@ use clip_win32::{
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable,
-        input::{Input, InputState},
+        input::{Input, InputEvent, InputState},
         scroll::ScrollableElement,
         switch::Switch,
     },
@@ -59,13 +59,13 @@ enum Draft {
     Limits([Entity<InputState>; 4]),
 }
 
-fn limits(config: &Config) -> [(&'static str, String); 4] {
+fn limits(config: &Config) -> [String; 4] {
     let mib = |n: usize| (n as f64 / (1024. * 1024.)).to_string();
     [
-        (t::items(), config.max_items.to_string()),
-        (t::days(), config.max_days.to_string()),
-        (t::total_size(), mib(config.policy.max_total_bytes)),
-        (t::format_size(), mib(config.policy.max_format_bytes)),
+        config.max_items.to_string(),
+        config.max_days.to_string(),
+        mib(config.policy.max_total_bytes),
+        mib(config.policy.max_format_bytes),
     ]
 }
 
@@ -149,6 +149,8 @@ pub(super) struct Preferences {
     pub(super) focus: Option<FocusHandle>,
     tab: Tab,
     edit: Option<Draft>,
+    limit_changes: Vec<Subscription>,
+    limits_modified: bool,
     pub(super) recording: Option<Shortcut>,
     stale: bool,
     revision: u64,
@@ -163,6 +165,7 @@ impl Preferences {
         self.focus = None;
         self.confirming = false;
         self.edit = None;
+        self.limit_changes.clear();
         self.recording = None;
         self.stale = false;
         self.saving = None;
@@ -287,12 +290,10 @@ fn choices() -> Div {
 impl QuickPasteWindow {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
-        self.clear_toast();
         self.cancel_actions();
         self.thumbs.retain_rows([], &self.ui, window, cx, false);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        self.settings.focus = Some(focus);
+        self.settings.focus = Some(cx.focus_handle());
+        self.show_tab(self.settings.tab, window, cx);
         self.startup(None, cx);
     }
 
@@ -322,11 +323,13 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn archive(&mut self, action: Archive, cx: &mut Context<Self>) {
+    fn archive(&mut self, action: Archive, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.busy.is_some() {
             return;
         }
-        self.settings.tab = Tab::Data;
+        if self.settings.tab != Tab::Data {
+            self.show_tab(Tab::Data, window, cx);
+        }
         if matches!(action, Archive::Restore) && !self.settings.confirming {
             self.settings.confirming = true;
         } else {
@@ -337,9 +340,30 @@ impl QuickPasteWindow {
     }
 
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_toast();
         self.settings.tab = tab;
         self.settings.confirming = false;
-        self.settings.edit = None;
+        self.settings.limit_changes.clear();
+        self.settings.limits_modified = false;
+        self.settings.edit = match tab {
+            Tab::Data => {
+                let inputs = limits(&self.config).map(|value| {
+                    let field = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                    self.settings
+                        .limit_changes
+                        .push(cx.subscribe(&field, |this, _, event, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                this.settings.limits_modified = true;
+                                cx.notify();
+                            }
+                        }));
+                    field
+                });
+                Some(Draft::Limits(inputs))
+            }
+            Tab::Privacy => Some(Draft::Block(cx.new(|cx| InputState::new(window, cx)))),
+            _ => None,
+        };
         self.settings.recording = None;
         self.settings.stale = false;
         self.settings.saving = None;
@@ -377,9 +401,17 @@ impl QuickPasteWindow {
         self.edit_preference(draft, window, cx);
     }
 
-    pub fn external_change(&mut self, cx: &mut Context<Self>) {
+    pub fn external_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.recording = None;
-        if self.settings.edit.is_some() {
+        let stale = match &self.settings.edit {
+            Some(Draft::Limits(_)) if !self.settings.limits_modified => {
+                self.show_tab(Tab::Data, window, cx);
+                false
+            }
+            Some(Draft::Block(field)) => !field.read(cx).value().trim().is_empty(),
+            edit => edit.is_some(),
+        };
+        if stale {
             self.settings.stale = true;
             self.warn(t::stale().into(), cx);
         } else {
@@ -459,6 +491,7 @@ impl QuickPasteWindow {
         }
         if let Some(focus) = &self.settings.focus {
             window.focus(focus, cx);
+            self.settings.edit = None;
             self.settings.recording = Some(action);
             self.clear_toast();
             cx.notify();
@@ -519,8 +552,11 @@ impl QuickPasteWindow {
         let k = key.key.as_str();
         if let Some(action) = self.settings.recording {
             self.record_key(action, key, cx);
-        } else if let Some(edit) = &self.settings.edit {
-            let fields = edit.inputs();
+        } else if let Some(fields) = self.settings.edit.as_ref().map(Draft::inputs)
+            && let Some(i) = fields
+                .iter()
+                .position(|field| field.read(cx).focus_handle(cx).is_focused(window))
+        {
             if fields.iter().any(|field| field.read(cx).is_composing()) {
                 return;
             }
@@ -528,10 +564,6 @@ impl QuickPasteWindow {
                 "escape" => self.show_tab(self.settings.tab, window, cx),
                 "enter" => self.submit_preference(cx),
                 "tab" => {
-                    let i = fields
-                        .iter()
-                        .position(|field| field.read(cx).focus_handle(cx).is_focused(window))
-                        .unwrap_or_default();
                     let next = if key.modifiers.shift {
                         i + fields.len() - 1
                     } else {
@@ -554,9 +586,9 @@ impl QuickPasteWindow {
                     self.close_settings(window, cx)
                 }
                 _ if key.modifiers.modified() => return,
-                "b" => self.archive(Archive::Export, cx),
-                "r" if !self.settings.confirming => self.archive(Archive::Restore, cx),
-                "enter" if self.settings.confirming => self.archive(Archive::Restore, cx),
+                "b" => self.archive(Archive::Export, window, cx),
+                "r" if !self.settings.confirming => self.archive(Archive::Restore, window, cx),
+                "enter" if self.settings.confirming => self.archive(Archive::Restore, window, cx),
                 "left" | "right" => {
                     let index = self.settings.tab as usize;
                     let next = if k == "left" {
@@ -704,6 +736,13 @@ impl QuickPasteWindow {
                     .copied()
                     .filter(|action| action.global() == global)
                     .map(|action| {
+                        if let Some(edit @ Draft::Shortcut(current, _)) = &self.settings.edit
+                            && *current == action
+                        {
+                            return div()
+                                .id(action.name())
+                                .child(self.preference_editor(edit, cx));
+                        }
                         let recording = self.settings.recording == Some(action);
                         let key = self.config.shortcut(action);
                         let label = if recording {
@@ -815,7 +854,25 @@ impl QuickPasteWindow {
                             ),
                         ),
                     )
+                    .when_some(self.settings.edit.as_ref(), |group, edit| {
+                        group.when(
+                            matches!(edit, Draft::Rule { existing: None, .. }),
+                            |group| group.child(self.preference_editor(edit, cx)),
+                        )
+                    })
                     .children(c.app_rules().map(|(app, rule)| {
+                        if let Some(
+                            edit @ Draft::Rule {
+                                existing: Some(name),
+                                ..
+                            },
+                        ) = &self.settings.edit
+                            && name == app
+                        {
+                            return div()
+                                .id(SharedString::from(name.clone()))
+                                .child(self.preference_editor(edit, cx));
+                        }
                         let edit = app.to_owned();
                         let reset = edit.clone();
                         let remove = edit.clone();
@@ -919,12 +976,9 @@ impl QuickPasteWindow {
                         cx,
                     ))
                     .child(hint(t::unknown_help(), cx))
-                    .child(choices().child(button(t::block(), cx).on_click(cx.listener(
-                        |this, _, w, cx| {
-                            let field = cx.new(|cx| InputState::new(w, cx));
-                            this.edit_preference(Draft::Block(field), w, cx);
-                        },
-                    ))))
+                    .when_some(self.settings.edit.as_ref(), |group, edit| {
+                        group.child(self.preference_editor(edit, cx))
+                    })
                     .children(c.policy.blocked_apps.iter().map(|app| {
                         let name = app.clone();
                         row()
@@ -954,25 +1008,9 @@ impl QuickPasteWindow {
     fn data_preferences(&self, cx: &Context<Self>) -> Div {
         let p = &self.settings;
         sections()
-            .child(
-                group(IconName::HardDrive, t::limits(), cx)
-                    .children(limits(&self.config).map(|(name, value)| {
-                        row()
-                            .child(name)
-                            .child(div().font(design::mono()).child(value))
-                    }))
-                    .child(hint(t::limits_help(), cx))
-                    .child(
-                        choices().child(button(t::change(), cx).on_click(cx.listener(
-                            |this, _, w, cx| {
-                                let fields = limits(&this.config).map(|(_, value)| {
-                                    cx.new(|cx| InputState::new(w, cx).default_value(value))
-                                });
-                                this.edit_preference(Draft::Limits(fields), w, cx);
-                            },
-                        ))),
-                    ),
-            )
+            .when_some(p.edit.as_ref(), |panel, edit| {
+                panel.child(self.preference_editor(edit, cx))
+            })
             .child(
                 group(IconName::FolderOpen, t::migration(), cx)
                     .child(row().child(t::choose_db()).map(|el| {
@@ -1007,16 +1045,16 @@ impl QuickPasteWindow {
                                         |this, _, w, cx| this.show_tab(Tab::Data, w, cx),
                                     )))
                                     .child(button(t::restart(), cx).on_click(cx.listener(
-                                        |this, _, _, cx| this.archive(Archive::Restore, cx),
+                                        |this, _, w, cx| this.archive(Archive::Restore, w, cx),
                                     ))),
                             ),
                         None => el.child(
                             choices()
-                                .child(button(t::export(), cx).on_click(
-                                    cx.listener(|this, _, _, cx| this.archive(Archive::Export, cx)),
-                                ))
+                                .child(button(t::export(), cx).on_click(cx.listener(
+                                    |this, _, w, cx| this.archive(Archive::Export, w, cx),
+                                )))
                                 .child(button(t::restore(), cx).on_click(cx.listener(
-                                    |this, _, _, cx| this.archive(Archive::Restore, cx),
+                                    |this, _, w, cx| this.archive(Archive::Restore, w, cx),
                                 ))),
                         ),
                     }),
@@ -1035,17 +1073,39 @@ impl QuickPasteWindow {
             Draft::Shortcut(action, field) => group(IconName::SquareTerminal, action.label(), cx)
                 .child(row().child(t::shortcuts()).child(input(field)))
                 .child(hint(t::type_help(), cx)),
-            Draft::Block(field) => group(IconName::EyeOff, t::block(), cx)
+            Draft::Block(field) => div()
                 .child(row().child(t::process()).child(input(field)))
                 .child(hint(t::process_help(), cx)),
-            Draft::Limits(fields) => group(IconName::HardDrive, t::limits(), cx)
-                .children(
-                    limits(&self.config)
-                        .into_iter()
-                        .zip(fields)
-                        .map(|((name, _), field)| row().child(name).child(input(field))),
-                )
-                .child(hint(t::limits_help(), cx)),
+            Draft::Limits(fields) => {
+                let labels = [
+                    (t::items(), t::clips_unit()),
+                    (t::days(), t::days_unit()),
+                    (t::total_size(), "MiB"),
+                    (t::format_size(), "MiB"),
+                ];
+                let valid = !self.settings.limits_modified || edit.change(&self.config, cx).is_ok();
+                group(IconName::HardDrive, t::limits(), cx)
+                    .children(labels.into_iter().zip(fields).map(|((name, unit), field)| {
+                        row().child(name).child(
+                            choices()
+                                .gap(px(8.))
+                                .child(
+                                    div().w(px(152.)).font(design::mono()).child(
+                                        Input::new(field)
+                                            .text_right()
+                                            .small()
+                                            .disabled(self.settings.saving.is_some()),
+                                    ),
+                                )
+                                .child(hint(unit, cx).w(px(44.))),
+                        )
+                    }))
+                    .child(if valid {
+                        hint(t::limits_help(), cx)
+                    } else {
+                        hint(t::invalid_limit(), cx).text_color(cx.theme().warning)
+                    })
+            }
             Draft::Rule {
                 existing,
                 process,
@@ -1103,15 +1163,27 @@ impl QuickPasteWindow {
             choices()
                 .mt(px(8.))
                 .justify_end()
-                .child(button(t::cancel(), cx).on_click(
-                    cx.listener(|this, _, w, cx| this.show_tab(this.settings.tab, w, cx)),
-                ))
+                .child(
+                    button(
+                        if matches!(edit, Draft::Limits(_)) {
+                            t::undo()
+                        } else {
+                            t::cancel()
+                        },
+                        cx,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.show_tab(this.settings.tab, w, cx)),
+                    ),
+                )
                 .child(
                     control("save-preference", cx)
                         .bg(cx.theme().list_active)
                         .text_color(cx.theme().primary)
                         .child(if self.settings.saving.is_some() {
                             t::saving()
+                        } else if matches!(edit, Draft::Block(_)) {
+                            t::block()
                         } else {
                             t::save()
                         })
@@ -1123,16 +1195,12 @@ impl QuickPasteWindow {
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme();
         let p = &self.settings;
-        let body = if let Some(edit) = &p.edit {
-            self.preference_editor(edit, cx)
-        } else {
-            match p.tab {
-                Tab::General => self.general(cx),
-                Tab::Shortcuts => self.shortcuts(cx),
-                Tab::Paste => self.paste_preferences(cx),
-                Tab::Privacy => self.privacy_preferences(cx),
-                Tab::Data => self.data_preferences(cx),
-            }
+        let body = match p.tab {
+            Tab::General => self.general(cx),
+            Tab::Shortcuts => self.shortcuts(cx),
+            Tab::Paste => self.paste_preferences(cx),
+            Tab::Privacy => self.privacy_preferences(cx),
+            Tab::Data => self.data_preferences(cx),
         };
         div()
             .id("preferences")
@@ -1149,6 +1217,7 @@ impl QuickPasteWindow {
             .text_size(px(13.))
             .child(
                 row()
+                    .window_control_area(WindowControlArea::Drag)
                     .min_h(px(56.))
                     .py(px(8.))
                     .px(px(16.))
@@ -1160,34 +1229,25 @@ impl QuickPasteWindow {
                             .text_size(px(17.))
                             .child(t::settings()),
                     )
-                    .when(p.edit.is_none(), |el| {
-                        el.child(track(cx).children(TABS.map(|tab| {
-                            let label = tab.label();
-                            segment(label, p.tab == tab, cx).child(label).on_click(
-                                cx.listener(move |this, _, w, cx| this.show_tab(tab, w, cx)),
-                            )
-                        })))
-                    })
-                    .child(
-                        button(t::back(), cx).on_click(cx.listener(|this, _, w, cx| {
-                            if this.settings.edit.is_some() || this.settings.confirming {
+                    .child(track(cx).occlude().children(TABS.map(|tab| {
+                        let label = tab.label();
+                        segment(label, p.tab == tab, cx)
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, w, cx| this.show_tab(tab, w, cx)))
+                    })))
+                    .child(button(t::back(), cx).occlude().on_click(cx.listener(
+                        |this, _, w, cx| {
+                            if this.settings.confirming {
                                 this.show_tab(this.settings.tab, w, cx)
                             } else {
                                 this.close_settings(w, cx)
                             }
-                        })),
-                    ),
+                        },
+                    ))),
             )
             .child(
                 div()
-                    .id((
-                        "settings-content",
-                        if p.edit.is_some() {
-                            TABS.len()
-                        } else {
-                            p.tab as usize
-                        },
-                    ))
+                    .id(("settings-content", p.tab as usize))
                     .flex_1()
                     .min_h_0()
                     .bg(t.muted)
@@ -1208,41 +1268,92 @@ impl QuickPasteWindow {
                     )
                     .overflow_y_scrollbar(),
             )
-            .when(p.edit.is_none(), |el| {
-                el.child(
-                    row()
-                        .border_t_1()
-                        .border_color(t.border)
-                        .px(px(16.))
-                        .py(px(4.))
-                        .min_h(px(design::FOOTER))
-                        .child(hint(t::tabs(), cx))
-                        .child(
-                            div()
-                                .id("show-config")
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(t.muted_foreground)
-                                .hover(|s| s.text_color(t.primary))
-                                .active(|s| s.text_color(t.foreground))
-                                .child(Icon::new(IconName::FolderOpen).with_size(px(14.)))
-                                .child(t::reveal_config())
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    let _ = this.ui.try_send(Message::RevealConfig);
-                                })),
-                        ),
-                )
-            })
+            .child(
+                row()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .px(px(16.))
+                    .py(px(4.))
+                    .min_h(px(design::FOOTER))
+                    .child(hint(t::tabs(), cx))
+                    .child(
+                        div()
+                            .id("show-config")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(t.muted_foreground)
+                            .hover(|s| s.text_color(t.primary))
+                            .active(|s| s.text_color(t.foreground))
+                            .child(Icon::new(IconName::FolderOpen).with_size(px(14.)))
+                            .child(t::reveal_config())
+                            .on_click(cx.listener(|this, _, _, _| {
+                                let _ = this.ui.try_send(Message::RevealConfig);
+                            })),
+                    ),
+            )
             .into_any_element()
+    }
+
+    #[cfg(test)]
+    pub(super) fn exercise_inline_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tab(Tab::Data, window, cx);
+        let Some(Draft::Limits(fields)) = &self.settings.edit else {
+            panic!("Data must have inline fields without an edit action");
+        };
+        let fields = fields.clone();
+        fields[0].update(cx, |input, cx| input.set_value("-1", window, cx));
+        self.submit_preference(cx);
+        assert!(self.settings.saving.is_none());
+        self.settings.limits_modified = true;
+        self.external_change(window, cx);
+        assert!(self.settings.stale);
+        self.show_tab(Tab::Data, window, cx);
+        assert!(!self.settings.stale);
+        let Some(Draft::Limits(fields)) = &self.settings.edit else {
+            panic!("undo should reset fields");
+        };
+        assert_eq!(
+            fields[0].read(cx).value().as_ref(),
+            self.config.max_items.to_string()
+        );
+        for (field, value) in fields.iter().zip(["250", "30", "25", "5"]) {
+            field.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        fields[0].update(cx, |input, cx| input.focus(window, cx));
+        self.settings_key(&Keystroke::parse("enter").unwrap(), window, cx);
+        assert!(self.settings.saving.is_some());
+        self.show_tab(Tab::General, window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Change, parse_limits};
+
+    #[test]
+    fn inline_limits_save_all_fields_atomically_and_preserve_comments() -> gpui_kit::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let source = "max_days = 0 # keep\n";
+        std::fs::write(&path, source)?;
+        let (next, text) = parse_limits(["250", "30", "25", "5"]).unwrap().save(
+            &path,
+            source,
+            &clip_win32::Config::parse(source)?,
+            &|_| Ok(()),
+        )?;
+        assert_eq!((next.max_items, next.max_days), (250, 30));
+        assert_eq!(
+            (next.policy.max_total_bytes, next.policy.max_format_bytes),
+            (25 << 20, 5 << 20)
+        );
+        assert!(text.contains("30 # keep"));
+        assert_eq!(std::fs::read_to_string(path)?, text);
+        Ok(())
+    }
 
     #[test]
     fn limits_round_trip_non_whole_mebibytes_and_reject_invalid_ranges() {

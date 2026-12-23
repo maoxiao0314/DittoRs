@@ -195,6 +195,7 @@ shortcuts! {
     AllFormats all_formats (ALT,VK_RETURN) "Paste all formats" "原样粘贴";
     Reverse reverse (CTRL|SHIFT,VK_RETURN) "Paste in reverse" "逆序粘贴";
     Edit edit (0,VK_F2) "Edit text" "编辑文本";
+    KeepOpen keep_open (CTRL|SHIFT,VK_K) "Keep window open" "固定窗口";
     Preview preview (0,VK_F3) "Toggle preview" "切换预览";
     Pin pin (CTRL,VK_T) "Toggle pin" "切换置顶";
     PinImage pin_image (CTRL,VK_I) "Pin image to desktop" "桌面贴图";

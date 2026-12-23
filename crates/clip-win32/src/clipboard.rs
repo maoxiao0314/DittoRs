@@ -49,10 +49,9 @@ const STANDARD: &[(u32, &str)] = &[
 
 pub(crate) enum Capture {
     Item(Box<ClipItem>),
-    Ignored,
+    Ignored(&'static str),
     Own,
-    Stale,
-    Empty,
+    Empty(Duration),
 }
 
 pub(crate) fn sequence() -> u32 {
@@ -100,15 +99,15 @@ impl SelfWrites {
     }
 }
 
-fn retry(mut open: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> Result<()> {
-    let mut delay = 10;
+fn retry(read: bool, mut open: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> Result<()> {
+    let (mut delay, ceiling) = if read { (1, 16) } else { (10, 200) };
     for attempt in 0..10 {
         if open() {
             return Ok(());
         }
         if attempt < 9 {
             wait(Duration::from_millis(delay));
-            delay = (delay * 2).min(200);
+            delay = (delay * 2).min(ceiling);
         }
     }
     Err(Error::Busy)
@@ -119,6 +118,7 @@ struct Clipboard;
 impl Clipboard {
     fn open(owner: Option<HWND>) -> Result<Self> {
         retry(
+            owner.is_none(),
             || {
                 // SAFETY: Reads pass None. Writes supply the daemon's live owner window.
                 unsafe { OpenClipboard(owner).is_ok() }
@@ -157,16 +157,17 @@ impl Clipboard {
         }
     }
 
-    fn read(&self, id: u32, limit: usize) -> Option<Vec<u8>> {
+    fn read(&self, id: u32, limit: usize, over_limit: &mut bool) -> Option<Vec<u8>> {
         // SAFETY: Approved HGLOBALs remain owned and locked against replacement by the clipboard.
-        unsafe { copy_global(HGLOBAL(GetClipboardData(id).ok()?.0), limit) }
+        unsafe { copy_global(HGLOBAL(GetClipboardData(id).ok()?.0), limit, over_limit) }
     }
 }
 
-unsafe fn copy_global(mem: HGLOBAL, limit: usize) -> Option<Vec<u8>> {
+unsafe fn copy_global(mem: HGLOBAL, limit: usize, over_limit: &mut bool) -> Option<Vec<u8>> {
     // SAFETY: The caller holds the allocation alive. Only read its locked, size-checked extent.
     unsafe {
         let size = GlobalSize(mem);
+        *over_limit |= size > limit;
         if size == 0 || size > limit || size > isize::MAX as usize {
             return None;
         }
@@ -191,22 +192,29 @@ impl Drop for Clipboard {
 
 pub(crate) fn capture(
     policy: &CapturePolicy,
-    app: &str,
     writes: &SelfWrites,
-    expected: u32,
-) -> Result<Capture> {
+    last: Option<u32>,
+    notified: u32,
+) -> Result<(u32, Capture)> {
     let clipboard = Clipboard::open(None)?;
+    // A browser can publish several formats between notification and OpenClipboard.
+    // Attribute the snapshot using the owner and sequence under the same lock.
     let current = sequence();
-    if current != expected {
-        return Ok(Capture::Stale);
+    if writes.matches(current) || (current != 0 && last == Some(current)) {
+        return Ok((current, Capture::Own));
     }
-    if writes.matches(current) {
-        return Ok(Capture::Own);
-    }
+    let app = crate::target::owner_app().unwrap_or_default();
     let formats = clipboard.formats()?;
-    Ok(collect(policy, app, &formats, |id, limit| {
-        clipboard.read(id, limit)
-    }))
+    let mut over_limit = false;
+    let mut result = collect(policy, &app, &formats, |id, limit| {
+        clipboard.read(id, limit, &mut over_limit)
+    });
+    if over_limit && matches!(result, Capture::Empty(_)) {
+        result = Capture::Ignored("size_limit");
+    }
+    // A delayed renderer may advance the sequence while we hold the clipboard.
+    let final_seq = sequence();
+    Ok((if final_seq == 0 { notified } else { final_seq }, result))
 }
 
 fn collect(
@@ -216,10 +224,15 @@ fn collect(
     mut read: impl FnMut(u32, usize) -> Option<Vec<u8>>,
 ) -> Capture {
     // Check presence-only exclusions before fetching even the history DWORD.
-    if policy.capture_delay(app, &[]).is_none()
-        || formats.iter().any(|(_, name)| excludes_capture(name))
-    {
-        return Capture::Ignored;
+    let Some(delay) = policy.capture_delay(app, &[]) else {
+        return Capture::Ignored(if app.is_empty() {
+            "unknown_source"
+        } else {
+            "blocked_app"
+        });
+    };
+    if formats.iter().any(|(_, name)| excludes_capture(name)) {
+        return Capture::Ignored("privacy_marker");
     }
     if let Some((id, _)) = formats
         .iter()
@@ -233,7 +246,7 @@ fn collect(
             .capture_delay(app, &[(HISTORY_FORMAT, flag)])
             .is_none()
         {
-            return Capture::Ignored;
+            return Capture::Ignored("privacy_marker");
         }
     }
 
@@ -246,10 +259,18 @@ fn collect(
         ..Default::default()
     };
     policy.capture_formats(&mut item, formats, read);
-    if item.formats.is_empty() {
-        Capture::Empty
-    } else {
+    if !item.formats.is_empty() {
         Capture::Item(Box::new(item))
+    } else if policy.max_format_bytes == 0 || policy.max_total_bytes == 0 {
+        Capture::Ignored("size_limit")
+    } else if !formats.is_empty()
+        && !formats
+            .iter()
+            .any(|(_, name)| policy.format_kind(name).is_some())
+    {
+        Capture::Ignored("unsupported_format")
+    } else {
+        Capture::Empty(delay)
     }
 }
 
@@ -483,7 +504,7 @@ mod tests {
             }
             let expected = data(*src_id);
             // SAFETY: All these handles are local allocations still owned by prepared.
-            let actual = unsafe { copy_global(**mem, usize::MAX) }.unwrap();
+            let actual = unsafe { copy_global(**mem, usize::MAX, &mut false) }.unwrap();
             assert_eq!(&actual[..expected.len()], expected);
             assert!(actual[expected.len()..].iter().all(|&b| b == 0));
         }
@@ -513,7 +534,7 @@ mod tests {
         ] {
             let mem = allocate(&bytes)?;
             // SAFETY: mem is our synthetic allocation, retained throughout the synchronous copy.
-            let read = |_, limit| unsafe { copy_global(*mem, limit) };
+            let read = |_, limit| unsafe { copy_global(*mem, limit, &mut false) };
             assert!(read(id, bytes.len() - 1).is_none());
             let formats = [(id, name.to_owned())];
             let Capture::Item(item) = collect(&CapturePolicy::default(), "", &formats, read) else {
@@ -539,6 +560,7 @@ mod tests {
             let mut attempts = 0;
             let mut delays = Vec::new();
             let result = retry(
+                false,
                 || {
                     attempts += 1;
                     attempts == success_at
@@ -555,6 +577,13 @@ mod tests {
     }
 
     #[test]
+    fn capture_contention_uses_short_exponential_backoff() {
+        let mut delays = Vec::new();
+        assert!(retry(true, || false, |d| delays.push(d.as_millis())).is_err());
+        assert_eq!(delays, [1, 2, 4, 8, 16, 16, 16, 16, 16]);
+    }
+
+    #[test]
     fn privacy_and_blocked_sources_precede_payload_access() {
         let policy = CapturePolicy {
             blocked_apps: vec!["private.exe".into()],
@@ -567,7 +596,7 @@ mod tests {
         let never = |_, _| panic!("unexpected clipboard read");
         assert!(matches!(
             collect(&policy, "PRIVATE.EXE", &formats, never),
-            Capture::Ignored
+            Capture::Ignored("blocked_app")
         ));
         for name in [
             "ExcludeClipboardContentFromMonitorProcessing",
@@ -576,7 +605,7 @@ mod tests {
             formats.push((0xc002, name.into()));
             assert!(matches!(
                 collect(&policy, "", &formats, never),
-                Capture::Ignored
+                Capture::Ignored("privacy_marker")
             ));
             formats.pop();
         }
@@ -590,7 +619,7 @@ mod tests {
                 assert_eq!(id, 0xc001);
                 flag.clone()
             });
-            assert!(matches!(result, Capture::Ignored));
+            assert!(matches!(result, Capture::Ignored("privacy_marker")));
         }
         let mut reads = Vec::new();
         let result = collect(&policy, "", &formats, |id, _| {
@@ -603,6 +632,35 @@ mod tests {
         });
         assert_eq!(reads, [0xc001, 13]);
         assert!(matches!(result, Capture::Item(item) if item.preview_text == "中"));
+    }
+
+    #[test]
+    fn ownerless_browser_clear_then_write_retries_only_the_empty_read() {
+        let mut policy = CapturePolicy::default();
+        let formats = [(13, "CF_UNICODETEXT".to_owned())];
+        let no_data = |_, _| None;
+        assert!(matches!(
+            collect(&policy, "", &[], no_data),
+            Capture::Empty(_)
+        ));
+        let text = ClipItem::text("export PATH=/usr/bin")
+            .formats
+            .remove(0)
+            .data;
+        assert!(
+            matches!(collect(&policy, "", &formats, |_, _| Some(text.clone())),
+            Capture::Item(item) if item.source_app.is_none() && item.preview_text == "export PATH=/usr/bin")
+        );
+        policy.ignore_unknown_source = true;
+        assert!(matches!(
+            collect(&policy, "", &formats, no_data),
+            Capture::Ignored("unknown_source")
+        ));
+        policy.max_total_bytes = 0;
+        assert!(matches!(
+            collect(&policy, "chrome.exe", &formats, no_data),
+            Capture::Ignored("size_limit")
+        ));
     }
 
     #[test]

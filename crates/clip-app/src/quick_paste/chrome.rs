@@ -70,6 +70,7 @@ impl QuickPasteWindow {
             let label = action.label();
             div()
                 .id(label)
+                .occlude()
                 .size(px(32.))
                 .flex_none()
                 .flex()
@@ -123,7 +124,7 @@ impl QuickPasteWindow {
                             }),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_1().min_w_0().occlude().child(
                             Input::new(&self.input)
                                 .large()
                                 .appearance(false)
@@ -155,6 +156,11 @@ impl QuickPasteWindow {
                     ))
                 },
             )
+            .child(tool(
+                Shortcut::KeepOpen,
+                Icon::empty().data(include_bytes!("../../../../assets/icons/keep-open.svg")),
+                self.keep_open,
+            ))
             .child(tool(
                 Shortcut::Groups,
                 Icon::new(IconName::Folder),

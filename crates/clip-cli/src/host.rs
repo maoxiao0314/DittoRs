@@ -181,10 +181,10 @@ pub fn watch(
                     last = Some((sequence, item));
                 }
             }
-            Event::Ignored => {
+            Event::Ignored(reason) => {
                 last = None;
                 ignored += 1;
-                writeln!(io::stdout(), "ignored reason=policy-or-no-supported-format")?;
+                writeln!(io::stdout(), "ignored reason={reason}")?;
             }
             Event::Hotkey(target) => {
                 let placement = target.placement(640, 480)?;
@@ -231,6 +231,7 @@ pub fn watch(
             Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }
+            | Event::TrayToggle(_)
             | Event::PauseHotkey
             | Event::Copied
             | Event::ImportDitto => {}

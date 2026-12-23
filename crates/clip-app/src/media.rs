@@ -274,13 +274,13 @@ fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
 
 const LOG_LIMIT: u64 = 256 * 1024;
 
-struct MediaLog {
+pub(super) struct MediaLog {
     path: PathBuf,
     last: Option<(&'static str, Instant)>,
 }
 
 impl MediaLog {
-    fn new(path: PathBuf) -> Self {
+    pub(super) fn new(path: PathBuf) -> Self {
         Self { path, last: None }
     }
 
@@ -305,7 +305,7 @@ impl MediaLog {
         }
     }
 
-    fn record(&mut self, source: &'static str, reason: &'static str) {
+    pub(super) fn record(&mut self, source: &'static str, reason: &'static str) {
         if self
             .last
             .is_some_and(|(prev, at)| prev == reason && at.elapsed() < Duration::from_secs(60))

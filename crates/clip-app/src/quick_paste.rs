@@ -126,6 +126,7 @@ pub struct QuickPasteWindow {
     queue_scroll: UniformListScrollHandle,
     pending_enqueue: bool,
     active: bool,
+    pub keep_open: bool,
     preview_open: bool,
     hover_task: Option<(i64, Task<()>)>,
     pointer: Option<Point<Pixels>>,
@@ -185,8 +186,12 @@ impl QuickPasteWindow {
                 this.drag_source = None;
                 this.resizing = None;
                 this.settings.recording = None;
-                this.close_private(window, cx);
-                let _ = this.ui.try_send(Message::Blur);
+                if this.private.open {
+                    this.lock_private(window, cx);
+                }
+                if this.should_hide_on_blur(false) {
+                    let _ = this.ui.try_send(Message::Blur);
+                }
             } else if this.settings.focus.is_none()
                 && this.panel.is_none()
                 && !this.queue_panel
@@ -239,6 +244,7 @@ impl QuickPasteWindow {
             queue_scroll: UniformListScrollHandle::new(),
             pending_enqueue: false,
             active: false,
+            keep_open: false,
             hover_task: None,
             pointer: None,
             preview_ticket: 0,
@@ -382,6 +388,10 @@ impl QuickPasteWindow {
             });
         }));
         cx.notify();
+    }
+
+    pub fn should_hide_on_blur(&self, picking: bool) -> bool {
+        self.config.hide_on_blur && !picking && !self.keep_open && !self.panel_open()
     }
 
     fn panel_open(&self) -> bool {
@@ -763,6 +773,11 @@ impl QuickPasteWindow {
                 {
                     self.set_query(query, window, cx);
                 }
+                return;
+            }
+            KeepOpen => {
+                self.keep_open = !self.keep_open;
+                self.regions.chrome(cx);
                 return;
             }
             Preview => {

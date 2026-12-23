@@ -224,6 +224,12 @@ fn storage_health(dir: &Path) -> Result<(), Box<dyn Error>> {
     }
     let writable = tempfile::NamedTempFile::new_in(dir).is_ok();
     writeln!(io::stdout(), "data_dir_writable={writable}")?;
+    if dir.join("capture.log").try_exists()? {
+        writeln!(
+            io::stdout(),
+            "capture_log=capture.log contents=reason-codes-only"
+        )?;
+    }
     if dir.join("history.db").try_exists()? {
         let h = backup::inspect(dir)?;
         writeln!(

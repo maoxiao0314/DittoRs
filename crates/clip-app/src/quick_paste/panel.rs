@@ -70,7 +70,7 @@ fn command_icon(command: Command) -> Icon {
         Pin | PinImage => {
             return Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg"));
         }
-        Preview => IconName::PanelRight,
+        KeepOpen | Preview => IconName::PanelRight,
         Menu => IconName::Ellipsis,
         Groups | Open(Some(_)) | MoveItems | MoveGroup => IconName::Folder,
         ShiftPin(Sticky::Up) => IconName::ArrowUp,
@@ -576,6 +576,7 @@ impl QuickPasteWindow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .window_control_area(WindowControlArea::Drag)
                     .gap(px(8.))
                     .px(px(12.))
                     .py(px(8.))
@@ -621,7 +622,13 @@ impl QuickPasteWindow {
             .flex_col()
             .gap(px(12.))
             .p(px(8.))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(field.title()))
+            .child(
+                div()
+                    .w_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(field.title()),
+            )
             .when(!deleting, |el| {
                 el.child(Input::new(&self.editor).cleanable(true))
             })

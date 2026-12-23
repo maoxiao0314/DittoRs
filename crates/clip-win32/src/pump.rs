@@ -390,6 +390,20 @@ pub(crate) fn conflict(hotkey: Hotkey) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TrayClick {
+    Toggle,
+    Menu,
+}
+
+fn tray_click(message: u32) -> Option<TrayClick> {
+    match message {
+        WM_LBUTTONUP => Some(TrayClick::Toggle),
+        WM_RBUTTONUP => Some(TrayClick::Menu),
+        _ => None,
+    }
+}
+
 struct Windows {
     instance: HINSTANCE,
     class: HSTRING,
@@ -519,11 +533,8 @@ impl Windows {
     }
 
     fn tray_event(&self, click: u32, gate: &CaptureGate, commands: &Sender<Work>) -> Option<Event> {
-        if click == WM_LBUTTONDBLCLK {
-            return Some(snapshot().map_or_else(Event::Warning, Event::Hotkey));
-        }
-        if click != WM_RBUTTONUP {
-            return None;
+        if tray_click(click)? == TrayClick::Toggle {
+            return Some(Event::TrayToggle(snapshot()));
         }
         let target = snapshot();
         let before = clipboard::sequence();
@@ -694,6 +705,14 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_left_release_toggles_once_and_right_click_is_a_menu() {
+        assert_eq!(tray_click(WM_LBUTTONUP), Some(TrayClick::Toggle));
+        assert_eq!(tray_click(WM_LBUTTONDOWN), None);
+        assert_eq!(tray_click(WM_LBUTTONDBLCLK), None);
+        assert_eq!(tray_click(WM_RBUTTONUP), Some(TrayClick::Menu));
+    }
 
     #[test]
     fn tray_messages_end_on_complete_utf16_characters() {

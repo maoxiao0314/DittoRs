@@ -2,8 +2,9 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, Sender},
+        mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel},
     },
+    thread,
     time::Instant,
 };
 
@@ -18,7 +19,7 @@ use windows::Win32::Foundation::HWND;
 use crate::{
     Captured, ClipboardCopy, Config, Event, PasteGuard, PasteMode, PasteOutcome, Result, Target,
     clipboard::{self, Capture, SelfWrites},
-    pump, target,
+    pump,
 };
 
 // A pause invalidates work already queued or blocked in a delayed clipboard read.
@@ -75,41 +76,25 @@ pub(crate) enum Work {
     Stop,
 }
 
-struct Pending {
+struct Retry {
     generation: u32,
     sequence: u32,
-    app: String,
     due: Instant,
 }
 
-#[derive(Default)]
-struct Debounce {
-    last: Option<u32>,
-    pending: Option<Pending>,
+struct Snapshot {
+    generation: u32,
+    sequence: u32,
+    item: Box<ClipItem>,
+    policy: privacy::SensitivePolicy,
 }
 
-impl Debounce {
-    fn changed(
-        &mut self,
-        policy: &CapturePolicy,
-        generation: u32,
-        sequence: u32,
-        app: String,
-        now: Instant,
-    ) {
-        self.last = Some(sequence);
-        self.pending = policy.capture_delay(&app, &[]).map(|delay| Pending {
-            generation,
-            sequence,
-            app,
-            due: now + delay,
-        });
-    }
-
-    fn written(&mut self, sequence: u32) {
-        self.pending = None;
-        self.last = Some(sequence);
-    }
+struct Worker<'a> {
+    announce_paste: bool,
+    owner: isize,
+    events: Sender<Event>,
+    stopping: &'a AtomicBool,
+    gate: CaptureGate,
 }
 
 fn private_copy(text: &str) -> Box<ClipItem> {
@@ -171,171 +156,245 @@ fn execute(
 
 pub(crate) fn run(
     owner: isize,
-    mut config: Config,
+    config: Config,
     rx: Receiver<Work>,
     events: Sender<Event>,
     stopping: &AtomicBool,
     gate: CaptureGate,
     sink: Option<CaptureSink>,
 ) {
-    let writes = SelfWrites::default();
-    let mut debounce = Debounce::default();
-    loop {
-        let command = match &debounce.pending {
-            Some(p) => rx.recv_timeout(p.due.saturating_duration_since(Instant::now())),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        if stopping.load(Ordering::Acquire) {
-            break;
+    Worker {
+        announce_paste: sink.is_none(),
+        owner,
+        events,
+        stopping,
+        gate,
+    }
+    .run(config, rx, sink, clipboard::capture);
+}
+
+impl Worker<'_> {
+    fn classify(&self, mut snapshot: Snapshot, sink: &Option<CaptureSink>) -> bool {
+        let generation = snapshot.generation;
+        if self.gate.generation() != Some(generation) || self.stopping.load(Ordering::Acquire) {
+            privacy::wipe(&mut snapshot.item);
+            return true;
         }
-        let event = match command {
-            Ok(Work::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Work::Reload(next)) => {
-                config = *next;
-                if let Some(pending) = debounce.pending.take() {
-                    debounce.changed(
-                        &config.policy,
-                        pending.generation,
-                        pending.sequence,
-                        pending.app,
-                        Instant::now(),
-                    );
-                }
-                continue;
+        let clip = match privacy::classify(snapshot.item, snapshot.policy) {
+            Ok(item) => Captured::Regular(item),
+            Err(Some(secret)) => Captured::Sensitive(secret),
+            Err(None) => return self.events.send(Event::Ignored("sensitive")).is_ok(),
+        };
+        let Some(clip) = self.gate.current(generation, self.stopping, clip) else {
+            return true;
+        };
+        match (sink, clip) {
+            (Some(submit), clip) => submit(clip),
+            (None, Captured::Regular(item)) => self
+                .events
+                .send(Event::Captured {
+                    sequence: snapshot.sequence,
+                    item,
+                })
+                .is_ok(),
+            (None, Captured::Sensitive(_)) => self.events.send(Event::Ignored("sensitive")).is_ok(),
+        }
+    }
+
+    fn run(
+        &self,
+        config: Config,
+        rx: Receiver<Work>,
+        sink: Option<CaptureSink>,
+        read: impl FnMut(&CapturePolicy, &SelfWrites, Option<u32>, u32) -> Result<(u32, Capture)>,
+    ) {
+        // Read the next available sequence while expensive scans or writes are in progress.
+        // Bound the backlog of unclassified clipboard data and keep classification ordered.
+        thread::scope(|scope| {
+            let (tx, snapshots) = sync_channel(4);
+            let classifier = thread::Builder::new()
+                .name("clipboard-policy".into())
+                .spawn_scoped(scope, move || {
+                    for snapshot in &snapshots {
+                        if !self.classify(snapshot, &sink) {
+                            self.stopping.store(true, Ordering::Release);
+                            let _ = self.events.send(Event::Stopped);
+                            for mut pending in snapshots {
+                                privacy::wipe(&mut pending.item);
+                            }
+                            break;
+                        }
+                    }
+                });
+            if let Err(err) = classifier {
+                let _ = self.events.send(Event::Warning(err.into()));
+                let _ = self.events.send(Event::Stopped);
+                return;
             }
-            Ok(Work::Changed {
-                sequence,
-                generation,
-            }) => {
-                if gate.generation() != Some(generation) {
-                    continue;
-                }
-                if sequence != 0 && debounce.last == Some(sequence) {
-                    continue;
-                }
-                let app = target::owner_app().unwrap_or_default();
-                debounce.changed(&config.policy, generation, sequence, app, Instant::now());
-                if debounce.pending.is_some() {
-                    continue;
-                }
-                Event::Ignored
+            self.commands(config, rx, tx, read);
+        });
+    }
+
+    fn commands(
+        &self,
+        mut config: Config,
+        rx: Receiver<Work>,
+        snapshots: SyncSender<Snapshot>,
+        mut read: impl FnMut(&CapturePolicy, &SelfWrites, Option<u32>, u32) -> Result<(u32, Capture)>,
+    ) {
+        let owner = self.owner;
+        let stopping = self.stopping;
+        let writes = SelfWrites::default();
+        let mut last = None;
+        let mut retry: Option<Retry> = None;
+        loop {
+            let (command, recheck) = match &retry {
+                Some(p) => match rx.recv_timeout(p.due.saturating_duration_since(Instant::now())) {
+                    Ok(work) => (work, false),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => (
+                        Work::Changed {
+                            sequence: p.sequence,
+                            generation: p.generation,
+                        },
+                        true,
+                    ),
+                },
+                None => match rx.recv() {
+                    Ok(work) => (work, false),
+                    Err(_) => break,
+                },
+            };
+            if stopping.load(Ordering::Acquire) {
+                break;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                let Some(Pending {
+            let event = match command {
+                Work::Stop => break,
+                Work::Reload(next) => {
+                    config = *next;
+                    continue;
+                }
+                Work::Changed {
                     sequence,
                     generation,
-                    app,
-                    ..
-                }) = debounce.pending.take()
-                else {
-                    continue;
-                };
-                if gate.generation() != Some(generation) {
-                    continue;
-                }
-                let capture = clipboard::capture(&config.policy, &app, &writes, sequence);
-                if stopping.load(Ordering::Acquire) || gate.generation() != Some(generation) {
-                    if let Ok(Capture::Item(mut item)) = capture {
-                        privacy::wipe(&mut item);
+                } => {
+                    if !recheck && sequence != 0 && last == Some(sequence) {
+                        continue;
                     }
-                    if stopping.load(Ordering::Acquire) {
-                        break;
+                    retry = None;
+                    if self.gate.generation() != Some(generation) {
+                        continue;
                     }
-                    continue;
-                }
-                match capture {
-                    Ok(Capture::Item(item)) => {
-                        let clip = match privacy::classify(item, config.sensitive_policy) {
-                            Ok(item) => Some(Captured::Regular(item)),
-                            Err(secret) => secret.map(Captured::Sensitive),
-                        }
-                        .and_then(|clip| gate.current(generation, stopping, clip));
-                        match (&sink, clip) {
-                            (None, Some(Captured::Regular(item))) => {
-                                Event::Captured { sequence, item }
+                    match read(&config.policy, &writes, last, sequence) {
+                        Ok((seq, Capture::Item(item))) => {
+                            last = Some(seq);
+                            if let Err(mut error) = snapshots.send(Snapshot {
+                                generation,
+                                sequence: seq,
+                                item,
+                                policy: config.sensitive_policy,
+                            }) {
+                                privacy::wipe(&mut error.0.item);
+                                break;
                             }
-                            (None, _) => Event::Ignored,
-                            (Some(_), None) => continue,
-                            (Some(submit), Some(clip)) => {
-                                if !submit(clip) {
-                                    let _ = events.send(Event::Stopped);
-                                    break;
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(Capture::Ignored | Capture::Empty) => Event::Ignored,
-                    Ok(Capture::Own | Capture::Stale) => continue,
-                    Err(e) => Event::Warning(e),
-                }
-            }
-            Ok(Work::Copy { content, sequence }) => {
-                let sensitive = matches!(content, ClipboardCopy::Secret(..));
-                let (mut item, guard) = match content {
-                    ClipboardCopy::Item(item) => (item, PasteGuard::replay(sequence)),
-                    ClipboardCopy::Secret(text, permitted) => {
-                        if !permitted() {
                             continue;
                         }
-                        (private_copy(&text), PasteGuard::secret(sequence, permitted))
-                    }
-                };
-                let result =
-                    clipboard::write(HWND(owner as _), &item.formats, &writes, guard, stopping);
-                if sensitive {
-                    privacy::wipe(&mut item);
-                }
-                match result {
-                    Ok(seq) => {
-                        debounce.written(seq);
-                        Event::Copied
-                    }
-                    Err(e) => Event::Warning(e),
-                }
-            }
-            Ok(Work::Paste {
-                target,
-                item,
-                guard,
-                mode,
-                hide,
-            }) => {
-                let direct = guard.is_direct();
-                let result = execute(
-                    item,
-                    mode == PasteMode::CopyOnly,
-                    |item| {
-                        let sequence = clipboard::write(
-                            HWND(owner as _),
-                            paste_formats(item, mode, config.plain_text),
-                            &writes,
-                            guard,
-                            stopping,
-                        )?;
-                        debounce.written(sequence);
-                        Ok(sequence)
-                    },
-                    || {
-                        hide()?;
-                        if mode == PasteMode::CopyOnly && !direct {
-                            target.restore();
+                        Ok((seq, Capture::Ignored(reason))) => {
+                            last = Some(seq);
+                            Event::Ignored(reason)
                         }
-                        Ok(())
-                    },
-                    |sequence| target.send(&config.rule(&target.app), sequence, stopping, direct),
-                );
-                if sink.is_none()
-                    && let Ok(Event::Pasted { outcome, .. }) = &result
-                    && let Some(text) = outcome.notice()
-                {
-                    pump::notify(HWND(owner as _), text);
+                        Ok((seq, Capture::Empty(delay))) if !recheck => {
+                            retry = Some(Retry {
+                                generation,
+                                sequence: seq,
+                                due: Instant::now() + delay,
+                            });
+                            continue;
+                        }
+                        Ok((_, Capture::Empty(_))) => Event::Ignored("empty_or_unavailable"),
+                        Ok((_, Capture::Own)) => continue,
+                        Err(crate::Error::Busy) if !recheck => {
+                            retry = Some(Retry {
+                                generation,
+                                sequence,
+                                due: Instant::now() + config.policy.debounce,
+                            });
+                            continue;
+                        }
+                        Err(e) => Event::Warning(e),
+                    }
                 }
-                result.unwrap_or_else(Event::PasteFailed)
+                Work::Copy { content, sequence } => {
+                    let sensitive = matches!(content, ClipboardCopy::Secret(..));
+                    let (mut item, guard) = match content {
+                        ClipboardCopy::Item(item) => (item, PasteGuard::replay(sequence)),
+                        ClipboardCopy::Secret(text, permitted) => {
+                            if !permitted() {
+                                continue;
+                            }
+                            (private_copy(&text), PasteGuard::secret(sequence, permitted))
+                        }
+                    };
+                    let result =
+                        clipboard::write(HWND(owner as _), &item.formats, &writes, guard, stopping);
+                    if sensitive {
+                        privacy::wipe(&mut item);
+                    }
+                    match result {
+                        Ok(seq) => {
+                            retry = None;
+                            last = Some(seq);
+                            Event::Copied
+                        }
+                        Err(e) => Event::Warning(e),
+                    }
+                }
+                Work::Paste {
+                    target,
+                    item,
+                    guard,
+                    mode,
+                    hide,
+                } => {
+                    let direct = guard.is_direct();
+                    let result = execute(
+                        item,
+                        mode == PasteMode::CopyOnly,
+                        |item| {
+                            let sequence = clipboard::write(
+                                HWND(owner as _),
+                                paste_formats(item, mode, config.plain_text),
+                                &writes,
+                                guard,
+                                stopping,
+                            )?;
+                            retry = None;
+                            last = Some(sequence);
+                            Ok(sequence)
+                        },
+                        || {
+                            hide()?;
+                            if mode == PasteMode::CopyOnly && !direct {
+                                target.restore();
+                            }
+                            Ok(())
+                        },
+                        |sequence| {
+                            target.send(&config.rule(&target.app), sequence, stopping, direct)
+                        },
+                    );
+                    if self.announce_paste
+                        && let Ok(Event::Pasted { outcome, .. }) = &result
+                        && let Some(text) = outcome.notice()
+                    {
+                        pump::notify(HWND(owner as _), text);
+                    }
+                    result.unwrap_or_else(Event::PasteFailed)
+                }
+            };
+            if self.events.send(event).is_err() {
+                break;
             }
-        };
-        if events.send(event).is_err() {
-            break;
         }
     }
 }
@@ -381,45 +440,117 @@ mod tests {
     }
 
     #[test]
-    fn browser_burst_replaces_deadline_and_blocked_updates_cancel_pending_reads() {
-        use std::time::Duration;
-        let mut policy = Config::default().policy;
-        policy.blocked_apps.push("secret.exe".into());
-        let mut state = Debounce::default();
-        let start = Instant::now();
-        state.changed(&policy, 0, 1, "notepad.exe".into(), start);
-        assert_eq!(
-            state.pending.as_ref().unwrap().due,
-            start + Duration::from_millis(40)
+    fn ten_rapid_browser_copies_deliver_ten_snapshots_in_order() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (events, output) = std::sync::mpsc::channel();
+        for sequence in 1..=10 {
+            tx.send(Work::Changed {
+                sequence,
+                generation: 0,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        Worker {
+            announce_paste: true,
+            owner: 0,
+            events,
+            stopping: &AtomicBool::new(false),
+            gate: CaptureGate::default(),
+        }
+        .run(Config::default(), rx, None, |_, _, _, seq| {
+            Ok((
+                seq,
+                Capture::Item(Box::new(ClipItem::text(&format!("sample-{seq}")))),
+            ))
+        });
+        for sequence in 1..=10 {
+            let Event::Captured {
+                sequence: actual,
+                item,
+            } = output.try_recv().unwrap()
+            else {
+                panic!("missing capture");
+            };
+            assert_eq!(actual, sequence);
+            assert_eq!(item.preview_text, format!("sample-{sequence}"));
+        }
+        assert!(output.try_recv().is_err());
+    }
+
+    #[test]
+    fn empty_or_busy_reads_retry_and_accept_a_new_locked_sequence() {
+        for busy in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (events, output) = std::sync::mpsc::channel();
+            tx.send(Work::Changed {
+                sequence: 1,
+                generation: 0,
+            })
+            .unwrap();
+            let mut calls = 0;
+            Worker {
+                announce_paste: true,
+                owner: 0,
+                events,
+                stopping: &AtomicBool::new(false),
+                gate: CaptureGate::default(),
+            }
+            .run(Config::default(), rx, None, |_, _, _, _| {
+                calls += 1;
+                if calls == 1 {
+                    if busy {
+                        return Err(crate::Error::Busy);
+                    }
+                    return Ok((1, Capture::Empty(std::time::Duration::ZERO)));
+                }
+                tx.send(Work::Changed {
+                    sequence: 2,
+                    generation: 0,
+                })
+                .unwrap();
+                tx.send(Work::Stop).unwrap();
+                Ok((2, Capture::Item(Box::new(ClipItem::text("sample")))))
+            });
+            assert_eq!(calls, 2);
+            assert!(matches!(
+                output.try_recv(),
+                Ok(Event::Captured { sequence: 2, .. })
+            ));
+            assert!(output.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn skipped_credentials_emit_only_a_static_reason() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (events, output) = std::sync::mpsc::channel();
+        tx.send(Work::Changed {
+            sequence: 1,
+            generation: 0,
+        })
+        .unwrap();
+        drop(tx);
+        Worker {
+            announce_paste: false,
+            owner: 0,
+            events,
+            stopping: &AtomicBool::new(false),
+            gate: CaptureGate::default(),
+        }
+        .run(
+            Config::default(),
+            rx,
+            Some(Box::new(|_| panic!("secret reached sink"))),
+            |_, _, _, seq| {
+                Ok((
+                    seq,
+                    Capture::Item(Box::new(ClipItem::text("PGPASSWORD=synthetic"))),
+                ))
+            },
         );
-        state.changed(
-            &policy,
-            0,
-            2,
-            "chrome.exe".into(),
-            start + Duration::from_millis(20),
-        );
-        let pending = state.pending.as_ref().unwrap();
-        assert_eq!(pending.sequence, 2);
-        assert_eq!(pending.due, start + Duration::from_millis(100));
-        state.changed(
-            &policy,
-            0,
-            3,
-            "secret.exe".into(),
-            start + Duration::from_millis(30),
-        );
-        assert!(state.pending.is_none());
-        state.changed(
-            &policy,
-            0,
-            4,
-            "excel.exe".into(),
-            start + Duration::from_millis(35),
-        );
-        state.written(5);
-        assert!(state.pending.is_none());
-        assert_eq!(state.last, Some(5));
+        assert!(matches!(output.try_recv(), Ok(Event::Ignored("sensitive"))));
+        assert!(output.try_recv().is_err());
     }
 
     #[test]

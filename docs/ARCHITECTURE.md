@@ -27,7 +27,7 @@ The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI re
 
 ## From capture to paste
 
-1. The message thread schedules work on clipboard updates. A worker debounces bursts, checks the owner, sequence and privacy markers, and requests approved formats within byte limits. [Windows edge cases](WINDOWS_PITFALLS.md) describe the ordering constraints.
+1. The message thread schedules work on clipboard updates. The reader checks the owner, sequence and privacy markers under the lock and takes a bounded snapshot of approved formats immediately. Only an empty or busy clipboard needs a delayed retry. A separate worker classifies snapshots in order. [Windows edge cases](WINDOWS_PITFALLS.md) describe the ordering constraints.
 2. Sensitive text takes the configured private path before ordinary storage. The app sends regular clips to one [history writer](../crates/clip-app/src/history.rs). A separate reader serves paged searches. Request versions prevent old results from replacing the latest query.
 3. The popup owns selection and command routing. [Six rendering regions](../DESIGN.md#render-and-resource-ownership) share that state. The virtual list displays summaries and precomputed match spans. Background workers load original formats, decode previews and run OCR. The writer stores permitted OCR text and SQLite triggers update search. Image decoding and key derivation stay off the GPUI thread.
 4. A paste request loads the selected IDs in order. The app applies any transforms before handing data to the Windows bridge. The bridge checks the destination and clipboard sequence, writes the formats, then coordinates hiding the window and restoring focus. Copy-only requests stop after writing. The in-memory FIFO reserves its head until the paste outcome is known.
@@ -35,6 +35,8 @@ The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI re
 ## Storage and search
 
 The [schema](../crates/clip-store/src/schema.sql) and [connection settings](../crates/clip-store/src/pragmas.sql) define the on-disk contract. `history.db` uses WAL. A clip can have many named formats. Replaying a custom format resolves its registered name on the current machine. A file-drop payload stores file paths, so backing up a clip does not back up the files it refers to.
+
+Live captures use a separate BLAKE3 fingerprint over normalized UTF-16, decoded RGBA with dimensions, or a sorted file list. Unrecognized data falls back to exact identity. Matching writes within two seconds enrich the same clip. A later copy moves it to the top and replaces stale formats. The writer can adopt an exact match from older history without fingerprinting the whole database. Imported entries keep their own identities.
 
 BLAKE3 over the original bytes identifies a blob. An object lives under `blobs/aa/bb/` using the first four hex digits of its digest. The default codec is Zstd. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
 

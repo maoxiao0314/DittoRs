@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::i18n as t;
@@ -63,7 +63,7 @@ enum Message {
     CopyOcr(i64),
     Copy(Box<ClipItem>),
     Ocr(i64),
-    CapturedImage(i64),
+    Captured(i64, bool),
     Recognized(i64, String, media::Recognition),
     Indexed(i64, bool, media::Recognition),
     SecretCommand(secrets::Command),
@@ -124,12 +124,35 @@ fn pick_database(ui: Sender<Message>, cx: &mut AsyncApp) {
     .detach();
 }
 
-fn bridge(daemon: &mut Daemon, ui: Sender<Message>) -> io::Result<()> {
+#[derive(Debug, PartialEq, Eq)]
+enum TrayAction {
+    Show,
+    Hide,
+    Ignore,
+}
+
+fn tray_action(visible: bool, since_blur: Option<Duration>) -> TrayAction {
+    if visible {
+        TrayAction::Hide
+    } else if since_blur.is_some_and(|elapsed| elapsed < Duration::from_millis(300)) {
+        // Explorer deactivates the popup on button down, before the tray sends button up.
+        TrayAction::Ignore
+    } else {
+        TrayAction::Show
+    }
+}
+
+fn bridge(daemon: &mut Daemon, ui: Sender<Message>, log: PathBuf) -> io::Result<()> {
     let events = daemon.take_events();
     thread::Builder::new()
         .name("clipboard-events".into())
         .spawn(move || {
+            let mut skips = media::MediaLog::new(log);
             for event in events {
+                if let Event::Ignored(reason) = event {
+                    skips.record("capture", reason);
+                    continue;
+                }
                 if ui.try_send(Message::System(event)).is_err() {
                     break;
                 }
@@ -271,7 +294,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     }
 
     let controls = daemon.controls();
-    bridge(&mut daemon, ui.clone())?;
+    bridge(&mut daemon, ui.clone(), paths.current.join("capture.log"))?;
+    let mut last_blur: Option<Instant> = None;
     let mut idle = None;
     let mut target: Option<Target> = None;
     let mut session = 0;
@@ -298,6 +322,18 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     };
     let _ = ui.try_send(Message::Prune);
     while let Ok(message) = messages.recv().await {
+        let message = match message {
+            Message::System(Event::TrayToggle(snapshot)) => {
+                match tray_action(popup.is_visible(), last_blur.take().map(|at| at.elapsed())) {
+                    TrayAction::Show => {
+                        Message::System(snapshot.map_or_else(Event::Warning, Event::Hotkey))
+                    }
+                    TrayAction::Hide => Message::Escape,
+                    TrayAction::Ignore => continue,
+                }
+            }
+            other => other,
+        };
         let notice = matches!(message, Message::Notice(_));
         if let Message::System(event) = &message
             && view.read_with(cx, |v, _| v.recording())
@@ -401,7 +437,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         if let Some(id) = revision {
                             v.preference_saved(id, window, cx);
                         } else {
-                            v.external_change(cx);
+                            v.external_change(window, cx);
                         }
                     });
                 })?;
@@ -623,9 +659,12 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     continue;
                 }
                 session += 1;
+                last_blur = None;
                 target = Some(snapshot);
             }
-            Message::Blur if picking || !config.hide_on_blur || popup.is_foreground() => {}
+            Message::Blur
+                if popup.is_foreground()
+                    || !view.read_with(cx, |v, _| v.should_hide_on_blur(picking)) => {}
             Message::Escape | Message::Blur => {
                 if target.is_none() {
                     continue;
@@ -634,6 +673,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if !popup_action(popup.hide(), &ui) {
                     continue;
                 }
+                last_blur = matches!(message, Message::Blur).then(Instant::now);
                 idle = Some(trim_after_idle(popup, cx));
                 if let Some(previous) = target.take()
                     && restore
@@ -777,6 +817,10 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     let _ = done.send(Err(Error::Invalid(t::focus_changed())));
                     continue;
                 }
+                if view.read_with(cx, |v, _| v.keep_open) {
+                    let _ = done.send(Ok(()));
+                    continue;
+                }
                 if let Err(error) = popup.hide() {
                     let _ = done.send(Err(error));
                     continue;
@@ -837,7 +881,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         .map_err(|_| Error::Stopped)?;
                 }
             }
-            Message::Changed | Message::CapturedImage(_) => {
+            Message::Changed | Message::Captured(..) => {
                 if !importing
                     && cleanup.is_none()
                     && (config.max_items != 0 || config.max_days != 0)
@@ -849,10 +893,11 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         let _ = ui.try_send(Message::Prune);
                     }));
                 }
-                if let Message::CapturedImage(id) = message
-                    && config.ocr_enabled
-                {
-                    media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
+                if let Message::Captured(id, image) = message {
+                    view.update(cx, |v, cx| v.invalidate_clip(id, cx));
+                    if image && config.ocr_enabled {
+                        media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
+                    }
                 }
                 if target.is_none() {
                     idle = Some(trim_after_idle(popup, cx));
@@ -909,7 +954,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Message, popup_action};
+    use super::{Duration, Error, Message, TrayAction, popup_action, tray_action};
 
     #[test]
     fn failed_window_operation_only_reports_the_failure() {
@@ -923,5 +968,19 @@ mod tests {
         );
         assert!(popup_action(Ok(()), &ui));
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn tray_release_after_a_blur_does_not_reopen_the_popup() {
+        assert_eq!(tray_action(true, None), TrayAction::Hide);
+        assert_eq!(
+            tray_action(false, Some(Duration::from_millis(40))),
+            TrayAction::Ignore
+        );
+        assert_eq!(
+            tray_action(false, Some(Duration::from_secs(1))),
+            TrayAction::Show
+        );
+        assert_eq!(tray_action(false, None), TrayAction::Show);
     }
 }

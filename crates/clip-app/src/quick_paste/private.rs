@@ -78,7 +78,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn lock_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn lock_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_images(window, cx);
         self.private.state.permit.revoke();
         self.private.state.permit.generation += 1;
@@ -296,6 +296,7 @@ impl QuickPasteWindow {
                 .text_color(theme.primary)
         };
         let heading = div()
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_wrap()
             .flex_none()
@@ -338,11 +339,13 @@ impl QuickPasteWindow {
             .when(state.unlocked, |el| {
                 el.child(
                     button(t::lock())
+                        .occlude()
                         .on_click(cx.listener(|this, _, w, cx| this.lock_private(w, cx))),
                 )
             })
             .child(
                 button(t::close())
+                    .occlude()
                     .on_click(cx.listener(|this, _, w, cx| this.dismiss_private(w, cx))),
             );
         let unlock = if state.initialized {

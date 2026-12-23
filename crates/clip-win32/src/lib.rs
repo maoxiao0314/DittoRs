@@ -116,7 +116,8 @@ pub enum Event {
         sequence: u32,
         item: Box<ClipItem>,
     },
-    Ignored,
+    Ignored(&'static str),
+    TrayToggle(Result<Target>),
     Hotkey(Target),
     PauseHotkey,
     PlainHotkey {

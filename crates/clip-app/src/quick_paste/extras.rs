@@ -175,7 +175,7 @@ impl QuickPasteWindow {
         self.regions.preview(cx);
     }
 
-    pub fn indexed(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub fn invalidate_clip(&mut self, id: i64, cx: &mut Context<Self>) {
         self.thumbs.invalidate(id, cx);
         self.regions.list(cx);
         if self.inspecting.is_some_and(|(current, _)| current == id) {
@@ -183,6 +183,10 @@ impl QuickPasteWindow {
             self.inspecting = None;
             cx.notify();
         }
+    }
+
+    pub fn indexed(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.invalidate_clip(id, cx);
         if self
             .filter
             .query
@@ -482,6 +486,7 @@ impl QuickPasteWindow {
                             .flex()
                             .flex_none()
                             .items_center()
+                            .window_control_area(WindowControlArea::Drag)
                             .gap(px(8.))
                             .child(
                                 Icon::empty()
@@ -501,6 +506,7 @@ impl QuickPasteWindow {
                             .child(
                                 div()
                                     .id("queue-close")
+                                    .occlude()
                                     .cursor_pointer()
                                     .rounded(px(design::SMALL))
                                     .size(px(28.))
