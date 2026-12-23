@@ -5,6 +5,8 @@ use thiserror::Error;
 pub enum Term {
     Text(String),
     Kind(FormatKind),
+    Link,
+    Code,
     App(String),
     Group(String),
     Pin(bool),
@@ -13,6 +15,71 @@ pub enum Term {
     Alias(String),
     Ocr(String),
     File(String),
+}
+
+impl Term {
+    pub fn type_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Kind(kind) => Some(kind.as_str()),
+            Self::Link => Some("link"),
+            Self::Code => Some("code"),
+            _ => None,
+        }
+    }
+}
+
+pub fn is_link(text: &str) -> bool {
+    text.trim_start()
+        .split_once("://")
+        .is_some_and(|(scheme, rest)| {
+            (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+                && rest.starts_with(|c: char| !c.is_whitespace())
+        })
+}
+
+pub fn is_command(text: &str) -> bool {
+    matches!(
+        text.split_ascii_whitespace().next(),
+        Some("cargo" | "git" | "npm" | "pwsh" | "rustup" | "docker" | "pip")
+    )
+}
+
+pub fn is_code(text: &str) -> bool {
+    let text = text.trim_start();
+    !is_link(text)
+        && (text.starts_with('{')
+            || text.starts_with("[{")
+            || is_command(text)
+            || snippet_language(text).is_some())
+}
+
+pub fn snippet_language(start: &str) -> Option<&'static str> {
+    let first = start
+        .lines()
+        .take(12)
+        .find(|s| !s.trim().is_empty() && !s.starts_with("//") && !s.starts_with("# "))
+        .unwrap_or(start);
+    let prefix = first.split_whitespace().next()?.to_ascii_lowercase();
+    match prefix.as_str() {
+        "use" | "mod" | "fn" | "impl" | "pub" | "struct" | "enum" | "trait" | "let"
+            if !first.contains("=>") =>
+        {
+            Some("rust")
+        }
+        "def" | "class" | "from" | "import" | "print" | "elif" => Some("python"),
+        "export" | "var" | "let" | "const" | "function" | "document" | "async" => {
+            Some("javascript")
+        }
+        "select" | "with" | "insert" | "update" | "create" | "delete" | "alter" | "drop" => {
+            Some("sql")
+        }
+        _ if start.starts_with("print(") || start.starts_with("#!/usr/bin/env python") => {
+            Some("python")
+        }
+        _ if start.starts_with("console.") || start.contains("=>") => Some("javascript"),
+        _ if start.starts_with("#[") || start.starts_with("println!(") => Some("rust"),
+        _ => None,
+    }
 }
 
 /// All terms must match. A quoted value is a single substring.
@@ -41,6 +108,10 @@ impl Query {
     /// Keep the original spelling, quotes and whitespace of the other terms.
     pub fn remove_term(input: &str, index: usize) -> Result<String, QueryError> {
         Self::without(input, |i, _| i == index)
+    }
+
+    pub fn without_types(input: &str) -> Result<String, QueryError> {
+        Self::without(input, |_, term| term.type_name().is_some())
     }
 
     pub fn toggle_pinned(input: &str) -> Result<String, QueryError> {
@@ -132,15 +203,17 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
     let invalid = || QueryError::InvalidValue(key.into());
     let boolean = || value.to_ascii_lowercase().parse().map_err(|_| invalid());
     let term = match key.to_ascii_lowercase().as_str() {
-        "type" => Term::Kind(match value.to_ascii_lowercase().as_str() {
-            "text" => FormatKind::Text,
-            "html" => FormatKind::Html,
-            "rtf" => FormatKind::Rtf,
-            "img" | "image" => FormatKind::Image,
-            "file" | "files" => FormatKind::Files,
-            "custom" => FormatKind::Custom,
+        "type" => match value.to_ascii_lowercase().as_str() {
+            "link" | "url" => Term::Link,
+            "code" => Term::Code,
+            "text" => Term::Kind(FormatKind::Text),
+            "html" => Term::Kind(FormatKind::Html),
+            "rtf" => Term::Kind(FormatKind::Rtf),
+            "img" | "image" => Term::Kind(FormatKind::Image),
+            "file" | "files" => Term::Kind(FormatKind::Files),
+            "custom" => Term::Kind(FormatKind::Custom),
             _ => return Err(invalid()),
-        }),
+        },
         "pin" => Term::Pin(boolean()?),
         "keep" => Term::Keep(boolean()?),
         "note" => Term::Note(value.into()),
@@ -160,6 +233,42 @@ fn parse_term(token: String) -> Result<Term, QueryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_switch_preserves_quoted_literals_and_removes_all_real_types() {
+        let source = r#""type:code" type:URL group:"a b" type:img pin:true"#;
+        let terms = Query::parse(source).unwrap().terms;
+        assert_eq!(terms[1], Term::Link);
+        assert_eq!(terms[3].type_name(), Some("image"));
+        let base = Query::without_types(source).unwrap();
+        assert_eq!(base, r#""type:code" group:"a b" pin:true"#);
+        assert_eq!(
+            Query::parse("type:code TYPE:link").unwrap().terms,
+            [Term::Code, Term::Link]
+        );
+        assert!(Query::without_types("group:\"unfinished").is_err());
+    }
+
+    #[test]
+    fn link_and_code_classifiers_distinguish_payloads_and_prose() {
+        assert!(is_link("  HTTPS://example.test/path"));
+        assert!(!is_link("https://"));
+        assert!(!is_link("see https://example.test"));
+        for code in [
+            "fn main() {}",
+            "SELECT * FROM clips",
+            "const x = 3",
+            r#"{"a":1}"#,
+            "[{",
+            "print('a')",
+            "cargo build",
+            "// source\npub fn demo()",
+        ] {
+            assert!(is_code(code), "{code}");
+        }
+        assert!(!is_code("https://example.test/?q=>"));
+        assert!(!is_code("ordinary notes"));
+    }
 
     #[test]
     fn pinned_toggle_keeps_quoted_literals_and_replaces_contradictory_pins() {

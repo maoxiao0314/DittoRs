@@ -107,6 +107,7 @@ impl Store {
         )?;
         db.execute_batch(PRAGMAS)?;
         organize::register_alias_fold(&db)?;
+        search::register(&db)?;
         Ok(Reader {
             db,
             blobs: self.dir.join("blobs"),

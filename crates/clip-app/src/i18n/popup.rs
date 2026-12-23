@@ -8,6 +8,8 @@ clip_core::messages! {
     filter_ocr => "OCR", "识别文字";
     filter_pinned => "Pinned", "已置顶";
     filter_unpinned => "Unpinned", "未置顶";
+    type_link => "Links", "链接";
+    type_code => "Code", "代码";
     type_text => "Text", "文本";
     type_image => "Image", "图片";
     type_files => "Files", "文件";

@@ -2,11 +2,26 @@ use std::fmt;
 
 use clip_core::{
     model::{ClipLabel, FormatKind},
-    query::{Query, Term},
+    query::{Query, Term, is_code, is_link},
 };
-use rusqlite::{params_from_iter, types::Value};
+use rusqlite::{Connection, functions::FunctionFlags, params_from_iter, types::Value};
 
 use crate::{Reader, Result, StoreError, kind};
+
+pub(super) fn register(db: &Connection) -> Result<()> {
+    for (name, classify) in [
+        ("is_link", is_link as fn(&str) -> bool),
+        ("is_code", is_code),
+    ] {
+        db.create_scalar_function(
+            name,
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |ctx| Ok(ctx.get_raw(0).as_str().is_ok_and(classify)),
+        )?;
+    }
+    Ok(())
+}
 
 const RANK: &str = "c.is_sticky DESC, c.sticky_order DESC, c.last_used_at_ms DESC, c.id DESC";
 
@@ -133,6 +148,17 @@ impl Reader {
                 Term::Kind(kind) => {
                     conditions.push("c.primary_kind = ?".to_owned());
                     values.push(kind.as_str().to_owned().into());
+                    continue;
+                }
+                Term::Link | Term::Code => {
+                    let predicate = if matches!(term, Term::Link) {
+                        "is_link"
+                    } else {
+                        "is_code"
+                    };
+                    conditions.push(format!(
+                        "c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text)"
+                    ));
                     continue;
                 }
                 Term::Pin(pin) => {
@@ -374,6 +400,39 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn derived_types_filter_before_count_ranking_and_pagination() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = crate::Store::open(dir.path())?;
+        let mut items = [
+            "https://example.test/中文",
+            "fn example() {}",
+            "example",
+            "HTTP://example.test/2",
+            "const example = 1",
+            "SELECT * FROM example",
+        ]
+        .map(clip_core::model::ClipItem::text);
+        items[5].primary_kind = FormatKind::Image;
+        let ids = store.insert_batch(&items)?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for (term, expected) in [
+            ("type:link", [ids[3], ids[0]]),
+            ("type:code example", [ids[4], ids[1]]),
+        ] {
+            let q = Query::parse(term).unwrap();
+            assert_eq!(reader.count_in(&q, &scope)?, 2);
+            assert_eq!(reader.count_page(&q, 1, 4)?.1, 1);
+            assert_eq!(reader.ids_in(&q, &scope, 0, 4)?, expected);
+            assert_eq!(reader.history_in(&q, &scope, 1, 1)?[0].id, expected[1]);
+            assert_eq!(reader.search_page(&q, 1, 1)?.hits[0].id, expected[1]);
+        }
+        let q = Query::parse("type:link 中文").unwrap();
+        assert_eq!(reader.ids_in(&q, &scope, 0, 4)?, [ids[0]]);
+        Ok(())
+    }
 
     #[test]
     fn newest_first_import_does_not_force_a_full_rank_scan_for_old_hits() -> Result<()> {

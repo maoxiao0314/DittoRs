@@ -21,6 +21,8 @@ type Hint = (HintKey, fn() -> &'static str);
 fn filter_label(term: &Term) -> Option<String> {
     let (field, value) = match term {
         Term::Kind(kind) => (tr::filter_type(), crate::i18n::kind(*kind)),
+        Term::Link => (tr::filter_type(), tr::type_link()),
+        Term::Code => (tr::filter_type(), tr::type_code()),
         Term::Group(name) => (tr::filter_group(), name.as_str()),
         Term::Note(note) => (tr::filter_note(), note.as_str()),
         Term::Alias(alias) => (tr::filter_alias(), alias.as_str()),
