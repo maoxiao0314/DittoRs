@@ -98,6 +98,14 @@ impl Store {
             index::install(&tx, &dir.join("blobs"))?;
             tx.commit()?;
         }
+        // Additive indexes also benefit existing v1 profiles without rewriting their history.
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
+             CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
+                 WHERE custom_hotkey IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_clips_kept ON clips(is_sticky,sticky_order,last_used_at_ms)
+                 WHERE dont_auto_delete=1;"
+        )?;
         Ok(Self { db, dir })
     }
 
@@ -157,11 +165,11 @@ impl Store {
     // Choose the preferred representation before touching any CAS payload. Priority
     // orders multiple copies of the same format, not Unicode vs legacy text.
     fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
-        let root = self.dir.join("blobs");
-        let _lease = blob::snapshot(&root)?;
         if let Some(format) = inline_format(&self.db, id)? {
             return Ok(vec![format]);
         }
+        let root = self.dir.join("blobs");
+        let _lease = blob::snapshot(&root)?;
         let mut stmt = self.db.prepare_cached(
             "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
              FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
@@ -353,12 +361,15 @@ fn unicode_digest(format: &ClipFormat) -> blake3::Hash {
     )))
 }
 
+fn can_inline(text: &str, bytes: i64) -> bool {
+    (2..=4096).contains(&bytes) && !text.contains('\0') && text.chars().nth(PREVIEW_CHARS).is_none()
+}
+
 fn verified_unicode(text: &str, bytes: i64, digest: &[u8]) -> Result<ClipFormat> {
-    let format = ClipItem::text(text)
-        .formats
-        .into_iter()
-        .next()
-        .ok_or(StoreError::InvalidBlob)?;
+    if !can_inline(text, bytes) {
+        return Err(StoreError::InvalidBlob);
+    }
+    let format = ClipFormat::unicode(text);
     if format.data.len() as i64 != bytes || unicode_digest(&format).as_bytes() != digest {
         return Err(StoreError::InvalidBlob);
     }
@@ -367,12 +378,22 @@ fn verified_unicode(text: &str, bytes: i64, digest: &[u8]) -> Result<ClipFormat>
 
 fn inline_format(db: &Connection, id: i64) -> Result<Option<ClipFormat>> {
     let mut stmt = db.prepare_cached(
-        "SELECT preview_text,total_bytes,content_hash FROM clips WHERE id=? AND typeof(content_hash)='blob'"
+        "SELECT preview_text,total_bytes,content_hash,primary_kind='text' AND
+            NOT EXISTS(SELECT 1 FROM clip_formats WHERE clip_id=c.id)
+         FROM clips c WHERE id=? AND typeof(content_hash)='blob'",
     )?;
     let mut rows = stmt.query([id])?;
-    rows.next()?
-        .map(|r| verified_unicode(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, Vec<u8>>(2)?))
-        .transpose()
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    if !row.get::<_, bool>(3)? {
+        return Err(StoreError::InvalidBlob);
+    }
+    let (ValueRef::Text(text), ValueRef::Blob(hash)) = (row.get_ref(0)?, row.get_ref(2)?) else {
+        return Err(StoreError::InvalidBlob);
+    };
+    let text = std::str::from_utf8(text).map_err(|_| StoreError::InvalidBlob)?;
+    verified_unicode(text, row.get(1)?, hash).map(Some)
 }
 
 fn publish_formats(

@@ -134,6 +134,23 @@ impl<'a> Input<'a> {
         let mut bytes = 0;
         let mut scanned = 0usize;
         let mut groups = false;
+        let mut flush = |pending: &mut Vec<Record>, final_batch| {
+            if pending.is_empty() && !groups {
+                return Ok(());
+            }
+            save(
+                store,
+                &self.key,
+                pending,
+                &mut report,
+                &mut groups,
+                final_batch,
+            )?;
+            if !checkpoint(&report, store) {
+                return Err(ImportError::Cancelled);
+            }
+            Ok(())
+        };
         let mut emit = |record: Record| {
             match &record {
                 Record::Group(_, group, _) => {
@@ -158,18 +175,8 @@ impl<'a> Input<'a> {
             let more = limit.is_none_or(|n| scanned < n);
             pending.push(record);
             if !more || pending.len() == PAGE_SIZE || bytes >= 8 * 1024 * 1024 {
-                save(
-                    store,
-                    &self.key,
-                    &mut pending,
-                    &mut report,
-                    &mut groups,
-                    false,
-                )?;
+                flush(&mut pending, false)?;
                 bytes = 0;
-                if !checkpoint(&report, store) {
-                    return Err(ImportError::Cancelled);
-                }
             }
             Ok(more)
         };
@@ -183,19 +190,7 @@ impl<'a> Input<'a> {
             SourceData::Sqlite(db) => foreign::read(&db, self.path, self.kind, &mut push)?,
             SourceData::CopyQ(files) => copyq::read(&files, &mut push)?,
         }
-        if !pending.is_empty() || groups {
-            save(
-                store,
-                &self.key,
-                &mut pending,
-                &mut report,
-                &mut groups,
-                true,
-            )?;
-            if !checkpoint(&report, store) {
-                return Err(ImportError::Cancelled);
-            }
-        }
+        flush(&mut pending, true)?;
         store.release_memory()?;
         Ok(report)
     }
@@ -279,13 +274,7 @@ fn save(
         };
         let count = item.formats.len();
         let sizes = batch.item(row(id, item.group_id.take()), *item)?;
-        report.imported += 1;
-        report.formats += count as u64;
-        report.raw_bytes += sizes.raw_bytes;
-        report.unique_bytes += sizes.unique_bytes;
-        report.stored_bytes += sizes.stored_bytes;
-        report.webp_bytes += sizes.webp_bytes;
-        report.plain_bytes += sizes.plain_bytes;
+        report.record(count, sizes);
     }
     if final_batch && *groups {
         batch.link_groups()?;

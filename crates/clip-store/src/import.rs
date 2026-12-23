@@ -1,7 +1,7 @@
 //! Atomic import batches. Source-specific SQL and format interpretation live in clip-migrate.
 use std::{io::Read, path::PathBuf};
 
-use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
+use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
@@ -127,10 +127,8 @@ impl ImportBatch<'_> {
         // A title, truncated preview, alternate format ID, priority or extra NUL stays in CAS.
         if item.primary_kind == FormatKind::Text
             && let [f] = item.formats.as_slice()
-            && f.data.len() <= 4096
-            && !item.preview_text.contains('\0')
-            && item.preview_text.chars().nth(PREVIEW_CHARS).is_none()
-            && ClipItem::text(&item.preview_text).formats == item.formats
+            && crate::can_inline(&item.preview_text, f.data.len() as i64)
+            && *f == ClipFormat::unicode(&item.preview_text)
         {
             let bytes = f.data.len();
             let stored = item.preview_text.len() as u64;
@@ -142,7 +140,7 @@ impl ImportBatch<'_> {
                 &item,
                 digest.as_bytes().as_slice().into(),
                 bytes,
-                crate::index_text(&item),
+                clip_core::policy::detect_sensitive(&item.preview_text).map(|_| String::new()),
             )?;
             self.record(row, None, Some(id))?;
             return Ok(ImportBytes {
@@ -199,6 +197,7 @@ pub fn visit_history(
         db: crate::backup::read_only(&dir.join("history.db"))?,
         dir: dir.to_owned(),
     };
+    crate::backup::check_payloads(&store.db)?;
     let mut groups = store.db.prepare(
         "SELECT id, parent_id, name, sort_order, color, hotkey, created_at_ms FROM groups ORDER BY id",
     )?;

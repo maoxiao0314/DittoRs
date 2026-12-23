@@ -828,7 +828,9 @@ fn retention_exempts_keep_and_pinned_and_observes_cutoff_and_id_ties() -> Result
     let keys = store.insert_batch(&clips)?;
     assert_eq!(store.latest_id()?, Some(keys[5]));
     assert_eq!(store.prune(0, 0, i64::MAX)?, 0);
-    assert_eq!(store.prune(0, 1, 86_400_100)?, 1);
+    assert_eq!(store.prune(usize::MAX, 0, i64::MAX)?, 0);
+    assert_eq!(store.prune(6, 0, i64::MAX)?, 0);
+    assert_eq!(store.prune(5, 1, 86_400_100)?, 1);
     assert_eq!(store.editable_text(keys[3])?, "boundary");
     assert_eq!(store.prune(1, 0, i64::MAX)?, 2);
     let reader = store.reader()?;
@@ -1063,9 +1065,29 @@ fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Res
     let mut store = Store::open(dir.path())?;
     let sample = format!("{}upgrade-tail", "中文".repeat(2048));
     let secret = format!("sensitive-marker {} password=fake-test", " ".repeat(3000));
-    let id = store.insert_batch(&[ClipItem::text(&sample), ClipItem::text(&secret)])?[0];
+    let mut titled = ClipItem::text("abc");
+    titled.preview_text = format!("abc unique-title {}", " ".repeat(PREVIEW_CHARS));
+    let mut short = ClipItem::text("short-body");
+    short.preview_text = "short-title".into();
+    let damaged = ClipItem::text(&"unreadable".repeat(512));
+    let missing = blob::path(
+        &dir.path().join("blobs"),
+        &blake3::hash(&damaged.formats[0].data),
+        "zstd",
+    );
+    let inserted = store.insert_batch(&[
+        ClipItem::text(&sample),
+        ClipItem::text(&secret),
+        ClipItem::text("sensitive-marker password=fake-test"),
+        titled,
+        short,
+        damaged,
+    ])?;
+    let id = inserted[0];
     let reader = store.reader()?;
+    assert_eq!(ids(&reader, "unique-title"), [inserted[3]]);
     assert!(ids(&reader, "sensitive-marker").is_empty());
+    std::fs::remove_file(missing)?;
     drop(reader);
     // Recreate the pre-upgrade table shape around real CAS objects.
     store.db.execute_batch("DROP TRIGGER clips_ai; DROP TRIGGER clips_ad; DROP TRIGGER clips_au;
@@ -1076,6 +1098,9 @@ fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Res
         let store = Store::open(dir.path())?;
         let reader = store.reader()?;
         assert_eq!(ids(&reader, "upgrade-tail"), [id]);
+        assert_eq!(ids(&reader, "short-body short-title"), [inserted[4]]);
+        assert!(ids(&reader, "unreadable").is_empty());
+        assert!(backup::inspect(dir.path()).is_err());
         assert!(ids(&reader, "sensitive-marker").is_empty());
         assert!(ids(&reader, "fa").is_empty());
         assert_eq!(store.editable_text(id)?, sample);
@@ -1267,6 +1292,16 @@ fn damaged_inline_payload_is_never_replayed_or_archived() -> Result<()> {
     let batch = store.import_batch("sample")?;
     batch.item(import_row(1), ClipItem::text("first"))?;
     batch.commit()?;
+    let other = store.insert_batch(&[ClipItem::text("second")])?[0];
+    store.db.execute("UPDATE clip_formats SET clip_id=1", [])?;
+    assert!(matches!(store.formats(1), Err(StoreError::InvalidBlob)));
+    assert!(matches!(
+        store.reader()?.details(1),
+        Err(StoreError::InvalidBlob)
+    ));
+    store
+        .db
+        .execute("UPDATE clip_formats SET clip_id=?", [other])?;
     store
         .db
         .execute("UPDATE clips SET preview_text='other'", [])?;
@@ -1315,6 +1350,42 @@ fn inline_unicode_requires_an_exact_canonical_round_trip() -> Result<()> {
     assert_eq!(store.reader()?.stats()?.blobs, 4);
     for (i, item) in items.iter().enumerate() {
         assert!(store.load(i as i64 + 1)?.formats == item.formats);
+    }
+    Ok(())
+}
+
+#[test]
+fn export_rejects_inconsistent_payload_accounting_before_emitting_a_clip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let item = ClipItem::text("accounted");
+    let bytes = item.formats[0].data.len() as u64;
+    store.insert_batch(std::slice::from_ref(&item))?;
+    let batch = store.import_batch("sample")?;
+    batch.item(import_row(1), item)?;
+    batch.commit()?;
+    import::visit_history(dir.path(), bytes, |_| Ok(()))?;
+    assert!(import::visit_history(dir.path(), bytes - 1, |_| Ok(())).is_err());
+
+    for (mutation, repair) in [
+        (
+            "UPDATE clips SET total_bytes=1 WHERE id=1",
+            "UPDATE clips SET total_bytes=(SELECT raw_size FROM clip_formats) WHERE id=1",
+        ),
+        (
+            "UPDATE clip_formats SET clip_id=2",
+            "UPDATE clip_formats SET clip_id=1",
+        ),
+        (
+            "UPDATE clips SET content_hash=hex(content_hash) WHERE id=2",
+            "UPDATE clips SET content_hash=unhex(content_hash) WHERE id=2",
+        ),
+    ] {
+        store.db.execute(mutation, [])?;
+        assert!(backup::inspect(dir.path()).is_err(), "{mutation}");
+        assert!(import::visit_history(dir.path(), bytes, |_| Ok(())).is_err());
+        store.db.execute(repair, [])?;
+        backup::inspect(dir.path())?;
     }
     Ok(())
 }

@@ -15,15 +15,12 @@ use std::{
     path::Path,
 };
 
-use clip_core::formats;
-use clip_store::{
-    Store, StoreError,
-    import::{ImportBatch, StagedFormat},
-};
+use clip_core::{formats, model::ClipFormat};
+use clip_store::{Store, StoreError, import::ImportBatch};
 use rusqlite::{ErrorCode, MAIN_DB};
 use thiserror::Error;
 
-use source::{Entry, Source};
+use source::Source;
 
 const PAGE_SIZE: usize = 500;
 const PREFIX: usize = 64 * 1024;
@@ -106,7 +103,7 @@ impl ImportError {
     }
 }
 
-/// Read a fixed snapshot. Only one page of IDs, one record and bounded codec buffers
+/// Read a fixed snapshot. Only one record and bounded codec buffers
 /// are live at a time. The callback observes committed batches only.
 pub fn import_ditto(
     path: &Path,
@@ -166,19 +163,14 @@ fn stream(
     }
     let limit = limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
     let mut statement = source.db.prepare(&source.clip_ids)?;
-    let mut rows = statement.query_map([limit], |r| r.get::<_, i64>(0))?;
-    loop {
-        let page = rows
-            .by_ref()
-            .take(PAGE_SIZE)
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        if page.is_empty() {
-            break;
-        }
+    let mut rows = statement
+        .query_map([limit], |r| r.get::<_, i64>(0))?
+        .peekable();
+    while rows.peek().is_some() {
         let batch = store.import_batch(&source.key)?;
-        for row_id in page {
+        for row_id in rows.by_ref().take(PAGE_SIZE) {
             report.scanned += 1;
-            match import_clip(&source, &batch, row_id, &mut report) {
+            match import_clip(&source, &batch, row_id?, &mut report) {
                 Err(e) if e.skippable() => report.skipped += 1,
                 Err(e) => return Err(e),
                 Ok(()) => {}
@@ -205,39 +197,16 @@ fn import_clip(
         return Ok(());
     };
     let id = entry.source.id;
-    let mut formats = stage_formats(source, batch, &mut entry, id)?;
-    if formats.is_empty()
-        && let Some(legacy) = entry.data_id
-        && legacy != id
-    {
-        formats = stage_formats(source, batch, &mut entry, legacy)?;
-    }
-    if formats.is_empty() {
-        return Err(ImportError::InvalidPayload);
-    }
-    let count = formats.len();
-    let bytes = batch.clip(entry.source, entry.item, formats)?;
-    report.imported += 1;
-    report.formats += count as u64;
-    report.raw_bytes += bytes.raw_bytes;
-    report.unique_bytes += bytes.unique_bytes;
-    report.stored_bytes += bytes.stored_bytes;
-    report.webp_bytes += bytes.webp_bytes;
-    report.plain_bytes += bytes.plain_bytes;
-    Ok(())
-}
-
-fn stage_formats(
-    source: &Source,
-    batch: &ImportBatch<'_>,
-    entry: &mut Entry,
-    parent: i64,
-) -> Result<Vec<StagedFormat>> {
     let mut stmt = source.formats()?;
+    let parent = match entry.data_id {
+        Some(legacy) if legacy != id && !stmt.exists([id])? => legacy,
+        _ => id,
+    };
     let mut rows = stmt.query([parent])?;
     let mut staged = Vec::new();
     let mut fallback = String::new();
-    while let Some(row) = rows.next()? {
+    let mut next = rows.next()?;
+    while let Some(row) = next {
         let name: String = row.get(1)?;
         if name.trim().is_empty()
             || name.contains('\0')
@@ -257,10 +226,43 @@ fn stage_formats(
         if entry.item.preview_text.is_empty() {
             formats::fallback_text(&mut fallback, win_id, &prefix);
         }
+        next = rows.next()?;
+        // The store checks byte-for-byte reconstruction before inlining. Keep the
+        // streaming path for a partial prefix or any additional representations.
+        if staged.is_empty() && next.is_none() && win_id == Some(13) && size == prefix.len() {
+            entry.item.formats.push(ClipFormat {
+                name,
+                win_format_id: win_id,
+                data: prefix,
+                priority: 0,
+            });
+            break;
+        }
         staged.push(batch.stage(name, win_id, size, prefix.as_slice().chain(blob))?);
     }
     if entry.item.preview_text.is_empty() {
         entry.item.preview_text = fallback;
     }
-    Ok(staged)
+    let count = staged.len() + entry.item.formats.len();
+    let bytes = if count == 0 {
+        return Err(ImportError::InvalidPayload);
+    } else if !staged.is_empty() {
+        batch.clip(entry.source, entry.item, staged)?
+    } else {
+        batch.item(entry.source, entry.item)?
+    };
+    report.record(count, bytes);
+    Ok(())
+}
+
+impl Progress {
+    fn record(&mut self, count: usize, bytes: clip_store::import::ImportBytes) {
+        self.imported += 1;
+        self.formats += count as u64;
+        self.raw_bytes += bytes.raw_bytes;
+        self.unique_bytes += bytes.unique_bytes;
+        self.stored_bytes += bytes.stored_bytes;
+        self.webp_bytes += bytes.webp_bytes;
+        self.plain_bytes += bytes.plain_bytes;
+    }
 }

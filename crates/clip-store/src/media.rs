@@ -135,9 +135,7 @@ impl Reader {
                     formats,
                 })
             })?;
-        if details.formats.is_empty()
-            && let Some(format) = crate::inline_format(&self.db, id)?
-        {
+        if let Some(format) = crate::inline_format(&self.db, id)? {
             details.formats.push(FormatInfo {
                 name: format.name,
                 raw_bytes: format.data.len() as u64,

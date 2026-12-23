@@ -17,13 +17,22 @@ pub(crate) struct Source {
     note: &'static str,
     encoding: String,
     formats: String,
-    needs_index: Cell<bool>,
+    pending_index: Cell<Option<&'static str>>,
 }
 
 fn columns(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
-    db.prepare(&format!("PRAGMA table_info({table})"))?
+    db.prepare(&format!("PRAGMA table_xinfo({table})"))?
         .query_map([], |row| Ok(row.get::<_, String>(1)?.to_ascii_lowercase()))?
         .collect()
+}
+
+// Incremental blob reads always address the physical row, even when a
+// declared column shadows one of SQLite's three implicit aliases.
+fn row_alias(columns: &HashSet<String>) -> Result<&'static str> {
+    ["rowid", "_rowid_", "oid"]
+        .into_iter()
+        .find(|&name| !columns.contains(name))
+        .ok_or(ImportError::Schema(i18n::required_fields()))
 }
 
 fn snapshot_uri(mut url: Url) -> String {
@@ -101,6 +110,8 @@ impl Source {
         if !main.contains("lid") || !data.contains("lparentid") || !data.contains("oodata") {
             return Err(ImportError::Schema(i18n::required_fields()));
         }
+        let main_row = row_alias(&main)?;
+        let data_row = row_alias(&data)?;
         let col = |name: &'static str| {
             if main.contains(&name.to_ascii_lowercase()) {
                 name
@@ -111,9 +122,9 @@ impl Source {
         let is_group = col("bIsGroup");
         let date = col("lDate");
         // Only IDs and dates can enter the sort, never mText or Data.ooData.
-        let group_ids = format!("SELECT rowid FROM Main WHERE coalesce({is_group},0)<>0");
+        let group_ids = format!("SELECT {main_row} FROM Main WHERE coalesce({is_group},0)<>0");
         let clip_ids = format!(
-            "SELECT rowid FROM Main WHERE coalesce({is_group},0)=0
+            "SELECT {main_row} FROM Main WHERE coalesce({is_group},0)=0
             ORDER BY coalesce({date},0) DESC, lID DESC LIMIT ?"
         );
         let note = ["note", "mNote", "notes"]
@@ -153,7 +164,7 @@ impl Source {
             )
         })
         .join(",");
-        let metadata = format!("SELECT {projection}, {text} FROM Main WHERE rowid=?");
+        let metadata = format!("SELECT {projection}, {text} FROM Main WHERE {main_row}=?");
         let encoding = db.query_row("PRAGMA encoding", [], |r| r.get(0))?;
         // Ditto normally stores the registered name directly. Types is a preferences
         // table, not a whitelist: preserve every private format even when absent there.
@@ -171,9 +182,9 @@ impl Source {
             return Err(ImportError::Schema(i18n::format_missing()));
         }
         let order = if data.contains("lid") {
-            "d.lID"
+            "lID"
         } else {
-            "d.rowid"
+            data_row
         };
         // SQLite can only seek by parent if the leading index key uses the
         // same collation as the column in the equality predicate.
@@ -189,13 +200,13 @@ impl Source {
                 .and_then(|s| s.to_str().ok())
                 .unwrap_or("BINARY")])?;
         let predicate = if indexed {
-            "d.lParentID=?"
+            "d.lParentID=?".to_owned()
         } else {
-            "d.rowid IN (SELECT rid FROM temp.ditto_parents WHERE parent=?)"
+            format!("d.{data_row} IN (SELECT rid FROM temp.ditto_parents WHERE parent=?)")
         };
         let formats = format!(
-            "SELECT d.rowid, coalesce({},''), typeof(d.ooData) FROM Data d
-             WHERE {predicate} ORDER BY {order} DESC",
+            "SELECT d.{data_row}, coalesce({},''), typeof(d.ooData) FROM Data d
+             WHERE {predicate} ORDER BY d.{order} DESC",
             names.join(",")
         );
         Ok(Self {
@@ -207,23 +218,23 @@ impl Source {
             note,
             encoding,
             formats,
-            needs_index: Cell::new(!indexed),
+            pending_index: Cell::new((!indexed).then_some(data_row)),
         })
     }
 
     pub fn formats(&self) -> Result<rusqlite::CachedStatement<'_>> {
         // Old snapshots may lack a parent index. Build it once, only if a clip
         // needs importing. The main database remains immutable and read-only.
-        if self.needs_index.get() {
-            let result = self.db.execute_batch(
+        if let Some(row) = self.pending_index.get() {
+            let result = self.db.execute_batch(&format!(
                 "PRAGMA query_only=OFF;
                  CREATE TEMP TABLE ditto_parents AS
-                     SELECT lParentID AS parent, rowid AS rid FROM main.Data;
-                 CREATE INDEX temp.ditto_parent ON ditto_parents(parent);",
-            );
+                     SELECT lParentID AS parent, {row} AS rid FROM main.Data;
+                 CREATE INDEX temp.ditto_parent ON ditto_parents(parent);"
+            ));
             self.db.execute_batch("PRAGMA query_only=ON")?;
             result.map_err(ImportError::Lookup)?;
-            self.needs_index.set(false);
+            self.pending_index.set(None);
         }
         Ok(self.db.prepare_cached(&self.formats)?)
     }

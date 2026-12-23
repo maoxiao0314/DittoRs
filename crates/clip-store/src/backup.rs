@@ -60,9 +60,32 @@ fn checked(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+// A CAS clip must account for every format before an exporter trusts its byte budget.
+// NULL from an empty SUM rejects missing formats, including a lost inline digest.
+pub(super) fn check_payloads(db: &Connection) -> Result<()> {
+    if db
+        .prepare(
+            "SELECT 1 FROM clips c WHERE
+         CASE WHEN typeof(content_hash)='blob' THEN
+            primary_kind!='text' OR total_bytes NOT BETWEEN 2 AND 4096
+            OR octet_length(preview_text)>8000 OR length(content_hash)!=32
+            OR EXISTS(SELECT 1 FROM clip_formats WHERE clip_id=c.id)
+         ELSE total_bytes IS NOT (
+            SELECT CASE WHEN min(raw_size)>=0 THEN sum(raw_size) END
+            FROM clip_formats WHERE clip_id=c.id)
+         END",
+        )?
+        .exists([])?
+    {
+        return Err(InvalidBlob);
+    }
+    Ok(())
+}
+
 fn audit(
     snapshot: &Path,
     data: &Path,
+    count_orphans: bool,
     mut include: impl FnMut(&Path) -> Result<()>,
 ) -> Result<Health> {
     let db = checked(&snapshot.join(HISTORY))?;
@@ -71,6 +94,7 @@ fn audit(
     if db.prepare(BAD_REFERENCES)?.exists([])? {
         return Err(Integrity(i18n::cas()));
     }
+    check_payloads(&db)?;
     let mut inline = db.prepare(
         "SELECT preview_text,total_bytes,content_hash FROM clips WHERE typeof(content_hash)='blob'",
     )?;
@@ -111,7 +135,7 @@ fn audit(
     }
     Ok(Health {
         wal: mode.eq_ignore_ascii_case("wal"),
-        orphans: if snapshot == data && root.try_exists()? {
+        orphans: if count_orphans && root.try_exists()? {
             blob::orphans(&db, &root, |_| Ok(()))? as u64
         } else {
             0
@@ -126,12 +150,12 @@ fn audit(
 pub fn inspect(dir: &Path) -> Result<Health> {
     let root = dir.join("blobs");
     let lease = blob::read_snapshot(&root)?;
-    let report = audit(dir, dir, |_| Ok(()));
+    let report = audit(dir, dir, true, |_| Ok(()));
     // Legacy stores have no lease file. Retry under its lock if the first GC raced us.
     if lease.is_none()
         && let Some(_lease) = blob::read_snapshot(&root)?
     {
-        return audit(dir, dir, |_| Ok(()));
+        return audit(dir, dir, true, |_| Ok(()));
     }
     report
 }
@@ -250,7 +274,7 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
     if tmp.path().join(VAULT).try_exists()? {
         add(tmp.path(), Path::new(VAULT))?;
     }
-    audit(tmp.path(), dir, |path| add(dir, path))?;
+    audit(tmp.path(), dir, false, |path| add(dir, path))?;
     append(
         &mut builder,
         CHECKSUM,
@@ -311,7 +335,11 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
                 return Err(Integrity(i18n::checksum()));
             }
             fs::create_dir_all(dir.join("blobs"))?;
-            if !dir.join(CONFIG).is_file() || inspect(dir)?.blobs != manifest.summary.blobs {
+            // Extraction creates unique, canonical files in an empty directory. Verifying
+            // each referenced file and the exact count already rules out extra blobs.
+            if !dir.join(CONFIG).is_file()
+                || audit(dir, dir, false, |_| Ok(()))?.blobs != manifest.summary.blobs
+            {
                 return Err(Integrity(i18n::contents()));
             }
             return Ok(manifest.summary);
