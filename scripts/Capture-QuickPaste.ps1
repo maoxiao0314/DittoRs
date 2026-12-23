@@ -2,10 +2,14 @@
 <#
 Build with cargo build --locked --release --workspace and
 cargo build --locked -p clip-store --example screenshot.
-Run on an unlocked Windows desktop. No global input or clipboard writes.
+Run on an unlocked Windows desktop. Still captures never write the clipboard.
+-RecordDemo -WithPaste requires ffmpeg and replaces the clipboard with a synthetic color.
 #>
 param(
     [switch]$IncludePanels,
+    [switch]$RecordDemo,
+    [switch]$WithPaste,
+    [switch]$CheckDrag,
     [string]$BinDir = "$PSScriptRoot\..\target\release",
     [string]$SampleExe = "$PSScriptRoot\..\target\debug\examples\screenshot.exe",
     [string]$OutputDir = "$PSScriptRoot\..\target\verification\screenshots-$([guid]::NewGuid())"
@@ -13,6 +17,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run on an unlocked Windows desktop.' }
+if ($RecordDemo) {
+    if (!$WithPaste -or $CheckDrag -or $IncludePanels) { throw 'Record with -RecordDemo -WithPaste only.' }
+    if (Get-Process -Name dittors -ErrorAction SilentlyContinue) { throw 'Exit DittoRs before recording.' }
+    $null = Get-Command ffmpeg -CommandType Application
+    Add-Type -AssemblyName System.Windows.Forms
+}
 $exe = (Get-Item -LiteralPath (Join-Path $BinDir 'dittors.exe')).FullName
 $sample = (Get-Item -LiteralPath $SampleExe).FullName
 $dest = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)).FullName
@@ -34,7 +44,11 @@ public static class DittoRsCapture {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern IntPtr FindWindowEx(IntPtr parent, IntPtr prev, string cls, string title);
 
-    static bool Owns(IntPtr h, int id) {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int id);
+    [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    public static bool Owns(IntPtr h, int id) {
         return GetWindowThreadProcessId(h, out int owner) != 0 && id == owner;
     }
     public static IntPtr Find(int id, string title, bool listener) {
@@ -46,6 +60,17 @@ public static class DittoRsCapture {
     }
     public static bool Post(IntPtr listener, int id, int msg, int w, int l) {
         return Owns(listener, id) && PostMessage(listener, msg, new IntPtr(w), new IntPtr(l));
+    }
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, [In, Out] int[] p);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr w, IntPtr l, int flags, int timeout, out IntPtr value);
+
+    public static int HitTest(IntPtr h, int id, int x, int y) {
+        var p = new int[] {x, y};
+        if (!Owns(h,id) || !ClientToScreen(h,p)) throw new Exception("Lost test popup");
+        int point = (p[0]&65535) | (p[1]<<16);
+        if (SendMessageTimeout(h,0x84,IntPtr.Zero,new IntPtr(point),2,1500,out var hit)==IntPtr.Zero)
+            throw new Exception("Hit testing timed out");
+        return hit.ToInt32();
     }
     public static void Capture(IntPtr h, int id, IntPtr dc) {
         // PW_CLIENTONLY | PW_RENDERFULLCONTENT. Never fall back to copying the desktop.
@@ -81,6 +106,7 @@ function Save-TestWindow([IntPtr]$Popup, [int]$Owner, [string]$Name) {
         $file = [IO.File]::Open((Join-Path $dest $Name), [IO.FileMode]::CreateNew)
         try { $bitmap.Save($file, [Drawing.Imaging.ImageFormat]::Png) }
         finally { $file.Dispose() }
+        if ($RecordDemo) { return }
         Write-Host "$Name dpi=$([DittoRsCapture]::GetDpiForWindow($Popup)) size=$($rect[2])x$($rect[3])"
     } finally { $bitmap.Dispose() }
 }
@@ -94,8 +120,125 @@ function Send-TestKey([int]$Key, [int]$ScanCode) {
     }
 }
 
+function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
+    $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
+    $px = [int]($X * $scale)
+    $py = [int]($Y * $scale)
+    if (![DittoRsCapture]::Post($popup, $app.Id, 0x200, 0, $px -bor ($py -shl 16))) { throw 'Missing popup.' }
+    Start-Sleep -Milliseconds 120
+    $hit = [DittoRsCapture]::HitTest($popup, $app.Id, $px, $py)
+    Write-Host "hit_test=$Name value=$hit expected_drag=$Expected"
+    if (($hit -eq 2) -ne $Expected) { throw "Unexpected hit area for $Name" }
+}
+
 function Select-PinnedSample {
     1..8 | ForEach-Object { Send-TestKey 0x26 0x148 }
+}
+
+function Wait-Demo([scriptblock]$Ready) {
+    $timeout = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        [Windows.Forms.Application]::DoEvents()
+        if (& $Ready) { return }
+        Start-Sleep -Milliseconds 15
+    } while ($timeout.ElapsedMilliseconds -lt 6000)
+    throw "Demo timed out waiting for $Ready"
+}
+
+function New-PasteTarget {
+    $form = [Windows.Forms.Form]::new()
+    $form.Text = "DittoRs · Paste test $PID"
+    $form.StartPosition = 'CenterScreen'
+    $form.ClientSize = [Drawing.Size]::new(800, 400)
+    $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#1D1F23')
+    $form.Padding = [Windows.Forms.Padding]::new(56)
+    $heading = [Windows.Forms.Label]::new()
+    $heading.Text = 'Design tokens   /   Accent color'
+    $heading.Dock = 'Top'
+    $heading.Height = 84
+    $heading.ForeColor = [Drawing.ColorTranslator]::FromHtml('#B9C5D5')
+    $heading.Font = [Drawing.Font]::new('Segoe UI', 16)
+    $field = [Windows.Forms.TextBox]::new()
+    $field.Name = 'sample'
+    $field.Dock = 'Fill'
+    $field.Multiline = $true
+    $field.BorderStyle = 'None'
+    $field.BackColor = $form.BackColor
+    $field.ForeColor = [Drawing.ColorTranslator]::FromHtml('#9BBEFF')
+    $field.Font = [Drawing.Font]::new('Consolas', 32)
+    $form.Controls.AddRange(@($field, $heading))
+    $form.Show()
+    $form.Activate()
+    [void]$field.Focus()
+    [Windows.Forms.Application]::DoEvents()
+    return $form
+}
+
+function Invoke-DemoClick([double]$X, [double]$Y) {
+    $point = [int]($X * $scale) -bor ([int]($Y * $scale) -shl 16)
+    foreach ($message in 0x200, 0x201, 0x202) {
+        if (![DittoRsCapture]::Post($popup, $app.Id, $message, [int]($message -eq 0x201), $point)) {
+            throw 'Lost the synthetic popup.'
+        }
+        Start-Sleep -Milliseconds 18
+    }
+}
+
+function Write-Demo([string]$Output) {
+    $dest = [IO.Directory]::CreateDirectory("$work\frames").FullName
+    $rect = [int[]]::new(4)
+    if (![DittoRsCapture]::GetClientRect($popup, $rect)) { throw 'No popup bounds.' }
+    $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
+    $width = $rect[2] / $scale
+    if ($width -lt 950) { throw 'Use a display wide enough for the preview pane.' }
+    $form.ClientSize = [Drawing.Size]::new($rect[2], $rect[3])
+    $sequence = [DittoRsCapture]::GetClipboardSequenceNumber()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt 90; $i++) {
+        [Windows.Forms.Application]::DoEvents()
+        if ($i -le 78 -and [DittoRsCapture]::GetForegroundWindow() -ne $popup) { throw "Popup lost focus at $i." }
+        switch ($i) {
+            10 { Send-TestKey 0x44 0x20 } # ditto
+            12 { Send-TestKey 0x49 0x17 }
+            14 { Send-TestKey 0x54 0x14 }
+            16 { Send-TestKey 0x54 0x14 }
+            18 { Send-TestKey 0x4F 0x18 }
+            29 { 1..5 | ForEach-Object { Send-TestKey 8 14 } }
+            34 { Invoke-DemoClick 252 68 } # Code
+            45 { Invoke-DemoClick 24 68 }  # All
+            49 { Send-TestKey 0x28 0x150 }
+            51 { Send-TestKey 0x28 0x150 }
+            61 { Send-TestKey 0x28 0x150 }
+            69 {
+                if ([DittoRsCapture]::GetClipboardSequenceNumber() -ne $sequence) { throw 'Clipboard changed.' }
+                Invoke-DemoClick ($width - 42) 278 # Copy HEX
+            }
+            78 {
+                if ([DittoRsCapture]::GetClipboardSequenceNumber() -eq $sequence -or
+                    ![DittoRsCapture]::Owns([DittoRsCapture]::GetClipboardOwner(), $app.Id)) { throw 'HEX was not copied.' }
+                if ($field.TextLength -or !$form.Visible) { throw 'Test target changed.' }
+                Send-TestKey 13 28
+                Wait-Demo { [DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and $field.Focused -and $field.Text -ceq '#305ECA' }
+                Write-Host 'copy_hex=True enter_paste=True exact_text=True focus_restored=True'
+            }
+        }
+        $name = '{0:D3}.png' -f $i
+        if ($i -lt 78) { Save-TestWindow $popup $app.Id $name }
+        else {
+            if ($field.Text -cne '#305ECA') { throw 'Test field changed.' }
+            Save-TestWindow $form.Handle $PID $name
+        }
+        if ($i -in 0,25,40,58,75,84) { Copy-Item "$dest\$name" -Destination $Output }
+        $delay = 80 * ($i + 1) - $clock.ElapsedMilliseconds
+        if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+    }
+    $filter = 'scale=1280:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle'
+    & ffmpeg -v error -framerate 25/2 -i "$dest\%03d.png" -filter_complex $filter -loop 0 "$dest\demo.gif"
+    if ($LASTEXITCODE) { throw 'GIF encoding failed.' }
+    $bytes = (Get-Item "$dest\demo.gif").Length
+    if ($bytes -gt 3MB) { throw "GIF over budget: $bytes bytes" }
+    Copy-Item "$dest\demo.gif" -Destination $Output
+    Write-Host "demo.gif frames=90 duration_ms=7200 bytes=$bytes loop=0"
 }
 
 function Invoke-Capture([string]$Language, [string]$Theme) {
@@ -117,6 +260,13 @@ settings = "F8"
     $title = if ($Language -eq 'en') { 'DittoRs QuickPaste' } else { 'DittoRs 快速粘贴' }
     $suffix = if ($Language -eq 'en') { '-en' } else { '' }
     $listener = [IntPtr]::Zero
+    $form = $null
+    if ($RecordDemo) {
+        Write-Host 'Recording synthetic samples. If needed, click inside the blank test field.'
+        $form = New-PasteTarget
+        $field = $form.Controls['sample']
+        Write-Host "test_target_active=$([DittoRsCapture]::GetForegroundWindow() -eq $form.Handle) field_focused=$($field.Focused) desktop_foreground=$([DittoRsCapture]::GetForegroundWindow() -ne [IntPtr]::Zero)"
+    }
     $app = [Diagnostics.Process]::Start($info)
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -127,6 +277,10 @@ settings = "F8"
             $popup = [DittoRsCapture]::Find($app.Id, $title, $false)
         } while ($listener -eq [IntPtr]::Zero -or $popup -eq [IntPtr]::Zero)
         Start-Sleep -Milliseconds 600
+        if ($RecordDemo) {
+            Wait-Demo { [DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and $field.Focused }
+            [void][DittoRsCapture]::AllowSetForegroundWindow($app.Id)
+        }
         # WM_HOTKEY for Ctrl+Shift+Alt+F22 goes only to this instance's message window.
         if (![DittoRsCapture]::Post($listener, $app.Id, 0x312, 1, 0x850007)) { throw 'Cannot open test popup.' }
         $timer.Restart()
@@ -138,13 +292,23 @@ settings = "F8"
         # Move back to the pinned row even if the pointer crossed a result on startup.
         Select-PinnedSample
         Start-Sleep -Milliseconds 700
+        if ($RecordDemo) { Write-Demo $dest; return }
         Save-TestWindow $popup $app.Id "quick-paste$suffix-$Theme.png"
+        if ($CheckDrag) {
+            Test-Drag title 16 24 $true
+            Test-Drag search 112 24 $false
+            $rect = [int[]]::new(4)
+            [void][DittoRsCapture]::GetClientRect($popup, $rect)
+            $width = $rect[2] * 96.0 / [DittoRsCapture]::GetDpiForWindow($popup)
+            Test-Drag settings-button ($width - 26) 24 $false
+        }
         if ($IncludePanels) {
             # A hover during PrintWindow may have selected a non-editable image.
             Select-PinnedSample
             Send-TestKey 0x71 0x3C # F2
             Start-Sleep -Milliseconds 600
             Save-TestWindow $popup $app.Id "editor$suffix-$Theme.png"
+            if ($CheckDrag) { Test-Drag editor 72 24 $true }
             Send-TestKey 0x1B 1 # Escape
             Start-Sleep -Milliseconds 200
             Send-TestKey 0x77 0x42 # F8 in this profile
@@ -152,6 +316,10 @@ settings = "F8"
                 if ($tab -ne 'general') { Send-TestKey 0x27 0x14D }
                 Start-Sleep -Milliseconds 450
                 Save-TestWindow $popup $app.Id "$tab$suffix-$Theme.png"
+                if ($CheckDrag) {
+                    Test-Drag $tab 80 24 $true
+                    Test-Drag tabs ($width/2) 24 $false
+                }
             }
         }
     } finally {
@@ -160,6 +328,7 @@ settings = "F8"
             if (!$app.WaitForExit(5000)) { $app.Kill(); $app.WaitForExit() }
         }
         $app.Dispose()
+        if ($form) { $form.Dispose() }
     }
 }
 
@@ -180,6 +349,7 @@ try {
     $null = New-Item -ItemType Directory -Path "$work\local", "$work\roaming"
     $info.Environment['LOCALAPPDATA'] = "$work\local"
     $info.Environment['APPDATA'] = "$work\roaming"
+    if ($RecordDemo) { Invoke-Capture 'en' 'dark'; return }
     foreach ($language in 'en', 'zh-CN') {
         foreach ($theme in 'light', 'dark') { Invoke-Capture $language $theme }
     }

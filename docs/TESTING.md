@@ -25,6 +25,20 @@ The script starts a private test profile and checks the pasted text and restored
 
 The script sends a hotkey message directly to the test listener. Verify the physical shortcut separately. Look in `target\verification\quick-paste-<id>\run.log` for the result. Review logs and captured notices for personal details before sharing.
 
+## Browser capture and demo recording
+
+Use an unlocked Windows desktop. Exit DittoRs first. The Edge check and the demo **replace the clipboard**. They use disposable profiles. Leave the test windows focused. The browser check uses a local page and Python to verify ten ordered copies and exclusion of a privacy-marked entry. If a copy is missing, check the data directory for `capture.log` before sharing diagnostics. It records reason codes without clipboard text.
+
+```powershell
+cargo build --locked --release --workspace
+cargo build --locked -p clip-store --example screenshot
+pwsh -NoProfile -STA -File .\scripts\Test-BrowserCapture.ps1 -WithClipboard
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste
+```
+
+The last command needs FFmpeg on PATH. If Windows prevents activation, click inside the new blank test field when prompted. Review the six sample frames and the looping GIF in the printed output directory. The recorder captures only the test popup and its temporary paste target. The still-image command leaves the clipboard alone.
+
 ## Start with synthetic history
 
 From the folder containing the two Windows binaries, run these commands in PowerShell.
