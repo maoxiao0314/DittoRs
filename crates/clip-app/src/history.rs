@@ -1,3 +1,5 @@
+mod highlights;
+
 use crate::i18n as t;
 use std::{
     collections::HashMap,
@@ -53,6 +55,7 @@ pub struct Page {
     pub offset: usize,
     pub total: Option<usize>,
     pub rows: Vec<HistoryRow>,
+    pub highlights: Vec<Vec<std::ops::Range<usize>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -80,11 +83,13 @@ impl Request {
                         0 => Some(db.count_in(query, scope)?),
                         _ => None,
                     };
-                    Ok(Page {
-                        offset,
-                        total,
-                        rows,
-                    })
+                    Ok((total, rows))
+                })
+                .map(|(total, rows)| Page {
+                    offset,
+                    total,
+                    highlights: highlights::for_page(&rows, query),
+                    rows,
                 }),
             ),
             Read::Range { ticket, from, to } => {
@@ -156,6 +161,7 @@ pub enum Edit {
     Rename(i64, String),
     MoveGroup(i64, Option<i64>),
     Delete(i64),
+    Remove(i64),
     MoveClips(Vec<i64>, Option<i64>),
     Pin(i64, Sticky),
     Keep(i64, bool),
@@ -275,6 +281,20 @@ impl Writer {
             Rename(id, name) => db.rename_group(id, &name)?,
             MoveGroup(id, parent) => db.move_group(id, parent)?,
             Delete(id) => db.delete_group(id)?,
+            Remove(id) => {
+                if self.active.contains_key(&id) {
+                    (self.bind)(id, None)?;
+                }
+                let old = self.active.remove(&id);
+                if let Err(error) = db.delete(id) {
+                    if let Some(key) = old {
+                        (self.bind)(id, Some(key))?;
+                        self.active.insert(id, key);
+                    }
+                    return Err(error.into());
+                }
+                return Ok(Some(Message::Removed(id)));
+            }
             MoveClips(ids, parent) => db.move_clips(&ids, parent)?,
             Pin(id, action) => db.set_sticky(id, action)?,
             Keep(id, value) => db.set_keep(id, value)?,
@@ -477,6 +497,40 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_clip_requires_releasing_its_binding_and_only_deletes_that_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let ids = db.insert_batch(&["remove", "keep"].map(ClipItem::text))?;
+        let (ui, events) = async_channel::unbounded();
+        let mut writer = Writer {
+            ui,
+            active: HashMap::new(),
+            bind: Box::new(|_, key| match key {
+                None => Err(clip_win32::Error::Invalid("test failure")),
+                Some(_) => Ok(()),
+            }),
+        };
+        let id = ids[0];
+        writer.bind_item(&db, id, Some("Ctrl+F5".into()))?;
+        writer.process(&mut db, Job::Edit(Edit::Remove(id)));
+        assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
+        assert!(writer.active.contains_key(&id));
+        assert!(db.load(id).is_ok());
+        writer.bind = Box::new(move |target, key| {
+            assert_eq!(target, id);
+            assert!(key.is_none());
+            Ok(())
+        });
+        writer.process(&mut db, Job::Edit(Edit::Remove(id)));
+        assert!(matches!(events.try_recv(), Ok(Message::Removed(removed)) if removed == id));
+        assert!(writer.active.is_empty());
+        assert!(db.hotkeys()?.is_empty());
+        assert!(db.load(id).is_err());
+        assert!(db.load(ids[1]).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn pruning_unbinds_deleted_items_and_latest_ignores_pins() -> Result<()> {

@@ -25,9 +25,25 @@ pub struct FormatInfo {
     hash: String,
 }
 
+impl FormatInfo {
+    fn is_dib(&self) -> Option<bool> {
+        match self.name.to_ascii_uppercase().as_str() {
+            "CF_DIB" | "CF_DIBV5" => Some(true),
+            "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "WEBP" | "IMAGE/WEBP" | "BMP"
+            | "IMAGE/BMP" | "GIF" | "IMAGE/GIF" => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.is_dib().is_some()
+    }
+}
+
 pub struct Details {
     pub id: i64,
     pub kind: FormatKind,
+    pub content_hash: String,
     pub text: String,
     pub ocr_text: String,
     pub source_app: Option<String>,
@@ -99,13 +115,14 @@ impl Reader {
             .db
             .prepare_cached(
                 "SELECT primary_kind,preview_text,ocr_text,source_app,source_title,
-                    created_at_ms,last_used_at_ms,file_paths FROM clips WHERE id=?",
+                    created_at_ms,last_used_at_ms,file_paths,content_hash FROM clips WHERE id=?",
             )?
             .query_row([id], |row| {
                 let kind = kind(&row.get::<_, String>(0)?);
                 Ok(Details {
                     id,
                     kind,
+                    content_hash: row.get(8)?,
                     text: row.get(if kind == FormatKind::Files { 7 } else { 1 })?,
                     ocr_text: row.get(2)?,
                     source_app: row.get(3)?,
@@ -163,12 +180,7 @@ impl Reader {
         });
         let mut error = StoreError::Edit(i18n::unsupported_image());
         for format in formats {
-            let dib = match format.name.to_ascii_uppercase().as_str() {
-                "CF_DIB" | "CF_DIBV5" => true,
-                "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "WEBP" | "IMAGE/WEBP" | "BMP"
-                | "IMAGE/BMP" | "GIF" | "IMAGE/GIF" => false,
-                _ => continue,
-            };
+            let Some(dib) = format.is_dib() else { continue };
             match self.read_format(&format).and_then(|mut data| {
                 let payload = if dib { bitmap_header(&mut data) } else { &data };
                 decode(payload, dib, max_edge)

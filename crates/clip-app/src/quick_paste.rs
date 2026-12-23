@@ -3,8 +3,12 @@ mod chrome;
 mod editor;
 mod extras;
 mod panel;
+mod preview_bar;
 mod private;
+mod regions;
 mod resize;
+mod rows;
+mod search;
 mod settings;
 mod wheel;
 #[cfg(test)]
@@ -18,7 +22,7 @@ use std::{
 use async_channel::Sender;
 use clip_core::{
     model::FormatKind,
-    query::{Query, QueryError, Term},
+    query::{Query, QueryError},
 };
 use clip_store::{Group, HistoryRow, Sticky};
 use clip_win32::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
@@ -42,75 +46,7 @@ use crate::{
 use actions::{Command, Selection, Tree, shortcut};
 use panel::{Field, MenuKind, Panel};
 
-#[derive(Debug, PartialEq)]
-enum TextMark {
-    Text,
-    Url,
-    Color,
-    Json,
-    Sql,
-    Code,
-    Console,
-}
-
-fn text_mark(summary: &str) -> TextMark {
-    let text = summary.trim();
-    if text.starts_with("https://") || text.starts_with("http://") {
-        return TextMark::Url;
-    }
-    if text.starts_with('{') || text.starts_with("[{") {
-        return TextMark::Json;
-    }
-    if (text.starts_with('#') || text.ends_with(')')) && clip_core::color::parse(text).is_some() {
-        return TextMark::Color;
-    }
-    if matches!(
-        text.split_ascii_whitespace().next(),
-        Some("cargo" | "git" | "npm" | "pwsh" | "rustup" | "docker" | "pip")
-    ) {
-        return TextMark::Console;
-    }
-    match crate::preview::snippet_language(text) {
-        Some("sql") => TextMark::Sql,
-        Some(_) => TextMark::Code,
-        None => TextMark::Text,
-    }
-}
-
-pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &Theme) -> (Icon, Hsla) {
-    let svg = |data: &'static [u8]| Icon::empty().data(data);
-    match kind {
-        FormatKind::Text => match text_mark(summary) {
-            TextMark::Text => (
-                svg(include_bytes!("../../../assets/icons/text.svg")),
-                t.blue,
-            ),
-            TextMark::Url => (
-                svg(include_bytes!("../../../assets/icons/link.svg")),
-                t.cyan,
-            ),
-            TextMark::Json => (
-                svg(include_bytes!("../../../assets/icons/braces.svg")),
-                t.magenta,
-            ),
-            TextMark::Code => (
-                svg(include_bytes!("../../../assets/icons/code.svg")),
-                t.magenta,
-            ),
-            TextMark::Sql => (
-                svg(include_bytes!("../../../assets/icons/database.svg")),
-                t.cyan,
-            ),
-            TextMark::Color => (Icon::new(IconName::Palette), t.blue),
-            TextMark::Console => (Icon::new(IconName::SquareTerminal), t.green),
-        },
-        FormatKind::Html => (Icon::new(IconName::Globe), t.cyan),
-        FormatKind::Rtf => (Icon::new(IconName::CaseSensitive), t.magenta),
-        FormatKind::Files => (Icon::new(IconName::Folder), t.warning),
-        FormatKind::Image => (Icon::new(IconName::GalleryVerticalEnd), t.green),
-        FormatKind::Custom => (Icon::new(IconName::Frame), t.muted_foreground),
-    }
-}
+use rows::clip_icon;
 
 enum ButtonStyle {
     Normal,
@@ -162,6 +98,10 @@ fn action_button(label: &'static str, style: ButtonStyle, cx: &App) -> Stateful<
 
 pub struct QuickPasteWindow {
     pub config: clip_win32::Config,
+    regions: regions::Regions,
+    debounce: search::Debounce,
+    thumbs: crate::media::Thumbnails,
+    hovered: Option<i64>,
     pub migration: crate::onboarding::Migration,
     modal: FocusHandle,
     refresh_pending: bool,
@@ -200,7 +140,8 @@ pub struct QuickPasteWindow {
     version: u64,
     pages: VecDeque<Page>,
     pending: HashSet<usize>,
-    pending_choice: Option<(usize, Paste)>,
+    pending_choice: Option<(Option<usize>, Paste)>,
+    next_cursor: Option<(usize, bool)>,
     total: usize,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -223,7 +164,7 @@ impl QuickPasteWindow {
         let editor = cx.new(|cx| InputState::new(window, cx));
         let change = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
-                this.reload(cx);
+                this.typed(cx);
             }
         });
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
@@ -267,6 +208,10 @@ impl QuickPasteWindow {
         });
         let mut this = Self {
             preview_open: config.preview,
+            regions: regions::Regions::new(cx),
+            debounce: Default::default(),
+            thumbs: Default::default(),
+            hovered: None,
             config,
             migration: Default::default(),
             modal: cx.focus_handle(),
@@ -306,6 +251,7 @@ impl QuickPasteWindow {
             pages: VecDeque::new(),
             pending: HashSet::new(),
             pending_choice: None,
+            next_cursor: None,
             total: 0,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
@@ -320,6 +266,7 @@ impl QuickPasteWindow {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
+        self.regions.all(cx);
         if self.text_edit.is_some() {
             return self.focus_text_edit(window, cx);
         }
@@ -341,24 +288,24 @@ impl QuickPasteWindow {
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.hovered = None;
+        self.debounce.cancel();
         self.resizing = None;
         self.text_edit = None;
         self.wheel = None;
         self.close_private(window, cx);
         self.settings.close();
-        self.notice = None;
-        self.toast_timeout = None;
+        self.clear_toast();
         self.queue_panel = false;
-        self.pending_enqueue = false;
+        self.cancel_actions();
         self.drag_source = None;
         self.hover_task = None;
         self.original = false;
-        self.clear_preview(window, cx);
+        self.clear_images(window, cx);
+        self.regions.all(cx);
         window.blur(cx);
         self.selection.clear(0);
         self.panel = None;
-        self.error = None;
-        self.pending_choice = None;
         if !self.input.read(cx).value().is_empty() || self.refresh_pending {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -387,15 +334,14 @@ impl QuickPasteWindow {
                 field.set_placeholder(t::private::password(), window, cx)
             });
         }
-        self.notice = None;
-        self.error = None;
-        self.toast_timeout = None;
+        self.clear_toast();
         cx.refresh_windows();
         cx.notify();
     }
 
     pub fn theme_changed(&mut self, cx: &mut Context<Self>) {
         self.inspecting = None;
+        self.regions.all(cx);
         cx.notify();
     }
 
@@ -414,6 +360,12 @@ impl QuickPasteWindow {
         self.expire_toast(cx);
     }
 
+    fn clear_toast(&mut self) {
+        self.notice = None;
+        self.error = None;
+        self.toast_timeout = None;
+    }
+
     fn expire_toast(&mut self, cx: &mut Context<Self>) {
         let duration = crate::overlay::duration(self.error.is_some());
         let delay = cx.background_executor().timer(duration);
@@ -428,21 +380,28 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn interacting(&self) -> bool {
+    fn panel_open(&self) -> bool {
         self.panel.is_some()
             || self.text_edit.is_some()
             || self.queue_panel
             || self.settings.focus.is_some()
             || self.private.open
-            || self.selection.waiting
-            || !self.selection.ids.is_empty()
+    }
+
+    fn interacting(&self) -> bool {
+        self.panel_open() || self.selection.waiting || !self.selection.ids.is_empty()
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.interacting() {
+        if self.debounce.task.is_some() {
+            return;
+        }
+        if self.interacting() || self.replacing() {
             self.refresh_pending = true;
         } else {
             self.reload(cx);
+            // A background refresh keeps the current page actionable by ID.
+            self.next_cursor = None;
         }
     }
 
@@ -450,6 +409,7 @@ impl QuickPasteWindow {
         let current = self.group;
         let parent = self.tree.get(current).and_then(|g| g.parent_id);
         self.tree = Tree::new(groups);
+        self.regions.scope(cx);
         if self.group.is_some() && self.tree.get(self.group).is_none() {
             self.group = parent.filter(|id| self.tree.get(Some(*id)).is_some());
         }
@@ -468,8 +428,39 @@ impl QuickPasteWindow {
         }
     }
 
+    pub fn preferences_changed(&self, cx: &mut Context<Self>) {
+        self.regions.all(cx);
+    }
+
+    pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Context<Self>) {
+        if self.thumbs.receive(result, cx) {
+            self.regions.list(cx);
+        }
+    }
+
+    pub fn removed(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.queue_cursor -= self
+            .queue
+            .entries()
+            .iter()
+            .take(self.queue_cursor)
+            .filter(|entry| entry.0 == id)
+            .count();
+        self.queue.remove(id);
+        self.queue_cursor = self
+            .queue_cursor
+            .min(self.queue.entries().len().saturating_sub(1));
+        self.queue_panel &= !self.queue.entries().is_empty();
+        self.thumbs.invalidate(id, cx);
+        self.selection.clear(0);
+        self.cancel_actions();
+        self.regions.all(cx);
+        self.refresh(cx);
+    }
+
     pub fn pause(&mut self, paused: bool, cx: &mut Context<Self>) {
         self.paused = paused;
+        self.regions.footer(cx);
         cx.notify();
     }
 
@@ -477,106 +468,6 @@ impl QuickPasteWindow {
         self.notice = None;
         self.error = Some(error);
         self.expire_toast(cx);
-    }
-
-    fn invalidate_results(&mut self) {
-        self.refresh_pending = false;
-        self.wheel = None;
-        self.hover_task = None;
-        self.drag_source = None;
-        self.inspecting = None;
-        self.original = false;
-        self.pending_enqueue = false;
-        self.version = self.search.reset();
-        self.pages.clear();
-        self.pending.clear();
-        self.pending_choice = None;
-        self.total = 0;
-        self.selected = 0;
-        self.search_error = None;
-        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
-        self.selection.clear(0);
-        if matches!(self.panel, Some(Panel::Menu(_))) {
-            self.panel = None;
-        }
-    }
-
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.invalidate_results();
-        match Filter::parse(&self.input.read(cx).value(), self.group) {
-            Ok(filter) => {
-                self.filter = Arc::new(filter);
-                self.request(0);
-            }
-            Err(error) => {
-                self.filter = Arc::default();
-                self.search_error = Some(SearchError::Query(error));
-            }
-        }
-        cx.notify();
-    }
-
-    fn request(&mut self, offset: usize) {
-        if !self.refresh_pending
-            && !self.pages.iter().any(|p| p.offset == offset)
-            && self.pending.insert(offset)
-            && !self
-                .search
-                .request(self.version, &self.filter, Read::Page(offset))
-        {
-            self.pending.remove(&offset);
-            self.search_error = Some(SearchError::Stopped);
-        }
-    }
-
-    pub fn receive(
-        &mut self,
-        version: u64,
-        result: clip_store::Result<Page>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.version != version {
-            return;
-        }
-        match result {
-            Ok(page) => {
-                self.pending.remove(&page.offset);
-                if let Some(total) = page.total {
-                    self.total = total;
-                }
-                cache_page(&mut self.pages, self.selected, page);
-                if !self.selection.waiting
-                    && let Some((index, paste)) = self.pending_choice.take()
-                {
-                    self.choose(index, paste);
-                }
-            }
-            Err(clip_store::StoreError::HistoryChanged) => {
-                self.pending.clear();
-                self.pending_choice = None;
-                self.pending_enqueue = false;
-                self.refresh(cx);
-                if self.refresh_pending {
-                    self.status(t::pending_refresh().into(), cx);
-                } else {
-                    self.warn(t::changed().into(), cx);
-                }
-            }
-            Err(error) => {
-                self.invalidate_results();
-                self.search_error = Some(SearchError::Store(error));
-            }
-        }
-        cx.notify();
-    }
-
-    fn get(&self, index: usize) -> Option<&HistoryRow> {
-        let offset = index / PAGE * PAGE;
-        self.pages
-            .iter()
-            .find(|p| p.offset == offset)?
-            .rows
-            .get(index - offset)
     }
 
     fn ids(&self) -> Vec<i64> {
@@ -589,18 +480,24 @@ impl QuickPasteWindow {
         }
     }
 
-    fn choose(&mut self, index: usize, paste: Paste) {
-        if self.selection.waiting {
-            self.pending_choice = Some((index, paste));
+    fn cancel_actions(&mut self) {
+        self.pending_choice = None;
+        self.pending_enqueue = false;
+    }
+
+    fn choose(&mut self, target: Option<usize>, paste: Paste) {
+        if self.replacing() || self.selection.waiting {
+            self.pending_choice = Some((target, paste));
             return;
         }
+        let index = target.unwrap_or(self.selected);
         let ids = if !self.selection.ids.is_empty() {
             self.selection.ids.clone()
         } else if let Some(item) = self.get(index) {
             vec![item.id]
         } else {
-            if index < self.total || self.pending.contains(&0) {
-                self.pending_choice = Some((index, paste));
+            if index < self.total {
+                self.pending_choice = Some((Some(index), paste));
                 self.request(index / PAGE * PAGE);
             }
             return;
@@ -610,6 +507,7 @@ impl QuickPasteWindow {
 
     fn extend(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
+        self.regions.selection(cx);
         let ticket = self.selection.range();
         if !self.search.request(
             self.version,
@@ -637,14 +535,17 @@ impl QuickPasteWindow {
             return;
         }
         self.selection.waiting = false;
+        self.regions.selection(cx);
         let enqueue = std::mem::take(&mut self.pending_enqueue);
         match ids {
             Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
-                self.selection.ids = ids;
+                self.selection.replace(ids);
                 if enqueue {
                     let _ = self.ui.try_send(Message::Enqueue(self.ids()));
                 }
-                if let Some((index, paste)) = self.pending_choice.take() {
+                if let Some((index, paste)) = self.pending_choice.take()
+                    && !self.panel_open()
+                {
                     self.choose(index, paste);
                 }
             }
@@ -665,9 +566,9 @@ impl QuickPasteWindow {
         if self.get(index).is_none_or(|row| row.id != id) {
             return;
         }
-        self.pending_choice = None;
-        self.pending_enqueue = false;
+        self.cancel_actions();
         self.selected = index;
+        self.regions.selection(cx);
         if m.shift {
             self.extend(index, cx);
         } else if m.control {
@@ -676,7 +577,7 @@ impl QuickPasteWindow {
             self.selection.clear(index);
             if (self.config.single_click && count == 1) || (!self.config.single_click && count == 2)
             {
-                self.choose(index, Paste::new(PasteMode::Original));
+                self.choose(Some(index), Paste::new(PasteMode::Original));
             }
         }
         cx.notify();
@@ -694,7 +595,7 @@ impl QuickPasteWindow {
                 if row.sticky { Sticky::Off } else { Sticky::Top },
             )),
         };
-        self.pending_choice = None;
+        self.cancel_actions();
         self.hover_task = None;
         let _ = self.ui.try_send(action);
     }
@@ -732,8 +633,48 @@ impl QuickPasteWindow {
         use Command::*;
         self.wheel = None;
         self.hover_task = None;
-        self.pending_enqueue = false;
-        self.pending_choice = None;
+        if self.hovered.is_some() {
+            self.hovered = None;
+            self.regions.list(cx);
+        }
+        self.cancel_actions();
+        if self.debounce.task.is_some() && matches!(command, Move(..) | PageBy(..) | Choose(..)) {
+            self.reload(cx);
+        }
+        if self.replacing() {
+            if let Choose(index, paste) = command {
+                if self.next_cursor.is_some() {
+                    if index.is_some() {
+                        self.next_cursor = Some((0, false));
+                    }
+                    self.choose(index, paste);
+                } else if let Some(row) = self.display_row(index.unwrap_or(self.selected)) {
+                    let _ = self.ui.try_send(Message::Choose(vec![row.id], paste));
+                }
+                return;
+            }
+            if matches!(
+                command,
+                Select
+                    | Menu
+                    | Special
+                    | EditText
+                    | SaveImage
+                    | MoveItems
+                    | Pin
+                    | ShiftPin(_)
+                    | Keep
+                    | Alias
+                    | Hotkey
+                    | Zoom
+                    | PinImage
+                    | Ocr
+                    | CopyOcr
+                    | QueueAdd
+            ) {
+                return;
+            }
+        }
         let row = self.get(self.selected);
         let id = row.map(|r| r.id);
         let edit = match command {
@@ -750,6 +691,12 @@ impl QuickPasteWindow {
                 } else {
                     step
                 };
+                if self.replacing() {
+                    if let Some((index, _)) = self.next_cursor {
+                        self.next_cursor = Some((index.saturating_add_signed(step), extend));
+                    }
+                    return;
+                }
                 let index = self
                     .selected
                     .saturating_add_signed(step)
@@ -760,6 +707,7 @@ impl QuickPasteWindow {
                     self.selection.clear(index);
                     self.selected = index;
                 }
+                self.regions.selection(cx);
                 self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                 cx.notify();
                 return;
@@ -767,6 +715,7 @@ impl QuickPasteWindow {
             Select => {
                 if let Some(id) = id {
                     self.selection.toggle(self.selected, id);
+                    self.regions.selection(cx);
                     cx.notify();
                 }
                 return;
@@ -775,7 +724,7 @@ impl QuickPasteWindow {
                 if let Some(i) = index {
                     self.selection.clear(i);
                 }
-                self.choose(index.unwrap_or(self.selected), paste);
+                self.choose(index, paste);
                 return;
             }
             Groups => return self.menu(MenuKind::Browse, window, cx),
@@ -845,6 +794,7 @@ impl QuickPasteWindow {
             }
             QueuePanel => {
                 self.queue_panel = true;
+                self.regions.chrome(cx);
                 window.focus(&self.modal, cx);
                 cx.notify();
                 return;
@@ -919,389 +869,16 @@ impl QuickPasteWindow {
         }
         cx.stop_propagation();
         window.prevent_default();
+        self.pointer = Some(window.mouse_position());
         self.execute(command, window, cx);
-    }
-
-    fn row(
-        &self,
-        index: usize,
-        now: i64,
-        compact: bool,
-        term: Option<&str>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let base = div()
-            .w_full()
-            .h(px(self.row_height()))
-            .pl(px(8.))
-            .pr(px(12.))
-            .py(px(1.))
-            .on_scroll(cx.listener(Self::wheel_scroll));
-        let Some(row) = self.get(index) else {
-            let ghost = theme.muted_foreground.opacity(0.105);
-            return base
-                .flex()
-                .gap(px(12.))
-                .pl(px(20.))
-                .items_center()
-                .child(div().size(px(32.)).rounded(px(design::CORNER)).bg(ghost))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .flex_1()
-                        .child(
-                            div()
-                                .h(px(10.))
-                                .rounded(px(4.))
-                                .w(relative([0.62, 0.4, 0.51][index % 3]))
-                                .bg(ghost),
-                        )
-                        .child(div().h(px(7.)).rounded(px(3.)).w(px(96.)).bg(ghost)),
-                )
-                .into_any_element();
-        };
-        let order = self.selection.order(index, row.id);
-        let selected = order.is_some() || self.selected == index && self.selection.ids.is_empty();
-        let id = row.id;
-        let summary: SharedString = t::label(&row.preview).into();
-        let (icon, color) = clip_icon(row.kind, &summary, theme);
-        let mut text = StyledText::new(summary.clone());
-        if let Some(term) = term {
-            let lower = term
-                .bytes()
-                .any(|b| b.is_ascii_lowercase())
-                .then(|| summary.to_ascii_lowercase());
-            let preview = lower.as_deref().unwrap_or(&summary);
-            let style = HighlightStyle {
-                color: Some(theme.blue),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..Default::default()
-            };
-            text = text.with_highlights(
-                preview
-                    .match_indices(term)
-                    .map(|(i, s)| (i..i + s.len(), style)),
-            );
-        }
-        let line = div()
-            .id(("clip", id as u64))
-            .flex()
-            .h_full()
-            .w_full()
-            .items_center()
-            .relative()
-            .rounded(px(design::CORNER))
-            .pl(px(12.))
-            .pr(px(12.))
-            .gap(px(12.))
-            .cursor_pointer()
-            .when(selected, |el| {
-                el.bg(theme.list_active).child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(theme.list_active_border)
-                        .with_animation("selection", design::transition(), |stripe, progress| {
-                            let inset = px(10. + 6. * (1. - progress));
-                            stripe.top(inset).bottom(inset)
-                        }),
-                )
-            })
-            .when(!selected && self.selected == index, |d| {
-                d.bg(theme.list_hover)
-            })
-            .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-            .when(self.preview_open, |el| {
-                el.on_mouse_move(
-                    cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                        if this.pointer.replace(event.position) != Some(event.position)
-                            && window.is_window_active()
-                            && !event.dragging()
-                            && !event.modifiers.control
-                            && !event.modifiers.shift
-                        {
-                            this.hover_row(index, id, cx);
-                        }
-                    }),
-                )
-                .on_hover(cx.listener(move |this, inside: &bool, _, _| {
-                    if !*inside
-                        && this
-                            .hover_task
-                            .as_ref()
-                            .is_some_and(|(current, _)| *current == id)
-                    {
-                        this.hover_task = None;
-                    }
-                }))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    if this.get(index).is_none_or(|row| row.id != id) {
-                        return;
-                    }
-                    this.hover_task = None;
-                    this.drag_source = Some((id, event.position));
-                }),
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if this.drag_source.take().is_some_and(|(from, _)| from == id) {
-                    this.click(index, id, event.modifiers(), event.click_count(), cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, _, _| this.middle_click(index, id)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    if this.get(index).is_none_or(|row| row.id != id) {
-                        return;
-                    }
-                    this.hover_task = None;
-                    if this.selection.order(index, id).is_none() {
-                        this.selection.clear(index);
-                    }
-                    this.selected = index;
-                    this.menu(MenuKind::Actions, window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(px(32.))
-                    .h(px(32.))
-                    .px(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(design::CORNER))
-                    .bg(if order.is_some() {
-                        theme.primary
-                    } else {
-                        color.opacity(0.105)
-                    })
-                    .when_some(order, |el, n| {
-                        el.text_color(theme.primary_foreground)
-                            .font(design::mono())
-                            .text_size(px(13.))
-                            .child((n + 1).to_string())
-                    })
-                    .when(order.is_none(), |el| {
-                        el.child(icon.with_size(px(18.)).text_color(color))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .when(row.kind == FormatKind::Files, |d| {
-                                d.font(design::mono()).text_size(px(13.))
-                            })
-                            .child(text),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .w_full()
-                            .overflow_hidden()
-                            .text_color(theme.muted_foreground)
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .when_some(
-                                row.source_app.as_deref().filter(|s| !s.is_empty()),
-                                |el, app| {
-                                    el.child(
-                                        div()
-                                            .max_w(px(124.))
-                                            .truncate()
-                                            .child(app_name(app).to_owned()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(px(3.))
-                                            .rounded_full()
-                                            .bg(theme.muted_foreground.opacity(0.6)),
-                                    )
-                                },
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .font(design::mono())
-                                    .text_size(px(11.))
-                                    .child(relative_time(now, row.last_used_at_ms)),
-                            )
-                            .when_some(row.quick_paste_key.as_deref(), |el, key| {
-                                el.child(
-                                    div()
-                                        .max_w(px(120.))
-                                        .truncate()
-                                        .font(design::mono())
-                                        .text_color(theme.primary)
-                                        .text_size(px(11.))
-                                        .child(format!("/{key}")),
-                                )
-                            })
-                            .when_some(
-                                row.custom_hotkey
-                                    .as_ref()
-                                    .filter(|key| !compact && key.contains('+')),
-                                |el, key| {
-                                    el.child(
-                                        div()
-                                            .max_w(px(128.))
-                                            .truncate()
-                                            .font(design::mono())
-                                            .text_size(px(11.))
-                                            .child(key.clone()),
-                                    )
-                                },
-                            )
-                            .when(row.dont_auto_delete && !compact, |el| {
-                                el.child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .text_color(theme.green)
-                                        .child(t::keep()),
-                                )
-                            }),
-                    ),
-            )
-            .when(row.sticky, |el| {
-                el.child(
-                    Icon::empty()
-                        .data(include_bytes!("../../../assets/icons/pin.svg"))
-                        .with_size(px(16.))
-                        .text_color(theme.warning),
-                )
-            })
-            .when(
-                !compact
-                    && index < 9
-                    && self.config.show_numbers
-                    && self.config.keymap.numbers != NumberKeys::Off,
-                |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .font(design::mono())
-                            .text_size(px(11.))
-                            .line_height(px(18.))
-                            .px(px(6.))
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(if selected {
-                                theme.primary.opacity(0.2)
-                            } else {
-                                theme.border
-                            })
-                            .text_color(if selected {
-                                theme.primary
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .bg(theme.popover.opacity(if selected { 0.68 } else { 0.36 }))
-                            .child(format!(
-                                "{} {}",
-                                if self.config.keymap.numbers == NumberKeys::Ctrl {
-                                    "Ctrl"
-                                } else {
-                                    "Alt"
-                                },
-                                index + 1
-                            )),
-                    )
-                },
-            );
-        base.child(line).into_any_element()
-    }
-
-    fn list(&self, cx: &Context<Self>) -> AnyElement {
-        if self.total == 0 {
-            if self.pending.contains(&0) {
-                return div()
-                    .size_full()
-                    .overflow_hidden()
-                    .children((0..6).map(|index| self.row(index, 0, true, None, cx)))
-                    .into_any_element();
-            }
-            return self.empty(cx);
-        }
-        let list = uniform_list(
-            "history",
-            self.total,
-            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
-                // Avoid queuing stale pages during a fast scrollbar drag. Each
-                // completion redraws the current viewport and refills the budget.
-                if !range.is_empty() {
-                    let end = range.end.saturating_add(16).min(this.total);
-                    for page in range.start / PAGE..end.div_ceil(PAGE) {
-                        if this.pending.len() >= 3 {
-                            break;
-                        }
-                        this.request(page * PAGE);
-                    }
-                }
-                let now = Timestamp::now().as_millisecond();
-                let width = window.viewport_size().width;
-                let compact = width < px(if this.preview_open { 848. } else { 528. });
-                let term = this.filter.query.terms.iter().find_map(|t| match t {
-                    Term::Text(t) => Some(t.to_ascii_lowercase()),
-                    _ => None,
-                });
-                range
-                    .map(|i| this.row(i, now, compact, term.as_deref(), cx))
-                    .collect()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
-        .w_full();
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
-                this.wheel = None;
-                this.hover_task = None;
-            }))
-            .child(list)
-            .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Scrolling))
-            .into_any_element()
     }
 }
 
 impl Render for QuickPasteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.refresh_pending && !self.interacting() {
-            self.reload(cx);
+        if self.refresh_pending && !self.interacting() && !self.replacing() {
+            self.refresh(cx);
         }
-        self.advance_wheel(window, cx);
         self.sync_preview(window, cx);
         let theme = cx.theme();
         let root = div()
@@ -1318,12 +895,7 @@ impl Render for QuickPasteWindow {
                 this.drag_source = None;
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
-                if !this.private.open
-                    && this.text_edit.is_none()
-                    && this.settings.focus.is_none()
-                    && this.panel.is_none()
-                    && !this.queue_panel
-                {
+                if !this.panel_open() {
                     let _ = this.ui.try_send(Message::DropFiles(paths.paths().to_vec()));
                 }
             }))
@@ -1338,48 +910,7 @@ impl Render for QuickPasteWindow {
                     let _ = this.ui.try_send(Message::Drag(id));
                 }
             }));
-        // Detach the previous page so its tooltips and hit targets cannot outlive it.
-        let page = if let Some(edit) = &self.text_edit {
-            root.child(self.text_edit_panel(edit, cx))
-        } else if self.private.open {
-            root.child(self.private_panel(cx))
-        } else if self.settings.focus.is_some() {
-            root.child(self.settings_panel(cx))
-        } else {
-            root.child(self.header(window, cx))
-                .children(self.filters(cx))
-                .child(self.breadcrumbs(cx))
-                .children(self.import_progress(cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(self.list(cx)),
-                        )
-                        .when(
-                            self.preview_open && (self.total > 0 || self.pending.contains(&0)),
-                            |d| d.child(self.sidebar(window, cx)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .child(self.footer(window, cx).flex_1().min_w_0())
-                        .child(self.resize_handle(cx)),
-                )
-                .when(self.queue_panel, |el| el.child(self.queue_view(cx)))
-                .when_some(self.panel.as_ref(), |el, p| el.child(self.overlay(p, cx)))
-        };
+        let page = self.regions.compose(self, root, cx);
         page.when_some(self.error.as_ref().or(self.notice.as_ref()), |d, text| {
             d.child(
                 div()
@@ -1393,9 +924,7 @@ impl Render for QuickPasteWindow {
                     .occlude()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        this.notice = None;
-                        this.toast_timeout = None;
+                        this.clear_toast();
                         cx.notify();
                     }))
                     .child(crate::overlay::toast(text, self.error.is_some(), cx))
@@ -1404,90 +933,5 @@ impl Render for QuickPasteWindow {
                     }),
             )
         })
-    }
-}
-
-fn cache_page(pages: &mut VecDeque<Page>, selected: usize, page: Page) {
-    // GPUI measures row zero. The inspector and keyboard actions need the
-    // selected row even when the user scrolls away with the mouse wheel.
-    if pages.len() >= 5
-        && let Some(index) = pages
-            .iter()
-            .position(|p| p.offset != 0 && p.offset / PAGE != selected / PAGE)
-    {
-        pages.remove(index);
-    }
-    pages.push_back(page);
-}
-
-fn app_name(app: &str) -> &str {
-    let Some((stem, ext)) = app.rsplit_once('.') else {
-        return app;
-    };
-    if ext.eq_ignore_ascii_case("exe") {
-        stem
-    } else {
-        app
-    }
-}
-
-fn relative_time(now: i64, at: i64) -> String {
-    let seconds = now.saturating_sub(at) / 1000;
-    match seconds {
-        ..60 => t::now().into(),
-        60..3600 => t::minutes(seconds / 60),
-        3600..86400 => t::hours(seconds / 3600),
-        _ => t::days(seconds / 86400),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{PAGE, Page, TextMark, VecDeque, cache_page, relative_time, t, text_mark};
-
-    #[test]
-    fn content_marks_use_the_summary_without_parsing_full_documents() {
-        for (summary, expected) in [
-            ("  https://example.org", TextMark::Url),
-            ("#305ECA", TextMark::Color),
-            ("hsl(210 40% 50%)", TextMark::Color),
-            ("# 会议记录", TextMark::Text),
-            ("[周五] 10:30", TextMark::Text),
-            ("fn double(n: u32) -> u32 { n * 2 }", TextMark::Code),
-            (r#"{"config": …"#, TextMark::Json),
-            ("cargo test", TextMark::Console),
-            ("SELECT * FROM clips", TextMark::Sql),
-        ] {
-            assert_eq!(text_mark(summary), expected, "{summary}");
-        }
-    }
-
-    #[test]
-    fn scrolling_keeps_the_measurement_page_and_the_active_preview() {
-        let mut pages = VecDeque::new();
-        for i in 0..12 {
-            cache_page(
-                &mut pages,
-                PAGE + 6,
-                Page {
-                    offset: i * PAGE,
-                    total: None,
-                    rows: vec![],
-                },
-            );
-        }
-        assert_eq!(
-            pages.iter().map(|p| p.offset / PAGE).collect::<Vec<_>>(),
-            [0, 1, 9, 10, 11]
-        );
-    }
-
-    #[test]
-    fn relative_age_handles_future_clocks_and_unit_boundaries() {
-        assert_eq!(relative_time(0, 12000), t::now());
-        assert_eq!(relative_time(59999, 0), t::now());
-        assert_eq!(relative_time(60000, 0), t::minutes(1));
-        assert_eq!(relative_time(3600000, 0), t::hours(1));
-        assert_eq!(relative_time(86400000, 0), t::days(1));
     }
 }

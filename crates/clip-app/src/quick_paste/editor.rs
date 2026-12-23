@@ -81,6 +81,8 @@ impl QuickPasteWindow {
                 }
             });
         });
+        self.clear_toast();
+        self.thumbs.retain_rows([], &self.ui, window, cx, false);
         self.text_edit = Some(TextEdit {
             id,
             input: None,
@@ -157,7 +159,12 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn text_edit_panel(&self, edit: &TextEdit, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn text_edit_panel(
+        &self,
+        edit: &TextEdit,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let button = |label, style, action| {
             action_button(label, style, cx).on_click(cx.listener(move |this, _, window, cx| {
                 this.finish_edit(action, window, cx);
@@ -165,6 +172,7 @@ impl QuickPasteWindow {
         };
         let busy = edit.pending.is_some();
         let mut footer = div()
+            .flex_none()
             .flex()
             .items_center()
             .justify_end()
@@ -184,7 +192,13 @@ impl QuickPasteWindow {
                     .child(button(t::popup::save(), ButtonStyle::Primary, Action::Save));
             }
         }
-        let body = div().flex_1().min_h_0().w_full().font(design::mono());
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .overflow_hidden()
+            .font(design::mono());
         div()
             .size_full()
             .flex()
@@ -194,18 +208,38 @@ impl QuickPasteWindow {
             .track_focus(&self.modal)
             .child(
                 div()
+                    .flex_none()
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr::edit_text()),
             )
             .child(
                 div()
+                    .flex_none()
+                    .w_full()
+                    .line_height(px(16.))
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(tr::text_only()),
             )
             .child(match &edit.input {
                 None => body.child(t::loading()),
-                Some(input) => body.child(Textarea::new(input).h(relative(1.)).disabled(busy)),
+                Some(input) => body
+                    .bg(cx.theme().popover)
+                    .rounded(px(design::CORNER))
+                    .border_1()
+                    .border_color(if input.read(cx).focus_handle(cx).is_focused(window) {
+                        cx.theme().ring
+                    } else {
+                        cx.theme().border
+                    })
+                    .p(px(8.))
+                    .child(
+                        Textarea::new(input)
+                            .appearance(false)
+                            .h(relative(1.))
+                            .disabled(busy),
+                    ),
             })
             .child(footer)
             .into_any_element()

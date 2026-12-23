@@ -34,7 +34,9 @@ impl QuickPasteWindow {
         cx: &mut Context<Self>,
     ) {
         self.hover_task = None;
+        self.hovered = None;
         self.pointer = Some(event.position);
+        self.regions.list(cx);
         let previous = self.wheel.take();
         // Let GPUI handle precise touch input, fractional notches and horizontal pans directly.
         let ScrollDelta::Lines(lines) = event.delta else {
@@ -55,7 +57,6 @@ impl QuickPasteWindow {
                 to,
                 start: Instant::now(),
             });
-            cx.notify();
         }
         cx.stop_propagation();
     }

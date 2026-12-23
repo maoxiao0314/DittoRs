@@ -113,7 +113,7 @@ impl PinOverlayWindow {
         match (key.key.as_str(), m.control, m.shift) {
             ("escape", false, false) => self.close(window, cx),
             ("c", true, false) => {
-                let _ = self.ui.try_send(Message::CopyImage(self.id));
+                let _ = self.ui.try_send(Message::CopyClip(self.id));
             }
             ("o", false, false) | ("c", true, true) => {
                 let _ = self.ui.try_send(Message::CopyOcr(self.id));
@@ -194,7 +194,7 @@ impl Render for PinOverlayWindow {
                 MouseButton::Right,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    let _ = this.ui.try_send(Message::CopyImage(this.id));
+                    let _ = this.ui.try_send(Message::CopyClip(this.id));
                 }),
             )
             .child(

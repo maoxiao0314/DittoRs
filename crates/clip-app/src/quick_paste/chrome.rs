@@ -38,6 +38,28 @@ fn filter_label(term: &Term) -> Option<String> {
     Some(format!("{field} · {value}"))
 }
 
+// An empty key selects All. Keep uncommon or multiple types as removable chips.
+fn active_type(query: &Query) -> Option<&'static str> {
+    let mut names = query.terms.iter().filter_map(Term::type_name);
+    match (names.next(), names.next()) {
+        (None, _) => Some(""),
+        (Some(name @ ("text" | "image" | "files" | "link" | "code")), None) => Some(name),
+        _ => None,
+    }
+}
+
+fn switch_type(value: &str, name: &str) -> Result<String, clip_core::query::QueryError> {
+    let mut query = Query::without_types(value)?;
+    if !name.is_empty() {
+        if !query.is_empty() {
+            query.push(' ');
+        }
+        query.push_str("type:");
+        query.push_str(name);
+    }
+    Ok(query)
+}
+
 impl QuickPasteWindow {
     pub(super) fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
@@ -75,13 +97,14 @@ impl QuickPasteWindow {
         div()
             .flex()
             .flex_none()
-            .h(px(56.))
+            .w_full()
+            .h(px(48.))
             .items_center()
             .gap(px(GRID))
-            .pl(px(20.))
+            .pl(px(16.))
             .pr(px(12.))
             .border_b_1()
-            .border_color(t.border)
+            .border_color(if focused { t.ring } else { t.border })
             .child(
                 div()
                     .flex()
@@ -92,7 +115,7 @@ impl QuickPasteWindow {
                     .gap(px(8.))
                     .child(
                         Icon::new(IconName::Search)
-                            .with_size(px(21.))
+                            .with_size(px(20.))
                             .text_color(if focused {
                                 t.primary
                             } else {
@@ -168,29 +191,100 @@ impl QuickPasteWindow {
             ))
     }
 
+    pub(super) fn type_filters(&self, cx: &Context<Self>) -> Div {
+        let selected = active_type(&self.filter.query);
+        let t = cx.theme();
+        let types = [
+            ("", tr::type_all()),
+            ("text", tr::type_text()),
+            ("image", tr::type_image()),
+            ("files", tr::type_files()),
+            ("link", tr::type_link()),
+            ("code", tr::type_code()),
+        ];
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .text_size(px(12.))
+            .gap(px(GRID))
+            .children(types.into_iter().enumerate().map(|(index, (name, label))| {
+                let active = selected == Some(name);
+                div()
+                    .id(("quick-type", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .rounded_full()
+                    .px(px(8.))
+                    .h(px(28.))
+                    .text_color(t.muted_foreground)
+                    .cursor_pointer()
+                    .when(active, |d| {
+                        d.bg(t.list_active)
+                            .text_color(t.primary)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |d| {
+                        d.hover(|s| s.bg(t.list_hover).text_color(t.foreground))
+                    })
+                    .active(|s| s.bg(t.list_active))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let field = this.input.read(cx);
+                        if field.is_composing() || this.filter.scope.alias.is_some() {
+                            return;
+                        }
+                        let next = if active { "" } else { name };
+                        if let Ok(query) = switch_type(&field.value(), next) {
+                            this.set_query(query, window, cx);
+                        }
+                    }))
+            }))
+    }
+
+    pub(super) fn has_filters(&self) -> bool {
+        let show_types = self.filter.scope.alias.is_none() && self.search_error.is_none();
+        let query = &self.filter.query;
+        let quick_type = show_types && active_type(query).is_some();
+        (show_types && self.group.is_some())
+            || query.terms.iter().any(|term| {
+                !matches!(term, Term::Text(_)) && (!quick_type || term.type_name().is_none())
+            })
+    }
+
     pub(super) fn filters(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let show_types = self.filter.scope.alias.is_none() && self.search_error.is_none();
+        let in_group = show_types && self.group.is_some();
+        let quick_type = show_types && active_type(&self.filter.query).is_some();
         let mut terms = self
             .filter
             .query
             .terms
             .iter()
             .enumerate()
+            .filter(|(_, term)| !quick_type || term.type_name().is_none())
             .filter_map(|(index, term)| filter_label(term).map(|label| (index, label)))
             .peekable();
-        terms.peek()?;
+        if !in_group {
+            terms.peek()?;
+        }
         let t = cx.theme();
         let version = self.version;
         Some(
             div()
                 .id("active-filters")
+                .w_full()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(GRID))
                 .px(px(12.))
-                .h(px(32.))
+                .h(px(36.))
                 .pt(px(4.))
                 .overflow_x_scroll()
+                .when(in_group, |d| d.child(self.type_filters(cx)))
                 .children(terms.map(|(index, label)| {
                     div()
                         .id(("filter", index))
@@ -218,7 +312,10 @@ impl QuickPasteWindow {
                         )
                         .child(Icon::new(IconName::Close).with_size(px(12.)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.version != version || this.input.read(cx).is_composing() {
+                            if this.version != version
+                                || this.debounce.task.is_some()
+                                || this.input.read(cx).is_composing()
+                            {
                                 return;
                             }
                             let value = this.input.read(cx).value();
@@ -313,7 +410,7 @@ impl QuickPasteWindow {
         let t = cx.theme();
         let status: String = if self.paused {
             tr::paused().into()
-        } else if self.pending.contains(&0) {
+        } else if self.replacing() {
             tr::searching().into()
         } else if self.selection.waiting {
             tr::selecting().into()
@@ -612,7 +709,29 @@ impl QuickPasteWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{FormatKind, Query, Term, filter_label, tr};
+    use super::{FormatKind, Query, Term, active_type, filter_label, switch_type, tr};
+
+    #[test]
+    fn quick_types_follow_typed_aliases_and_keep_unsupported_or_conflicting_tags_visible() {
+        for (input, selected) in [
+            ("", Some("")),
+            ("type:img", Some("image")),
+            ("type:file", Some("files")),
+            ("type:url", Some("link")),
+            ("type:CODE", Some("code")),
+            ("type:html", None),
+            ("type:custom", None),
+            ("type:image type:text", None),
+        ] {
+            assert_eq!(active_type(&Query::parse(input).unwrap()), selected);
+        }
+        let input = r#"type:text "type:link" type:image app:Code"#;
+        assert_eq!(
+            switch_type(input, "code").unwrap(),
+            r#""type:link" app:Code type:code"#
+        );
+        assert_eq!(switch_type(input, "").unwrap(), r#""type:link" app:Code"#);
+    }
 
     #[test]
     fn chips_keep_search_values_and_source_term_indices() {

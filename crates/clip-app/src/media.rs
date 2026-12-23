@@ -1,16 +1,22 @@
+mod thumbnails;
+
 use crate::i18n as t;
 use std::{
+    collections::VecDeque,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
+pub(crate) use thumbnails::preview_image;
+use thumbnails::row_image;
+pub use thumbnails::{RowImage, Thumbnail, Thumbnails};
 
 use async_channel::Sender;
 use clip_core::{
@@ -30,6 +36,11 @@ pub enum Request {
         id: i64,
         original: bool,
         theme: Arc<HighlightTheme>,
+        cached: Option<std::sync::Weak<Thumbnail>>,
+    },
+    Thumbnail {
+        id: i64,
+        ticket: u64,
     },
     Pin(i64),
     Export(i64, PathBuf),
@@ -45,15 +56,49 @@ pub enum Recognition {
 pub struct Media {
     ui: Sender<Message>,
     render: mpsc::Sender<Request>,
+    row_failure: Once,
     latest: Arc<AtomicU64>,
     ocr: mpsc::Sender<(i64, Recognition, SensitivePolicy)>,
+}
+
+// Keep a single decoder and give direct actions priority between row decodes.
+fn next_request(
+    requests: &mpsc::Receiver<Request>,
+    rows: &mut VecDeque<(i64, u64)>,
+    ui: &Sender<Message>,
+) -> Option<Request> {
+    loop {
+        let request = if rows.is_empty() {
+            requests.recv().ok()?
+        } else {
+            match requests.try_recv() {
+                Ok(request) => request,
+                Err(mpsc::TryRecvError::Empty) => {
+                    return rows
+                        .pop_front()
+                        .map(|(id, ticket)| Request::Thumbnail { id, ticket });
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return None,
+            }
+        };
+        let Request::Thumbnail { id, ticket } = request else {
+            return Some(request);
+        };
+        if rows.len() == thumbnails::MAX_IN_FLIGHT
+            && let Some((old, ticket)) = rows.pop_front()
+        {
+            let _ = ui.try_send(Message::Thumbnail(RowImage::Loaded(old, ticket, None)));
+        }
+        rows.push_back((id, ticket));
+    }
 }
 
 impl Media {
     pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
         let previews = store.reader()?;
         let images = store.reader()?;
-        let mut log = OcrLog::new(store.directory().join("ocr.log"));
+        let mut log = MediaLog::new(store.directory().join("ocr.log"));
+        let mut row_log = MediaLog::new(store.directory().join("thumbnail.log"));
         let latest = Arc::new(AtomicU64::new(0));
         let current = Arc::clone(&latest);
         let updates = ui.clone();
@@ -61,24 +106,32 @@ impl Media {
         thread::Builder::new()
             .name("history-preview".into())
             .spawn(move || {
-                for request in requests {
+                let mut rows = VecDeque::new();
+                while let Some(request) = next_request(&requests, &mut rows, &updates) {
                     let message = match request {
                         Request::Inspect {
                             ticket,
                             id,
                             original,
                             theme,
+                            cached,
                         } => {
                             if ticket != current.load(Ordering::Relaxed) {
                                 continue;
                             }
-                            let result =
-                                preview::build(&previews, id, original, &theme).map(Box::new);
+                            let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
+                            let result = preview::build(&previews, id, original, &theme, cached)
+                                .map(Box::new);
                             if ticket != current.load(Ordering::Relaxed) {
                                 continue;
                             }
                             Message::Inspected(ticket, result)
                         }
+                        Request::Thumbnail { id, ticket } => Message::Thumbnail(RowImage::Loaded(
+                            id,
+                            ticket,
+                            row_log.row(&previews, id),
+                        )),
                         Request::Export(id, path) => {
                             match previews
                                 .picture(id, None)
@@ -122,6 +175,9 @@ impl Media {
                     };
                     match recognize(&images, &mut engine, id, how, policy) {
                         Ok(message) => {
+                            if matches!(&message, Message::SecretCommand(_)) {
+                                let _ = updates.try_send(Message::Thumbnail(RowImage::Private(id)));
+                            }
                             if updates.try_send(message).is_err() {
                                 break;
                             }
@@ -139,6 +195,7 @@ impl Media {
         Ok(Self {
             ui,
             render,
+            row_failure: Once::new(),
             latest,
             ocr,
         })
@@ -152,6 +209,13 @@ impl Media {
             let error = clip_win32::Error::Invalid(t::media_stopped());
             let message = match request {
                 Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
+                Request::Thumbnail { .. } => {
+                    self.row_failure.call_once(|| {
+                        let _ = self.ui.try_send(Message::Thumbnail(RowImage::Stopped));
+                        let _ = self.ui.try_send(Message::Error(error.to_string()));
+                    });
+                    return;
+                }
                 Request::Pin(_) | Request::Export(..) => Message::Error(error.to_string()),
             };
             let _ = self.ui.try_send(message);
@@ -210,12 +274,12 @@ fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
 
 const LOG_LIMIT: u64 = 256 * 1024;
 
-struct OcrLog {
+struct MediaLog {
     path: PathBuf,
     last: Option<(&'static str, Instant)>,
 }
 
-impl OcrLog {
+impl MediaLog {
     fn new(path: PathBuf) -> Self {
         Self { path, last: None }
     }
@@ -228,6 +292,20 @@ impl OcrLog {
             None if error.is::<clip_store::StoreError>() => "cannot read source image",
             None => "recognition failed",
         };
+        self.record("ocr", reason);
+    }
+
+    fn row(&mut self, db: &Reader, id: i64) -> Option<Thumbnail> {
+        match row_image(db, id) {
+            Ok(entry) => entry,
+            Err(_) => {
+                self.record("thumbnail", "cannot read source image");
+                None
+            }
+        }
+    }
+
+    fn record(&mut self, source: &'static str, reason: &'static str) {
         if self
             .last
             .is_some_and(|(prev, at)| prev == reason && at.elapsed() < Duration::from_secs(60))
@@ -235,7 +313,7 @@ impl OcrLog {
             return;
         }
         self.last = Some((reason, Instant::now()));
-        let line = format!("{} WARN ocr {reason}\n", jiff::Timestamp::now());
+        let line = format!("{} WARN {source} {reason}\n", jiff::Timestamp::now());
         if self
             .path
             .metadata()
@@ -341,7 +419,7 @@ mod tests {
     fn ocr_warnings_are_redacted_rate_limited_and_bounded() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("ocr.log");
-        let mut log = OcrLog::new(path.clone());
+        let mut log = MediaLog::new(path.clone());
         let secret = std::io::Error::other("secret clipboard text and user path");
         for _ in 0..3 {
             log.warn(&secret);
@@ -358,11 +436,33 @@ mod tests {
     }
 
     #[test]
+    fn interactive_work_overtakes_queued_row_decodes() {
+        let (tx, rx) = mpsc::channel();
+        let (ui, events) = async_channel::unbounded();
+        let mut pending = VecDeque::new();
+        for id in 0..3 {
+            assert!(tx.send(Request::Thumbnail { id, ticket: 1 }).is_ok());
+        }
+        assert!(tx.send(Request::Pin(42)).is_ok());
+        assert!(matches!(
+            next_request(&rx, &mut pending, &ui),
+            Some(Request::Pin(42))
+        ));
+        for expected in 0..3 {
+            assert!(
+                matches!(next_request(&rx, &mut pending, &ui), Some(Request::Thumbnail { id,.. }) if id == expected)
+            );
+        }
+        assert!(events.is_empty());
+    }
+
+    #[test]
     fn disconnected_media_workers_resolve_requests_without_stopping_history() {
         let (ui, events) = async_channel::unbounded();
         let media = Media {
             ui,
             render: mpsc::channel().0,
+            row_failure: Once::new(),
             ocr: mpsc::channel().0,
             latest: Arc::default(),
         };
@@ -371,11 +471,23 @@ mod tests {
             id: 21,
             original: false,
             theme: HighlightTheme::default_dark(),
+            cached: None,
         });
         assert!(matches!(
             events.try_recv(),
             Ok(Message::Inspected(7, Err(_)))
         ));
+        for ticket in 0..3 {
+            media.request(Request::Thumbnail { id: 21, ticket });
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::Thumbnail(RowImage::Stopped))
+        ));
+        assert!(
+            matches!(events.try_recv(), Ok(Message::Error(text)) if text == t::media_stopped())
+        );
+        assert!(events.is_empty());
         media.request(Request::Pin(21));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.request(Request::Export(21, PathBuf::from("unused.png")));

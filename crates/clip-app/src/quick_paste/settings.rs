@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable,
         input::{Input, InputState},
+        scroll::ScrollableElement,
         switch::Switch,
     },
     prelude::FluentBuilder as _,
@@ -173,8 +174,10 @@ fn row() -> Div {
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .min_h(px(28.))
+        .flex_wrap()
+        .gap_x(px(12.))
+        .gap_y(px(4.))
+        .min_h(px(32.))
         .flex_none()
 }
 
@@ -238,7 +241,7 @@ fn control(id: &'static str, cx: &App) -> Stateful<Div> {
 fn track(cx: &App) -> Div {
     choices()
         .gap(px(2.))
-        .p(px(3.))
+        .p(px(4.))
         .rounded(px(design::CORNER))
         .bg(cx.theme().muted)
 }
@@ -253,8 +256,8 @@ fn segment(id: &'static str, selected: bool, cx: &App) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .whitespace_nowrap()
-        .h(px(26.))
-        .px(px(10.))
+        .h(px(28.))
+        .px(px(8.))
         .rounded(px(design::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(12.))
@@ -284,9 +287,9 @@ fn choices() -> Div {
 impl QuickPasteWindow {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
-        self.error = None;
-        self.notice = None;
-        self.pending_choice = None;
+        self.clear_toast();
+        self.cancel_actions();
+        self.thumbs.retain_rows([], &self.ui, window, cx, false);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings.focus = Some(focus);
@@ -315,8 +318,7 @@ impl QuickPasteWindow {
     pub fn archiving(&mut self, action: Option<Archive>, cx: &mut Context<Self>) {
         self.settings.busy = action;
         self.settings.confirming = false;
-        self.error = None;
-        self.notice = None;
+        self.clear_toast();
         cx.notify();
     }
 
@@ -458,8 +460,7 @@ impl QuickPasteWindow {
         if let Some(focus) = &self.settings.focus {
             window.focus(focus, cx);
             self.settings.recording = Some(action);
-            self.error = None;
-            self.notice = None;
+            self.clear_toast();
             cx.notify();
         }
     }
@@ -723,6 +724,12 @@ impl QuickPasteWindow {
                                     control("record", cx)
                                         .font(design::mono())
                                         .min_w(px(112.))
+                                        .border_1()
+                                        .border_color(if recording {
+                                            cx.theme().ring
+                                        } else {
+                                            cx.theme().muted
+                                        })
                                         .when(recording, |el| {
                                             el.bg(cx.theme().list_active)
                                                 .text_color(cx.theme().primary)
@@ -825,8 +832,16 @@ impl QuickPasteWindow {
                                     .font(design::mono())
                                     .text_size(px(12.))
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(112.))
+                                    .id("rule-name")
                                     .truncate()
+                                    .tooltip({
+                                        let name = edit.clone();
+                                        move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(name.clone())
+                                                .build(window, cx)
+                                        }
+                                    })
                                     .child(edit.clone()),
                             )
                             .child(
@@ -1136,7 +1151,6 @@ impl QuickPasteWindow {
                 row()
                     .min_h(px(56.))
                     .py(px(8.))
-                    .flex_wrap()
                     .px(px(16.))
                     .border_b_1()
                     .border_color(t.border)
@@ -1176,7 +1190,6 @@ impl QuickPasteWindow {
                     ))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .bg(t.muted)
                     .child(
                         div().flex().justify_center().w_full().child(
@@ -1192,7 +1205,8 @@ impl QuickPasteWindow {
                                     |d, progress| d.opacity(0.65 + 0.35 * progress),
                                 ),
                         ),
-                    ),
+                    )
+                    .overflow_y_scrollbar(),
             )
             .when(p.edit.is_none(), |el| {
                 el.child(
@@ -1200,7 +1214,7 @@ impl QuickPasteWindow {
                         .border_t_1()
                         .border_color(t.border)
                         .px(px(16.))
-                        .h(px(design::FOOTER))
+                        .py(px(4.))
                         .min_h(px(design::FOOTER))
                         .child(hint(t::tabs(), cx))
                         .child(

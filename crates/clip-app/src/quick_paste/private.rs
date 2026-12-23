@@ -68,16 +68,18 @@ impl QuickPasteWindow {
 
     pub(super) fn open_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
-        self.error = None;
+        self.clear_toast();
+        self.clear_images(window, cx);
         self.private.open = true;
         self.private.focus = Some(cx.focus_handle());
-        self.pending_choice = None;
+        self.cancel_actions();
         self.password_field(window, cx);
         self.secret_command(Command::List);
         cx.notify();
     }
 
     fn lock_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_images(window, cx);
         self.private.state.permit.revoke();
         self.private.state.permit.generation += 1;
         self.private.state.revealed = None;
@@ -113,6 +115,9 @@ impl QuickPasteWindow {
     pub fn secrets(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.private.state.permit.generation;
         self.private.receive(state);
+        if self.private.open && !self.private.state.unlocked {
+            self.clear_images(window, cx);
+        }
         if self.private.open {
             if self.private.state.unlocked || previous != self.private.state.permit.generation {
                 self.clear_password(window, cx);

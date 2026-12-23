@@ -1,6 +1,6 @@
 use super::{Message, QuickPasteWindow};
 use crate::i18n as t;
-use crate::{design, media::Request, preview::Preview};
+use crate::{design, preview::Preview};
 use clip_core::{model::ClipLabel, query::Term};
 use gpui_kit::{
     component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
@@ -35,6 +35,7 @@ impl QuickPasteWindow {
                 let _ = this.update(cx, |view, cx| {
                     if view.can_hover() && view.get(index).is_some_and(|row| row.id == id) {
                         view.selected = index;
+                        view.regions.selection(cx);
                         view.selection.clear(index);
                         cx.notify();
                     }
@@ -46,6 +47,7 @@ impl QuickPasteWindow {
     pub fn set_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.hover_task = None;
         self.preview_open = enabled;
+        self.regions.all(cx);
         self.preview_failed = false;
         self.inspecting = None;
         self.original = false;
@@ -55,13 +57,20 @@ impl QuickPasteWindow {
     pub(crate) fn zoom_image(&mut self, id: i64, delta: f32, cx: &mut Context<Self>) {
         if let Some(preview) = self.preview.as_mut().filter(|p| p.id == id) {
             preview.zoom_by(delta);
+            self.regions.preview(cx);
             cx.notify();
         }
     }
 
     pub fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
         self.original = !self.original;
+        self.regions.preview(cx);
         cx.notify();
+    }
+
+    pub(super) fn clear_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_preview(window, cx);
+        self.thumbs.clear(window, cx);
     }
 
     pub(super) fn clear_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -71,7 +80,7 @@ impl QuickPasteWindow {
         if let Some(old) = self.preview.take()
             && let Some(image) = old.image
         {
-            cx.drop_image(image, Some(window));
+            self.thumbs.release(image, Some(window), cx);
         }
     }
 
@@ -90,6 +99,15 @@ impl QuickPasteWindow {
     pub(super) fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_hover() {
             self.hover_task = None;
+        }
+        if self.replacing()
+            && self.active
+            && self.preview_open
+            && self.text_edit.is_none()
+            && !self.private.open
+            && self.settings.focus.is_none()
+        {
+            return;
         }
         let selected = self.preview_id();
         if self.inspecting.is_some_and(|(id, _)| Some(id) != selected) {
@@ -112,20 +130,18 @@ impl QuickPasteWindow {
         self.inspecting = next;
         self.preview_failed = false;
         if let Some((id, original)) = next {
-            self.preview_failed = self
-                .ui
-                .try_send(Message::Inspect(Request::Inspect {
-                    ticket: self.preview_ticket,
-                    id,
-                    original,
-                    theme: cx.theme().highlight_theme.clone(),
-                }))
-                .is_err();
+            self.preview_failed = !self.thumbs.inspect(
+                self.preview_ticket,
+                id,
+                original,
+                cx.theme().highlight_theme.clone(),
+                &self.ui,
+            );
         }
     }
 
     pub fn inspected(&mut self, ticket: u64, result: Result<Box<Preview>>, cx: &mut Context<Self>) {
-        if ticket != self.preview_ticket || self.inspecting.is_none() {
+        if self.replacing() || ticket != self.preview_ticket || self.inspecting.is_none() {
             return;
         }
         // Input can change the selection before the next frame advances the ticket.
@@ -136,6 +152,7 @@ impl QuickPasteWindow {
         }
         match result {
             Ok(preview) => {
+                self.thumbs.remember(&preview, cx);
                 self.preview_failed = preview.image.is_none()
                     && self
                         .get(self.selected)
@@ -143,7 +160,7 @@ impl QuickPasteWindow {
                 if let Some(old) = self.preview.replace(preview)
                     && let Some(image) = old.image
                 {
-                    cx.drop_image(image, None);
+                    self.thumbs.release(image, None, cx);
                 }
             }
             Err(e) => {
@@ -151,11 +168,14 @@ impl QuickPasteWindow {
                 self.warn(t::preview_failed(e), cx);
             }
         }
-        cx.notify();
+        self.regions.preview(cx);
     }
 
     pub fn indexed(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.thumbs.invalidate(id, cx);
+        self.regions.list(cx);
         if self.inspecting.is_some_and(|(current, _)| current == id) {
+            self.regions.preview(cx);
             self.inspecting = None;
             cx.notify();
         }
@@ -185,7 +205,7 @@ impl QuickPasteWindow {
             |preview| preview.caption(),
         );
         let body = match &self.preview {
-            Some(preview) => preview.render(&self.ui, window, cx),
+            Some(preview) => preview.render(window, cx),
             None if self.preview_failed => div()
                 .flex()
                 .items_center()
@@ -222,8 +242,7 @@ impl QuickPasteWindow {
                 .into_any_element(),
         };
         div()
-            .w(px(360.))
-            .max_w(relative(0.44))
+            .w_full()
             .h_full()
             .flex_none()
             .flex()
@@ -289,18 +308,20 @@ impl QuickPasteWindow {
                             })),
                     ),
             )
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(div().flex_1().min_h_0().w_full().pb(px(16.)).child(body))
             .into_any_element()
     }
 
     pub fn enqueued(&mut self, entries: Vec<(i64, ClipLabel)>, cx: &mut Context<Self>) {
         let added = entries.len();
         self.queue.extend(entries);
+        self.regions.chrome(cx);
         self.status(t::enqueued(added, self.queue.entries().len()), cx);
     }
 
     pub fn queue_finished(&mut self, sent: bool, cx: &mut Context<Self>) -> Option<(usize, usize)> {
         let progress = self.queue.finish(sent);
+        self.regions.chrome(cx);
         if sent {
             self.notice = None;
         }

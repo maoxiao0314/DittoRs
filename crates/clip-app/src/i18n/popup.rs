@@ -8,6 +8,7 @@ clip_core::messages! {
     filter_ocr => "OCR", "识别文字";
     filter_pinned => "Pinned", "已置顶";
     filter_unpinned => "Unpinned", "未置顶";
+    type_all => "All", "全部";
     type_link => "Links", "链接";
     type_code => "Code", "代码";
     type_text => "Text", "文本";
@@ -77,6 +78,9 @@ clip_core::messages! {
     new_child => "New subgroup", "新建下级分组";
     rename_title => "Rename group", "重命名当前分组";
     delete_title => "Delete this group?", "删除当前分组？";
+    remove_clip => "Delete clip", "删除条目";
+    remove_title => "Delete this clip?", "删除这条记录？";
+    remove_hint => "This removes the clip from history and the paste queue. This action cannot be undone.", "这条内容将从历史记录和粘贴队列中移除。此操作无法撤销。";
     alias_title => "Alias · QuickPasteText", "快捷别名 · QuickPasteText";
     hotkey_title => "Global shortcut for this clip", "单条全局热键";
     all_history => "All history", "全部历史";

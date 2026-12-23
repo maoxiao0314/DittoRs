@@ -188,6 +188,93 @@ async fn exercise(
             }
         }
     }
+    // The old page stays visible during typing. Only a current query can paste.
+    let type_query = |value: &str, cx: &mut AsyncApp| -> Result<()> {
+        handle.update(cx, |_, window, cx| {
+            let input = view.read(cx).input.clone();
+            input.update(cx, |field, cx| {
+                field.set_value(value.to_owned(), window, cx);
+                cx.emit(super::InputEvent::Change);
+            });
+        })?;
+        Ok(())
+    };
+    let previous = view.read_with(cx, |v, _| v.version);
+    for input in ["a", "ab", "abc", "pin:false"] {
+        type_query(input, cx)?;
+    }
+    view.update(cx, |v, cx| {
+        assert!(v.debounce.task.is_some() && v.get(0).is_none());
+        v.receive(previous, Err(clip_store::StoreError::InvalidBlob), cx);
+        assert_eq!(v.display_row(0).map(|r| r.id), Some(ids[2]));
+        assert!(v.search_error.is_none());
+    });
+    cx.background_executor()
+        .timer(std::time::Duration::from_millis(100))
+        .await;
+    let Message::Page(version, result) = events.recv().await? else {
+        return Err(io::Error::other("expected a single debounced query").into());
+    };
+    view.update(cx, |v, cx| {
+        assert_eq!(v.version, version);
+        assert!(
+            v.debounce.task.is_none()
+                && v.filter.query.terms == [clip_core::query::Term::Pin(false)]
+        );
+        v.receive(version, result, cx);
+        assert_eq!(v.total, 3);
+    });
+    assert!(events.is_empty());
+    type_query("uncommitted", cx)?;
+    type_query("", cx)?;
+    assert!(view.read_with(cx, |v, _| v.debounce.task.is_none()
+        && v.pending.contains(&0)));
+    let Message::Page(version, result) = events.recv().await? else {
+        return Err(io::Error::other("expected an immediate empty query").into());
+    };
+    view.update(cx, |v, cx| v.receive(version, result, cx));
+
+    type_query("type:text", cx)?;
+    press("down", cx)?;
+    press("enter", cx)?;
+    let Message::Page(version, result) = events.recv().await? else {
+        return Err(io::Error::other("expected a search before paste").into());
+    };
+    view.update(cx, |v, cx| v.receive(version, result, cx));
+    assert!(matches!(events.try_recv(), Ok(Message::Choose(ref rows, _)) if rows == &[ids[1]]));
+    assert_eq!(view.read_with(cx, |v, _| v.selected), 1);
+    view.update(cx, |v, cx| v.refresh(cx));
+    press("enter", cx)?;
+    // A capture refreshed the page just before Enter. Bind to the visible ID.
+    let (rows, version, result) = match (events.try_recv()?, events.recv().await?) {
+        (Message::Choose(rows, _), Message::Page(version, result))
+        | (Message::Page(version, result), Message::Choose(rows, _)) => (rows, version, result),
+        _ => return Err(io::Error::other("unexpected action while refreshing").into()),
+    };
+    assert_eq!(rows, [ids[1]]);
+    let mut reordered = result?;
+    reordered.rows.swap(1, 2);
+    view.update(cx, |v, cx| v.receive(version, Ok(reordered), cx));
+    assert_eq!(view.read_with(cx, |v, _| v.selected), 2);
+    type_query("", cx)?;
+    let Message::Page(version, result) = events.recv().await? else {
+        return Err(io::Error::other("expected an unfiltered page").into());
+    };
+    view.update(cx, |v, cx| v.receive(version, result, cx));
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.pending_choice = Some((
+                Some(1),
+                history::Paste::new(clip_win32::PasteMode::Original),
+            ));
+            v.pending_enqueue = true;
+            v.prompt(super::Field::Remove(ids[1]), String::new(), window, cx);
+            assert!(v.pending_choice.is_none() && !v.pending_enqueue);
+        });
+        window.draw(cx).clear(cx);
+    })?;
+    press("escape", cx)?;
+    assert!(events.is_empty());
     for (key, index) in [
         ("ctrl-end", 2),
         ("ctrl-home", 0),
@@ -197,7 +284,9 @@ async fn exercise(
         press(key, cx)?;
         assert_eq!(view.read_with(cx, |v, _| v.selected), index);
     }
+    view.update(cx, |v, cx| v.warn("stale preview warning".into(), cx));
     press("f2", cx)?;
+    assert!(view.read_with(cx, |v, _| v.error.is_none() && v.toast_timeout.is_none()));
     let Message::Edit(Edit::ReadText(id, cancelled)) = events.try_recv()? else {
         return Err(io::Error::other("expected a text request").into());
     };
@@ -206,6 +295,7 @@ async fn exercise(
     assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
     cancelled.closed().await;
 
+    let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
     for (key, as_new) in [("ctrl-s", false), ("ctrl-shift-s", true)] {
         press("f2", cx)?;
         let Message::Edit(Edit::ReadText(id, reply)) = events.try_recv()? else {
@@ -214,7 +304,20 @@ async fn exercise(
         let text = "中文\r\n\t{\"id\": 42}";
         reply.try_send(Ok(text.into()))?;
         reply.closed().await;
-        handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+        let mode = if as_new { "light" } else { "dark" };
+        let theme = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
+        for dpi in [96, 120, 144] {
+            popup.simulate_dpi(dpi, false)?;
+            for language in [Language::ZhCn, Language::En] {
+                handle.update(cx, |_, window, cx| {
+                    crate::design::apply(&theme, window.appearance(), cx);
+                    view.update(cx, |v, cx| v.apply_language(language, window, cx));
+                    window.draw(cx).clear(cx);
+                    assert!(view.read(cx).text_edit.is_some());
+                    assert_eq!(window.scale_factor(), f32::from(dpi) / 96.);
+                })?;
+            }
+        }
         press(key, cx)?;
         let Message::Edit(Edit::SaveText(target, body, new, saved)) = events.try_recv()? else {
             return Err(io::Error::other("expected a text save").into());
@@ -467,7 +570,6 @@ async fn exercise(
     }
     press("left", cx)?;
     assert!(events.is_empty());
-    let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
     for dpi in [96, 120, 144] {
         // Native resizes can re-enter GPUI, so issue them outside the update.
         let (width, height) = popup.simulate_dpi(dpi, false)?;
@@ -507,8 +609,34 @@ async fn exercise(
                     );
                     crate::design::check_contrast(cx);
                 })?;
-                for _ in 0..5 {
+                for tab in 0..5 {
                     press("right", cx)?;
+                    if tab == 0 {
+                        handle.update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.start_recording(clip_win32::Shortcut::Edit, w, cx)
+                            });
+                            w.draw(cx).clear(cx);
+                            assert!(view.read(cx).recording());
+                        })?;
+                        press("escape", cx)?;
+                    }
+                    handle.update(cx, |_, window, cx| {
+                        for lines in [-3., 3.] {
+                            window.dispatch_event(
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position: point(px(200.), px(240.)),
+                                    delta: ScrollDelta::Lines(point(0., lines)),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            window.draw(cx).clear(cx);
+                        }
+                        assert!(
+                            view.read(cx).settings.focus.is_some() && view.read(cx).wheel.is_none()
+                        );
+                    })?;
                 }
             }
         }
@@ -548,7 +676,10 @@ async fn exercise(
         v.receive(version, Err(clip_store::StoreError::InvalidBlob), cx);
         assert_ne!(v.version, version);
         assert!(v.ids().is_empty() && v.get(v.selected).is_none());
-        v.choose(0, history::Paste::new(clip_win32::PasteMode::Original));
+        v.choose(
+            Some(0),
+            history::Paste::new(clip_win32::PasteMode::Original),
+        );
         assert!(events.is_empty(), "an invisible row must never be pasted");
     });
     for expected in ["pin:true", ""] {
@@ -577,6 +708,11 @@ async fn exercise(
                     (Language::En, "Check the value after pin:"),
                 ] {
                     view.update(cx, |v, cx| {
+                        v.config.density = if language == Language::En {
+                            super::Density::Compact
+                        } else {
+                            super::Density::Standard
+                        };
                         let version = v.version;
                         v.apply_language(language, window, cx);
                         assert_eq!(v.version, version);

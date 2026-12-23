@@ -209,35 +209,39 @@ impl Tree {
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<i64>,
+    positions: HashMap<i64, usize>,
     pub anchor: usize,
     pub ticket: u64,
     pub waiting: bool,
 }
 
 impl Selection {
-    pub fn order(&self, index: usize, id: i64) -> Option<usize> {
-        // Shift selection starts at the anchor, even for a reversed range.
-        // Check identity before falling back to arbitrary Ctrl-click order.
-        let offset = self.anchor.abs_diff(index);
-        if self.ids.get(offset) == Some(&id) {
-            Some(offset)
-        } else {
-            self.ids.iter().position(|&n| n == id)
-        }
+    pub fn order(&self, id: i64) -> Option<usize> {
+        self.positions.get(&id).copied()
+    }
+
+    pub fn replace(&mut self, ids: Vec<i64>) {
+        self.positions = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
+        self.ids = ids;
     }
 
     pub fn clear(&mut self, index: usize) {
         self.anchor = index;
         self.ids = Vec::new();
+        self.positions = HashMap::new();
         self.waiting = false;
     }
 
     pub fn toggle(&mut self, index: usize, id: i64) {
         self.anchor = index;
         self.waiting = false;
-        if let Some(position) = self.ids.iter().position(|&n| n == id) {
+        if let Some(position) = self.positions.remove(&id) {
             self.ids.remove(position);
+            for (n, &other) in self.ids.iter().enumerate().skip(position) {
+                self.positions.insert(other, n);
+            }
         } else {
+            self.positions.insert(id, self.ids.len());
             self.ids.push(id);
         }
     }
@@ -373,19 +377,30 @@ mod tests {
     fn range_positions_preserve_direction_and_identity_after_toggles() {
         let mut s = Selection::default();
         s.clear(101);
-        s.ids = vec![19, 33, 8];
-        assert_eq!(s.order(99, 8), Some(2));
-        assert_eq!(s.order(100, 33), Some(1));
-        assert_eq!(s.order(102, 33), Some(1)); // reordered in the database
-        assert_eq!(s.order(100, 8), Some(2));
-        assert_eq!(s.order(99, 77), None);
+        s.replace(vec![19, 33, 8]);
+        assert_eq!(s.order(8), Some(2));
+        assert_eq!(s.order(33), Some(1));
+        assert_eq!(s.order(77), None);
         s.toggle(100, 33);
-        assert_eq!(s.order(99, 8), Some(1));
+        assert_eq!(s.order(8), Some(1));
         s.clear(0);
-        s.ids = vec![8, 19, 33];
-        assert_eq!(s.order(2, 33), Some(2));
+        s.replace(vec![8, 19, 33]);
+        assert_eq!(s.order(33), Some(2));
         s.clear(2);
-        assert_eq!(s.order(2, 33), None);
+        assert_eq!(s.order(33), None);
+    }
+
+    #[test]
+    fn arbitrary_selection_has_one_position_per_id() {
+        let mut s = Selection::default();
+        s.replace((1..=10000).rev().collect());
+        s.toggle(1, 9999);
+        s.toggle(3, 9999);
+        assert_eq!(s.order(9999), Some(9999));
+        assert_eq!(s.order(9998), Some(1));
+        assert_eq!(s.order(0), None);
+        s.clear(1);
+        assert_eq!(s.order(1), None);
     }
 
     #[test]

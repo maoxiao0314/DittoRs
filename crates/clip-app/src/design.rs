@@ -14,7 +14,7 @@ pub const CORNER: f32 = 8.;
 pub const SMALL: f32 = 6.;
 
 pub fn transition() -> Animation {
-    Animation::new(Duration::from_millis(135)).with_easing(|t| 1. - (1. - t).powi(3))
+    Animation::new(Duration::from_millis(105)).with_easing(|t| 1. - (1. - t).powi(3))
 }
 
 const UI: &[&str] = &[
@@ -122,13 +122,13 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         let c = &mut theme.colors;
         c.background = colors
             .background
-            .map_or(tone(0xffffff, 0x1e2024), |v| rgb(v.0).into());
+            .map_or(tone(0xfcfcfd, 0x1c1e22), |v| rgb(v.0).into());
         c.foreground = colors
             .foreground
             .map_or(tone(0x1b1e26, 0xf1f2f6), |v| rgb(v.0).into());
         c.muted = colors
             .muted
-            .map_or(tone(0xf5f6f9, 0x181a1d), |v| rgb(v.0).into());
+            .map_or(tone(0xf3f5f8, 0x16181b), |v| rgb(v.0).into());
         c.muted_foreground = colors
             .muted_foreground
             .map_or(tone(0x565f6f, 0xafb5c0), |v| rgb(v.0).into());
@@ -141,7 +141,7 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         c.popover_foreground = c.foreground;
         c.border = colors
             .border
-            .map_or(tone(0xe4e7ed, 0x36393e), |v| rgb(v.0).into());
+            .map_or(tone(0xe2e5eb, 0x33373e), |v| rgb(v.0).into());
         c.cyan = tone(0x087288, 0x71cee3);
         c.magenta = tone(0x854893, 0xd3a4eb);
         c.green = tone(0x12734e, 0x70d6ac);

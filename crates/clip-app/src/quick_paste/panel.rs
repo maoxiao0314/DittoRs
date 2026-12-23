@@ -112,16 +112,22 @@ pub(super) enum Field {
     New(Option<i64>),
     Rename(i64),
     Delete(i64),
+    Remove(i64),
     Alias(i64),
     Hotkey(i64),
 }
 
 impl Field {
+    fn deleting(self) -> bool {
+        matches!(self, Self::Delete(_) | Self::Remove(_))
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::New(_) => tr::new_child(),
             Self::Rename(_) => tr::rename_title(),
             Self::Delete(_) => tr::delete_title(),
+            Self::Remove(_) => tr::remove_title(),
             Self::Alias(_) => tr::alias_title(),
             Self::Hotkey(_) => tr::hotkey_title(),
         }
@@ -134,6 +140,7 @@ impl Field {
             Self::New(parent) => Edit::Create(parent, value.into()),
             Self::Rename(id) => Edit::Rename(id, value.into()),
             Self::Delete(id) => Edit::Delete(id),
+            Self::Remove(id) => Edit::Remove(id),
             Self::Alias(id) => Edit::Alias(id, optional()),
             Self::Hotkey(id) => Edit::Bind(id, optional()),
         }
@@ -250,7 +257,8 @@ impl QuickPasteWindow {
         };
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(cursor, ScrollStrategy::Nearest);
-        self.pending_choice = None;
+        self.cancel_actions();
+        self.regions.chrome(cx);
         self.panel = Some(Panel::Menu(Menu {
             kind,
             choices,
@@ -268,7 +276,8 @@ impl QuickPasteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(field, Field::Delete(_)) {
+        self.cancel_actions();
+        if field.deleting() {
             window.focus(&self.modal, cx);
         } else {
             self.editor.update(cx, |input, cx| {
@@ -277,6 +286,7 @@ impl QuickPasteWindow {
                 input.select_all(window, cx);
             });
         }
+        self.regions.chrome(cx);
         self.panel = Some(Panel::Form(field, initial));
         cx.notify();
     }
@@ -292,6 +302,7 @@ impl QuickPasteWindow {
         };
         self.focus(window, cx);
         let edit = match panel {
+            Panel::Form(field, _) if field.deleting() => field.edit(""),
             Panel::Form(field, _) => field.edit(&self.editor.read(cx).value()),
             Panel::Menu(menu) => {
                 let Some(choice) = menu.choices.get(index.unwrap_or(menu.cursor)) else {
@@ -322,7 +333,7 @@ impl QuickPasteWindow {
     ) {
         let key = key.key.as_str();
         if let Some(Panel::Form(field, _)) = &self.panel
-            && !matches!(field, Field::Delete(_))
+            && !field.deleting()
             && (self.editor.read(cx).is_composing() || !matches!(key, "enter" | "escape"))
         {
             return;
@@ -375,6 +386,10 @@ impl QuickPasteWindow {
         command: Command,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let icon_only = matches!(
+            command,
+            Command::Menu | Command::Groups | Command::Special | Command::Preview | Command::New
+        );
         let t = cx.theme();
         div()
             .id(label)
@@ -400,31 +415,34 @@ impl QuickPasteWindow {
             .hover(|s| s.bg(t.list_hover).text_color(t.foreground))
             .active(|s| s.bg(t.list_active))
             .when(
-                self.panel.is_none()
-                    && !self.queue_panel
-                    && matches!(command, Command::Menu | Command::Groups),
+                self.panel.is_none() && !self.queue_panel && icon_only,
                 |d| d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
             .child(command_icon(command).with_size(px(16.)))
-            .when(!matches!(command, Command::Menu | Command::Groups), |d| {
-                d.child(label)
-            })
+            .when(!icon_only, |d| d.child(label))
     }
 
     pub(super) fn breadcrumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let trail = self.tree.trail(self.group);
+        let show_types = self.group.is_none()
+            && self.filter.scope.alias.is_none()
+            && self.search_error.is_none();
         let theme = cx.theme();
         div()
             .flex()
             .items_center()
+            .w_full()
             .h(px(40.))
             .flex_none()
             .px(px(8.))
             .gap(px(4.))
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
-            .child(self.button(tr::all_history(), Command::Open(None), cx))
+            .when(show_types, |d| d.child(self.type_filters(cx)))
+            .when(!show_types, |d| {
+                d.child(self.button(tr::all_history(), Command::Open(None), cx))
+            })
             .when(trail[0].is_some_and(|g| g.parent_id.is_some()), |el| {
                 el.child(self.button("…", Command::Groups, cx))
             })
@@ -590,9 +608,10 @@ impl QuickPasteWindow {
 
     fn form_content(&self, field: Field, initial: &str, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let deleting = matches!(field, Field::Delete(_));
+        let deleting = field.deleting();
         let hint = match field {
             Field::Delete(_) => tr::delete_hint(initial),
+            Field::Remove(_) => tr::remove_hint().into(),
             Field::New(_) | Field::Rename(_) => tr::duplicate_names().into(),
             Field::Alias(_) => tr::alias_help().into(),
             Field::Hotkey(_) => tr::hotkey_help().into(),

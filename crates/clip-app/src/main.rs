@@ -51,11 +51,13 @@ enum Message {
     Preview(bool),
     Resize((u32, u32), bool),
     Inspect(media::Request),
+    Removed(i64),
+    Thumbnail(media::RowImage),
     Inspected(u64, Result<Box<preview::Preview>>),
     ToggleZoom,
     Pin(i64),
     Pinned(i64, Arc<RenderImage>),
-    CopyImage(i64),
+    CopyClip(i64),
     SaveImage(i64),
     Prune,
     CopyOcr(i64),
@@ -389,6 +391,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     }
                     view.update(cx, |v, cx| {
                         v.config = config.clone();
+                        v.preferences_changed(cx);
                         if language_changed {
                             v.apply_language(next_language, window, cx);
                         }
@@ -430,6 +433,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 }
                 preview = enabled;
             }
+            Message::Thumbnail(result) => view.update(cx, |v, cx| v.thumbnail(result, cx)),
+            Message::Removed(id) => view.update(cx, |v, cx| v.removed(id, cx)),
             Message::Inspect(request) => media.request(request),
             Message::Inspected(ticket, result) => {
                 view.update(cx, |v, cx| v.inspected(ticket, result, cx))
@@ -449,7 +454,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     media.save_image(id, popup);
                 }
             }
-            Message::CopyImage(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
+            Message::CopyClip(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
             Message::CopyOcr(id) => {
                 media.recognize(id, media::Recognition::Copy, config.sensitive_policy)
             }

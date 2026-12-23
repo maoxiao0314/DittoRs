@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use async_channel::Sender;
 use clip_core::{
     color,
     model::{FormatKind, PasteTransform},
@@ -22,11 +21,12 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use crate::{Message, QuickPasteWindow, design, i18n as t};
+use crate::{QuickPasteWindow, design, i18n as t};
 
 pub struct Preview {
     pub id: i64,
     pub image: Option<Arc<RenderImage>>,
+    pub(crate) thumbnail: Option<crate::media::Thumbnail>,
     original: bool,
     zoom: f32,
     kind: FormatKind,
@@ -107,16 +107,24 @@ impl Metadata {
 }
 
 /// Run from the media worker, including all text shaping inputs and bitmap conversion.
-pub fn build(db: &Reader, id: i64, original: bool, theme: &HighlightTheme) -> Result<Preview> {
+pub fn build(
+    db: &Reader,
+    id: i64,
+    original: bool,
+    theme: &HighlightTheme,
+    cached: Option<crate::media::Thumbnail>,
+) -> Result<Preview> {
     let mut details = db.details(id)?;
+    let mut thumbnail = None;
     let mut image = None;
     let mut dimensions = None;
     let mut image_error = None;
     let text = if details.kind == FormatKind::Image {
-        match db.picture(id, (!original).then_some(720)) {
+        match crate::media::preview_image(db, &details, original, cached) {
             Ok(picture) => {
-                dimensions = Some((picture.width, picture.height));
-                image = Some(render_image(picture.pixels));
+                dimensions = Some(picture.dimensions);
+                image = Some(picture.image.clone());
+                thumbnail = picture.hash.is_some().then_some(picture);
             }
             Err(error) => image_error = Some(error),
         }
@@ -127,6 +135,7 @@ pub fn build(db: &Reader, id: i64, original: bool, theme: &HighlightTheme) -> Re
     Ok(Preview {
         id,
         image,
+        thumbnail,
         original,
         zoom: 1.,
         kind: details.kind,
@@ -153,33 +162,29 @@ fn language(text: &mut String) -> Option<&'static str> {
     snippet_language(start)
 }
 
-pub(super) fn snippet_language(start: &str) -> Option<&'static str> {
-    let first = start
-        .lines()
-        .take(12)
-        .find(|s| !s.trim().is_empty() && !s.starts_with("//") && !s.starts_with("# "))
-        .unwrap_or(start);
-    let prefix = first.split_whitespace().next()?.to_ascii_lowercase();
-    match prefix.as_str() {
-        "use" | "mod" | "fn" | "impl" | "pub" | "struct" | "enum" | "trait" | "let"
-            if !first.contains("=>") =>
-        {
-            Some("rust")
-        }
-        "def" | "class" | "from" | "import" | "print" | "elif" => Some("python"),
-        "export" | "var" | "let" | "const" | "function" | "document" | "async" => {
-            Some("javascript")
-        }
-        "select" | "with" | "insert" | "update" | "create" | "delete" | "alter" | "drop" => {
-            Some("sql")
-        }
-        _ if start.starts_with("print(") || start.starts_with("#!/usr/bin/env python") => {
-            Some("python")
-        }
-        _ if start.starts_with("console.") || start.contains("=>") => Some("javascript"),
-        _ if start.starts_with("#[") || start.starts_with("println!(") => Some("rust"),
-        _ => None,
-    }
+pub(super) use clip_core::query::snippet_language;
+
+pub(crate) fn swatch(value: u32, size: f32, cx: &App) -> Div {
+    let radius = px(design::SMALL);
+    let theme = cx.theme();
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded(radius)
+        .when(value as u8 != 255, |d| {
+            d.bg(checkerboard(
+                theme.foreground.opacity(0.08),
+                if size < 64. { 4. } else { 8. },
+            ))
+        })
+        .child(
+            div()
+                .size_full()
+                .rounded(radius)
+                .bg(rgba(value))
+                .border_1()
+                .border_color(theme.foreground.opacity(0.16)),
+        )
 }
 
 const BLOCK_ROWS: usize = 128;
@@ -392,31 +397,9 @@ impl Preview {
         self.zoom = zoom_step(self.zoom, delta);
     }
 
-    pub fn render(
-        &self,
-        ui: &Sender<Message>,
-        window: &mut Window,
-        cx: &Context<QuickPasteWindow>,
-    ) -> AnyElement {
+    pub fn render(&self, window: &mut Window, cx: &Context<QuickPasteWindow>) -> AnyElement {
         let theme = cx.theme();
         let id = self.id;
-        let button = |label: &'static str, event: fn(i64) -> Message| {
-            let ui = ui.clone();
-            div()
-                .id(label)
-                .flex_none()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .rounded(px(design::SMALL))
-                .px(px(8.))
-                .py(px(4.))
-                .text_color(theme.primary)
-                .hover(|s| s.bg(theme.list_active))
-                .on_click(move |_, _, _| {
-                    let _ = ui.try_send(event(id));
-                })
-                .child(label)
-        };
         let height = (f32::from(window.viewport_size().height) * 0.4).clamp(128., 240.);
         let card = || {
             div()
@@ -433,50 +416,30 @@ impl Preview {
             .flex_col()
             .gap(px(12.))
             .px(px(16.))
-            .pb(px(16.))
+            .pb(px(4.))
             .text_size(px(12.))
             .text_color(theme.foreground)
             .when_some(self.image_error.as_ref(), |d, error| {
                 d.child(div().text_color(theme.danger).child(t::image_failed(error)))
             })
+            .when(self.color.is_none(), |d| {
+                d.child(QuickPasteWindow::preview_bar(
+                    id,
+                    self.kind,
+                    self.image.as_ref().map(|_| self.original),
+                    !self.body.text.is_empty(),
+                    cx,
+                ))
+            })
             .when_some(self.color, |d, value| {
-                let [r, g, b, a] = value.to_be_bytes();
-                let hex = if a == 255 {
-                    format!("#{:06X}", value >> 8)
-                } else {
-                    format!("#{value:08X}")
-                };
-                let literal = self.body.text.trim();
-                let detail = if !literal.starts_with('#') {
-                    literal.to_owned()
-                } else if a == 255 {
-                    format!("rgb({r}, {g}, {b})")
-                } else {
-                    format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.)
-                };
                 d.child(
                     card()
-                        .p(px(12.))
-                        .child(
-                            div()
-                                .rounded(px(design::SMALL))
-                                .bg(checkerboard(theme.border, 8.))
-                                .child(
-                                    div().h(px(112.)).rounded(px(design::SMALL)).bg(rgba(value)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pt(px(12.))
-                                .font(design::mono())
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .flex_wrap()
-                                .gap(px(design::GRID))
-                                .child(hex)
-                                .child(div().text_color(theme.muted_foreground).child(detail)),
-                        ),
+                        .p(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(swatch(value, 112., cx).w_full())
+                        .child(QuickPasteWindow::color_actions(id, value, cx)),
                 )
             })
             .when_some(
@@ -521,22 +484,6 @@ impl Preview {
                             .into_any_element()
                     };
                     d.child(card().p(px(6.)).child(picture))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_wrap()
-                                .gap(px(design::GRID))
-                                .child(button(if self.original { t::fit() } else { "1:1" }, |_| {
-                                    Message::ToggleZoom
-                                }))
-                                .child(button(t::popup::overlay(), Message::Pin))
-                                .child(button(t::editor::save_image(), Message::SaveImage))
-                                .child(button(t::recognize(), Message::Ocr))
-                                .when(!self.body.text.is_empty(), |d| {
-                                    d.child(button(t::copy_ocr(), Message::CopyOcr))
-                                }),
-                        )
                         .when(self.original, |d| {
                             d.child(
                                 div()
@@ -615,6 +562,7 @@ impl Preview {
                             .child(div().font(design::mono()).child(sizes.clone()))
                     })),
             )
+            .child(div().flex_none().h(px(4.)))
             .overflow_y_scrollbar()
             .id(("preview", id as u64))
             .into_any_element()
@@ -688,7 +636,7 @@ mod tests {
         ])?;
         let reader = db.reader()?;
         let theme = HighlightTheme::default_light();
-        let json = build(&reader, ids[0], false, &theme)?;
+        let json = build(&reader, ids[0], false, &theme, None)?;
         assert_eq!(json.body.language, Some("json"));
         assert_eq!(json.caption(), "JSON");
         assert!(
@@ -701,7 +649,7 @@ mod tests {
         for row in json.body.rows(0..json.body.line_count) {
             let _line = json.body.line(row);
         }
-        let long = build(&reader, ids[1], false, &theme)?;
+        let long = build(&reader, ids[1], false, &theme, None)?;
         assert_eq!(long.body.text, text);
         assert!(long.body.line_count > 1000);
         assert!(
@@ -709,7 +657,7 @@ mod tests {
                 .rows(0..long.body.line_count)
                 .all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
         );
-        let swatch = build(&reader, ids[2], false, &theme)?;
+        let swatch = build(&reader, ids[2], false, &theme, None)?;
         assert_eq!(swatch.color, Some(0x00ff00ff));
         assert!(matches!(swatch.caption().as_str(), "Color" | "颜色"));
         assert_eq!(swatch.body.text, "hsl(120, 100%, 50%)");
