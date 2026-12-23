@@ -108,8 +108,8 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | Filters | Try `note:待复核 alias:bench` in synthetic history. Toggle **Only pinned** with Ctrl+Shift+P and verify the other terms survive. Protect one clip with Ctrl+D and search `keep:true`. Check that Alt+Q still searches for an exact alias. |
 | Settings and focus | Press Ctrl+, and switch tabs with the arrow keys. Change the Windows theme while following system appearance. Try a busy shortcut and check that the draft and previous binding survive. Cancel each file picker and close the vault with Esc. Typing should return to the intended field. |
 | Panel changes | Hover over each toolbar icon until its tip appears. Click to open Settings, the queue and the vault in turn. Check that the old tip disappears, then press Esc. Right-click a result and check that its menu highlight spans the row and shortcuts line up on the right. |
-| Scrolling | With a long history and F3 preview open, rest the pointer on a result. Move with the arrow keys, then scroll in both directions. Check that the pointer does not change selection while stationary. A wheel reversal should stop the previous motion. Check pixel scrolling on a touchpad. Turn off Windows animation effects, reopen history and repeat. |
-| Groups | Use Ctrl+G, Ctrl+F7 and F2 to navigate, create and rename. Ctrl+Shift+M must reject a move into a descendant. Ctrl+M moves clips. Deleting a group with Ctrl+Delete should move its contents up one level. |
+| Scrolling | With a long history and F3 preview open, rest the pointer on a result. Move with the arrow keys, then scroll in both directions. Check that the pointer does not change selection while stationary. A wheel reversal should stop the previous motion. Spin the wheel across several pages, reverse direction and stop. The list should stop immediately and load only the resting viewport’s thumbnails. Check pixel scrolling on a touchpad. Turn off Windows animation effects, reopen history and repeat. |
+| Groups | Use Ctrl+G, Ctrl+F7 and Shift+F2 to navigate, create and rename. Ctrl+Shift+M must reject a move into a descendant. Ctrl+M moves clips. Deleting a group with Ctrl+Delete should move its contents up one level. |
 | Pinning | Pin two clips with Ctrl+T. Ctrl+Shift+↑ or ↓ changes their order only in that group. Toggle retention with Ctrl+D and confirm it survives a restart. |
 | Selections | Ctrl+click rows 3, 1 and 2. Enter pastes in that order. Ctrl+Shift+Enter reverses it. Change `separator` and repeat. Shift+select more than 96 rows to span pages. |
 | Concurrent updates | While a range is selected, append a synthetic record to the same test profile with the CLI. Press Shift+Page Down or Ctrl+Shift+End. A stale range must be cancelled and the results refreshed before another paste or enqueue. Check Ctrl+Home and Ctrl+End after the refresh. |
@@ -127,6 +127,16 @@ For privacy markers and sample formats, run [the sample script](../scripts/Send-
 
 ## Bilingual screenshots
 
+Run the following on an unlocked Windows desktop with PowerShell 7. Keep the pointer outside the popup. The script creates a capture-disabled synthetic profile, targets only its own window, prints the output directory and removes the temporary profile. The default run produces four PNGs. Add `-IncludePanels` to include F2 and the five settings tabs. Review the pinned JSON selection, thumbnail, swatch, shortcuts and metadata before replacing the files in `assets/screenshots/`.
+
+```powershell
+cargo build --locked --release --workspace
+cargo build --locked -p clip-store --example screenshot
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1
+```
+
+The screenshot script leaves the clipboard alone. Use the [paste test](#optional-paste-test) separately. To explore the profile interactively, use the manual procedure below.
+
 From the repository root in Windows PowerShell, create a new profile with eight synthetic clips. The example refuses an existing directory and sets both clipboard capture limits to zero. Quit other instances first to avoid hotkey conflicts.
 
 ```powershell
@@ -138,7 +148,7 @@ cargo run --locked -p clip-store --example screenshot -- $demo
 
 Open history with Ctrl+Alt+F8. Keep the pinned JSON clip selected and the preview open. Press Ctrl+, and choose **General → Language** or **常规 → 语言**. Select English or 简体中文, switch themes, then press Esc to return. Wait for notifications to fade before capturing the window.
 
-Check the narrow layout with F3 at 100%, 125% and 150%. Search for `type:text app:Code pin:true`, remove one chip and add a long unmatched `group:` filter. Check that the clear action, settings shortcuts and tray labels stay readable. Return to Auto, then verify that editing `language` in the test profile updates an open view without deleting search text or changing selection.
+Check both densities with F3 at 100%, 125% and 150%. Try `type:link` and `type:code`, then switch to All and verify the remaining conditions. Type rapidly and press Down and Enter before the results arrive. Check that only the intended second result is pasted into an empty test field. Check the narrow layout, shortcut recording, long process names and F2 in each language. Search for `type:text app:Code pin:true`, remove one chip and add a long unmatched `group:` filter. Check that the clear action, settings shortcuts and tray labels stay readable. Return to Auto, then verify that editing `language` in the test profile updates an open view without deleting search text or changing selection.
 
 ## Focus and idle resources
 

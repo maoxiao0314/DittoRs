@@ -1,8 +1,9 @@
 //! Create a new, capture-disabled profile for bilingual screenshots.
 use std::{env, error::Error, fs, path::PathBuf};
 
-use clip_core::model::ClipItem;
+use clip_core::model::{ClipFormat, ClipItem, FormatKind};
 use clip_store::Store;
+use image::{Rgb, RgbImage};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(
@@ -30,7 +31,7 @@ max_total_bytes = 0
             concat!(
                 r#"{"name":"DittoRs","version":""#,
                 env!("CARGO_PKG_VERSION"),
-                r#"","platform":"Windows 11","languages":["en","zh-CN"]}"#
+                r#"","platform":"Windows 11","offline":true}"#
             ),
             "Code.exe",
             2,
@@ -40,7 +41,6 @@ max_total_bytes = 0
         ("fn double(n: u32) -> u32 { n * 2 }", "Code.exe", 19),
         ("https://github.com/maoxiao0314/DittoRs", "msedge.exe", 25),
         ("周五 10:30 · Design review", "Teams.exe", 42),
-        ("Release notes · 更新说明", "Notepad.exe", 65),
         ("SELECT * FROM clips LIMIT 10", "Code.exe", 130),
     ]
     .map(|(text, app, minutes)| {
@@ -53,6 +53,37 @@ max_total_bytes = 0
     items[0].is_sticky = true;
     items[0].sticky_order = 1.;
     items[0].quick_paste_key = Some("release".into());
-    Store::open(&dir)?.insert_batch(&items)?;
+    let mut samples = Vec::from(items);
+    let mut png = std::io::Cursor::new(Vec::new());
+    let landscape = RgbImage::from_fn(960, 640, |x, y| {
+        let (x, y) = (x as i32, y as i32);
+        Rgb(if y > 304 + (x - 658).abs() / 2 {
+            [39, 83, 117]
+        } else if y > 256 + (x - 280).abs() / 2 {
+            [61, 145, 159]
+        } else if (x - 586).pow(2) + (y - 193).pow(2) < 90 * 90 {
+            [245, 165, 76]
+        } else {
+            [196, 225, 243]
+        })
+    });
+    landscape.write_to(&mut png, image::ImageFormat::Png)?;
+    let created = jiff::Timestamp::now().as_millisecond() - 8 * 60_000;
+    samples.push(ClipItem {
+        primary_kind: FormatKind::Image,
+        formats: vec![ClipFormat {
+            name: "PNG".into(),
+            data: png.into_inner(),
+            win_format_id: None,
+            priority: 1,
+        }],
+        image_width: Some(960),
+        image_height: Some(640),
+        source_app: Some("Photos.exe".into()),
+        created_at_ms: created,
+        last_used_at_ms: created,
+        ..Default::default()
+    });
+    Store::open(&dir)?.insert_batch(&samples)?;
     Ok(())
 }
