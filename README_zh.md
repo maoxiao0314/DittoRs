@@ -11,7 +11,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理�
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/DittoRs-0.5.1-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/dittors-v0.5.1-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/SHA256SUMS.txt) · [Scoop](#scoop)
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/DittoRs-0.5.2-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/dittors-v0.5.2-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 

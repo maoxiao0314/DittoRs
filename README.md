@@ -11,7 +11,7 @@ A native **Windows 11 x64** clipboard manager built with Rust and GPUI. It runs 
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/DittoRs-0.5.1-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/dittors-v0.5.1-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/SHA256SUMS.txt) · [Scoop](#scoop)
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/DittoRs-0.5.2-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/dittors-v0.5.2-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 

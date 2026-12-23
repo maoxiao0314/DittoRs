@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.2 · Credential detection and tray clicks
+
+**Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.2/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.2/README_zh.md)
+
+- Credential detection now recognizes tokens next to Chinese text and after a list hyphen, including Slack tokens. Ordinary shell paths and hyphenated identifiers still pass through. The fix applies to new captures and leaves existing history unchanged.
+- After the taskbar overflow panel dismisses history, clicking the tray icon a few seconds later keeps history closed. Switching to another app ends that interaction immediately.
+
 ## v0.5.1 · Capture, window sizing and draft fixes
 
 **Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.1/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.1/README_zh.md)
