@@ -1,5 +1,7 @@
 # Architecture
 
+See the [proposed search, paste and background scheduling design in Chinese](INTERACTION_ARCHITECTURE.zh-CN.md) for the next iteration and its storage experiments. This page describes the current implementation.
+
 DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
 
 | Crate | Responsibility |
