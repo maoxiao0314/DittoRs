@@ -76,9 +76,77 @@ fn fraction(s: &str, max: f32) -> Option<f32> {
     (0.0..=1.0).contains(&value).then_some(value)
 }
 
+pub fn hex(value: u32) -> String {
+    if value as u8 == 255 {
+        format!("#{:06X}", value >> 8)
+    } else {
+        format!("#{value:08X}")
+    }
+}
+
+fn css(name: &str, channels: String, alpha: u8) -> String {
+    if alpha == 255 {
+        format!("{name}({channels})")
+    } else {
+        let opacity = (f64::from(alpha) / 255. * 1000.).round() / 1000.;
+        format!("{name}a({channels}, {opacity})")
+    }
+}
+
+pub fn rgb(value: u32) -> String {
+    let [r, g, b, a] = value.to_be_bytes();
+    css("rgb", format!("{r}, {g}, {b}"), a)
+}
+
+pub fn hsl(value: u32) -> String {
+    let [r, g, b, a] = value.to_be_bytes();
+    let [r, g, b] = [r, g, b].map(f64::from);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let lightness = (max + min) / 510.;
+    let (hue, saturation) = if delta == 0. {
+        (0., 0.)
+    } else {
+        let sector = if max == r {
+            ((g - b) / delta).rem_euclid(6.)
+        } else if max == g {
+            (b - r) / delta + 2.
+        } else {
+            (r - g) / delta + 4.
+        };
+        (sector * 60., delta / (255. - (max + min - 255.).abs()))
+    };
+    let [h, s, l] = [hue, saturation * 100., lightness * 100.].map(|x| (x * 100.).round() / 100.);
+    css("hsl", format!("{h}, {s}%, {l}%"), a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_actions_emit_css_and_round_trip_all_channels() {
+        assert_eq!(hex(0x00ff00ff), "#00FF00");
+        assert_eq!(hex(0x00000008), "#00000008");
+        assert_eq!(rgb(0x0000ffff), "rgb(0, 0, 255)");
+        assert_eq!(rgb(0xff000080), "rgba(255, 0, 0, 0.502)");
+        assert_eq!(hsl(0x00ff00ff), "hsl(120, 100%, 50%)");
+        assert_eq!(hsl(0), "hsla(0, 0%, 0%, 0)");
+        for value in (0..=255u8).flat_map(|c| {
+            [
+                u32::from_be_bytes([c, c, c, c]),
+                u32::from_be_bytes([c, 0, 255, c]),
+                u32::from_be_bytes([255, c, 1, c]),
+                u32::from_be_bytes([0, 255, c, c]),
+                u32::from_be_bytes([c, c.wrapping_mul(13), c.wrapping_mul(79), c]),
+            ]
+        }) {
+            for s in [hex(value), rgb(value), hsl(value)] {
+                assert_eq!(parse(&s), Some(value), "{s}");
+            }
+        }
+    }
 
     #[test]
     fn rejects_misplaced_alpha_separators_and_repeated_units() {
