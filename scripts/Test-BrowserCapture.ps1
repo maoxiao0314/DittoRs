@@ -170,6 +170,52 @@ print(f'captured={len(rows)} exact_order={ok} privacy_marker={private}')
 sys.exit(0 if ok and private else 1)
 '@ | python -I - $work
     if ($LASTEXITCODE) { throw 'Capture or privacy assertion failed.' }
+
+    # Let Windows synthesize its own DIB and DIBV5 layouts, then offer the same pixels as PNG.
+    $bitmap = [Drawing.Bitmap]::new(160, 90)
+    $png = [IO.MemoryStream]::new()
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $graphics.Clear([Drawing.Color]::RoyalBlue)
+            $graphics.FillRectangle([Drawing.Brushes]::Gold, 10, 15, 30, 40)
+        } finally { $graphics.Dispose() }
+        $bitmap.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+        $png.Position = 0
+        [Windows.Forms.Clipboard]::SetImage($bitmap)
+        Start-Sleep -Milliseconds 350
+        $data = [Windows.Forms.DataObject]::new()
+        $data.SetData('PNG', $false, $png)
+        [Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 30)
+    } finally {
+        $bitmap.Dispose()
+        $png.Dispose()
+    }
+    Start-Sleep -Milliseconds 350
+    $text = 'Synthetic browser two-phase text'
+    [Windows.Forms.Clipboard]::SetText($text)
+    Start-Sleep -Milliseconds 350
+    $data = [Windows.Forms.DataObject]::new()
+    $data.SetText($text)
+    $data.SetData('HTML Format', $false, "<b>$text</b>")
+    [Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 30)
+    @'
+import sqlite3, sys, time
+from pathlib import Path
+db = sqlite3.connect((Path(sys.argv[1]) / 'history.db').as_uri() + '?mode=ro', uri=True)
+for _ in range(80):
+    entries = [set(r[0].split(',')) for r in db.execute(
+        "SELECT group_concat(format_name) FROM clip_formats GROUP BY clip_id ORDER BY clip_id")]
+    if len(entries) >= 12 and 'HTML Format' in entries[-1]:
+        break
+    time.sleep(0.1)
+db.close()
+image = len(entries) == 12 and 'PNG' in entries[-2] and bool({'CF_DIB', 'CF_DIBV5'} & entries[-2])
+text = len(entries) == 12 and {'CF_UNICODETEXT', 'HTML Format'} <= entries[-1]
+print(f'total={len(entries)} staged_image_merge={image} staged_text_merge={text}')
+sys.exit(0 if image and text else 1)
+'@ | python -I - $dir
+    if ($LASTEXITCODE) { throw 'Staged clipboard formats did not merge.' }
 } finally {
     if ($browser -and !$browser.HasExited) {
         $browser.Kill($true)

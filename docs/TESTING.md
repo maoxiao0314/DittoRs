@@ -27,7 +27,7 @@ The script sends a hotkey message directly to the test listener. Verify the phys
 
 ## Browser capture and demo recording
 
-Use an unlocked Windows desktop. Exit DittoRs first. The Edge check and the demo **replace the clipboard**. They use disposable profiles. Leave the test windows focused. The browser check uses a local page and Python to verify ten ordered copies and exclusion of a privacy-marked entry. If a copy is missing, check the data directory for `capture.log` before sharing diagnostics. It records reason codes without clipboard text.
+Use an unlocked Windows desktop. Exit DittoRs first. The Edge check and the demo **replace the clipboard**. They use disposable profiles. Leave the test windows focused. The browser check uses a local page and Python to verify ten ordered copies, exclusion of a privacy-marked entry and merging of bitmap/PNG and text/HTML writes. If a copy is missing, check the data directory for `capture.log` before sharing diagnostics. It records reason codes without clipboard text.
 
 ```powershell
 cargo build --locked --release --workspace

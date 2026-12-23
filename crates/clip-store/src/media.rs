@@ -210,16 +210,13 @@ pub(crate) fn capture_pixels(item: &clip_core::model::ClipItem) -> Option<Pictur
 }
 
 fn decode_payload(mut data: Cow<'_, [u8]>, dib: bool, max_edge: Option<u32>) -> Result<Picture> {
-    // image skips twelve extra mask bytes on V4/V5 DIBs with inline masks.
-    // Present a V3 header directly before the pixels. Only copy borrowed
-    // clipboard data for this repair, keeping the original bytes for replay.
+    // Present a V3 header directly before the pixels for both Windows layouts.
+    // Keep the original DIB untouched for replay.
     if dib
         && data.len() as u64 <= MAX_PAYLOAD
-        && let Some(size @ (108 | 124)) = data.first_chunk().copied().map(u32::from_le_bytes)
-        && data.len() >= size as usize
-        && data[16..20] == 3u32.to_le_bytes()
+        && let Some(offset) = crate::dib::bitfield_pixels(&data)
     {
-        let start = size as usize - 56;
+        let start = offset - 56;
         let buffer = data.to_mut();
         buffer.copy_within(..56, start);
         buffer[start..start + 4].copy_from_slice(&56u32.to_le_bytes());
@@ -471,6 +468,41 @@ mod tests {
         let bad = db.capture(&damaged)?;
         assert_ne!(bad, id);
         assert_eq!(bad, db.capture(&damaged)?);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_dibv5_with_repeated_masks_merges_with_png_without_shifting_pixels() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut bitmap = dib(124, 2);
+        bitmap[14] = 32;
+        bitmap[16] = 3;
+        let masks = [0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0];
+        bitmap[40..52].copy_from_slice(&masks);
+        bitmap.splice(124..124, masks);
+        let id = db.capture(&image(vec![format("CF_DIBV5", bitmap.clone())]))?;
+        let pixels = RgbaImage::from_fn(1, 2, |_, y| {
+            if y == 0 {
+                Rgba([0, 0, 255, 255])
+            } else {
+                Rgba([255, 0, 0, 255])
+            }
+        });
+        assert_eq!(db.reader()?.picture(id, None)?.pixels, pixels);
+        let mut png = Cursor::new(Vec::new());
+        pixels.write_to(&mut png, ImageFormat::Png)?;
+        assert_eq!(
+            db.capture(&image(vec![format("PNG", png.into_inner())]))?,
+            id
+        );
+        assert!(db.load(id)?.formats.iter().any(|f| f.data == bitmap));
+
+        // The first three pixels of a valid inline-only DIB may also look like masks.
+        bitmap.truncate(136);
+        bitmap[8..12].copy_from_slice(&3i32.to_le_bytes());
+        let inline = image(vec![format("CF_DIBV5", bitmap)]);
+        assert_eq!(capture_pixels(&inline).map(|p| p.height), Some(3));
         Ok(())
     }
 

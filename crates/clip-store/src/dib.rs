@@ -13,6 +13,29 @@ fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
+// Windows sometimes repeats the three embedded RGB masks after a V4/V5 header.
+// Never consume matching pixel bytes unless a complete bitmap still follows.
+pub(super) fn bitfield_pixels(bytes: &[u8]) -> Option<usize> {
+    let header = word(bytes, 0)? as usize;
+    if !matches!(header, 108 | 124) || word(bytes, 16)? != 3 {
+        return None;
+    }
+    let tail = bytes.get(header..)?;
+    let Some(pixels) = tail.strip_prefix(bytes.get(40..52)?) else {
+        return Some(header);
+    };
+    let width = u64::from(word(bytes, 4)?);
+    let height = (word(bytes, 8)? as i32).unsigned_abs();
+    let bits = word(bytes, 12)? >> 16;
+    let stride = (width * u64::from(bits)).div_ceil(32) * 4;
+    let size = stride.checked_mul(u64::from(height))?;
+    Some(if size > 0 && size <= pixels.len() as u64 {
+        header + 12
+    } else {
+        header
+    })
+}
+
 struct Layout {
     header: usize,
     width: usize,
