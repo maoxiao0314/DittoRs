@@ -6,8 +6,8 @@ use clip_core::{
 };
 use clip_store::Store;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, PlatformInput, Result,
-    ScrollDelta, ScrollEvent, Task, assets::Assets, point, px,
+    AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, MouseMoveEvent,
+    PlatformInput, Result, ScrollDelta, ScrollEvent, Task, assets::Assets, point, px,
 };
 use std::{io, sync::mpsc};
 
@@ -110,6 +110,15 @@ async fn exercise(
                 window.draw(cx).clear(cx);
                 let list = view.read(cx).scroll.0.borrow().base_handle.clone();
                 let position = list.bounds().center();
+                view.update(cx, |v, _| v.drag_source = Some((ids[0], position)));
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).drag_source.is_none());
                 let scroll = |delta| {
                     PlatformInput::Scroll(ScrollEvent {
                         position,
@@ -255,7 +264,15 @@ async fn exercise(
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             let ticket = v.preview_ticket;
-            v.inspected(ticket, Err(io::Error::other("decode").into()), cx);
+            let selected = v.selected;
+            v.selected = 0;
+            v.inspected(ticket, Err(io::Error::other("stale decode").into()), cx);
+            assert!(!v.preview_failed && v.error.is_none());
+            v.selected = selected;
+            v.sync_preview(window, cx);
+            assert!(matches!(events.try_recv(), Ok(Message::Inspect(_))));
+            assert_ne!(ticket, v.preview_ticket);
+            v.inspected(v.preview_ticket, Err(io::Error::other("decode").into()), cx);
             v.error = None;
             assert!(v.preview_failed);
             v.set_preview(false, cx);
@@ -371,6 +388,22 @@ async fn exercise(
         assert!(v.settings.focus.is_none());
         assert!(v.input.read(cx).focus_handle(cx).is_focused(window));
     })?;
+    view.update(cx, |v, cx| {
+        let version = v.version;
+        assert!(v.get(v.selected).is_some());
+        assert!(!v.selection.ids.is_empty());
+        v.click(0, ids[0], Default::default(), cx);
+        assert!(
+            events.is_empty(),
+            "a recycled row must not paste its replacement"
+        );
+        assert_eq!(v.selection.ids, [ids[2], ids[1]]);
+        v.receive(version, Err(clip_store::StoreError::InvalidBlob), cx);
+        assert_ne!(v.version, version);
+        assert!(v.ids().is_empty() && v.get(v.selected).is_none());
+        v.choose(0, history::Paste::new(clip_win32::PasteMode::Original));
+        assert!(events.is_empty(), "an invisible row must never be pasted");
+    });
     for expected in ["pin:true", ""] {
         press("ctrl-shift-p", cx)?;
         assert!(view.read_with(cx, |v, _| !v.refresh_pending && v.pending.contains(&0)));

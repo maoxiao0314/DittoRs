@@ -234,6 +234,7 @@ impl QuickPasteWindow {
             }
             if !window.is_window_active() {
                 this.hover_task = None;
+                this.wheel = None;
                 this.drag_source = None;
                 this.close_private(window, cx);
                 let _ = this.ui.try_send(Message::Blur);
@@ -464,10 +465,13 @@ impl QuickPasteWindow {
         self.expire_toast(cx);
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    fn invalidate_results(&mut self) {
         self.refresh_pending = false;
         self.wheel = None;
         self.hover_task = None;
+        self.drag_source = None;
+        self.inspecting = None;
+        self.original = false;
         self.pending_enqueue = false;
         self.version = self.search.reset();
         self.pages.clear();
@@ -481,6 +485,10 @@ impl QuickPasteWindow {
         if matches!(self.panel, Some(Panel::Menu(_))) {
             self.panel = None;
         }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_results();
         match Filter::parse(&self.input.read(cx).value(), self.group) {
             Ok(filter) => {
                 self.filter = Arc::new(filter);
@@ -541,9 +549,7 @@ impl QuickPasteWindow {
                 }
             }
             Err(error) => {
-                self.pending.clear();
-                self.pending_choice = None;
-                self.total = 0;
+                self.invalidate_results();
                 self.search_error = Some(SearchError::Store(error));
             }
         }
@@ -642,6 +648,9 @@ impl QuickPasteWindow {
     }
 
     fn click(&mut self, index: usize, id: i64, m: Modifiers, cx: &mut Context<Self>) {
+        if self.get(index).is_none_or(|row| row.id != id) {
+            return;
+        }
         self.pending_choice = None;
         self.pending_enqueue = false;
         self.selected = index;
@@ -981,6 +990,9 @@ impl QuickPasteWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if this.get(index).is_none_or(|row| row.id != id) {
+                        return;
+                    }
                     this.hover_task = None;
                     this.drag_source = Some((id, event.position));
                 }),
@@ -993,6 +1005,9 @@ impl QuickPasteWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
+                    if this.get(index).is_none_or(|row| row.id != id) {
+                        return;
+                    }
                     this.hover_task = None;
                     if this.selection.order(index, id).is_none() {
                         this.selection.clear(index);
@@ -1228,6 +1243,9 @@ impl Render for QuickPasteWindow {
             .font(design::ui())
             .text_size(px(14.))
             .relative()
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.drag_source = None;
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
                 if !this.private.open
                     && this.settings.focus.is_none()
@@ -1238,8 +1256,9 @@ impl Render for QuickPasteWindow {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if let Some((id, from)) = this.drag_source
-                    && event.dragging()
+                if !event.dragging() {
+                    this.drag_source = None;
+                } else if let Some((id, from)) = this.drag_source
                     && ((event.position.x - from.x).abs() > px(6.)
                         || (event.position.y - from.y).abs() > px(6.))
                 {

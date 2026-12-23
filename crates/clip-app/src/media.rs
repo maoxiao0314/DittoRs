@@ -207,22 +207,29 @@ fn recognize(
     how: Recognition,
     policy: SensitivePolicy,
 ) -> Result<Message> {
-    if how == Recognition::Copy {
-        let text = db.details(id)?.ocr_text;
-        if !text.is_empty() {
-            return Ok(Message::Copy(Box::new(ClipItem::text(&text))));
-        }
-    }
-    let recognizer = match engine {
-        Some(engine) => engine,
-        None => engine.insert(Engine::new()?),
+    let cached = if how == Recognition::Copy {
+        db.details(id)?.ocr_text
+    } else {
+        String::new()
     };
-    let picture = db.picture(id, Some(recognizer.max_dimension()))?;
-    let text = recognizer.recognize(&picture.pixels)?;
+    let from_cache = !cached.is_empty();
+    let text = if from_cache {
+        cached
+    } else {
+        let recognizer = match engine {
+            Some(engine) => engine,
+            None => engine.insert(Engine::new()?),
+        };
+        let picture = db.picture(id, Some(recognizer.max_dimension()))?;
+        recognizer.recognize(&picture.pixels)?
+    };
     if detect_sensitive(&text).is_some() {
         return Ok(Message::SecretCommand(secrets::Command::Capture(
             Secret::new(text, policy),
         )));
+    }
+    if from_cache {
+        return Ok(Message::Copy(Box::new(ClipItem::text(&text))));
     }
     Ok(Message::Recognized(id, text, how))
 }
@@ -230,6 +237,34 @@ fn recognize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_ocr_copy_obeys_the_current_privacy_policy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut item = ClipItem::text("image");
+        item.primary_kind = clip_core::model::FormatKind::Image;
+        item.ocr_text = "password=synthetic;".into();
+        let id = db.insert_batch(&[item])?[0];
+        let reader = db.reader()?;
+        let copy = || {
+            recognize(
+                &reader,
+                &mut None,
+                id,
+                Recognition::Copy,
+                SensitivePolicy::Skip,
+            )
+        };
+        assert!(matches!(
+            copy()?,
+            Message::SecretCommand(secrets::Command::Capture(secret))
+                if secret.policy == SensitivePolicy::Skip
+        ));
+        db.set_ocr(id, "ordinary text")?;
+        assert!(matches!(copy()?, Message::Copy(item) if item.preview_text == "ordinary text"));
+        Ok(())
+    }
 
     #[test]
     fn ocr_warnings_are_redacted_rate_limited_and_bounded() -> Result<()> {

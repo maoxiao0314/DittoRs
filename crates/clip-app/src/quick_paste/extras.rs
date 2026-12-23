@@ -75,19 +75,22 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_hover() {
-            self.hover_task = None;
-        }
-        let selected = self
-            .get(self.selected)
+    fn preview_id(&self) -> Option<i64> {
+        self.get(self.selected)
             .filter(|_| {
                 self.active
                     && self.preview_open
                     && !self.private.open
                     && self.settings.focus.is_none()
             })
-            .map(|r| r.id);
+            .map(|r| r.id)
+    }
+
+    pub(super) fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_hover() {
+            self.hover_task = None;
+        }
+        let selected = self.preview_id();
         if self.inspecting.is_some_and(|(id, _)| Some(id) != selected) {
             self.original = false;
         }
@@ -122,6 +125,12 @@ impl QuickPasteWindow {
 
     pub fn inspected(&mut self, ticket: u64, result: Result<Box<Preview>>, cx: &mut Context<Self>) {
         if ticket != self.preview_ticket || self.inspecting.is_none() {
+            return;
+        }
+        // Input can change the selection before the next frame advances the ticket.
+        if self.preview_id().map(|id| (id, self.original)) != self.inspecting {
+            self.inspecting = None;
+            cx.notify();
             return;
         }
         match result {

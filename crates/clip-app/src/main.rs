@@ -201,7 +201,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         .background_spawn(async move {
             let paths = Paths::open()?;
             let dir = paths.current.clone();
-            let config = config::settings(&dir)?;
+            let (config, source) = config::settings(&dir)?;
             set_language(clip_win32::resolve_language(config.language));
             let updates = background.clone();
             let secrets = secrets::start(
@@ -222,7 +222,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             let reload = daemon.controls();
             let watcher = config::watch(
                 &dir,
-                config.clone(),
+                (config.clone(), source),
                 move |config| reload.reload(config),
                 background.clone(),
             )?;

@@ -17,7 +17,7 @@ use crate::{Message, preferences::Change};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
-pub fn settings(dir: &Path) -> Result<Config> {
+pub fn settings(dir: &Path) -> Result<(Config, String)> {
     fs::create_dir_all(dir)?;
     let path = dir.join("config.toml");
     match fs::File::create_new(&path) {
@@ -25,7 +25,8 @@ pub fn settings(dir: &Path) -> Result<Config> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
-    Ok(Config::parse(&fs::read_to_string(path)?)?)
+    let text = fs::read_to_string(path)?;
+    Ok((Config::parse(&text)?, text))
 }
 
 pub struct SettingsWatcher {
@@ -44,7 +45,7 @@ impl SettingsWatcher {
 
 pub fn watch(
     dir: &Path,
-    mut active: Config,
+    (mut active, mut last_applied): (Config, String),
     apply: impl Fn(Config) -> clip_win32::Result<()> + Send + 'static,
     ui: Sender<Message>,
 ) -> Result<SettingsWatcher> {
@@ -70,10 +71,13 @@ pub fn watch(
         })?;
     // Monitor the directory so replacing config.toml never detaches the watcher.
     watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    // Catch edits made while the daemon was starting, before the watcher existed.
+    requests
+        .send(None)
+        .map_err(|_| clip_win32::Error::Stopped)?;
     thread::Builder::new()
         .name("config-reload".into())
         .spawn(move || {
-            let mut last_applied = None;
             while let Ok(mut change) = rx.recv() {
                 // Coalesce file system events, but never delay or discard an edit from the UI.
                 while change.is_none() {
@@ -89,7 +93,7 @@ pub fn watch(
                     if let Some((_, edit)) = change {
                         return edit.save(&path, &source, &active, &apply).map(Some);
                     }
-                    if last_applied.as_ref() == Some(&source) {
+                    if last_applied == source {
                         return Ok(None);
                     }
                     let config = Config::parse(&source)?;
@@ -99,7 +103,7 @@ pub fn watch(
                 let message = match reload() {
                     Ok(Some((config, text))) => {
                         active = config.clone();
-                        last_applied = Some(text);
+                        last_applied = text;
                         Message::Configured(revision, Box::new(config))
                     }
                     Ok(None) => continue,
@@ -127,13 +131,33 @@ mod tests {
     fn first_launch_creates_config_and_never_overwrites_the_users_file() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("config.toml");
-        assert!(settings(dir.path())?.hide_on_blur);
+        assert!(settings(dir.path())?.0.hide_on_blur);
         assert_eq!(fs::read_to_string(&path)?, DEFAULT_CONFIG);
         fs::write(&path, "hide_on_blur = false")?;
-        assert!(!settings(dir.path())?.hide_on_blur);
+        assert!(!settings(dir.path())?.0.hide_on_blur);
         fs::write(&path, "anchor = 'unknown'")?;
         assert!(settings(dir.path()).is_err());
         assert_eq!(fs::read_to_string(&path)?, "anchor = 'unknown'");
+        Ok(())
+    }
+
+    #[test]
+    fn watcher_reconciles_changes_between_startup_and_registration() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let initial = settings(dir.path())?;
+        fs::write(dir.path().join("config.toml"), "hide_on_blur = false")?;
+        let (tx, _rx) = async_channel::unbounded();
+        let (applied, changes) = mpsc::channel();
+        let _watcher = watch(
+            dir.path(),
+            initial,
+            move |config| {
+                let _ = applied.send(config.hide_on_blur);
+                Ok(())
+            },
+            tx,
+        )?;
+        assert!(!changes.recv_timeout(Duration::from_secs(5))?);
         Ok(())
     }
 
@@ -211,7 +235,7 @@ mod tests {
         assert!(
             matches!(next(), Message::Configured(Some(5), c) if c.language == clip_core::i18n::Locale::En)
         );
-        let saved = settings(dir.path())?;
+        let (saved, _) = settings(dir.path())?;
         assert_eq!(saved.language, clip_core::i18n::Locale::En);
         assert!(!saved.hide_on_blur && saved.plain_text);
         assert_eq!(saved.hotkey.to_string(), "Ctrl+F9");

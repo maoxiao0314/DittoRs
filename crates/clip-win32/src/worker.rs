@@ -112,6 +112,24 @@ impl Debounce {
     }
 }
 
+fn private_copy(text: &str) -> Box<ClipItem> {
+    let mut item = Box::new(ClipItem::text(text));
+    // A failed marker write must stop publication before the first private payload.
+    let markers = [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+    ]
+    .map(|name| ClipFormat {
+        name: name.into(),
+        win_format_id: None,
+        data: 0u32.to_le_bytes().to_vec(),
+        priority: 0,
+    });
+    item.formats.splice(..0, markers);
+    item
+}
+
 fn paste_formats(item: &ClipItem, mode: PasteMode, default_plain: bool) -> &[ClipFormat] {
     if mode.resolve(default_plain) == PasteMode::PlainText && item.primary_kind.is_text() {
         for name in clip_core::formats::PLAIN_TEXT {
@@ -260,26 +278,9 @@ pub(crate) fn run(
                         if !permitted() {
                             continue;
                         }
-                        (
-                            Box::new(ClipItem::text(&text)),
-                            PasteGuard::secret(sequence, permitted),
-                        )
+                        (private_copy(&text), PasteGuard::secret(sequence, permitted))
                     }
                 };
-                if sensitive {
-                    for name in [
-                        "ExcludeClipboardContentFromMonitorProcessing",
-                        "CanIncludeInClipboardHistory",
-                        "CanUploadToCloudClipboard",
-                    ] {
-                        item.formats.push(ClipFormat {
-                            name: name.into(),
-                            win_format_id: None,
-                            data: 0u32.to_le_bytes().to_vec(),
-                            priority: 0,
-                        });
-                    }
-                }
                 let result =
                     clipboard::write(HWND(owner as _), &item.formats, &writes, guard, stopping);
                 if sensitive {
@@ -419,6 +420,24 @@ mod tests {
         state.written(5);
         assert!(state.pending.is_none());
         assert_eq!(state.last, Some(5));
+    }
+
+    #[test]
+    fn private_copy_publishes_all_exclusions_before_any_text() {
+        let item = private_copy("synthetic");
+        let names: Vec<_> = item.formats.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "ExcludeClipboardContentFromMonitorProcessing",
+                "CanIncludeInClipboardHistory",
+                "CanUploadToCloudClipboard",
+                "CF_UNICODETEXT",
+            ]
+        );
+        for marker in &item.formats[..3] {
+            assert_eq!(marker.data, 0u32.to_le_bytes());
+        }
     }
 
     #[test]

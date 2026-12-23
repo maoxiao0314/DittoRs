@@ -63,7 +63,7 @@ clip_core::messages! {
     watch_failed(error: impl Display) => "Cannot watch config.toml. {error}", "配置监听失败，{error}";
     save_failed(error: impl Display) => "Settings were not saved. {error}", "设置未保存，{error}";
     reload_failed(error: impl Display) => "Settings were not applied. {error}", "配置未生效，{error}";
-    binding_failed(id: i64, key: &str, error: impl Display) => "Could not enable {key} for clip #{id}. {error}", "条目 {id} 的快捷键 {key} 未启用，{error}";
+    binding_failed(id: i64, error: impl Display) => "Could not enable the shortcut for clip #{id}. {error}", "条目 {id} 的快捷键未启用，{error}";
     drag_failed(error: impl Display) => "Cannot drag this clip. {error}", "无法拖出剪贴板记录，{error}";
     focus_changed => "Focus changed. Automatic paste cancelled.", "焦点已改变，已停止自动粘贴";
     copied => "Copied to clipboard", "已复制到剪贴板";

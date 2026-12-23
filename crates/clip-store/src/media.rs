@@ -1,6 +1,9 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
-use std::io::Cursor;
+use std::{
+    cell::{Cell, RefCell},
+    io::Cursor,
+};
 
 use clip_core::model::FormatKind;
 use html5ever::tokenizer::{
@@ -233,31 +236,28 @@ fn decode(data: &[u8], dib: bool, max_edge: Option<u32>) -> Result<Picture> {
 
 #[derive(Default)]
 struct VisibleText {
-    text: String,
-    hidden: bool,
+    text: RefCell<String>,
+    hidden: Cell<bool>,
 }
 
 impl TokenSink for VisibleText {
     type Handle = ();
 
-    fn process_token(&mut self, token: Token, _: u64) -> TokenSinkResult<()> {
+    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+        let mut text = self.text.borrow_mut();
         match token {
-            Token::CharacterTokens(s) if !self.hidden => self.text.push_str(&s),
+            Token::CharacterTokens(s) if !self.hidden.get() => text.push_str(&s),
             Token::TagToken(tag) => match &*tag.name {
                 "script" | "style" | "title" | "template" | "noscript" => {
-                    self.hidden = tag.kind == StartTag;
-                    if self.hidden {
+                    self.hidden.set(tag.kind == StartTag);
+                    if self.hidden.get() {
                         return TokenSinkResult::RawData(RawKind::Rawtext);
                     }
                 }
-                "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3"
-                    if !self.text.ends_with('\n') =>
-                {
-                    self.text.push('\n')
+                "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3" if !text.ends_with('\n') => {
+                    text.push('\n')
                 }
-                "td" | "th" if tag.kind == StartTag && !self.text.ends_with('\n') => {
-                    self.text.push('\t')
-                }
+                "td" | "th" if tag.kind == StartTag && !text.ends_with('\n') => text.push('\t'),
                 _ => {}
             },
             _ => {}
@@ -280,12 +280,12 @@ fn html_text(html: &str) -> String {
                 html
             }
         });
-    let mut input = BufferQueue::default();
+    let input = BufferQueue::default();
     input.push_back(fragment.into());
-    let mut parser = Tokenizer::new(VisibleText::default(), Default::default());
-    let _ = parser.feed(&mut input);
+    let parser = Tokenizer::new(VisibleText::default(), Default::default());
+    let _ = parser.feed(&input);
     parser.end();
-    parser.sink.text.trim().to_owned()
+    parser.sink.text.into_inner().trim().to_owned()
 }
 
 #[cfg(test)]

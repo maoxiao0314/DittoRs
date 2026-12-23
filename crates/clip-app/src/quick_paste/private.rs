@@ -33,6 +33,7 @@ impl Private {
         self.cursor = selected
             .and_then(|id| state.ids.iter().position(|next| next == id))
             .unwrap_or(0);
+        state.unlocked &= self.open;
         if !self.open
             || state.revealed.as_ref().is_some_and(|(id, _)| {
                 (*id > 0 && !state.unlocked) || Some(id) != state.ids.get(self.cursor)
@@ -540,6 +541,6 @@ mod tests {
         private.open = false;
         private.state = State::default();
         private.receive(revealed());
-        assert!(private.state.revealed.is_none());
+        assert!(private.state.revealed.is_none() && !private.state.unlocked);
     }
 }

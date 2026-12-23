@@ -90,17 +90,12 @@ fn audit(
         let hex: String = row.get(0)?;
         let hash = Hash::from_hex(&hex).map_err(|_| InvalidBlob)?;
         let codec: String = row.get(3)?;
-        let relative = blob::path(Path::new("blobs"), &hash, &codec);
-        let meta = fs::symlink_metadata(data.join(&relative))?;
-        if !meta.is_file()
-            || meta.len() != row.get::<_, i64>(2)? as u64
-            || hash.to_hex().as_str() != hex
-        {
+        if hash.to_hex().as_str() != hex {
             return Err(InvalidBlob);
         }
         let size = usize::try_from(row.get::<_, i64>(1)?).map_err(|_| InvalidBlob)?;
-        blob::verify(&root, &hash, &codec, size)?;
-        include(&relative)?;
+        blob::verify(&root, &hash, &codec, size, row.get(2)?)?;
+        include(&blob::path(Path::new("blobs"), &hash, &codec))?;
         blobs += 1;
     }
     Ok(Health {

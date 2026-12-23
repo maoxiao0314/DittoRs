@@ -80,8 +80,13 @@ class PackageTest(unittest.TestCase):
 
             build()
             rejected()
-            build("portable.flag", "data/history.db")
-            rejected()
+            for extra in (
+                "data/history.db", "Data/history.db", "data", "docs/../data/config.toml",
+                "data\\history.db", "DITTORS.EXE", "data./other", "docs/file:ads",
+            ):
+                with self.subTest(extra=extra):
+                    build("portable.flag", extra)
+                    rejected()
             build("portable.flag")
             package.write_bytes(b"damaged")
             rejected()
@@ -93,7 +98,8 @@ class PackageTest(unittest.TestCase):
             rejected()
 
             digest = build("portable.flag")
-            subprocess.run(verify, check=True, capture_output=True)
+            verified = subprocess.run(verify, check=True, capture_output=True, text=True)
+            self.assertEqual(verified.stdout.strip(), f"Scoop 1.2.3  {digest}  {package.name}")
             self.assertEqual(bucket.read_bytes(), before)
             subprocess.run([*verify, "--write"], check=True, capture_output=True)
             updated = json.loads(bucket.read_text())
@@ -158,7 +164,6 @@ class PackageTest(unittest.TestCase):
             )
             sidecar = dist / f"{package.name}.sha256"
             self.assertEqual(sidecar.read_bytes(), (dist / "SHA256SUMS.txt").read_bytes())
-
 
             alternate = root / "custom output"
             alternate.mkdir()

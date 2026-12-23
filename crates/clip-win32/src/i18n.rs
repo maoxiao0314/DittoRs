@@ -7,6 +7,7 @@ clip_core::messages! {
 
     configuration => "Settings", "配置";
     invalid_config => "Check the syntax and values in config.toml.", "请检查 config.toml 的语法和配置值";
+    duplicate_app => "Merge duplicate app_rules entries. Process names are case-insensitive.", "请合并 app_rules 中重复的进程配置，进程名不区分大小写。";
     config_line(line: usize) => "Check the syntax or value on line {line} of config.toml.", "请检查 config.toml 第 {line} 行的语法或配置值";
     busy => "Clipboard still busy after 10 attempts", "尝试 10 次后剪贴板仍被占用";
     no_worker => "Cannot start background worker", "无法启动后台线程";
@@ -45,7 +46,7 @@ clip_core::messages! {
     queue => "the paste queue", "粘贴队列";
     item(id: i64) => "item #{id}", "条目 #{id}";
     bound(key: crate::Hotkey, name: &str) => "{key} is already assigned to {name}. No changes made.", "{key} 已绑定到{name}，原绑定保持不变";
-    bad_hotkey(value: &str) => "Invalid shortcut {value:?}. Try Ctrl+` or Ctrl+Alt+Space.", "快捷键 {value:?} 无效，请尝试 Ctrl+` 或 Ctrl+Alt+Space。";
+    bad_hotkey => "Invalid shortcut. Try Ctrl+` or Ctrl+Alt+Space.", "快捷键无效，请尝试 Ctrl+` 或 Ctrl+Alt+Space。";
     win_v => "Windows 11 24H2 reserves Win+V for clipboard history. Disable history in Settings → System → Clipboard or use Ctrl+` or Ctrl+Alt+Space.", "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。";
     registration(key: crate::Hotkey) => "Cannot register {key}. Check other apps’ shortcuts or edit config.toml.", "{key} 注册失败，请检查其他程序的全局快捷键或修改 config.toml。";
     queue_disabled(error: crate::Error) => "Queue shortcut disabled. Check queue_hotkey. {error}", "粘贴队列热键未启用，请检查 queue_hotkey。{error}";

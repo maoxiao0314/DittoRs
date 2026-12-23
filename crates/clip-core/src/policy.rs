@@ -153,7 +153,7 @@ pub(crate) const MIN_SENSITIVE_UNITS: usize = "pwd=x".len();
 const RULES: &[(SensitiveKind, &str)] = &[
     (
         SensitiveKind::PrivateKey,
-        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
     ),
     (SensitiveKind::Aws, r"(?-u:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)"),
     (
@@ -171,7 +171,11 @@ const RULES: &[(SensitiveKind, &str)] = &[
     ),
     (
         SensitiveKind::ConnectionString,
-        r"(?i)(?:[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|\b(?:pwd|password|accountkey)\s*=\s*[^;\s]+)",
+        concat!(
+            r"(?i)(?:[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|",
+            r"(?:\b|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*[^;\s]+|",
+            r#""(?:pwd|password|accountkey)"\s*:\s*"[^"]+)"#,
+        ),
     ),
 ];
 
@@ -338,6 +342,25 @@ mod tests {
         ] {
             assert_eq!(detect_sensitive(text), Some(kind));
         }
+    }
+
+    #[test]
+    fn detects_private_key_blocks_and_password_assignments_in_configuration() {
+        let armor = format!("-----BEGIN PGP {} BLOCK-----", "PRIVATE KEY");
+        assert_eq!(detect_sensitive(&armor), Some(SensitiveKind::PrivateKey));
+        for text in [
+            "DB_PASSWORD=demo",
+            "PGPASSWORD=demo",
+            "MYSQL_PWD=demo",
+            r#"{"password": "demo"}"#,
+        ] {
+            assert_eq!(
+                detect_sensitive(text),
+                Some(SensitiveKind::ConnectionString)
+            );
+        }
+        assert_eq!(detect_sensitive("reset_password_button=true"), None);
+        assert_eq!(detect_sensitive("password: help"), None);
     }
 
     #[test]

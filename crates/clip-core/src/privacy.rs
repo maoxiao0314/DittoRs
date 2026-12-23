@@ -4,7 +4,6 @@ use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    formats::decoded_wide,
     model::ClipItem,
     policy::{MIN_SENSITIVE_UNITS, detect_sensitive},
 };
@@ -48,20 +47,29 @@ pub fn wipe(item: &mut ClipItem) {
 
 // The store preserves the entire allocation, including bytes after a text terminator.
 // Scan each possible match, but never copy padding or unrelated segments into the vault.
-fn sensitive_bytes(bytes: &[u8], unicode: bool) -> Option<Zeroizing<String>> {
-    if unicode {
-        for units in bytes.as_chunks::<2>().0.split(|pair| *pair == [0, 0]) {
-            if units.len() < MIN_SENSITIVE_UNITS {
-                continue;
-            }
-            let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
-            text.extend(decoded_wide(units.as_flattened()));
-            if detect_sensitive(&text).is_some() {
-                return Some(text);
-            }
+fn sensitive_wide(bytes: &[u8], big_endian: bool) -> Option<Zeroizing<String>> {
+    let decode = if big_endian {
+        u16::from_be_bytes
+    } else {
+        u16::from_le_bytes
+    };
+    for units in bytes.as_chunks::<2>().0.split(|pair| *pair == [0, 0]) {
+        if units.len() < MIN_SENSITIVE_UNITS {
+            continue;
         }
-        return None;
+        let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
+        text.extend(
+            char::decode_utf16(units.iter().copied().map(decode))
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        );
+        if detect_sensitive(&text).is_some() {
+            return Some(text);
+        }
     }
+    None
+}
+
+fn sensitive_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> {
     for segment in bytes
         .split(|b| *b == 0)
         .filter(|s| s.len() >= MIN_SENSITIVE_UNITS)
@@ -83,10 +91,32 @@ fn sensitive_bytes(bytes: &[u8], unicode: bool) -> Option<Zeroizing<String>> {
     None
 }
 
+fn sensitive_encoded(bytes: &[u8], parameters: &str) -> Option<Zeroizing<String>> {
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => return sensitive_wide(rest, false),
+        [0xfe, 0xff, rest @ ..] => return sensitive_wide(rest, true),
+        _ => {}
+    }
+    for field in parameters.split(';') {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("charset") {
+            match value.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+                "utf-16le" => return sensitive_wide(bytes, false),
+                "utf-16be" => return sensitive_wide(bytes, true),
+                "utf-16" => {
+                    return sensitive_wide(bytes, false).or_else(|| sensitive_wide(bytes, true));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
-    // Prefer Unicode, but do not assume the different representations agree.
-    for name in [
-        "CF_UNICODETEXT",
+    const BYTE_FORMATS: &[&str] = &[
         "CF_TEXT",
         "CF_OEMTEXT",
         "CF_DSPTEXT",
@@ -95,19 +125,29 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
         "text/html",
         "text/rtf",
         "text/plain",
-    ] {
-        for format in item.formats.iter().filter(|f| {
-            let mut actual = f.name.as_str();
-            if name.starts_with("text/")
-                && let Some((mime, _)) = actual.split_once(';')
-            {
-                actual = mime.trim();
-            }
-            actual.eq_ignore_ascii_case(name)
-        }) {
-            if let Some(text) = sensitive_bytes(&format.data, name == "CF_UNICODETEXT") {
-                return Some(text);
-            }
+    ];
+    // Prefer Unicode, but do not assume the different representations agree.
+    for format in &item.formats {
+        if format.name.eq_ignore_ascii_case("CF_UNICODETEXT")
+            && let Some(text) = sensitive_wide(&format.data, false)
+        {
+            return Some(text);
+        }
+    }
+    for format in &item.formats {
+        let (name, parameters) = format.name.split_once(';').unwrap_or((&format.name, ""));
+        let name = name.trim();
+        if !BYTE_FORMATS
+            .iter()
+            .any(|kind| name.eq_ignore_ascii_case(kind))
+        {
+            continue;
+        }
+        // A charset label must never suppress scanning the original byte stream.
+        if let Some(text) =
+            sensitive_encoded(&format.data, parameters).or_else(|| sensitive_bytes(&format.data))
+        {
+            return Some(text);
         }
     }
     [&item.ocr_text, &item.preview_text]
@@ -188,10 +228,47 @@ mod tests {
     fn short_segments_do_not_mask_the_shortest_credential() {
         let text = "a\0pwd=\0".repeat(4096) + "pwd=x\0trailing";
         let wide = ClipItem::text(&text);
-        for (bytes, unicode) in [(&wide.formats[0].data[..], true), (text.as_bytes(), false)] {
-            assert_eq!(*sensitive_bytes(bytes, unicode).unwrap(), "pwd=x");
+        assert_eq!(
+            *sensitive_wide(&wide.formats[0].data, false).unwrap(),
+            "pwd=x"
+        );
+        assert_eq!(*sensitive_bytes(text.as_bytes()).unwrap(), "pwd=x");
+        assert!(sensitive_bytes(b"pwd=\0x").is_none());
+    }
+
+    #[test]
+    fn utf16_mime_payloads_cannot_bypass_capture_policy() {
+        for (name, big_endian, bom) in [
+            ("text/plain; charset=\"UTF-16LE\"", false, false),
+            ("text/plain; Charset = utf-16be", true, false),
+            ("text/plain; charset=utf-16", true, false),
+            ("text/html", true, true),
+            ("text/rtf; charset=utf-16", false, true),
+        ] {
+            let mut item = ClipItem::text("ordinary");
+            let data = bom
+                .then_some(0xfeff)
+                .into_iter()
+                .chain("public\0pwd=x\0unrelated".encode_utf16())
+                .flat_map(|c| {
+                    if big_endian {
+                        c.to_be_bytes()
+                    } else {
+                        c.to_le_bytes()
+                    }
+                })
+                .collect();
+            item.formats.push(ClipFormat {
+                name: name.into(),
+                win_format_id: None,
+                data,
+                priority: 0,
+            });
+            let Err(Some(secret)) = classify(Box::new(item), SensitivePolicy::Vault) else {
+                panic!("missed wide MIME text in {name}");
+            };
+            assert_eq!(*secret.text, "pwd=x");
         }
-        assert!(sensitive_bytes(b"pwd=\0x", false).is_none());
     }
 
     #[test]

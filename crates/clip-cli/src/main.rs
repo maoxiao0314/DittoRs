@@ -5,6 +5,7 @@ mod host;
 
 use std::{
     error::Error,
+    io::{self, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -85,8 +86,15 @@ enum Command {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(error) => {
-            eprintln!("error: {error}");
+            let _ = writeln!(io::stderr(), "error: {error}");
             ExitCode::FAILURE
         }
     }
@@ -104,28 +112,30 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         _ => profile::active(&root)?,
     };
     match cli.command {
-        Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?),
-        Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?),
+        Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?)?,
+        Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?)?,
         Command::Doctor {
             #[cfg(windows)]
             settings,
         } => {
-            println!(
+            writeln!(
+                io::stdout(),
                 "DittoRs {} data_dir={}",
                 env!("CARGO_PKG_VERSION"),
                 dir.display()
-            );
+            )?;
             let health = storage_health(&dir);
             if let Err(e) = &health {
-                eprintln!("storage_error={e}");
+                let _ = writeln!(io::stderr(), "storage_error={e}");
             }
             #[cfg(windows)]
             host::doctor(settings.load(&dir)?)?;
             #[cfg(not(windows))]
-            println!(
+            writeln!(
+                io::stdout(),
                 "host={} win32=unavailable run the MSVC executable on Windows",
                 std::env::consts::OS
-            );
+            )?;
             health?;
         }
         #[cfg(windows)]
@@ -139,9 +149,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::ImportDitto { path, limit, .. } => {
             let start = Instant::now();
             let report = import_ditto(&path, &dir, limit, |p| {
-                eprintln!("progress {}", import_stats(p, start.elapsed()));
+                let _ = writeln!(
+                    io::stderr(),
+                    "progress {}",
+                    import_stats(p, start.elapsed())
+                );
             })?;
-            println!("complete {}", import_stats(&report, start.elapsed()));
+            writeln!(
+                io::stdout(),
+                "complete {}",
+                import_stats(&report, start.elapsed())
+            )?;
         }
         Command::Bench { count } => bench(&mut Store::open(&dir)?, count.get())?,
         Command::Search {
@@ -160,51 +178,68 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 let result = reader.search_page(&query, offset, limit.get())?;
                 (result.plan, result.hits.len(), result.hits)
             };
-            println!(
+            let mut out = io::stdout().lock();
+            writeln!(
+                out,
                 "plan={plan} returned={count} elapsed_ms={:.3}",
                 start.elapsed().as_secs_f64() * 1000.0
-            );
+            )?;
             for hit in hits {
-                println!("{}\t{}", hit.id, hit.preview_text);
+                // A clipboard preview is untrusted terminal input. Keep each hit on one line.
+                let preview = hit.preview_text.replace(char::is_control, " ");
+                writeln!(out, "{}\t{preview}", hit.id)?;
             }
         }
         Command::Stats => {
             let s = Store::open(&dir)?.reader()?.stats()?;
-            println!(
+            writeln!(
+                io::stdout(),
                 "clips={} blobs={} references={} raw_bytes={} stored_bytes={}",
-                s.clips, s.blobs, s.references, s.raw_bytes, s.stored_bytes
-            );
+                s.clips,
+                s.blobs,
+                s.references,
+                s.raw_bytes,
+                s.stored_bytes
+            )?;
         }
-        Command::Gc => println!("removed={}", Store::open(&dir)?.gc()?),
+        Command::Gc => writeln!(io::stdout(), "removed={}", Store::open(&dir)?.gc()?)?,
     }
     Ok(())
 }
 
-fn report(action: &str, summary: backup::Summary) {
-    println!(
+fn report(action: &str, summary: backup::Summary) -> io::Result<()> {
+    writeln!(
+        io::stdout(),
         "{action}=ok blobs={} bytes={} vault={}",
-        summary.blobs, summary.bytes, summary.vault
-    );
+        summary.blobs,
+        summary.bytes,
+        summary.vault
+    )
 }
 
 fn storage_health(dir: &Path) -> Result<(), Box<dyn Error>> {
     if !dir.try_exists()? {
-        println!("storage=uninitialized data_dir_exists=false");
+        writeln!(io::stdout(), "storage=uninitialized data_dir_exists=false")?;
         return Ok(());
     }
     let writable = tempfile::NamedTempFile::new_in(dir).is_ok();
-    println!("data_dir_writable={writable}");
+    writeln!(io::stdout(), "data_dir_writable={writable}")?;
     if dir.join("history.db").try_exists()? {
         let h = backup::inspect(dir)?;
-        println!(
+        writeln!(
+            io::stdout(),
             "sqlite=ok wal={} foreign_keys=ok clips={} cas=ok blobs={} orphans={} vault={}",
-            h.wal, h.clips, h.blobs, h.orphans, h.vault
-        );
+            h.wal,
+            h.clips,
+            h.blobs,
+            h.orphans,
+            h.vault
+        )?;
         if !h.wal {
             return Err("WAL is disabled".into());
         }
     } else {
-        println!("storage=uninitialized");
+        writeln!(io::stdout(), "storage=uninitialized")?;
     }
     if !writable {
         return Err("data directory is not writable".into());
@@ -256,10 +291,11 @@ fn bench(store: &mut Store, count: usize) -> Result<(), Box<dyn Error>> {
             .collect();
         inserted += store.insert_batch(&batch)?.len();
     }
-    println!(
+    writeln!(
+        io::stdout(),
         "inserted={inserted} elapsed_ms={:.3}",
         start.elapsed().as_secs_f64() * 1000.0
-    );
+    )?;
 
     let reader = store.reader()?;
     for query in ["剪贴板", "中文"] {
@@ -268,12 +304,13 @@ fn bench(store: &mut Store, count: usize) -> Result<(), Box<dyn Error>> {
         let elapsed = start.elapsed();
         let hits = result.hits.len();
         let passed = hits > 0 && elapsed < Duration::from_millis(15);
-        println!(
+        writeln!(
+            io::stdout(),
             "query={query} plan={} returned={hits} elapsed_ms={:.3} <15ms={}",
             result.plan,
             elapsed.as_secs_f64() * 1000.0,
             if passed { "PASS" } else { "FAIL" }
-        );
+        )?;
         if hits == 0 {
             return Err(format!("benchmark query {query:?} returned no results").into());
         }

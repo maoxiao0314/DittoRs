@@ -215,7 +215,9 @@ impl Vault {
             },
         )?;
         std::fs::create_dir_all(dir)?;
-        let mut db = Connection::open(dir.join("vault.db"))?;
+        // Publish only a complete vault. A failed setup must not look initialized on restart.
+        let staging = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+        let mut db = Connection::open(&staging)?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE header (
@@ -233,7 +235,13 @@ impl Vault {
         install_recipient(&tx, &cipher)?;
         let session = Some(Session::start(cipher, ttl)?);
         tx.commit()?;
-        Ok(Self { db, session })
+        drop(db);
+        staging
+            .persist_noclobber(dir.join("vault.db"))
+            .map_err(|e| e.error)?;
+        let mut vault = Self::open(dir)?;
+        vault.session = session;
+        Ok(vault)
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
@@ -478,6 +486,17 @@ mod tests {
         thread::sleep(Duration::from_millis(40));
         assert!(matches!(vault.touch(TTL), Err(VaultError::Locked)));
         assert!(vault.deadline().is_none_or(|at| at <= Instant::now()));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_timeout_does_not_leave_an_uninitialized_vault() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(matches!(
+            Vault::create(dir.path(), b"password", Duration::ZERO),
+            Err(VaultError::InvalidInput)
+        ));
+        assert!(!dir.path().join("vault.db").exists());
         Ok(())
     }
 

@@ -229,7 +229,7 @@ impl Writer {
             if let Err(error) = result {
                 let _ = self
                     .ui
-                    .try_send(Message::Error(t::binding_failed(id, &key, error)));
+                    .try_send(Message::Error(t::binding_failed(id, error)));
             }
         }
         Ok(())
@@ -419,6 +419,24 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoring_invalid_shortcuts_does_not_echo_the_stored_value() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[ClipItem::text("entry")])?[0];
+        db.set_hotkey(id, Some("private sample"))?;
+        let (ui, messages) = async_channel::unbounded();
+        let mut writer = Writer {
+            ui,
+            bind: Box::new(|_, _| Ok(())),
+            active: HashMap::new(),
+        };
+        writer.restore(&db)?;
+        assert!(matches!(messages.try_recv(), Ok(Message::Error(error))
+            if !error.contains("private sample") && error.contains(&id.to_string())));
+        Ok(())
+    }
 
     #[test]
     fn range_cannot_silently_shift_to_unseen_captures() -> Result<()> {

@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    str::FromStr,
+    time::Duration,
+};
 
 use clip_core::{
     i18n::{Language, Locale},
@@ -45,7 +50,7 @@ impl FromStr for Hotkey {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::Config(i18n::bad_hotkey(value));
+        let invalid = || Error::Config(i18n::bad_hotkey().into());
         let mut parts = value.split('+').map(str::trim);
         let key = parts.next_back().ok_or_else(invalid)?.to_ascii_uppercase();
         let mut modifiers = 0;
@@ -327,8 +332,12 @@ impl Config {
         if let Some(bytes) = s.max_total_bytes {
             policy.max_total_bytes = bytes;
         }
+        let mut configured = BTreeSet::new();
         for (app, entry) in s.app_rules {
             let app = app.to_ascii_lowercase();
+            if !configured.insert(app.clone()) {
+                return Err(Error::Config(i18n::duplicate_app().into()));
+            }
             if let Some(ms) = entry.debounce_ms {
                 config.policy.app_debounce.retain(|(name, _)| name != &app);
                 config
@@ -441,6 +450,19 @@ mod tests {
     use clip_core::model::FormatKind;
 
     #[test]
+    fn conflicting_process_names_are_rejected_before_a_rule_can_be_shadowed() -> Result<()> {
+        let single = "[app_rules.'PWSH.exe']\nkeys='Ctrl+V'";
+        assert_eq!(
+            Config::parse(single)?.rule("pwsh.exe").keys,
+            PasteKeys::CtrlV
+        );
+        let duplicate = format!("{single}\n[app_rules.'pwsh.exe']\nkeys='Shift+Insert'");
+        let error = Config::parse(&duplicate).unwrap_err().to_string();
+        assert!(!error.contains("pwsh.exe"));
+        Ok(())
+    }
+
+    #[test]
     fn defaults_cover_terminals_remote_sessions_and_bursty_owners() {
         let cfg = Config::parse("").unwrap();
         assert_eq!(cfg.separator, "\r\n");
@@ -511,6 +533,14 @@ mod tests {
                 delay_ms: 17
             }
         );
+    }
+
+    #[test]
+    fn invalid_shortcuts_do_not_echo_private_input() {
+        for field in ["hotkey", "queue_hotkey"] {
+            let err = Config::parse(&format!("{field} = 'private sample'")).unwrap_err();
+            assert!(!err.to_string().contains("private sample"));
+        }
     }
 
     #[test]

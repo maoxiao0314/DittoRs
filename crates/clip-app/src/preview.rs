@@ -69,8 +69,8 @@ impl Metadata {
             .formats
             .into_iter()
             .map(|f| {
-                raw += f.raw_bytes;
-                stored += f.stored_bytes;
+                raw += u128::from(f.raw_bytes);
+                stored += u128::from(f.stored_bytes);
                 (
                     f.name,
                     format!(
@@ -654,6 +654,25 @@ mod tests {
         let pixel = RgbaImage::from_pixel(1, 1, Rgba([211, 73, 37, 190]));
         let image = render_image(pixel);
         assert_eq!(image.as_bytes(0), Some([37, 73, 211, 190].as_slice()));
+    }
+
+    #[test]
+    fn preview_totals_do_not_overflow_on_damaged_blob_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut item = ClipItem::text("one");
+        for name in ["two", "three"] {
+            let mut format = ClipItem::text(name).formats.remove(0);
+            format.name = name.into();
+            item.formats.push(format);
+        }
+        let id = db.insert_batch(&[item])?[0];
+        rusqlite::Connection::open(dir.path().join("history.db"))?
+            .execute("UPDATE blobs SET stored_size = ?", [i64::MAX])?;
+        let details = db.reader()?.details(id)?;
+        let sizes = super::Metadata::new(details).sizes;
+        assert!(sizes.ends_with(&format!("{} B", 3 * i128::from(i64::MAX))));
+        Ok(())
     }
 
     #[test]

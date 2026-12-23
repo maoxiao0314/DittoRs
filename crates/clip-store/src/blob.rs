@@ -103,12 +103,15 @@ impl StagedFormat {
     ) -> Result<()> {
         let hex = self.hash.to_hex();
         sizes.raw_bytes += self.raw_size as u64;
-        let known: Option<String> = db
-            .prepare_cached("SELECT compression FROM blobs WHERE hash=?")?
-            .query_row([hex.as_str()], |row| row.get(0))
+        let known: Option<(String, i64, i64)> = db
+            .prepare_cached("SELECT compression,raw_size,stored_size FROM blobs WHERE hash=?")?
+            .query_row([hex.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()?;
-        if let Some(codec) = &known
-            && verify(root, &self.hash, codec, self.raw_size).is_ok()
+        if let Some((codec, raw, stored)) = &known
+            && *raw == self.raw_size as i64
+            && verify(root, &self.hash, codec, self.raw_size, *stored).is_ok()
         {
             return Ok(());
         }
@@ -153,7 +156,17 @@ fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Writ
     Ok(())
 }
 
-pub(crate) fn verify(root: &Path, hash: &Hash, codec: &str, size: usize) -> Result<()> {
+pub(crate) fn verify(
+    root: &Path,
+    hash: &Hash,
+    codec: &str,
+    size: usize,
+    stored: i64,
+) -> Result<()> {
+    let meta = fs::symlink_metadata(path(root, hash, codec))?;
+    if !meta.is_file() || meta.len() != stored as u64 {
+        return Err(StoreError::InvalidBlob);
+    }
     let mut digest = blake3::Hasher::new();
     decode(root, hash, codec, size, &mut digest)?;
     if digest.finalize() != *hash {

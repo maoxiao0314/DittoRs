@@ -64,6 +64,38 @@ fn bench_persists_searchable_history_across_commands() {
 }
 
 #[test]
+fn closed_output_pipe_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let result = cli()
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("stats")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn search_previews_cannot_inject_terminal_commands_or_extra_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = clip_store::Store::open(dir.path()).unwrap();
+    let item = clip_core::model::ClipItem::text("甲\n\t\u{1b}[2J\r\u{9b}0m乙");
+    db.insert_batch(&[item]).unwrap();
+    let output = success(dir.path(), &["search", ""]);
+    assert_eq!(output.lines().count(), 2);
+    let (_, preview) = output.lines().nth(1).unwrap().split_once('\t').unwrap();
+    assert!(preview.starts_with('甲') && preview.ends_with('乙'));
+    assert!(!preview.contains(char::is_control));
+}
+
+#[test]
 fn count_only_matches_ordered_pages_without_reading_preview_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

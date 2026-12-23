@@ -122,6 +122,27 @@ fn latest_first_restores_groups_and_formats_idempotently() -> Result<(), Box<dyn
 }
 
 #[test]
+fn invalid_registered_format_names_skip_only_the_affected_clip() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    let db = fixture(&source)?;
+    for (id, name) in [
+        (1, "a\0b".into()),
+        (2, "😀".repeat(128)),
+        (3, "a".repeat(255)),
+    ] {
+        db.execute("INSERT INTO Main(lID) VALUES(?)", [id])?;
+        db.execute("INSERT INTO Data VALUES(?1,?1,?2,X'01')", (id, name))?;
+    }
+    drop(db);
+    let report = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((report.imported, report.skipped), (1, 2));
+    assert_eq!(Store::open(output)?.formats(1)?[0].name, "a".repeat(255));
+    Ok(())
+}
+
+#[test]
 fn missing_or_null_payload_skips_the_entire_row_and_continues() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("Ditto.db");

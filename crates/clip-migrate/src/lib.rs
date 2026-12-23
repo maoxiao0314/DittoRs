@@ -240,7 +240,11 @@ fn stage_formats(
     let mut fallback = String::new();
     while let Some(row) = rows.next()? {
         let name: String = row.get(1)?;
-        if name.trim().is_empty() || row.get::<_, String>(2)? != "blob" {
+        if name.trim().is_empty()
+            || name.contains('\0')
+            || name.encode_utf16().count() > 255
+            || row.get::<_, String>(2)? != "blob"
+        {
             return Err(ImportError::InvalidPayload);
         }
         let mut blob = source

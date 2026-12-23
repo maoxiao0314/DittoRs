@@ -44,6 +44,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+CI also runs `cargo deny --locked check` in a separate job. For dependency changes, use the [version pinned in CI](.github/workflows/ci.yml) and review the resulting `Cargo.lock` diff. The [dependency policy](deny.toml) covers RustSec advisories, licenses, sources and workspace declarations. Each temporary exception for an unmaintained crate names its immediate dependents and expires. Remove the exception when the dependency path disappears.
+
 - Use generated fixtures for tests. Keep Ditto sources read-only. Never upload real history, vaults, credentials or unredacted logs.
 - Keep unsafe Rust inside `clip-win32`. Explain handle ownership and lifetimes with a `// SAFETY:` comment at each unsafe block. Use GPUI through GPUI Kit. Keep database I/O, image processing, OCR and expensive cryptography off the UI thread.
 - Describe which [Windows checks](docs/TESTING.md) you ran. For performance changes, include a [reproducible workload](docs/PERFORMANCE.md) and results from both versions.

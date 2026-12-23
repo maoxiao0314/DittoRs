@@ -39,11 +39,25 @@ def main() -> None:
     with ZipFile(package) as archive:
         prefix = manifest["extract_dir"] + "/"
         files = archive.namelist()
+        seen = set()
+        for member in files:
+            parts = member.removeprefix(prefix).rstrip("/").split("/")
+            if (
+                not member.startswith(prefix)
+                or "\\" in member
+                or ":" in member
+                or any(not p or p.endswith((".", " ")) for p in parts)
+            ):
+                parser.error("unexpected Windows path in the release ZIP")
+            if parts[0].casefold() == "data":
+                parser.error("release ZIP must not ship user data")
+            key = member.rstrip("/").casefold()
+            if key in seen:
+                parser.error("duplicate Windows path in the release ZIP")
+            seen.add(key)
         for path in [*manifest["bin"], "portable.flag"]:
-            if files.count(prefix + path) != 1:
+            if prefix + path not in files:
                 parser.error(f"expected exactly one {prefix}{path}")
-        if any(path.startswith(prefix + "data/") for path in files):
-            parser.error("release ZIP must not ship user data")
 
     if args.write:
         manifest["version"] = version

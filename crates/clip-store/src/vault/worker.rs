@@ -72,6 +72,12 @@ struct Worker<F> {
     timeout: Duration,
 }
 
+impl<F> Drop for Worker<F> {
+    fn drop(&mut self) {
+        self.revoked.store(true, Ordering::Release);
+    }
+}
+
 pub fn start(
     dir: &Path,
     emit: impl Fn(Update) + Send + 'static,
@@ -257,6 +263,9 @@ impl<F: Fn(Update)> Worker<F> {
             }
             Command::List => {}
             Command::Unlock(_, password) => {
+                if self.remaining().is_some() {
+                    self.lock();
+                }
                 if let Some(vault) = &mut self.vault {
                     vault.unlock(password.as_bytes(), self.timeout)?;
                 } else {
@@ -369,6 +378,78 @@ mod tests {
         assert!(pending.valid());
         new.permit.revoke();
         assert!(!pending.valid());
+        Ok(())
+    }
+
+    #[test]
+    fn worker_shutdown_revokes_outstanding_copy_permits() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let ttl = Duration::from_secs(60);
+        let tx = start(
+            dir.path(),
+            move |event| {
+                let _ = ui.send(event);
+            },
+            ttl,
+            ttl,
+        )?;
+        let initial = state(&events);
+        let secret = Secret::new("synthetic".into(), SensitivePolicy::Ephemeral);
+        assert!(tx.send(Command::Capture(secret)).is_ok());
+        let id = state(&events).ids[0];
+        assert!(
+            tx.send(Command::Copy(initial.permit.generation, id))
+                .is_ok()
+        );
+        let Update::Copy(permit, _) = next(&events) else {
+            panic!("missing copy")
+        };
+        let _ = state(&events);
+        assert!(permit.valid());
+        drop(tx);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert!(!permit.valid());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reauthentication_revokes_pending_copies() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let ttl = Duration::from_secs(60);
+        let tx = start(
+            dir.path(),
+            move |event| {
+                let _ = ui.send(event);
+            },
+            ttl,
+            ttl,
+        )?;
+        assert!(!state(&events).initialized);
+        let unlock = |password: &str| Command::Unlock(0, Zeroizing::new(password.into()));
+        assert!(tx.send(unlock("test-password")).is_ok());
+        assert!(state(&events).unlocked);
+        assert!(
+            tx.send(Command::Capture(Secret::new(
+                "synthetic".into(),
+                SensitivePolicy::Vault
+            )))
+            .is_ok()
+        );
+        assert_eq!(state(&events).ids, [1]);
+        assert!(tx.send(Command::Copy(0, 1)).is_ok());
+        let Update::Copy(permit, _) = next(&events) else {
+            panic!("missing copy")
+        };
+        assert!(state(&events).unlocked && permit.valid());
+        assert!(tx.send(unlock("wrong")).is_ok());
+        assert!(!state(&events).unlocked);
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert!(!permit.valid());
         Ok(())
     }
 

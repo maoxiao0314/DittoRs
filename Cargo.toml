@@ -28,7 +28,7 @@ clip-store = { path = "crates/clip-store" }
 clip-migrate = { path = "crates/clip-migrate" }
 clip-win32 = { path = "crates/clip-win32" }
 
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-rust", "tree-sitter-sql"] }
+gpui-kit = { version = "=1.1.0", features = ["tree-sitter-rust", "tree-sitter-sql"] }
 tree-sitter-python = "0.25"
 tree-sitter-javascript = "0.25"
 async-channel = "2.5"
@@ -40,11 +40,11 @@ rusqlite = { version = "0.44", features = ["bundled", "jiff", "functions", "limi
 jiff = "1.1.1"
 blake3 = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["webp", "bmp", "png", "jpeg", "gif"] }
-html5ever = "0.27"
+html5ever = "0.40.1"
 curve25519-dalek = "5.1.0"
 same-file = "1"
 url = "2"
-zstd = "0.14"
+zstd = "0.14.6"
 argon2 = { version = "0.6", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1.9"
@@ -58,7 +58,7 @@ toml = "1.2"
 toml_edit = "0.25.22"
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tempfile = "3"
-tar = { version = "0.4.46", default-features = false }
+tar = { version = "0.4.47", default-features = false }
 clap = { version = "4", features = ["derive"] }
 
 # Bundle icons even when a dev build runs away from Cargo's source directory.

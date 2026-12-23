@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::mpsc::RecvTimeoutError,
@@ -44,57 +44,66 @@ impl Options {
     }
 }
 
-fn registrations(hotkey: Hotkey, status: &Status) {
-    println!(
+fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
+    writeln!(
+        io::stdout(),
         "host=windows dpi=PerMonitorV2 listener=true tray={} wts={} hotkey={hotkey} registered={}",
         status.tray,
         status.session,
         status.hotkey_error.is_none()
-    );
+    )?;
     if let Some(reason) = &status.hotkey_error {
-        println!("hotkey_conflict={reason}");
+        writeln!(io::stdout(), "hotkey_conflict={reason}")?;
     }
+    Ok(())
 }
 
 pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
     let (elevated, integrity) = clip_win32::process_permissions()?;
-    println!("permissions elevated={elevated} integrity_rid={integrity}");
+    writeln!(
+        io::stdout(),
+        "permissions elevated={elevated} integrity_rid={integrity}"
+    )?;
     let languages = std::thread::Builder::new()
         .name("ocr-probe".into())
         .spawn(clip_win32::ocr::installed_languages)?
         .join()
         .map_err(|_| "OCR probe failed")?;
     match languages {
-        Ok(tags) => println!(
+        Ok(tags) => writeln!(
+            io::stdout(),
             "ocr_enabled={} ocr_available={} ocr_languages={}",
             config.ocr_enabled,
             !tags.is_empty(),
             tags.join(",")
-        ),
-        Err(error) => println!("ocr_available=false reason={error}"),
+        )?,
+        Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
     }
     let (status, queue_conflict) = Daemon::probe(config.hotkey, config.queue_hotkey)?;
-    registrations(config.hotkey, &status);
-    println!(
+    registrations(config.hotkey, &status)?;
+    writeln!(
+        io::stdout(),
         "queue_hotkey={} registered={}",
         config.queue_hotkey,
         queue_conflict.is_none()
-    );
+    )?;
     if let Some(reason) = &queue_conflict {
-        println!("queue_hotkey_conflict={reason}");
+        writeln!(io::stdout(), "queue_hotkey_conflict={reason}")?;
     }
-    println!(
+    writeln!(
+        io::stdout(),
         "debounce_ms={} max_format_bytes={} max_total_bytes={} plain_text={}",
         config.policy.debounce.as_millis(),
         config.policy.max_format_bytes,
         config.policy.max_total_bytes,
         config.plain_text
-    );
+    )?;
     match snapshot() {
         Ok(target) => {
             let rect = target.placement(640, 480)?;
             let rule = config.rule(&target.app);
-            println!(
+            writeln!(
+                io::stdout(),
                 "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
                 target.app,
                 target.pid,
@@ -104,9 +113,11 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
                 rect.height,
                 rule.keys,
                 rule.delay_ms
-            );
+            )?;
         }
-        Err(error) => eprintln!("foreground_unavailable={error}"),
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "foreground_unavailable={error}");
+        }
     }
     if status.hotkey_error.is_some() || queue_conflict.is_some() || !status.session || !status.tray
     {
@@ -123,11 +134,12 @@ pub fn watch(
     let hotkey = config.hotkey;
     let mut daemon = Daemon::start(config)?;
     daemon.stop_on_ctrl_c()?;
-    registrations(hotkey, &daemon.status);
-    println!(
+    registrations(hotkey, &daemon.status)?;
+    writeln!(
+        io::stdout(),
         "watching pid={} on_hotkey={action:?} output=metadata-only",
         std::process::id()
-    );
+    )?;
     let start = Instant::now();
     let mut last = None;
     let mut captured = 0u64;
@@ -150,13 +162,14 @@ pub fn watch(
             Event::Captured { sequence, item } => {
                 captured += 1;
                 let bytes: usize = item.formats.iter().map(|f| f.data.len()).sum();
-                println!(
+                writeln!(
+                    io::stdout(),
                     "capture seq={sequence} kind={} formats={} bytes={} files={}",
                     item.primary_kind.as_str(),
                     item.formats.len(),
                     bytes,
                     item.file_paths.len()
-                );
+                )?;
                 if action != Action::Inspect {
                     last = Some((sequence, item));
                 }
@@ -164,14 +177,17 @@ pub fn watch(
             Event::Ignored => {
                 last = None;
                 ignored += 1;
-                println!("ignored reason=policy-or-no-supported-format");
+                writeln!(io::stdout(), "ignored reason=policy-or-no-supported-format")?;
             }
             Event::Hotkey(target) => {
                 let placement = target.placement(640, 480)?;
-                println!(
+                writeln!(
+                    io::stdout(),
                     "hotkey app={} anchor={},{}",
-                    target.app, placement.x, placement.y
-                );
+                    target.app,
+                    placement.x,
+                    placement.y
+                )?;
                 if let Some((sequence, item)) = last.take() {
                     let mode = if action == Action::Copy {
                         PasteMode::CopyOnly
@@ -180,7 +196,7 @@ pub fn watch(
                     };
                     daemon.paste(target, item, PasteGuard::replay(sequence), mode, || Ok(()))?;
                 } else if action != Action::Inspect {
-                    println!("no eligible capture");
+                    writeln!(io::stdout(), "no eligible capture")?;
                 }
             }
             Event::Pasted {
@@ -188,21 +204,23 @@ pub fn watch(
                 item,
                 outcome,
             } => {
-                println!(
+                writeln!(
+                    io::stdout(),
                     "write seq={sequence} outcome={outcome:?} paste_count={} last_used_at_ms={}",
-                    item.paste_count, item.last_used_at_ms
-                );
+                    item.paste_count,
+                    item.last_used_at_ms
+                )?;
                 if let Some(reason) = outcome.notice() {
-                    eprintln!("{reason}");
+                    let _ = writeln!(io::stderr(), "{reason}");
                 }
                 last = Some((sequence, item));
             }
             Event::Warning(error) | Event::PasteFailed(error) => {
                 last = None;
-                eprintln!("warning={error}");
+                let _ = writeln!(io::stderr(), "warning={error}");
             }
-            Event::Recovered(reason) => println!("recovered reason={reason}"),
-            Event::Paused(paused) => println!("paused={paused}"),
+            Event::Recovered(reason) => writeln!(io::stdout(), "recovered reason={reason}")?,
+            Event::Paused(paused) => writeln!(io::stdout(), "paused={paused}")?,
             Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::Copied
@@ -210,6 +228,9 @@ pub fn watch(
             Event::Stopped => break,
         }
     }
-    println!("stopped captured={captured} ignored={ignored}");
+    writeln!(
+        io::stdout(),
+        "stopped captured={captured} ignored={ignored}"
+    )?;
     Ok(())
 }

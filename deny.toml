@@ -1,0 +1,79 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+
+# Only these unmaintained transitive paths lack an upstream replacement.
+# Revisit on the next GPUI upgrade. Other advisories on the same crates still fail.
+[[advisories.ignore]]
+id = "RUSTSEC-2024-0436"
+allow = ["gpui-component"]
+expiry = "2027-06-30"
+reason = "GPUI components require the paste procedural macro"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0192"
+allow = ["gpui", "gpui_renderer_wgpu", "fontdb"]
+expiry = "2027-06-30"
+reason = "GPUI and its font stack require ttf-parser"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0370"
+allow = [
+    "accesskit_atspi_common", "atspi-common", "zbus", "zbus-lockstep",
+    "zbus-lockstep-macros", "zbus_macros", "zbus_names", "zbus_xml",
+]
+expiry = "2027-06-30"
+reason = "The Unix accessibility stack requires zvariant"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0371"
+allow = ["atspi-common", "zbus", "zbus_macros", "zbus_xml"]
+expiry = "2027-06-30"
+reason = "Unix D-Bus dependencies require zbus_names"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0372"
+allow = ["zvariant"]
+expiry = "2027-06-30"
+reason = "The Unix zvariant dependency requires its derive macro"
+
+[licenses]
+include-dev = true
+allow = [
+    "GPL-3.0-only",
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# Review the secondary-license terms of each new MPL dependency.
+exceptions = [
+    { crate = "cbindgen", allow = ["MPL-2.0"] },
+    { crate = "dwrote", allow = ["MPL-2.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[bans]
+# Multi-platform GPUI uses several incompatible transitive major versions.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+workspace-dependencies = { unused = "deny", duplicates = "deny" }
+deny = [
+    { crate = "chrono", reason = "Use jiff for time handling" },
+    { name = "rusqlite", version = "<0.44", reason = "Keep the workspace SQLite security baseline" },
+    { crate = "gpui", deny-multiple-versions = true, reason = "Use the single version selected by gpui-kit" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

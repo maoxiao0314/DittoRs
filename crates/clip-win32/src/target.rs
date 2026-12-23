@@ -436,10 +436,14 @@ fn send_chord(keys: &[VIRTUAL_KEY], mut send: impl FnMut(&[INPUT]) -> usize) -> 
     if sent == events.len() {
         return true;
     }
-    if sent > 0 {
-        // A partial prefix can leave only the outermost keys down.
-        let held = sent.min(events.len() - sent);
-        send(&events[events.len() - held..]);
+    // A partial prefix can leave only the outermost keys down.
+    let mut held = sent.min(events.len() - sent);
+    while held > 0 {
+        let released = send(&events[events.len() - held..]);
+        if released == 0 {
+            break;
+        }
+        held -= released;
     }
     false
 }
@@ -546,6 +550,22 @@ mod tests {
             Err(Error::Stopped)
         ));
         Ok(())
+    }
+
+    #[test]
+    fn partial_key_releases_continue_until_done_or_blocked() {
+        for (accepted, expected) in [
+            (vec![3, 1, 1, 1], vec![6, 3, 2, 1]),
+            (vec![3, 1, 0], vec![6, 3, 2]),
+        ] {
+            let mut accepted = accepted.into_iter();
+            let mut calls = Vec::new();
+            assert!(!send_chord(&[VK_CONTROL, VK_SHIFT, VK_V], |events| {
+                calls.push(events.len());
+                accepted.next().unwrap()
+            }));
+            assert_eq!(calls, expected);
+        }
     }
 
     #[test]

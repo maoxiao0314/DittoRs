@@ -287,6 +287,25 @@ fn replacing_or_removing_a_thumbnail_updates_shared_references() -> Result<()> {
 }
 
 #[test]
+fn recapture_repairs_blob_size_metadata_for_every_reference() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let clip = ClipItem::text("shared payload");
+    let id = store.insert_batch(std::slice::from_ref(&clip))?[0];
+    for column in ["stored_size", "raw_size"] {
+        store
+            .db
+            .execute(&format!("UPDATE blobs SET {column}=0"), [])?;
+        assert!(backup::inspect(dir.path()).is_err());
+        store.insert_batch(std::slice::from_ref(&clip))?;
+        assert_eq!(backup::inspect(dir.path())?.blobs, 1);
+        assert!(store.formats(id)? == clip.formats);
+    }
+    assert_eq!(store.reader()?.stats()?.references, 3);
+    Ok(())
+}
+
+#[test]
 fn a_duplicate_repairs_a_corrupted_blob_even_if_its_length_is_unchanged() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

@@ -286,9 +286,15 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
 }
 
 fn set_text(buf: &mut [u16], text: &str) {
-    let max = buf.len() - 1;
-    for (slot, unit) in buf.iter_mut().take(max).zip(text.encode_utf16()) {
-        *slot = unit;
+    let mut len = 0;
+    for ch in text.chars() {
+        if len + ch.len_utf16() >= buf.len() {
+            break;
+        }
+        len += ch.encode_utf16(&mut buf[len..]).len();
+    }
+    if let Some(end) = buf.get_mut(len) {
+        *end = 0;
     }
 }
 
@@ -671,6 +677,17 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_messages_end_on_complete_utf16_characters() {
+        let mut buf = [0u16; 4];
+        set_text(&mut buf, "中📝a");
+        assert_eq!(String::from_utf16(&buf[..3]).unwrap(), "中📝");
+        assert_eq!(buf[3], 0);
+        set_text(&mut buf, "中文📝");
+        assert_eq!(String::from_utf16(&buf[..2]).unwrap(), "中文");
+        assert_eq!(buf[2], 0);
+    }
 
     #[test]
     fn hotkey_conflicts_preserve_old_bindings_and_rules() -> Result<()> {
