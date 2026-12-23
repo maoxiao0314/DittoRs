@@ -25,7 +25,7 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         item
     });
     let ids = store.insert_batch(&items)?;
-    let history: Vec<_> = (0..20)
+    let history: Vec<_> = (0..history::PAGE + 6)
         .map(|i| ClipItem::text(&format!("Item {i}")))
         .collect();
     store.insert_batch(&history)?;
@@ -160,6 +160,74 @@ async fn exercise(
         };
         view.update(cx, |v, cx| v.receive(version, result, cx));
         if page == 0 {
+            let Message::Total(generation, result) = events.recv().await? else {
+                return Err(io::Error::other("expected a deferred total").into());
+            };
+            assert_eq!(generation, version);
+            let total = result?;
+            assert!(total > history::PAGE + 1);
+            view.update(cx, |v, cx| {
+                assert!(!v.exact && v.total == history::PAGE + 1);
+                assert!(v.get(history::PAGE).is_none());
+                v.receive_total(version.wrapping_sub(1), Ok(1), cx);
+                assert!(!v.exact);
+            });
+            // A failed count revokes the pending range but leaves known IDs usable.
+            press("ctrl-shift-end", cx)?;
+            press("enter", cx)?;
+            view.update(cx, |v, cx| {
+                assert!(!v.has_selection());
+                v.receive_total(version, Err(clip_store::StoreError::InvalidBlob), cx);
+                assert!(v.has_selection() && v.count_failed && v.pending_choice.is_none());
+                assert_eq!(v.selected, 0);
+                v.clear_toast();
+            });
+            assert!(events.is_empty());
+            view.update(cx, |v, cx| v.reload(cx));
+            let Message::Page(version, result) = events.recv().await? else {
+                return Err(io::Error::other("expected a refreshed page").into());
+            };
+            view.update(cx, |v, cx| v.receive(version, result, cx));
+            let Message::Total(generation, fresh) = events.recv().await? else {
+                return Err(io::Error::other("expected a refreshed total").into());
+            };
+            assert_eq!(generation, version);
+            assert_eq!(fresh?, total);
+            // Do not act on the lookahead row, or on an unbound offset after counting.
+            press("ctrl-end", cx)?;
+            press("enter", cx)?;
+            assert!(events.is_empty());
+            view.update(cx, |v, cx| {
+                v.receive_total(version, Ok(total), cx);
+                assert_eq!(v.selected, total - 1);
+                assert!(v.pending_choice.is_some());
+            });
+            let Message::Page(v, tail) = events.recv().await? else {
+                return Err(io::Error::other("expected the last page before paste").into());
+            };
+            let tail = tail?;
+            let last = tail.rows.last().unwrap().replay;
+            assert_eq!(tail.offset, history::PAGE);
+            view.update(cx, |view, cx| view.receive(v, Ok(tail), cx));
+            assert!(
+                matches!(events.try_recv(), Ok(Message::Choose(ref rows, _)) if rows == &[last])
+            );
+            press("ctrl-home", cx)?;
+            assert!(matches!(events.try_recv()?, Message::CancelSelection));
+            // Resolve the range only once its identities, including the tail, are bound.
+            press("ctrl-shift-end", cx)?;
+            press("enter", cx)?;
+            let Message::Range(v, ticket, keys) = events.recv().await? else {
+                return Err(io::Error::other("expected the full range").into());
+            };
+            let keys = keys?;
+            assert_eq!(keys.len(), total);
+            assert_eq!(keys.last(), Some(&last));
+            assert!(events.is_empty());
+            view.update(cx, |view, cx| view.range(v, ticket, Ok(keys.clone()), cx));
+            assert!(matches!(events.try_recv()?, Message::Choose(rows, _) if rows == keys));
+            press("ctrl-home", cx)?;
+            assert!(matches!(events.try_recv()?, Message::CancelSelection));
             handle.update(cx, |_, window, cx| {
                 let reduced = cx.reduce_motion();
                 cx.set_reduce_motion(false);
@@ -203,7 +271,10 @@ async fn exercise(
                 assert!(events.is_empty());
                 let list = view.read(cx).scroll.0.borrow().base_handle.clone();
                 let position = list.bounds().center();
-                view.update(cx, |v, _| v.drag_source = Some((ids[0], position)));
+                view.update(cx, |v, _| {
+                    v.drag_source =
+                        Some((clip_store::ReplayKey::default().with_id(ids[0]), position))
+                });
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -251,7 +322,7 @@ async fn exercise(
                 window.dispatch_event(scroll(ScrollDelta::Lines(point(0., 3.))), cx);
                 assert_eq!(list.offset().y, step * 2., "reverse without coasting");
                 assert!(view.read(cx).wheel.is_none());
-                window.dispatch_event(scroll(ScrollDelta::Lines(point(0., -99.))), cx);
+                window.dispatch_event(scroll(ScrollDelta::Lines(point(0., -999.))), cx);
                 assert_eq!(list.offset().y, -list.max_offset().y);
                 window.dispatch_event(scroll(ScrollDelta::Pixels(point(px(0.), px(13.)))), cx);
                 assert_eq!(list.offset().y, -list.max_offset().y + px(13.));
@@ -343,6 +414,7 @@ async fn exercise(
     view.update(cx, |v, cx| v.receive(version, Ok(reordered), cx));
     assert_eq!(view.read_with(cx, |v, _| v.selected), 2);
     type_query("", cx)?;
+    assert!(matches!(events.try_recv()?, Message::CancelSelection));
     let Message::Page(version, result) = events.recv().await? else {
         return Err(io::Error::other("expected an unfiltered page").into());
     };
@@ -428,7 +500,8 @@ async fn exercise(
             input.update(cx, |state, cx| state.replace_all("unsaved", window, cx));
             let distant = || history::Page {
                 offset: history::PAGE,
-                total: None,
+                first: false,
+                extent: history::Extent::Exact(history::PAGE),
                 rows: vec![],
                 highlights: vec![],
             };
@@ -471,6 +544,7 @@ async fn exercise(
         assert!(matches!(events.try_recv(), Ok(Message::Choose(ref selected, _)) if selected == &[ids[2]]));
         v.config.single_click = true;
         v.click(0, ids[2], Default::default(), 1, cx);
+        assert!(matches!(events.try_recv(), Ok(Message::CancelSelection)));
         assert!(matches!(events.try_recv(), Ok(Message::Choose(_, _))));
         v.config.single_click = false;
         v.middle_click(0, ids[2]);
@@ -483,12 +557,24 @@ async fn exercise(
         assert!(matches!(events.try_recv(), Ok(Message::Edit(Edit::Pin(id, _))) if id == ids[2]));
     });
     press("shift-down", cx)?;
+    assert!(matches!(events.try_recv()?, Message::CancelSelection));
+    press("enter", cx)?;
     view.update(cx, |v, cx| {
-        let version = v.version;
+        assert!(v.selection.waiting && v.pending_choice.is_some());
         v.refresh(cx);
-        assert!(v.selection.waiting && v.refresh_pending);
-        assert_eq!(version, v.version);
+        assert!(!v.selection.waiting && v.pending_choice.is_none());
     });
+    let Message::Range(version, ticket, stale) = events.recv().await? else {
+        return Err(io::Error::other("expected superseded range").into());
+    };
+    view.update(cx, |v, cx| v.range(version, ticket, stale, cx));
+    let Message::Page(version, result) = events.recv().await? else {
+        return Err(io::Error::other("expected a background replacement").into());
+    };
+    view.update(cx, |v, cx| v.receive(version, result, cx));
+    assert!(events.is_empty());
+    press("ctrl-home", cx)?;
+    press("shift-down", cx)?;
     let Message::Range(version, ticket, result) = events.recv().await? else {
         return Err(io::Error::other("expected range").into());
     };
@@ -502,7 +588,7 @@ async fn exercise(
         v.enqueued(
             selected
                 .into_iter()
-                .map(|id| (id, ClipLabel::Text(id.to_string())))
+                .map(|key| (key, ClipLabel::Text(key.id.to_string())))
                 .collect(),
             cx,
         )
@@ -520,9 +606,9 @@ async fn exercise(
     view.update(cx, |v, _| v.config = clip_win32::Config::default());
     press("ctrl-down", cx)?;
     view.update(cx, |v, cx| {
-        assert_eq!(v.queue.reserve(), Some(ids[1]));
+        assert_eq!(v.queue.reserve().map(|key| key.id), Some(ids[1]));
         assert_eq!(v.queue_finished(false, cx), None);
-        assert_eq!(v.queue.reserve(), Some(ids[1]));
+        assert_eq!(v.queue.reserve().map(|key| key.id), Some(ids[1]));
         assert_eq!(v.queue_finished(true, cx), Some((1, 2)));
     });
     press("delete", cx)?;
@@ -887,4 +973,93 @@ async fn exercise(
         }
     }
     Ok(())
+}
+
+/// Run in its own test process. PowerShell reads counters for this process only.
+#[test]
+#[ignore = "requires a closed synthetic 10k DITTORS_HIDDEN_DB, run with --ignored --nocapture"]
+fn hidden_resource_probe() -> Result<()> {
+    use std::{
+        os::windows::process::CommandExt,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    fn sample(stage: &str) -> Result<()> {
+        let pid = std::process::id();
+        let command = format!(
+            "$p=Get-Process -Id {pid}; $p.Refresh(); Write-Output \"ws=$($p.WorkingSet64) private=$($p.PrivateMemorySize64) handles=$($p.HandleCount)\""
+        );
+        let out = Command::new("powershell.exe")
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+            .output()?;
+        assert!(out.status.success());
+        eprintln!(
+            "stage={stage} pid={pid} {}",
+            String::from_utf8(out.stdout)?.trim()
+        );
+        Ok(())
+    }
+    let dir = tempfile::tempdir()?;
+    std::fs::copy(
+        std::env::var("DITTORS_HIDDEN_DB")?,
+        dir.path().join("history.db"),
+    )?;
+    sample("before")?;
+    let (ui, events) = async_channel::unbounded();
+    let (jobs, work) = async_channel::bounded(4);
+    let (done, outcome) = mpsc::channel();
+    let start = Instant::now();
+    let state = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
+    let (search, groups) = (state.search, state.groups);
+    let history_us = start.elapsed().as_micros();
+    let idle_jobs = jobs.clone();
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
+        let callback_us = start.elapsed().as_micros();
+        crate::design::init(cx);
+        let config = clip_win32::Config::default();
+        crate::design::apply(&config, cx.window_appearance(), cx);
+        let (w, h) = clip_win32::Popup::logical_size(config.popup_size(), config.preview);
+        let options = crate::overlay::popup_options(w as f32, h as f32);
+        assert!(!options.show && !options.focus);
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| QuickPasteWindow::new(search, groups, ui, config, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let measured: Result<()> = async {
+                let (handle, view) = opening.await?;
+                let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
+                assert!(!popup.is_visible() && !popup.is_foreground());
+                popup.prepare((w,h))?;
+                handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+                let frame_us = start.elapsed().as_micros();
+                let Message::Page(version, result) = events.recv().await? else { panic!() };
+                view.update(cx, |v, cx| v.receive(version, result, cx));
+                assert!(view.read_with(cx, |v,_| v.get(0).is_some()));
+                let selectable_us = start.elapsed().as_micros();
+                let Message::Total(v, total) = events.recv().await? else {panic!()};
+                view.update(cx, |view, cx| view.receive_total(v,total,cx));
+                assert_eq!(view.read_with(cx, |v,_| v.total), 10_000);
+                handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+                assert!(!popup.is_visible() && !popup.is_foreground());
+                let ready_us = start.elapsed().as_micros();
+                eprintln!("times_us history={history_us} callback={callback_us} frame={frame_us} selectable={selectable_us} ready={ready_us}");
+                sample("ready")?;
+                let trim = crate::trim_after_idle(popup, &idle_jobs, cx);
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                assert!(!popup.is_visible() && !popup.is_foreground());
+                sample("pre_trim")?;
+                trim.await;
+                assert!(!popup.is_visible() && !popup.is_foreground());
+                sample("post_trim")?;
+                Ok(())
+            }.await;
+            let _ = done.send(measured);
+            cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    drop(jobs);
+    assert!(state.writer.join().is_ok());
+    outcome.recv()?
 }

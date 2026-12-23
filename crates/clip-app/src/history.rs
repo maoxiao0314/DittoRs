@@ -1,32 +1,31 @@
 mod highlights;
+pub mod replay;
+use replay::{Loader, Source};
+mod search;
+pub use search::{Extent, Page, Read, Search};
 
 use crate::i18n as t;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     thread,
     time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
 use clip_core::{
-    model::{ClipItem, GroupNode, PasteTransform},
+    model::{GroupNode, PasteTransform},
     query::{Query, QueryError},
-    transform,
 };
 use clip_migrate::ImportKind;
-use clip_store::{Group, HistoryRow, Reader, Scope, Sticky, Store};
+use clip_store::{Group, PreparedCapture, ReplayKey, Scope, Sticky, Store};
 use clip_win32::{Hotkey, PasteMode};
 use gpui_kit::Result;
 
 use crate::{
     Message,
-    media::{Media, Recognition},
+    media::{Media, OcrResult},
 };
 
 pub const PAGE: usize = 96;
@@ -50,94 +49,6 @@ impl Filter {
                 alias: alias.map(|s| s.trim().to_owned()),
             },
         })
-    }
-}
-
-pub struct Page {
-    pub offset: usize,
-    pub total: Option<usize>,
-    pub rows: Vec<HistoryRow>,
-    pub highlights: Vec<Vec<std::ops::Range<usize>>>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Read {
-    Page(usize),
-    Range { ticket: u64, from: usize, to: usize },
-}
-
-struct Request {
-    version: u64,
-    filter: Arc<Filter>,
-    read: Read,
-}
-
-impl Request {
-    fn run(self, db: &Reader, revision: &mut Option<i64>) -> Message {
-        let Filter { query, scope } = self.filter.as_ref();
-        match self.read {
-            Read::Page(offset) => Message::Page(
-                self.version,
-                db.snapshot(revision, || {
-                    let rows = db.history_in(query, scope, offset, PAGE)?;
-                    let total = match offset {
-                        0 if rows.len() < PAGE => Some(rows.len()),
-                        0 => Some(db.count_in(query, scope)?),
-                        _ => None,
-                    };
-                    Ok((total, rows))
-                })
-                .map(|(total, rows)| Page {
-                    offset,
-                    total,
-                    highlights: highlights::for_page(&rows, query),
-                    rows,
-                }),
-            ),
-            Read::Range { ticket, from, to } => {
-                let ids = db.snapshot(revision, || {
-                    let mut ids = db.ids_in(
-                        query,
-                        scope,
-                        from.min(to),
-                        from.abs_diff(to).saturating_add(1),
-                    )?;
-                    if from > to {
-                        ids.reverse();
-                    }
-                    Ok(ids)
-                });
-                Message::Range(self.version, ticket, ids)
-            }
-        }
-    }
-}
-
-pub struct Search {
-    version: Arc<AtomicU64>,
-    range: Arc<AtomicU64>,
-    interrupt: Box<dyn Fn() + Send + Sync>,
-    requests: mpsc::Sender<Request>,
-}
-
-impl Search {
-    pub fn reset(&self) -> u64 {
-        let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
-        (self.interrupt)();
-        version
-    }
-
-    pub fn request(&self, version: u64, filter: &Arc<Filter>, read: Read) -> bool {
-        if let Read::Range { ticket, .. } = read {
-            self.range.store(ticket, Ordering::Relaxed);
-        }
-        self.requests
-            .send(Request {
-                version,
-                filter: Arc::clone(filter),
-                read,
-            })
-            .is_ok()
     }
 }
 
@@ -179,20 +90,20 @@ pub enum Edit {
 }
 
 pub enum Job {
-    Capture(Box<ClipItem>, usize),
+    Capture(
+        clip_store::Result<Box<PreparedCapture>>,
+        Option<clip_win32::CapturePermit>,
+    ),
     Prune(usize, u32),
     Reclaim(clip_win32::Popup),
-    PlainLatest(u64),
-    Enqueue(Vec<i64>),
-    Index(i64, String, Recognition),
-    Copy(i64),
-    Drag(i64),
-    Load {
-        ids: Vec<i64>,
-        session: u64,
-        paste: Paste,
-        separator: String,
-    },
+    Ordered(
+        Box<Job>,
+        Sender<()>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ),
+    Latest(Loader, replay::Request),
+    Enqueue(Vec<ReplayKey>),
+    Index(Box<OcrResult>),
     Used(Vec<i64>, i64),
     Edit(Edit),
     Import(ImportKind, PathBuf),
@@ -201,32 +112,16 @@ pub enum Job {
 pub struct History {
     pub search: Search,
     pub media: Media,
+    pub loader: Loader,
     pub groups: Vec<Group>,
     pub writer: thread::JoinHandle<()>,
-}
-
-fn load(db: &Store, ids: &[i64], paste: Paste, separator: &str) -> Result<Box<ClipItem>> {
-    if let [id] = ids
-        && paste.transform.is_none()
-    {
-        return Ok(Box::new(
-            db.load_for_paste(*id, paste.mode == PasteMode::PlainText)?,
-        ));
-    }
-    let items = ids
-        .iter()
-        .map(|&id| -> Result<_> { Ok(db.merge_source(id)?) });
-    Ok(Box::new(transform::try_combine(
-        items,
-        separator,
-        paste.reverse,
-        paste.transform.as_slice(),
-    )?))
+    pub stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 type Bind = dyn Fn(i64, Option<Hotkey>) -> clip_win32::Result<()> + Send;
 
 struct Writer {
+    capture_failed: bool,
     ui: Sender<Message>,
     bind: Box<Bind>,
     active: HashMap<i64, Hotkey>,
@@ -342,7 +237,9 @@ impl Writer {
         Ok((removed? > 0).then_some(Message::Changed))
     }
 
-    fn process(&mut self, db: &mut Store, job: Job) {
+    fn process(&mut self, db: &mut Store, job: Job) -> bool {
+        let capture = matches!(&job, Job::Capture(..));
+        let save = matches!(&job, Job::Edit(Edit::SaveText(..)));
         let result: Result<Option<Message>> = (|| {
             Ok(Some(match job {
                 Job::Reclaim(popup) => {
@@ -352,83 +249,79 @@ impl Writer {
                     return Ok(None);
                 }
                 Job::Prune(items, days) => return self.prune(db, items, days),
-                Job::PlainLatest(session) => {
-                    let mut ids = Vec::new();
-                    let mode = PasteMode::PlainText;
-                    let item = (|| {
-                        let id = db
-                            .latest_id()?
-                            .ok_or(clip_win32::Error::Invalid(t::no_history()))?;
-                        ids.push(id);
-                        load(db, &ids, Paste::new(mode), "")
-                    })();
-                    Message::Loaded {
-                        ids,
-                        session,
-                        mode,
-                        item,
+                Job::Ordered(job, done, committed) => {
+                    let ok = self.process(db, *job);
+                    committed.store(ok, std::sync::atomic::Ordering::Release);
+                    done.close();
+                    return Ok(None);
+                }
+                Job::Latest(loader, mut request) => {
+                    if std::mem::take(&mut self.capture_failed) {
+                        request.failure(clip_win32::Error::Invalid(t::dependency_failed()))
+                    } else {
+                        match db.latest_key() {
+                            Ok(Some(id)) => {
+                                request.source = Source::Selection(vec![id]);
+                                loader.send(request, &self.ui);
+                                return Ok(None);
+                            }
+                            Ok(None) => {
+                                request.failure(clip_win32::Error::Invalid(t::no_history()))
+                            }
+                            Err(_) => {
+                                request.failure(clip_win32::Error::Invalid(t::dependency_failed()))
+                            }
+                        }
                     }
                 }
-                Job::Capture(item, limit) => {
-                    let image = item.primary_kind == clip_core::model::FormatKind::Image;
-                    Message::Captured(db.capture_with_limit(&item, limit)?, image)
-                }
-                Job::Enqueue(ids) => Message::Queued(db.queue_labels(&ids)?),
-                Job::Index(id, text, how) => {
-                    db.set_ocr(id, &text)?;
-                    if how == Recognition::Copy && !text.is_empty() {
-                        let _ = self
-                            .ui
-                            .try_send(Message::Copy(Box::new(ClipItem::text(&text))));
-                    }
-                    Message::Indexed(id, text.is_empty(), how)
-                }
-                Job::Copy(id) => Message::Copy(Box::new(db.load(id)?)),
-                Job::Drag(id) => {
-                    let ui = self.ui.clone();
-                    clip_win32::drag::start(Box::new(db.load(id)?), move |error| {
-                        let _ = ui.try_send(Message::Error(t::drag_failed(error)));
+                Job::Capture(prepared, permit) => {
+                    let prepared = prepared?;
+                    let image = prepared.is_image();
+                    let id = db.commit_capture(*prepared, || {
+                        permit.as_ref().is_none_or(|p| p.is_current())
                     })?;
-                    Message::Escape
+                    Message::Captured(id, image)
                 }
+                Job::Enqueue(keys) => Message::Queued(db.checked_labels(&keys)?),
+                Job::Index(result) => return result.commit(db, &self.ui),
                 Job::Used(ids, time) => {
                     db.record_uses(&ids, time)?;
                     Message::Changed
                 }
-                Job::Load {
-                    ids,
-                    session,
-                    paste,
-                    separator,
-                } => Message::Loaded {
-                    item: load(db, &ids, paste, &separator),
-                    ids,
-                    session,
-                    mode: paste.mode,
-                },
                 Job::Edit(edit) => return self.edit(db, edit),
                 Job::Import(..) => Message::Error(t::import_busy().into()),
             }))
         })();
+        let committed = result.is_ok() && (!save || matches!(&result, Ok(Some(Message::Changed))));
+        if capture {
+            self.capture_failed = !committed;
+        }
         if let Some(message) = result.unwrap_or_else(|e| Some(Message::Error(e.to_string()))) {
             let _ = self.ui.try_send(message);
         }
+        committed
     }
 
-    fn run(mut self, mut db: Store, jobs: Receiver<Job>) {
+    fn run(mut self, mut db: Store, jobs: Receiver<Job>, stopping: &std::sync::atomic::AtomicBool) {
         while let Ok(job) = jobs.recv_blocking() {
             if let Job::Import(kind, path) = job {
-                let result =
-                    clip_migrate::import_into(kind, &path, &mut db, None, |progress, db| {
-                        let _ = self.ui.try_send(Message::ImportProgress(*progress));
-                        // Service captures and paste requests with the same writer between batches.
-                        for _ in 0..jobs.len() {
+                let result = clip_migrate::import_into_scheduled(
+                    kind,
+                    &path,
+                    &mut db,
+                    None,
+                    |progress, db| {
+                        if let Some(progress) = progress {
+                            let _ = self.ui.try_send(Message::ImportProgress(*progress));
+                        }
+                        for _ in 0..jobs.len().min(8) {
                             if let Ok(job) = jobs.try_recv() {
                                 self.process(db, job);
                             }
                         }
-                        !jobs.is_closed()
-                    });
+                        !jobs.is_closed() && !stopping.load(std::sync::atomic::Ordering::Acquire)
+                    },
+                );
                 let groups = db
                     .groups()
                     .map(|g| Message::Groups(g, None))
@@ -469,52 +362,27 @@ pub fn open(
     let store = Store::open(dir)?;
     crate::startup::mark("database");
     let media = Media::start(&store, ui.clone())?;
+    let loader = Loader::start(&store, ui.clone())?;
     let db = store.reader()?;
     let groups = store.groups()?;
-    let version = Arc::new(AtomicU64::new(0));
-    let latest = Arc::clone(&version);
-    let range = Arc::new(AtomicU64::new(0));
-    let latest_range = Arc::clone(&range);
-    let interrupt = Box::new(db.cancel_search());
-    let (requests, rx) = mpsc::channel::<Request>();
-    let results = ui.clone();
-    thread::Builder::new()
-        .name("history-search".into())
-        .spawn(move || {
-            let mut revision = None;
-            while let Some(request) = recv_idle(&rx, Duration::from_secs(4), || {
-                let _ = db.release_memory();
-            }) {
-                if request.version != latest.load(Ordering::Relaxed)
-                    || matches!(request.read, Read::Range { ticket, .. } if ticket != latest_range.load(Ordering::Relaxed))
-                {
-                    continue;
-                }
-                if matches!(request.read, Read::Page(0)) {
-                    revision = None;
-                }
-                if results.try_send(request.run(&db, &mut revision)).is_err() {
-                    break;
-                }
-            }
-        })?;
+    let search = Search::start(db, ui.clone())?;
     let mut service = Writer {
+        capture_failed: false,
         ui,
         bind,
         active: HashMap::new(),
     };
     service.restore(&store)?;
+    let stopping = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    let stop = stopping.clone();
     let writer = thread::Builder::new()
         .name("history-store".into())
-        .spawn(move || service.run(store, jobs))?;
+        .spawn(move || service.run(store, jobs, &stop))?;
     Ok(History {
+        stopping,
+        loader,
         media,
-        search: Search {
-            version,
-            range,
-            interrupt,
-            requests,
-        },
+        search,
         groups,
         writer,
     })
@@ -523,6 +391,60 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clip_core::model::ClipItem;
+    use std::sync::Arc;
+
+    fn load(db: &Store, ids: &[i64], paste: Paste, separator: &str) -> Result<Box<ClipItem>> {
+        let reader = db.reader()?;
+        let keys = ids
+            .iter()
+            .map(|id| reader.key(*id))
+            .collect::<clip_store::Result<Vec<_>>>()?;
+        replay::load(&reader, &keys, paste, separator)
+    }
+
+    #[test]
+    fn shutdown_drains_staged_captures_and_latest_observes_the_barrier() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = async_channel::unbounded();
+        let (jobs, work) = async_channel::bounded(1);
+        let History { loader, writer, .. } = open(dir.path(), ui, work, Box::new(|_, _| Ok(())))?;
+        let (stage, preparer) = replay::stager(dir.path().to_owned(), jobs.clone())?;
+        for n in 0..12 {
+            let item = ClipItem::text(&format!("entry {n}"));
+            assert!(
+                stage
+                    .send(replay::Stage::Capture(Box::new(item), 1024, None))
+                    .is_ok()
+            );
+        }
+        let request = replay::Writes::default().request(
+            5,
+            Source::Latest,
+            Paste::new(PasteMode::PlainText),
+            String::new(),
+        );
+        assert!(stage.send(replay::Stage::Latest(loader, request)).is_ok());
+        drop(stage);
+        assert!(preparer.join().is_ok());
+        jobs.close();
+        assert!(writer.join().is_ok());
+        for _ in 0..12 {
+            assert!(matches!(
+                events.recv_blocking()?,
+                Message::Captured(_, false)
+            ));
+        }
+        let Message::Loaded {
+            operation: 5, item, ..
+        } = events.recv_blocking()?
+        else {
+            panic!()
+        };
+        assert_eq!(item?.preview_text, "entry 11");
+        assert_eq!(Store::open(dir.path())?.reader()?.stats()?.clips, 12);
+        Ok(())
+    }
 
     #[test]
     fn idle_reclaim_preserves_queued_work_and_wakes_without_polling() -> Result<()> {
@@ -545,6 +467,7 @@ mod tests {
         let ids = db.insert_batch(&["remove", "keep"].map(ClipItem::text))?;
         let (ui, events) = async_channel::unbounded();
         let mut writer = Writer {
+            capture_failed: false,
             ui,
             active: HashMap::new(),
             bind: Box::new(|_, key| match key {
@@ -578,6 +501,7 @@ mod tests {
         let mut db = Store::open(dir.path())?;
         let (ui, events) = async_channel::unbounded();
         let mut writer = Writer {
+            capture_failed: false,
             ui,
             active: HashMap::new(),
             bind: Box::new(|_, _| Ok(())),
@@ -587,7 +511,11 @@ mod tests {
             let sample = format!("copy number {i}");
             writer.process(
                 &mut db,
-                Job::Capture(Box::new(ClipItem::text(&sample)), 1024),
+                Job::Capture(
+                    PreparedCapture::new(dir.path(), Box::new(ClipItem::text(&sample)), 1024)
+                        .map(Box::new),
+                    None,
+                ),
             );
             let Message::Captured(id, false) = events.try_recv()? else {
                 return Err(std::io::Error::other("expected committed capture").into());
@@ -614,6 +542,7 @@ mod tests {
         let (ui, events) = async_channel::unbounded();
         let (changes, bound) = mpsc::channel();
         let mut writer = Writer {
+            capture_failed: false,
             ui,
             active: HashMap::new(),
             bind: Box::new(move |id, key| {
@@ -626,9 +555,16 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(Message::Changed)));
         assert_eq!(bound.try_iter().last(), Some((ids[0], None)));
         assert!(writer.active.is_empty());
-        writer.process(&mut db, Job::PlainLatest(4));
+        let loader = Loader::start(&db, writer.ui.clone())?;
+        let request = replay::Writes::default().request(
+            4,
+            Source::Latest,
+            Paste::new(PasteMode::PlainText),
+            String::new(),
+        );
+        writer.process(&mut db, Job::Latest(loader, request));
         assert!(
-            matches!(events.try_recv(), Ok(Message::Loaded {session:4, ids: found, mode: PasteMode::PlainText, item: Ok(_), ..}) if found == [ids[2]])
+            matches!(events.recv_blocking(), Ok(Message::Loaded {operation:4, ids: found, mode: PasteMode::PlainText, item: Ok(_), ..}) if found == [ids[2]])
         );
         Ok(())
     }
@@ -641,6 +577,7 @@ mod tests {
         db.set_hotkey(id, Some("private sample"))?;
         let (ui, messages) = async_channel::unbounded();
         let mut writer = Writer {
+            capture_failed: false,
             ui,
             bind: Box::new(|_, _| Ok(())),
             active: HashMap::new(),
@@ -664,6 +601,11 @@ mod tests {
         assert!(search.request(version, &filter, Read::Page(0)));
         assert!(matches!(rx.recv_blocking()?, Message::Page(_, Ok(_))));
         db.insert_batch(&[ClipItem::text("D")])?;
+        assert!(search.request(version, &filter, Read::Page(0)));
+        assert!(matches!(
+            rx.recv_blocking()?,
+            Message::Page(_, Err(clip_store::StoreError::HistoryChanged))
+        ));
         assert!(search.request(
             version,
             &filter,
@@ -697,18 +639,27 @@ mod tests {
         db.insert_batch(&items)?;
         let (tx, rx) = async_channel::unbounded();
         let (jobs, work) = async_channel::bounded(4);
-        let History { search, writer, .. } = open(dir.path(), tx, work, Box::new(|_, _| Ok(())))?;
+        let History {
+            search,
+            writer,
+            loader,
+            ..
+        } = open(dir.path(), tx.clone(), work, Box::new(|_, _| Ok(())))?;
         let stale = search.reset();
         let version = search.reset();
         let filter = Arc::new(Filter::parse("中文 type:text pin:false", None)?);
         assert!(search.request(stale, &filter, Read::Page(0)));
         assert!(search.request(version, &filter, Read::Page(0)));
-        assert!(search.request(version, &filter, Read::Page(PAGE)));
+
         let Message::Page(v, Ok(first)) = rx.recv_blocking()? else {
             panic!()
         };
         assert_eq!(v, version);
-        assert_eq!(first.total, Some(PAGE + 3));
+        assert_eq!(first.extent, Extent::AtLeast(PAGE + 1));
+        assert!(
+            matches!(rx.recv_blocking()?, Message::Total(v, Ok(n)) if v == version && n == PAGE + 3)
+        );
+        assert!(search.request(version, &filter, Read::Page(PAGE)));
         assert_eq!(first.rows.len(), PAGE);
         let Message::Page(_, Ok(last)) = rx.recv_blocking()? else {
             panic!()
@@ -728,14 +679,14 @@ mod tests {
             panic!()
         };
         assert_eq!(ids, [id, first.rows[PAGE - 1].id]);
-        assert!(
-            jobs.send_blocking(Job::Load {
-                ids: vec![id],
-                session: 1,
-                paste: Paste::new(PasteMode::Original),
-                separator: String::new(),
-            })
-            .is_ok()
+        loader.send(
+            replay::Writes::default().request(
+                1,
+                Source::Selection(vec![last.rows[0].replay]),
+                Paste::new(PasteMode::Original),
+                String::new(),
+            ),
+            &tx,
         );
         let Message::Loaded { item, .. } = rx.recv_blocking()? else {
             panic!()
@@ -746,7 +697,10 @@ mod tests {
             last.rows[0].preview
         );
         assert_eq!(item.formats.len(), 1);
-        assert!(jobs.send_blocking(Job::Used(ids, 12345)).is_ok());
+        assert!(
+            jobs.send_blocking(Job::Used(ids.iter().map(|key| key.id).collect(), 12345))
+                .is_ok()
+        );
         drop(jobs);
         assert!(writer.join().is_ok());
         assert_eq!(db.load(id)?.last_used_at_ms, 12345);
@@ -861,6 +815,7 @@ mod tests {
         let current = Arc::new(Mutex::new(None));
         let observed = Arc::clone(&current);
         let mut writer = Writer {
+            capture_failed: false,
             ui: tx,
             active: HashMap::new(),
             bind: Box::new(move |_, key| {

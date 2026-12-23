@@ -26,6 +26,10 @@ pub fn label(label: &ClipLabel) -> String {
 }
 
 clip_core::messages! {
+    busy => "History queue is full. Command declined.", "历史任务队列已满，未接纳本次操作";
+    capture_gap => "Capture backlog. Some clipboard changes were skipped.", "捕获积压，部分剪贴板变化已跳过";
+    secret_gap => "Private queue full. Sensitive capture skipped.", "私密队列已满，已跳过敏感内容";
+    dependency_failed => "Earlier history change failed. Paste cancelled.", "先前的历史操作失败，粘贴已取消";
     popup_title => "DittoRs QuickPaste", "DittoRs 快速粘贴";
     search => "Search clipboard history", "搜索剪贴板历史";
     keep => "Keep", "保留";

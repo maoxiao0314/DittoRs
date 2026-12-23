@@ -5,7 +5,7 @@ use gpui_kit::Result;
 use image::{Rgba, RgbaImage};
 use std::io::Cursor;
 
-fn clip(width: u32, height: u32, red: u8) -> Result<ClipItem> {
+pub(in crate::media) fn clip(width: u32, height: u32, red: u8) -> Result<ClipItem> {
     let pixels = RgbaImage::from_pixel(width, height, Rgba([red, 20, 30, 255]));
     let mut data = Cursor::new(Vec::new());
     pixels.write_to(&mut data, image::ImageFormat::Png)?;
@@ -97,10 +97,12 @@ fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> 
             .thumbnail
             .is_none()
     );
-    db.set_ocr(ids[0], "password=synthetic;")?;
-    let sensitive = preview::build(&reader, ids[0], false, &theme, Some(cached))?;
+    let mut private = clip(800, 20, 10)?;
+    private.ocr_text = "password=synthetic;".into();
+    let private_id = db.insert_batch(&[private])?[0];
+    let sensitive = preview::build(&reader, private_id, false, &theme, Some(cached))?;
     assert!(sensitive.thumbnail.is_none());
-    assert!(row_image(&reader, ids[0])?.is_none());
+    assert!(row_image(&reader, private_id)?.is_none());
     Ok(())
 }
 

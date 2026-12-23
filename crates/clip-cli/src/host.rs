@@ -166,7 +166,7 @@ pub fn watch(
             daemon.events.recv()?
         };
         match event {
-            Event::Captured { sequence, item } => {
+            Event::Captured { sequence, item, .. } => {
                 captured += 1;
                 let bytes: usize = item.formats.iter().map(|f| f.data.len()).sum();
                 writeln!(
@@ -226,9 +226,11 @@ pub fn watch(
                 last = None;
                 let _ = writeln!(io::stderr(), "warning={error}");
             }
+            Event::CaptureOversize => writeln!(io::stdout(), "capture_oversize")?,
             Event::Recovered(reason) => writeln!(io::stdout(), "recovered reason={reason}")?,
             Event::Paused(paused) => writeln!(io::stdout(), "paused={paused}")?,
-            Event::ItemHotkey { .. }
+            Event::SessionLocked
+            | Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }
             | Event::TrayToggle { .. }

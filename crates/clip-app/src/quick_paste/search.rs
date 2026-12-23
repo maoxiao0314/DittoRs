@@ -26,6 +26,32 @@ impl Debounce {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cursor {
+    Index(usize),
+    FromEnd(usize),
+}
+
+impl Cursor {
+    pub(super) fn step(self, step: isize) -> Self {
+        match (self, step) {
+            (_, isize::MIN) => Self::Index(0),
+            (_, isize::MAX) => Self::FromEnd(0),
+            (Self::Index(index), _) => Self::Index(index.saturating_add_signed(step)),
+            (Self::FromEnd(back), _) => Self::FromEnd(back.saturating_add_signed(-step)),
+        }
+    }
+
+    fn resolve(self, total: usize, exact: bool) -> Option<usize> {
+        let last = total.saturating_sub(1);
+        match self {
+            Self::Index(index) if exact || index < last => Some(index.min(last)),
+            Self::FromEnd(back) if exact => Some(last.saturating_sub(back)),
+            _ => None,
+        }
+    }
+}
+
 impl QuickPasteWindow {
     pub(super) fn replacing(&self) -> bool {
         self.debounce.task.is_some() || self.pending.contains(&0)
@@ -34,12 +60,15 @@ impl QuickPasteWindow {
     fn clear_rows(&mut self) {
         self.pages.clear();
         self.total = 0;
+        self.exact = true;
         self.selected = 0;
         self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
     }
 
     fn cancel_reads(&mut self) {
         self.refresh_pending = false;
+        self.retry = None;
+        self.count_failed = false;
         self.wheel = None;
         self.burst = None;
         self.hover_task = None;
@@ -48,7 +77,7 @@ impl QuickPasteWindow {
         self.inspecting = None;
         self.original = false;
         self.cancel_actions();
-        self.next_cursor = Some((0, false));
+        self.next_cursor = Some((Cursor::Index(0), false));
         self.version = self.search.reset();
         self.pending.clear();
         self.search_error = None;
@@ -59,6 +88,8 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
+        self.cancel_selection();
+        self.invalidations = 0;
         let value = self.input.read(cx).value();
         let delay = self.debounce.delay(Instant::now(), &value);
         if delay.is_zero() {
@@ -85,6 +116,12 @@ impl QuickPasteWindow {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.cancel_selection();
+        self.invalidations = 0;
+        self.reload_background(cx);
+    }
+
+    pub(super) fn reload_background(&mut self, cx: &mut Context<Self>) {
         self.debounce.cancel();
         self.cancel_reads();
         self.submit_search(cx);
@@ -110,17 +147,118 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn request(&mut self, offset: usize) {
+        let read = if offset == 0 && self.invalidations >= 2 {
+            Read::ConsistentFirst
+        } else {
+            Read::Page(offset)
+        };
         if !self.refresh_pending
             && !self.replacing()
             && (offset == 0 || !self.pages.iter().any(|p| p.offset == offset))
             && self.pending.insert(offset)
-            && !self
-                .search
-                .request(self.version, &self.filter, Read::Page(offset))
+            && !self.search.request(self.version, &self.filter, read)
         {
             self.pending.remove(&offset);
             self.clear_rows();
             self.search_error = Some(SearchError::Stopped);
+        }
+    }
+
+    pub(super) fn move_to(&mut self, target: Cursor, extend: bool, cx: &mut Context<Self>) {
+        let Some(index) = target.resolve(self.total, self.exact) else {
+            // The final slot is a loading indicator, never an actionable offset.
+            if matches!(target, Cursor::FromEnd(_)) {
+                if self.count_failed {
+                    self.warn(t::popup::count_failed().into(), cx);
+                    return;
+                }
+                self.search.prioritize_total(self.version, true);
+            } else {
+                self.request(self.total.saturating_sub(1));
+            }
+            self.deferred_cursor = Some((target, extend));
+            return;
+        };
+        if extend && self.total > 0 {
+            self.extend(index, cx);
+        } else {
+            self.selection.clear(index);
+            self.selected = index;
+        }
+        if self.total != 0 && self.page(index).is_none() {
+            self.request(index / PAGE * PAGE);
+        }
+        self.regions.selection(cx);
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn resume_navigation(&mut self, cx: &mut Context<Self>) {
+        if let Some((target, extend)) = self.deferred_cursor.take() {
+            self.move_to(target, extend, cx);
+        }
+        if !self.selection.waiting
+            && self.deferred_cursor.is_none()
+            && let Some((index, paste)) = self.pending_choice.take()
+            && !self.panel_open()
+        {
+            self.choose(index, paste);
+        }
+    }
+
+    pub(super) fn history_changed(&mut self, cx: &mut Context<Self>) {
+        self.pending.clear();
+        self.cancel_actions();
+        self.selection.waiting = false;
+        self.refresh_pending = true;
+        if self.retry.is_some() {
+            return;
+        }
+        self.invalidations = self.invalidations.saturating_add(1);
+        if self.interacting() {
+            // The ordinary render loop resumes once a menu or selection closes.
+            self.status(t::pending_refresh().into(), cx);
+            return;
+        }
+        self.warn(t::changed().into(), cx);
+        // Coalesce writes without pinning a read transaction during the quiet period.
+        let timer = cx.background_executor().timer(Duration::from_millis(100));
+        self.retry = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |this, cx| {
+                this.retry = None;
+                this.refresh(cx);
+            });
+        }));
+    }
+
+    pub fn receive_total(
+        &mut self,
+        version: u64,
+        result: clip_store::Result<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.version != version || self.exact || self.retry.is_some() {
+            return;
+        }
+        match result {
+            Ok(total) => {
+                self.total = total;
+                self.exact = true;
+                self.invalidations = 0;
+                self.resume_navigation(cx);
+                self.regions.list(cx);
+                self.regions.footer(cx);
+                cx.notify();
+            }
+            Err(clip_store::StoreError::HistoryChanged) => self.history_changed(cx),
+            Err(error) => {
+                self.count_failed = true;
+                if matches!(self.deferred_cursor, Some((Cursor::FromEnd(_), _))) {
+                    self.cancel_actions();
+                }
+                self.warn(error.to_string(), cx);
+            }
         }
     }
 
@@ -130,47 +268,50 @@ impl QuickPasteWindow {
         result: clip_store::Result<Page>,
         cx: &mut Context<Self>,
     ) {
-        if self.version != version {
+        if self.version != version || self.retry.is_some() {
             return;
         }
         match result {
             Ok(page) => {
                 self.pending.remove(&page.offset);
-                if !self.active && page.offset != 0 {
+                if !self.active && !page.first {
+                    // A terminal page can supersede the worker's pending count.
+                    if let Extent::Exact(total) = page.extent {
+                        self.receive_total(version, Ok(total), cx);
+                    }
                     return;
                 }
-                let first = page.total.is_some();
+                let first = page.first;
                 let selected_page = page.offset / PAGE == self.selected / PAGE;
-                if let Some(total) = page.total {
-                    let (index, extend) = self.next_cursor.take().unwrap_or_else(|| {
-                        // A background update can reorder the first page under the selection.
-                        let current = (self.selected > 0)
+                if first {
+                    let cursor = self.next_cursor.take().unwrap_or_else(|| {
+                        let previous = (self.selected > 0)
                             .then(|| self.display_row(self.selected))
                             .flatten();
-                        let index = current
-                            .and_then(|old| page.rows.iter().position(|row| row.id == old.id));
-                        (index.unwrap_or(0), false)
+                        let index = previous.and_then(|old| {
+                            page.rows.iter().position(|row| row.replay == old.replay)
+                        });
+                        (Cursor::Index(index.unwrap_or(0)), false)
                     });
                     self.clear_rows();
-                    self.total = total;
-                    if index != 0 && total > 0 {
-                        let index = index.min(total - 1);
-                        if extend {
-                            self.extend(index, cx);
-                        } else {
-                            self.selected = index;
-                            self.selection.clear(index);
+                    self.deferred_cursor = Some(cursor);
+                }
+                if first || !self.exact {
+                    match page.extent {
+                        Extent::Exact(n) => {
+                            self.total = n;
+                            self.exact = true;
+                            self.invalidations = 0;
                         }
-                        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                        Extent::AtLeast(n) => {
+                            self.total = self.total.max(n);
+                            self.exact = false;
+                        }
                     }
+                    self.regions.footer(cx);
                 }
                 cache_page(&mut self.pages, self.selected, page);
-                if !self.selection.waiting
-                    && let Some((index, paste)) = self.pending_choice.take()
-                    && !self.panel_open()
-                {
-                    self.choose(index, paste);
-                }
+                self.resume_navigation(cx);
                 if first && self.total == 0 {
                     self.regions.scope(cx);
                 }
@@ -179,16 +320,7 @@ impl QuickPasteWindow {
                     return;
                 }
             }
-            Err(clip_store::StoreError::HistoryChanged) => {
-                self.pending.clear();
-                self.cancel_actions();
-                self.refresh(cx);
-                if self.refresh_pending {
-                    self.status(t::pending_refresh().into(), cx);
-                } else {
-                    self.warn(t::changed().into(), cx);
-                }
-            }
+            Err(clip_store::StoreError::HistoryChanged) => self.history_changed(cx),
             Err(error) => {
                 self.cancel_reads();
                 self.clear_rows();
@@ -220,6 +352,10 @@ impl QuickPasteWindow {
 pub(super) fn cache_page(pages: &mut VecDeque<Page>, selected: usize, page: Page) {
     // GPUI measures row zero. The inspector and keyboard actions need the
     // selected row even when the user scrolls away with the mouse wheel.
+    if let Some(cached) = pages.iter_mut().find(|cached| cached.offset == page.offset) {
+        *cached = page;
+        return;
+    }
     if pages.len() >= 5
         && let Some(index) = pages
             .iter()
@@ -232,7 +368,21 @@ pub(super) fn cache_page(pages: &mut VecDeque<Page>, selected: usize, page: Page
 
 #[cfg(test)]
 mod tests {
-    use super::{Debounce, Duration, Instant};
+    use super::{Cursor, Debounce, Duration, Instant};
+
+    #[test]
+    fn pending_navigation_never_selects_the_probe_or_clamps_to_a_partial_tail() {
+        let cursor = Cursor::Index(95);
+        assert_eq!(cursor.resolve(97, false), Some(95));
+        assert_eq!(cursor.step(1).resolve(97, false), None);
+        assert_eq!(cursor.step(1).resolve(193, false), Some(96));
+        let tail = cursor.step(isize::MAX);
+        assert_eq!(tail.resolve(97, false), None);
+        assert_eq!(tail.step(-2).resolve(97, false), None);
+        assert_eq!(tail.step(-2).resolve(100_000, true), Some(99_997));
+        assert_eq!(tail.step(1).resolve(100_000, true), Some(99_999));
+        assert_eq!(tail.step(isize::MIN), Cursor::Index(0));
+    }
 
     #[test]
     fn typing_coalesces_and_explicit_changes_cancel_delay() {

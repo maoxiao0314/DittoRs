@@ -44,6 +44,8 @@ clip_core::messages! {
     selected(count: usize) => "{count} selected", "已选 {count} 条";
     queued(count: usize) => "{count} queued", "队列 {count} 条";
     empty_count => "0 clips", "0 条";
+    count_failed => "Count unavailable. Refresh to jump to the end.", "暂时无法获取总数，请刷新后再跳到末尾";
+    lower_bound(index: usize, total: usize) => "{index} / at least {total}", "{index} / 至少 {total} 条";
     position(index: usize, total: usize) => "{index} / {total}", "{index} / {total} 条";
 
     check_search => "Check your search", "请检查搜索条件";

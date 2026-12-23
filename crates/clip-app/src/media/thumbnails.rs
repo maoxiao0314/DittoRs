@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const PREVIEW_EDGE: u32 = 720;
 const ROW_EDGE: u32 = 64;

@@ -24,7 +24,7 @@ use clip_core::{
     model::FormatKind,
     query::{Query, QueryError},
 };
-use clip_store::{Group, HistoryRow, Sticky};
+use clip_store::{Group, HistoryRow, ReplayKey, Sticky};
 use clip_win32::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::{
     component::{
@@ -39,7 +39,7 @@ use jiff::Timestamp;
 
 use crate::{
     Message, design,
-    history::{Edit, Filter, PAGE, Page, Paste, Read, Search},
+    history::{Edit, Extent, Filter, PAGE, Page, Paste, Read, Search},
     i18n as t,
 };
 
@@ -47,6 +47,7 @@ use actions::{Command, Selection, Tree, shortcut};
 use panel::{Field, MenuKind, Panel};
 
 use rows::clip_icon;
+use search::Cursor;
 
 enum ButtonStyle {
     Normal,
@@ -120,11 +121,12 @@ pub struct QuickPasteWindow {
     editor: Entity<InputState>,
     private: private::Private,
     settings: settings::Preferences,
-    pub(crate) queue: clip_core::queue::PasteQueue,
+    pub(crate) queue: clip_core::queue::PasteQueue<ReplayKey>,
     queue_cursor: usize,
     queue_panel: bool,
     queue_scroll: UniformListScrollHandle,
     pending_enqueue: bool,
+    selection_dispatched: bool,
     active: bool,
     pub keep_open: bool,
     preview_open: bool,
@@ -136,14 +138,19 @@ pub struct QuickPasteWindow {
     preview: Option<Box<crate::preview::Preview>>,
     original: bool,
     resizing: Option<resize::Drag>,
-    drag_source: Option<(i64, Point<Pixels>)>,
+    drag_source: Option<(ReplayKey, Point<Pixels>)>,
     notice: Option<String>,
     version: u64,
     pages: VecDeque<Page>,
     pending: HashSet<usize>,
     pending_choice: Option<(Option<usize>, Paste)>,
-    next_cursor: Option<(usize, bool)>,
+    next_cursor: Option<(Cursor, bool)>,
     total: usize,
+    exact: bool,
+    count_failed: bool,
+    retry: Option<Task<()>>,
+    invalidations: u8,
+    deferred_cursor: Option<(Cursor, bool)>,
     selected: usize,
     scroll: UniformListScrollHandle,
     wheel: Option<wheel::Glide>,
@@ -187,6 +194,11 @@ impl QuickPasteWindow {
                 return;
             }
             if !window.is_window_active() {
+                this.cancel_selection();
+                this.cancel_actions();
+                if this.next_cursor.is_some() {
+                    this.next_cursor = Some((Cursor::Index(0), false));
+                }
                 this.hover_task = None;
                 this.wheel = None;
                 this.burst = None;
@@ -250,6 +262,7 @@ impl QuickPasteWindow {
             queue_panel: false,
             queue_scroll: UniformListScrollHandle::new(),
             pending_enqueue: false,
+            selection_dispatched: false,
             active: false,
             keep_open: false,
             hover_task: None,
@@ -268,6 +281,11 @@ impl QuickPasteWindow {
             pending_choice: None,
             next_cursor: None,
             total: 0,
+            exact: true,
+            count_failed: false,
+            retry: None,
+            invalidations: 0,
+            deferred_cursor: None,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             wheel: None,
@@ -304,6 +322,7 @@ impl QuickPasteWindow {
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.selection_dispatched = false;
         self.pages.retain(|page| page.offset == 0);
         self.hovered = None;
         self.debounce.cancel();
@@ -417,10 +436,16 @@ impl QuickPasteWindow {
         if self.debounce.task.is_some() {
             return;
         }
-        if self.interacting() || self.replacing() {
+        if self.selection.waiting || self.deferred_cursor.is_some() || self.pending_choice.is_some()
+        {
+            self.selection.waiting = false;
+            self.cancel_actions();
+            self.warn(t::changed().into(), cx);
+        }
+        if self.retry.is_some() || self.interacting() || self.replacing() {
             self.refresh_pending = true;
         } else {
-            self.reload(cx);
+            self.reload_background(cx);
             // A background refresh keeps the current page actionable by ID.
             self.next_cursor = None;
         }
@@ -465,7 +490,7 @@ impl QuickPasteWindow {
             .entries()
             .iter()
             .take(self.queue_cursor)
-            .filter(|entry| entry.0 == id)
+            .filter(|entry| entry.0.id == id)
             .count();
         self.queue.remove(id);
         self.queue_cursor = self
@@ -491,10 +516,27 @@ impl QuickPasteWindow {
         self.expire_toast(cx);
     }
 
-    fn ids(&self) -> Vec<i64> {
+    pub fn has_selection(&self) -> bool {
+        !self.replacing()
+            && !self.selection.waiting
+            && self.deferred_cursor.is_none()
+            && (!self.selection.ids.is_empty() || self.get(self.selected).is_some())
+    }
+
+    fn send_selection(&mut self, action: Message) {
+        self.selection_dispatched = self.ui.try_send(action).is_ok();
+    }
+
+    fn cancel_selection(&mut self) {
+        if std::mem::take(&mut self.selection_dispatched) {
+            let _ = self.ui.try_send(Message::CancelSelection);
+        }
+    }
+
+    fn ids(&self) -> Vec<ReplayKey> {
         if self.selection.ids.is_empty() {
             self.get(self.selected)
-                .map(|row| vec![row.id])
+                .map(|row| vec![row.replay])
                 .unwrap_or_default()
         } else {
             self.selection.ids.clone()
@@ -502,12 +544,15 @@ impl QuickPasteWindow {
     }
 
     fn cancel_actions(&mut self) {
+        if matches!(self.deferred_cursor.take(), Some((Cursor::FromEnd(_), _))) {
+            self.search.prioritize_total(self.version, false);
+        }
         self.pending_choice = None;
         self.pending_enqueue = false;
     }
 
     fn choose(&mut self, target: Option<usize>, paste: Paste) {
-        if self.replacing() || self.selection.waiting {
+        if self.replacing() || self.selection.waiting || self.deferred_cursor.is_some() {
             self.pending_choice = Some((target, paste));
             return;
         }
@@ -515,7 +560,7 @@ impl QuickPasteWindow {
         let ids = if !self.selection.ids.is_empty() {
             self.selection.ids.clone()
         } else if let Some(item) = self.get(index) {
-            vec![item.id]
+            vec![item.replay]
         } else {
             if index < self.total {
                 self.pending_choice = Some((Some(index), paste));
@@ -523,7 +568,7 @@ impl QuickPasteWindow {
             }
             return;
         };
-        let _ = self.ui.try_send(Message::Choose(ids, paste));
+        self.send_selection(Message::Choose(ids, paste));
     }
 
     fn extend(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -549,7 +594,7 @@ impl QuickPasteWindow {
         &mut self,
         version: u64,
         ticket: u64,
-        ids: clip_store::Result<Vec<i64>>,
+        ids: clip_store::Result<Vec<ReplayKey>>,
         cx: &mut Context<Self>,
     ) {
         if self.version != version || !self.selection.waiting || self.selection.ticket != ticket {
@@ -575,25 +620,27 @@ impl QuickPasteWindow {
                 self.pending_choice = None;
                 self.warn(e.to_string(), cx);
             }
-            _ => {
-                self.reload(cx);
-                self.warn(t::changed().into(), cx);
-            }
+            _ => self.history_changed(cx),
         }
         cx.notify();
     }
 
     fn click(&mut self, index: usize, id: i64, m: Modifiers, count: usize, cx: &mut Context<Self>) {
-        if self.get(index).is_none_or(|row| row.id != id) {
+        let Some(key) = self
+            .get(index)
+            .filter(|row| row.id == id)
+            .map(|row| row.replay)
+        else {
             return;
-        }
+        };
+        self.cancel_selection();
         self.cancel_actions();
         self.selected = index;
         self.regions.selection(cx);
         if m.shift {
             self.extend(index, cx);
         } else if m.control {
-            self.selection.toggle(index, id);
+            self.selection.toggle(index, key);
         } else {
             self.selection.clear(index);
             if (self.config.single_click && count == 1) || (!self.config.single_click && count == 2)
@@ -610,7 +657,9 @@ impl QuickPasteWindow {
         };
         let action = match self.config.middle_click {
             MiddleClick::Off => return,
-            MiddleClick::PlainText => Message::Choose(vec![id], Paste::new(PasteMode::PlainText)),
+            MiddleClick::PlainText => {
+                Message::Choose(vec![row.replay], Paste::new(PasteMode::PlainText))
+            }
             MiddleClick::Pin => Message::Edit(Edit::Pin(
                 id,
                 if row.sticky { Sticky::Off } else { Sticky::Top },
@@ -618,7 +667,11 @@ impl QuickPasteWindow {
         };
         self.cancel_actions();
         self.hover_task = None;
-        let _ = self.ui.try_send(action);
+        if matches!(action, Message::Choose(..)) {
+            self.send_selection(action);
+        } else {
+            let _ = self.ui.try_send(action);
+        }
     }
 
     fn row_height(&self) -> f32 {
@@ -659,7 +712,16 @@ impl QuickPasteWindow {
             self.hovered = None;
             self.regions.list(cx);
         }
-        self.cancel_actions();
+        if matches!(command, Move(..) | PageBy(..) | Select | Choose(Some(_), _)) {
+            self.cancel_selection();
+        }
+        let deferred = self.deferred_cursor;
+        if matches!(command, Choose(None, _)) {
+            self.pending_choice = None;
+            self.pending_enqueue = false;
+        } else {
+            self.cancel_actions();
+        }
         if self.debounce.task.is_some() && matches!(command, Move(..) | PageBy(..) | Choose(..)) {
             self.reload(cx);
         }
@@ -667,11 +729,11 @@ impl QuickPasteWindow {
             if let Choose(index, paste) = command {
                 if self.next_cursor.is_some() {
                     if index.is_some() {
-                        self.next_cursor = Some((0, false));
+                        self.next_cursor = Some((Cursor::Index(0), false));
                     }
                     self.choose(index, paste);
                 } else if let Some(row) = self.display_row(index.unwrap_or(self.selected)) {
-                    let _ = self.ui.try_send(Message::Choose(vec![row.id], paste));
+                    self.send_selection(Message::Choose(vec![row.replay], paste));
                 }
                 return;
             }
@@ -714,29 +776,19 @@ impl QuickPasteWindow {
                     step
                 };
                 if self.replacing() {
-                    if let Some((index, _)) = self.next_cursor {
-                        self.next_cursor = Some((index.saturating_add_signed(step), extend));
-                    }
+                    let (index, _) = self
+                        .next_cursor
+                        .unwrap_or((Cursor::Index(self.selected), false));
+                    self.next_cursor = Some((index.step(step), extend));
                     return;
                 }
-                let index = self
-                    .selected
-                    .saturating_add_signed(step)
-                    .min(self.total.saturating_sub(1));
-                if extend && self.total > 0 {
-                    self.extend(index, cx);
-                } else {
-                    self.selection.clear(index);
-                    self.selected = index;
-                }
-                self.regions.selection(cx);
-                self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-                cx.notify();
+                let base = deferred.map_or(Cursor::Index(self.selected), |(i, _)| i);
+                self.move_to(base.step(step), extend, cx);
                 return;
             }
             Select => {
-                if let Some(id) = id {
-                    self.selection.toggle(self.selected, id);
+                if let Some(key) = row.map(|row| row.replay) {
+                    self.selection.toggle(self.selected, key);
                     self.regions.selection(cx);
                     cx.notify();
                 }
@@ -796,9 +848,9 @@ impl QuickPasteWindow {
                     return self.warn(t::select_image().into(), cx);
                 };
                 let message = match command {
-                    PinImage => Message::Pin(row.id),
-                    Ocr => Message::Ocr(row.id),
-                    CopyOcr => Message::CopyOcr(row.id),
+                    PinImage => Message::Pin(row.replay),
+                    Ocr => Message::Ocr(row.replay),
+                    CopyOcr => Message::CopyOcr(row.replay),
                     _ => {
                         if !self.preview_open {
                             let _ = self.ui.try_send(Message::Preview(true));
@@ -905,7 +957,8 @@ impl QuickPasteWindow {
 
 impl Render for QuickPasteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.refresh_pending && !self.interacting() && !self.replacing() {
+        if self.refresh_pending && self.retry.is_none() && !self.interacting() && !self.replacing()
+        {
             self.refresh(cx);
         }
         self.sync_preview(window, cx);

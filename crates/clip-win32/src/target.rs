@@ -46,6 +46,7 @@ use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result, i18n};
 
 #[derive(Clone, Debug)]
 pub struct Target {
+    pub captured_at: Instant,
     window: isize,
     focus: Option<isize>,
     tid: u32,
@@ -173,11 +174,13 @@ pub fn taskbar_foreground() -> bool {
 }
 
 pub fn snapshot() -> Result<Target> {
+    let captured_at = Instant::now();
     // SAFETY: This is a borrowed window identifier, validated before use.
     let hwnd = unsafe { GetForegroundWindow() };
     let (tid, pid) = identity(hwnd).ok_or(Error::Invalid(i18n::no_foreground()))?;
     let info = gui_info(tid);
     Ok(Target {
+        captured_at,
         window: hwnd.0 as isize,
         focus: info.as_ref().map(|g| g.hwndFocus.0 as isize),
         tid,
@@ -222,6 +225,7 @@ impl Target {
         // SAFETY: The pointer is valid for this synchronous call.
         let _ = unsafe { GetCursorPos(&mut anchor) };
         Self {
+            captured_at: Instant::now(),
             window: 0,
             focus: None,
             tid: 0,
@@ -545,6 +549,7 @@ mod tests {
     #[test]
     fn stale_window_and_held_keys_do_not_trigger_input() -> Result<()> {
         let stale = Target {
+            captured_at: Instant::now(),
             window: 0,
             focus: None,
             tid: 0,

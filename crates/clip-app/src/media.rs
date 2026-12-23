@@ -1,4 +1,6 @@
+mod recognition;
 mod thumbnails;
+pub use recognition::{OcrCopy, OcrResult};
 
 use crate::i18n as t;
 use std::{
@@ -20,7 +22,7 @@ use clip_core::{
     policy::detect_sensitive,
     privacy::{Secret, SensitivePolicy},
 };
-use clip_store::{Reader, Store};
+use clip_store::{Reader, ReplayKey, Store};
 use clip_win32::ocr::Engine;
 use gpui_kit::{Result, component::highlighter::HighlightTheme};
 
@@ -39,7 +41,7 @@ pub enum Request {
         id: i64,
         ticket: Weak<()>,
     },
-    Pin(i64),
+    Pin(ReplayKey),
     Export(i64, PathBuf),
 }
 
@@ -54,7 +56,7 @@ pub struct Media {
     ui: Sender<Message>,
     render: mpsc::Sender<Request>,
     row_failure: Once,
-    ocr: mpsc::Sender<(i64, Recognition, SensitivePolicy)>,
+    ocr: recognition::Queue,
 }
 
 // Keep a single decoder and give direct actions priority between row decodes.
@@ -96,7 +98,9 @@ impl Media {
     pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
         let previews = store.reader()?;
         let images = store.reader()?;
-        let mut log = MediaLog::new(store.directory().join("ocr.log"));
+        let log = MediaLog::new(store.directory().join("ocr.log"));
+        let decoder = Arc::new(std::sync::Mutex::new(()));
+        let ocr = recognition::Queue::start(images, ui.clone(), log, decoder.clone())?;
         let mut row_log = MediaLog::new(store.directory().join("thumbnail.log"));
         let updates = ui.clone();
         let (render, requests) = mpsc::channel();
@@ -107,6 +111,11 @@ impl Media {
                 while let Some(request) = next_request(&requests, &mut rows, || {
                     let _ = previews.release_memory();
                 }) {
+                    let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(&request,Request::Thumbnail{ticket,..} if ticket.strong_count()==0)
+                    {
+                        continue;
+                    }
                     let message = match request {
                         Request::Inspect {
                             ticket,
@@ -142,44 +151,13 @@ impl Media {
                                 Err(_) => Message::Error(t::editor::export_failed().into()),
                             }
                         }
-                        Request::Pin(id) => match previews.picture(id, None) {
-                            Ok(image) => Message::Pinned(id, preview::render_image(image.pixels)),
+                        Request::Pin(key) => match previews.selected_picture(key) {
+                            Ok(image) => Message::Pinned(key, preview::render_image(image.pixels)),
                             Err(e) => Message::Error(e.to_string()),
                         },
                     };
                     if updates.try_send(message).is_err() {
                         break;
-                    }
-                }
-            })?;
-        let updates = ui.clone();
-        let (ocr, work) = mpsc::channel();
-        thread::Builder::new()
-            .name("windows-ocr".into())
-            .spawn(move || {
-                let mut engine = None;
-                while let Some((id, how, policy)) =
-                    recv_idle(&work, Duration::from_secs(30), || {
-                        engine = None;
-                        let _ = images.release_memory();
-                    })
-                {
-                    match recognize(&images, &mut engine, id, how, policy) {
-                        Ok(message) => {
-                            if matches!(&message, Message::SecretCommand(_)) {
-                                let _ = updates.try_send(Message::Thumbnail(RowImage::Private(id)));
-                            }
-                            if updates.try_send(message).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            log.warn(error.as_ref());
-                            engine = None;
-                            if how != Recognition::Automatic {
-                                let _ = updates.try_send(Message::Error(t::ocr_failed(error)));
-                            }
-                        }
                     }
                 }
             })?;
@@ -234,9 +212,21 @@ impl Media {
         }
     }
 
+    pub fn invalidate(&self) {
+        self.ocr.invalidate();
+    }
+
+    pub fn recognize_selected(&self, key: ReplayKey, how: Recognition, policy: SensitivePolicy) {
+        if let Err(e) = self.ocr.enqueue(key.id, Some(key), how, policy) {
+            let _ = self.ui.try_send(Message::Error(e.into()));
+        }
+    }
+
     pub fn recognize(&self, id: i64, how: Recognition, policy: SensitivePolicy) {
-        if self.ocr.send((id, how, policy)).is_err() && how != Recognition::Automatic {
-            let _ = self.ui.try_send(Message::Error(t::ocr_stopped().into()));
+        if let Err(e) = self.ocr.enqueue(id, None, how, policy)
+            && how != Recognition::Automatic
+        {
+            let _ = self.ui.try_send(Message::Error(e.into()));
         }
     }
 }
@@ -319,40 +309,6 @@ impl MediaLog {
     }
 }
 
-fn recognize(
-    db: &Reader,
-    engine: &mut Option<Engine>,
-    id: i64,
-    how: Recognition,
-    policy: SensitivePolicy,
-) -> Result<Message> {
-    let cached = if how == Recognition::Copy {
-        db.details(id)?.ocr_text
-    } else {
-        String::new()
-    };
-    let from_cache = !cached.is_empty();
-    let text = if from_cache {
-        cached
-    } else {
-        let recognizer = match engine {
-            Some(engine) => engine,
-            None => engine.insert(Engine::new()?),
-        };
-        let picture = db.picture(id, Some(recognizer.max_dimension()))?;
-        recognizer.recognize(&picture.pixels)?
-    };
-    if detect_sensitive(&text).is_some() {
-        return Ok(Message::SecretCommand(secrets::Command::Capture(
-            Secret::new(text, policy),
-        )));
-    }
-    if from_cache {
-        return Ok(Message::Copy(Box::new(ClipItem::text(&text))));
-    }
-    Ok(Message::Recognized(id, text, how))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,34 +327,6 @@ mod tests {
         fs::write(&path, b"keep")?;
         assert!(write_image(&path, &pixels).is_err());
         assert_eq!(fs::read(path)?, b"keep");
-        Ok(())
-    }
-
-    #[test]
-    fn cached_ocr_copy_obeys_the_current_privacy_policy() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut db = Store::open(dir.path())?;
-        let mut item = ClipItem::text("image");
-        item.primary_kind = clip_core::model::FormatKind::Image;
-        item.ocr_text = "password=synthetic;".into();
-        let id = db.insert_batch(&[item])?[0];
-        let reader = db.reader()?;
-        let copy = || {
-            recognize(
-                &reader,
-                &mut None,
-                id,
-                Recognition::Copy,
-                SensitivePolicy::Skip,
-            )
-        };
-        assert!(matches!(
-            copy()?,
-            Message::SecretCommand(secrets::Command::Capture(secret))
-                if secret.policy == SensitivePolicy::Skip
-        ));
-        db.set_ocr(id, "ordinary text")?;
-        assert!(matches!(copy()?, Message::Copy(item) if item.preview_text == "ordinary text"));
         Ok(())
     }
 
@@ -436,7 +364,8 @@ mod tests {
                 .is_ok()
             );
         }
-        assert!(tx.send(Request::Pin(42)).is_ok());
+        let pin = ReplayKey::default().with_id(42);
+        assert!(tx.send(Request::Pin(pin)).is_ok());
         assert!(
             tx.send(Request::Thumbnail {
                 id: 99,
@@ -446,7 +375,7 @@ mod tests {
         );
         assert!(matches!(
             next_request(&rx, &mut pending, || {}),
-            Some(Request::Pin(42))
+            Some(Request::Pin(key)) if key == pin
         ));
         for expected in 0..3 {
             assert!(
@@ -464,7 +393,7 @@ mod tests {
             ui,
             render: mpsc::channel().0,
             row_failure: Once::new(),
-            ocr: mpsc::channel().0,
+            ocr: recognition::Queue::channel().0,
         };
         media.request(Request::Inspect {
             ticket: 7,
@@ -492,13 +421,17 @@ mod tests {
             matches!(events.try_recv(), Ok(Message::Error(text)) if text == t::media_stopped())
         );
         assert!(events.is_empty());
-        media.request(Request::Pin(21));
+        media.request(Request::Pin(ReplayKey::default().with_id(21)));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.request(Request::Export(21, PathBuf::from("unused.png")));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.recognize(21, Recognition::Automatic, SensitivePolicy::Skip);
         assert!(events.is_empty());
-        media.recognize(21, Recognition::Manual, SensitivePolicy::Skip);
+        media.recognize_selected(
+            ReplayKey::default().with_id(21),
+            Recognition::Manual,
+            SensitivePolicy::Skip,
+        );
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
     }
 }

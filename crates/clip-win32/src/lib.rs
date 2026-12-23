@@ -4,7 +4,7 @@
 mod clipboard;
 mod config;
 pub mod drag;
-pub mod drop_files;
+mod drop_files;
 mod hotkeys;
 mod i18n;
 mod instance;
@@ -31,7 +31,7 @@ use std::{
 use clip_core::model::ClipItem;
 use thiserror::Error;
 
-pub use clipboard::PasteGuard;
+pub use clipboard::{PasteCancellation, PasteGuard, sequence as clipboard_sequence};
 pub use config::{
     Colors, Config, Density, MiddleClick, PasteKeys, PasteRule, ThemeMode, config_fields,
     normalize_process, resolve_language,
@@ -44,6 +44,7 @@ pub use target::{
     Placement, Target, enable_dpi, process_permissions, snapshot, taskbar_foreground,
 };
 use worker::Work;
+pub use worker::{CapturePermit, SecretPermit};
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -107,19 +108,23 @@ impl PasteOutcome {
 }
 
 pub enum Captured {
-    Regular(Box<ClipItem>, usize),
-    Sensitive(clip_core::privacy::Secret),
+    Regular(Box<ClipItem>, usize, CapturePermit),
+    Sensitive(clip_core::privacy::Secret, SecretPermit),
 }
 
 pub enum ClipboardCopy {
     Item(Box<ClipItem>),
+    Guarded(Box<ClipItem>, Box<dyn Fn() -> bool + Send>),
     Secret(zeroize::Zeroizing<String>, Box<dyn Fn() -> bool + Send>),
 }
 
 pub enum Event {
+    CaptureOversize,
+    SessionLocked,
     Captured {
         sequence: u32,
         item: Box<ClipItem>,
+        permit: CapturePermit,
     },
     Ignored(&'static str),
     TrayToggle {
@@ -168,6 +173,7 @@ pub struct Daemon {
     pub events: Receiver<Event>,
     pub status: Status,
     commands: Sender<Work>,
+    gate: worker::CaptureGate,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pump: pump::Thread,
@@ -215,6 +221,7 @@ impl Daemon {
         let gate = worker::CaptureGate::default();
         let (instance, capture) = app.map(|(owner, sink)| (Arc::new(owner), sink)).unzip();
         let mode = if let Some(owner) = &instance {
+            gate.configure(&config);
             pump::Mode::App(gate.clone(), Box::new(config.clone()), owner.clone())
         } else {
             pump::Mode::Watch
@@ -226,13 +233,17 @@ impl Daemon {
         let owner = pump.owner;
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopping);
+        let worker_gate = gate.clone();
         let worker = thread::Builder::new()
             .name("clipboard-io".into())
-            .spawn(move || worker::run(owner, config, rx, events_tx, &cancel, gate, capture))?;
+            .spawn(move || {
+                worker::run(owner, config, rx, events_tx, &cancel, worker_gate, capture)
+            })?;
         Ok(Self {
             events,
             status,
             commands,
+            gate,
             stopping,
             worker: Some(worker),
             pump,
@@ -248,7 +259,40 @@ impl Daemon {
         std::mem::replace(&mut self.events, mpsc::channel().1)
     }
 
+    /// Discard in-flight captures on private lock, preserving the pause state.
+    pub fn invalidate_captures(&self) {
+        self.gate.invalidate();
+    }
+
+    /// Enqueue a command after all previously accepted snapshots have been
+    /// classified and handed off. Returning false stops the service.
+    pub fn after_captures(&self, submit: impl FnOnce() -> bool + Send + 'static) -> Result<()> {
+        self.commands
+            .send(Work::AfterCaptures(Box::new(submit)))
+            .map_err(|_| Error::Stopped)
+    }
+
+    /// Reserve capture capacity now. Build and classify the file list off the UI thread.
+    pub fn drop_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        let files = self.gate.files(paths)?;
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(Error::Stopped);
+        }
+        self.commands
+            .send(Work::DropFiles(files))
+            .map_err(|_| Error::Stopped)
+    }
+
     pub fn copy(&self, content: ClipboardCopy) -> Result<()> {
+        let content = match content {
+            ClipboardCopy::Guarded(item, permitted) => {
+                ClipboardCopy::Guarded(item, self.gate.protect(permitted))
+            }
+            ClipboardCopy::Secret(text, permitted) => {
+                ClipboardCopy::Secret(text, self.gate.protect(permitted))
+            }
+            item => item,
+        };
         self.commands
             .send(Work::Copy {
                 content,

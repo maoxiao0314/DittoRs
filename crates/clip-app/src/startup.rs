@@ -57,3 +57,55 @@ pub fn finish() {
             });
     }
 }
+
+// Opt-in timing only. The UI never opens a trace file or waits for I/O.
+// A platform frame callback is a scheduling milestone, not a GPU fence.
+#[derive(Clone, Default)]
+pub struct Interaction {
+    sender: Option<std::sync::mpsc::SyncSender<(u64, &'static str, u128)>>,
+    current: Option<(u64, Instant)>,
+    selectable: bool,
+}
+
+impl Interaction {
+    pub fn new() -> Self {
+        let Some(path) = std::env::var_os("DITTORS_INTERACTION_TRACE") else {
+            return Self::default();
+        };
+        let (sender, receiver) = std::sync::mpsc::sync_channel(256);
+        let _ = std::thread::Builder::new()
+            .name("interaction-trace".into())
+            .spawn(move || -> io::Result<()> {
+                let mut file = File::create_new(path)?;
+                for (id, stage, us) in receiver {
+                    writeln!(file, "{id},{stage},{us}")?;
+                }
+                Ok(())
+            });
+        Self {
+            sender: Some(sender),
+            ..Default::default()
+        }
+    }
+    pub fn open(&mut self, id: u64, start: Instant) {
+        self.current = Some((id, start));
+        self.selectable = false;
+        if let Some(tx) = &self.sender {
+            let _ = tx.try_send((id, "request", 0));
+        }
+    }
+    pub fn mark(&self, stage: &'static str) {
+        if let (Some(tx), Some((id, start))) = (&self.sender, self.current) {
+            let _ = tx.try_send((id, stage, start.elapsed().as_micros()));
+        }
+    }
+    pub fn enabled(&self) -> bool {
+        self.sender.is_some()
+    }
+    pub fn selection(&mut self, available: bool) {
+        if !self.selectable && available {
+            self.mark("selectable");
+            self.selectable = true;
+        }
+    }
+}

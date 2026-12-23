@@ -6,25 +6,60 @@ use clip_core::{
     policy::CapturePolicy,
 };
 use jiff::Timestamp;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Error, Result, i18n};
 
 const FORMAT: &str = "CF_HDROP";
 
+pub(crate) struct Paths(pub Vec<PathBuf>);
+
+impl Drop for Paths {
+    fn drop(&mut self) {
+        for path in self.0.drain(..) {
+            path.into_os_string().into_encoded_bytes().zeroize();
+        }
+    }
+}
+
+impl Paths {
+    // The encoded byte length bounds the UTF-16 unit count on Windows. Avoid
+    // traversing path strings or allocating a second representation on the UI.
+    pub fn reservation(&self, policy: &CapturePolicy) -> Result<usize> {
+        let limit = policy.max_format_bytes.min(policy.max_total_bytes);
+        let invalid = || Error::Invalid(i18n::files_limit());
+        let mut queued = self
+            .0
+            .capacity()
+            .checked_mul(size_of::<PathBuf>())
+            .ok_or_else(invalid)?;
+        let mut units = 11usize; // 20-byte header and final NUL.
+        for path in &self.0 {
+            queued = queued.checked_add(path.capacity()).ok_or_else(invalid)?;
+            units = units
+                .checked_add(path.as_os_str().len())
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(invalid)?;
+        }
+        let encoded = units.checked_mul(2).ok_or_else(invalid)?.min(limit);
+        queued.checked_add(encoded).ok_or_else(invalid)
+    }
+}
+
 /// A DROPFILES header followed by double-NUL-terminated UTF-16 paths. No filesystem access.
-pub fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem>> {
+pub(crate) fn build(paths: Paths, policy: &CapturePolicy) -> Result<Box<ClipItem>> {
     if policy.format_kind(FORMAT) != Some(FormatKind::Files) {
         return Err(Error::Invalid(i18n::files_disabled()));
     }
-    if paths.is_empty() {
+    if paths.0.is_empty() {
         return Err(Error::Invalid(i18n::files_empty()));
     }
     let limit = policy.max_format_bytes.min(policy.max_total_bytes);
-    let mut data = vec![0; 20];
+    let mut data = Zeroizing::new(vec![0; 20]);
     data[0] = 20; // pFiles
     data[16] = 1; // fWide
-    let mut file_paths = Vec::new();
-    for path in paths {
+    let mut file_paths = Zeroizing::new(Vec::new());
+    for path in &paths.0 {
         if !path.is_absolute() {
             return Err(Error::Invalid(i18n::files_absolute()));
         }
@@ -44,11 +79,11 @@ pub fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem
     let now = Timestamp::now().as_millisecond();
     Ok(Box::new(ClipItem {
         primary_kind: FormatKind::Files,
-        file_paths,
+        file_paths: std::mem::take(&mut *file_paths),
         formats: vec![ClipFormat {
             name: FORMAT.into(),
             win_format_id: standard_id(FORMAT),
-            data,
+            data: std::mem::take(&mut *data),
             priority: 0,
         }],
         created_at_ms: now,
@@ -60,6 +95,10 @@ pub fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem>> {
+        super::build(Paths(paths), policy)
+    }
 
     #[test]
     fn unicode_paths_round_trip_without_opening_files() -> Result<()> {

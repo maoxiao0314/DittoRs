@@ -317,7 +317,11 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    pub fn enqueued(&mut self, entries: Vec<(i64, ClipLabel)>, cx: &mut Context<Self>) {
+    pub fn enqueued(
+        &mut self,
+        entries: Vec<(clip_store::ReplayKey, ClipLabel)>,
+        cx: &mut Context<Self>,
+    ) {
         let added = entries.len();
         self.queue.extend(entries);
         self.regions.chrome(cx);

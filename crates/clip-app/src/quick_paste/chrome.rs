@@ -426,8 +426,10 @@ impl QuickPasteWindow {
             tr::queued(self.queue.entries().len())
         } else if self.total == 0 {
             tr::empty_count().into()
-        } else {
+        } else if self.exact {
             tr::position(self.selected + 1, self.total)
+        } else {
+            tr::lower_bound(self.selected + 1, self.total)
         };
         let hints = self.hints();
         let measure = |text: SharedString, font| {

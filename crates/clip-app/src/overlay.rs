@@ -2,6 +2,7 @@ use crate::i18n as t;
 use std::{sync::Arc, time::Duration};
 
 use async_channel::Sender;
+use clip_store::ReplayKey;
 use gpui_kit::{
     component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
     *,
@@ -41,7 +42,7 @@ fn show(
 }
 
 pub async fn pin(
-    id: i64,
+    key: ReplayKey,
     image: Arc<RenderImage>,
     ui: Sender<Message>,
     cx: &mut AsyncApp,
@@ -63,7 +64,7 @@ pub async fn pin(
                         true
                     });
                     PinOverlayWindow {
-                        id,
+                        key,
                         image,
                         ui,
                         focus,
@@ -79,7 +80,7 @@ pub async fn pin(
 }
 
 struct PinOverlayWindow {
-    id: i64,
+    key: ReplayKey,
     image: Arc<RenderImage>,
     ui: Sender<Message>,
     focus: FocusHandle,
@@ -123,10 +124,10 @@ impl PinOverlayWindow {
         match (key.key.as_str(), m.control, m.shift) {
             ("escape", false, false) => self.close(window, cx),
             ("c", true, false) => {
-                let _ = self.ui.try_send(Message::CopyClip(self.id));
+                let _ = self.ui.try_send(Message::CopySelected(self.key));
             }
             ("o", false, false) | ("c", true, true) => {
-                let _ = self.ui.try_send(Message::CopyOcr(self.id));
+                let _ = self.ui.try_send(Message::CopyOcr(self.key));
             }
             _ => return,
         }
@@ -209,7 +210,7 @@ impl Render for PinOverlayWindow {
                 MouseButton::Right,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    let _ = this.ui.try_send(Message::CopyClip(this.id));
+                    let _ = this.ui.try_send(Message::CopySelected(this.key));
                 }),
             )
             .child(
