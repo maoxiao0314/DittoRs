@@ -122,6 +122,25 @@ impl Reader {
         move || handle.interrupt()
     }
 
+    // Sample the posting list only to choose a plan. A sparse filter should
+    // not pay for two FTS walks, even when the phrase itself is common.
+    fn frequent(&self, filters: &[String], values: &[Value]) -> Result<bool> {
+        let sql = if filters.is_empty() {
+            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023".into()
+        } else {
+            format!(
+                "SELECT 1 FROM clips c WHERE {} AND c.id IN (
+                    SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT 16 OFFSET 1023
+                 )",
+                filters.join(" AND ")
+            )
+        };
+        Ok(self
+            .db
+            .prepare_cached(&sql)?
+            .exists(params_from_iter(values))?)
+    }
+
     fn select(
         &self,
         query: &Query,
@@ -214,46 +233,55 @@ impl Reader {
             (false, false) => SearchPlan::Filter,
         };
         let mut source = "clips c";
+        let mut prefix = String::new();
         if !phrases.is_empty() {
             values.push(phrases.join(" AND ").into());
-            if let Some((offset, limit)) = page {
-                let needed = offset.saturating_add(limit);
-                if conditions.is_empty()
-                    && (1..=512).contains(&needed)
-                    && self
-                        .db
-                        .prepare_cached(
-                            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023",
-                        )?
-                        .exists(params_from_iter(&values))?
-                {
-                    // Imports can assign the largest IDs to the oldest records. Check
-                    // the display order instead. CROSS JOIN checks the page size
-                    // before opening a second FTS cursor for the fallback.
-                    conditions.push(format!(
-                        "c.id IN (
-                            WITH recent AS MATERIALIZED (
-                                SELECT id FROM (
-                                    SELECT id, is_sticky, sticky_order, last_used_at_ms
-                                    FROM clips c ORDER BY {RANK} LIMIT 2048
-                                ) c
-                                WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?1)
-                                ORDER BY {RANK} LIMIT ?2
-                            )
-                            SELECT id FROM recent
-                            UNION ALL
-                            SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?2)
-                            CROSS JOIN clips_fts WHERE clips_fts MATCH ?1
-                        )"
-                    ));
-                    values.push((needed as i64).into());
+            let n = values.len();
+            let needed = page.map(|(offset, limit)| offset.saturating_add(limit));
+            // Indexed filters can drive their own search, even for a common phrase.
+            if let Some(end @ 1..=512) = needed
+                && scope.group.is_none()
+                && scope.alias.is_none()
+                && !query
+                    .terms
+                    .iter()
+                    .any(|t| matches!(t, Term::Pin(_) | Term::Keep(_) | Term::Group(_)))
+                && self.frequent(&conditions, &values)?
+            {
+                // Only a full page *after filtering* proves later ranks are irrelevant.
+                // Limit the ordered index walk even for imports whose newest IDs are oldest.
+                let check = if conditions.is_empty() {
+                    prefix.push_str("WITH ");
+                    ""
                 } else {
-                    conditions.push(
-                        "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into(),
+                    prefix = format!(
+                        "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
+                        conditions.join(" AND ")
                     );
-                }
+                    source = "eligible c";
+                    "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
+                };
+                prefix.push_str(&format!(
+                    "recent AS MATERIALIZED (
+                       SELECT id FROM (
+                          SELECT id,is_sticky,sticky_order,last_used_at_ms
+                          FROM clips c ORDER BY {RANK} LIMIT 2048
+                       ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
+                       {check} ORDER BY {RANK} LIMIT ?
+                     ) "
+                ));
+                let required = n + 1;
+                conditions = vec![format!(
+                    "c.id IN (SELECT id FROM recent UNION ALL
+                     SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
+                     CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
+                )];
+                values.push((end as i64).into());
+            } else if page.is_some() {
+                conditions
+                    .push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
             } else {
-                // Counts don't need display order, or even the clip table for pure FTS.
+                // Counts don't require ranking or the clips table for pure FTS.
                 source = if conditions.is_empty() {
                     "clips_fts"
                 } else {
@@ -262,7 +290,7 @@ impl Reader {
                 conditions.push("clips_fts MATCH ?".into());
             }
         }
-        let mut sql = format!("SELECT {columns} FROM {source}");
+        let mut sql = format!("{prefix}SELECT {columns} FROM {source}");
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
@@ -291,6 +319,11 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<(SearchPlan, usize)> {
+        // SQLite can count an entire index without stepping through every row.
+        if query.terms.is_empty() && offset.saturating_add(limit) >= 4096 {
+            let total = self.count_in(query, &Scope::default())?;
+            return Ok((SearchPlan::Filter, total.saturating_sub(offset).min(limit)));
+        }
         let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
         values.extend(page_params(offset, limit));
         let count = self
@@ -431,6 +464,67 @@ mod tests {
         }
         let q = Query::parse("type:link 中文").unwrap();
         assert_eq!(reader.ids_in(&q, &scope, 0, 4)?, [ids[0]]);
+        Ok(())
+    }
+
+    #[test]
+    fn dense_pages_apply_all_filters_before_deciding_the_prefix_is_full() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,preview_text,source_app,created_at_ms,last_used_at_ms)
+             SELECT 'hash','text',CASE WHEN x<2000 OR x>4092 THEN '中文' ELSE 'other' END,
+                    'Code.exe', x, x FROM n",
+        )?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for (q, offset, expected) in [
+            ("app:code 中文", 1, [4095, 4094, 4093]),
+            ("app:code 中文", 3, [4093, 1999, 1998]),
+            ("type:text app:code", 510, [3586, 3585, 3584]),
+        ] {
+            let query = Query::parse(q).unwrap();
+            assert_eq!(reader.ids_in(&query, &scope, offset, 3)?, expected);
+            assert_eq!(reader.count_page(&query, offset, 3)?.1, 3);
+        }
+        assert_eq!(reader.count_page(&Query::default(), usize::MAX, 1)?.1, 0);
+        assert_eq!(reader.count_page(&Query::default(), 4095, usize::MAX)?.1, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_indexes_install_on_reopen_and_keep_rank_and_binding_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "DROP INDEX idx_clips_created; DROP INDEX IF EXISTS idx_clips_hotkey; DROP INDEX IF EXISTS idx_clips_kept;
+             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms)
+             SELECT 'hash','text',1,1 FROM n",
+        )?;
+        drop(store);
+        let mut store = crate::Store::open(dir.path())?;
+        assert_eq!(store.prune(0, 1, 1)?, 0);
+        for (id, key) in [(2, "Ctrl+Z"), (7, "Ctrl+A")] {
+            store.set_keep(id, true)?;
+            store.set_hotkey(id, Some(key))?;
+        }
+        assert_eq!(
+            store.hotkeys()?,
+            [(2, "Ctrl+Z".into()), (7, "Ctrl+A".into())]
+        );
+        let reader = store.reader()?;
+        let query = Query::parse("keep:true").unwrap();
+        assert_eq!(reader.ids_in(&query, &Scope::default(), 0, 20)?, [7, 2]);
+        let (sql, values, _) = reader.select(&query, &Scope::default(), "c.id", Some((0, 20)))?;
+        let mut stmt = reader.db.prepare(&sql)?;
+        assert_eq!(
+            stmt.query_map(params_from_iter(values), |_| Ok(()))?
+                .count(),
+            2
+        );
+        assert!(stmt.get_status(rusqlite::StatementStatus::FullscanStep) < 10);
         Ok(())
     }
 

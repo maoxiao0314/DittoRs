@@ -1,7 +1,8 @@
-"""Compare two release CLIs on the same disposable history."""
+"""Compare two release CLIs on independent copies of one disposable history."""
 
 import argparse
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -9,15 +10,15 @@ from pathlib import Path
 from statistics import median
 
 
-def compare(binaries, profile, query, limit, count_only):
-    args = ["--data-dir", profile, "search", query, "--limit", str(limit)]
+def compare(binaries, profiles, query, limit, count_only):
+    args = ["search", query, "--limit", str(limit)]
     if count_only:
         args.append("--count-only")
     samples = [[], []]
     expected = None
     for run in range(10):
         for side in (run % 2, 1 - run % 2):
-            cmd = [binaries[side], *args]
+            cmd = [binaries[side], "--data-dir", profiles[side], *args]
             start = time.perf_counter()
             output = subprocess.check_output(cmd, encoding="utf-8")
             wall = round((time.perf_counter() - start) * 1000, 3)
@@ -52,12 +53,19 @@ def main():
         parser.error("--count must be positive")
     binaries = [path.resolve(strict=True) for path in (args.baseline, args.candidate)]
     with tempfile.TemporaryDirectory(prefix="dittors-comparison-") as tmp:
-        profile = Path(tmp) / "synthetic"
+        profiles = [Path(tmp) / name for name in ("baseline", "candidate")]
         subprocess.run(
-            [binaries[0], "--data-dir", profile, "bench", "--count", str(args.count)],
+            [binaries[0], "--data-dir", profiles[0], "bench", "--count", str(args.count)],
             check=True,
             stdout=subprocess.DEVNULL,
         )
+        # A new build may install indexes on open. Never let those affect
+        # the baseline. Search only needs metadata from this closed fixture.
+        wal = profiles[0] / "history.db-wal"
+        if wal.exists() and wal.stat().st_size:
+            raise RuntimeError("Synthetic history still has an uncheckpointed WAL")
+        profiles[1].mkdir()
+        shutil.copyfile(profiles[0] / "history.db", profiles[1] / "history.db")
         print("query\tlimit\tbase_ms\tbase_wall_ms\tnew_ms\tnew_wall_ms")
         for query in (
             "",
@@ -67,16 +75,21 @@ def main():
             "中文",
             "app:code 中文",
             "type:text pin:true app:code",
+            "type:text 剪贴板",
             "file:模块1 type:img",
             "file:模块1 ocr:无",
+            "keep:true",
+            "pin:true 剪贴板",
+            "note:待复核",
+            "type:img 剪贴板",
         ):
-            compare(binaries, profile, query, 20, False)
-        for query in ("剪贴板", "9999", "app:code 中文", "", "中文"):
+            compare(binaries, profiles, query, 20, False)
+        for query in ("剪贴板", "9999", "app:code 中文", "", "中文", "keep:true"):
             compare(
                 binaries,
-                profile,
+                profiles,
                 query,
-                args.count if query in ("", "中文") else 20,
+                args.count if query in ("", "中文", "keep:true") else 20,
                 True,
             )
 
