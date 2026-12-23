@@ -41,6 +41,92 @@ pub struct Popup {
     thread: u32,
 }
 
+/// Geometry sampled once on mouse-down. Native positioning stays in device pixels.
+pub struct ResizeFrame {
+    rect: RECT,
+    work: RECT,
+    dpi: u32,
+    preview: bool,
+    preferred: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeResize {
+    outer: Placement,
+    pub logical: (u32, u32),
+}
+
+impl ResizeFrame {
+    fn new(rect: RECT, work: RECT, dpi: u32, preview: bool, preferred: Option<(u32, u32)>) -> Self {
+        Self {
+            rect,
+            work,
+            dpi,
+            preview,
+            preferred,
+        }
+    }
+
+    pub fn drag(&self, dx: i32, dy: i32) -> NativeResize {
+        let r = self.rect;
+        let dpi = self.dpi;
+        let axis =
+            |initial: i32, delta: i32, room: i32, min, max, extra, preferred: Option<u32>| {
+                let low = scaled(min + extra, dpi);
+                let high = room.min(scaled(max + extra, dpi));
+                let changed = delta != 0 && high >= low;
+                let physical = if changed {
+                    initial.saturating_add(delta).clamp(low, high)
+                } else {
+                    initial
+                };
+                let logical = (i64::from(physical) * i64::from(USER_DEFAULT_SCREEN_DPI)
+                    + i64::from(dpi / 2))
+                    / i64::from(dpi);
+                let logical = (logical as u32).saturating_sub(extra).clamp(min, max);
+                (
+                    physical,
+                    if changed {
+                        logical
+                    } else {
+                        preferred.unwrap_or(logical)
+                    },
+                )
+            };
+        let (width, w) = axis(
+            r.right - r.left,
+            dx,
+            self.work.right - r.left,
+            Config::MIN_SIZE.0,
+            Config::MAX_SIZE.0,
+            if self.preview {
+                Popup::PREVIEW_WIDTH
+            } else {
+                0
+            },
+            self.preferred.map(|s| s.0),
+        );
+        let (height, h) = axis(
+            r.bottom - r.top,
+            dy,
+            self.work.bottom - r.top,
+            Config::MIN_SIZE.1,
+            Config::MAX_SIZE.1,
+            0,
+            self.preferred.map(|s| s.1),
+        );
+        NativeResize {
+            outer: Placement {
+                x: r.left,
+                y: r.top,
+                width,
+                height,
+            },
+            logical: (w, h),
+        }
+    }
+}
+
 impl Popup {
     pub fn new(handle: isize) -> Result<Self> {
         let (thread, pid) =
@@ -146,20 +232,18 @@ impl Popup {
     }
 
     /// Keep the top-left corner fixed while the user drags the bottom-right grip.
-    pub fn resize_limit(&self, preview: bool) -> Result<(u32, u32)> {
+    pub fn resize_frame(
+        &self,
+        preview: bool,
+        preferred: Option<(u32, u32)>,
+    ) -> Result<ResizeFrame> {
         let rect = bounds(self.hwnd()?)?;
         let (work, dpi) = work_dpi(center(rect))?;
-        let logical = |distance: i32| {
-            let physical = u64::from(distance.max(0) as u32);
-            (physical * u64::from(USER_DEFAULT_SCREEN_DPI) / u64::from(dpi.max(1))) as u32
-        };
-        let extra = if preview { Self::PREVIEW_WIDTH } else { 0 };
-        Ok((
-            logical(work.right.saturating_sub(rect.left))
-                .saturating_sub(extra)
-                .min(Config::MAX_SIZE.0),
-            logical(work.bottom.saturating_sub(rect.top)).min(Config::MAX_SIZE.1),
-        ))
+        Ok(ResizeFrame::new(rect, work, dpi, preview, preferred))
+    }
+
+    pub fn apply_drag(&self, resize: NativeResize) -> Result<()> {
+        apply(self.hwnd()?, resize.outer)
     }
 
     pub fn resize(&self, size: (u32, u32)) -> Result<()> {
@@ -189,6 +273,11 @@ impl Popup {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         Ok(())
+    }
+
+    pub fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64> {
+        let point = center(bounds(self.hwnd()?)?);
+        pin_scale_limit(monitor_at(point)?.1, width, height)
     }
 
     pub fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
@@ -295,13 +384,16 @@ fn center(rect: RECT) -> POINT {
     }
 }
 
-fn pin_bounds(point: POINT, work: RECT, width: u32, height: u32) -> Result<Placement> {
+fn pin_scale_limit(work: RECT, width: u32, height: u32) -> Result<f64> {
     if width == 0 || height == 0 {
         return Err(Error::Invalid(i18n::pin_size()));
     }
-    let fit = ((work.right - work.left) as f64 / width as f64)
-        .min((work.bottom - work.top) as f64 / height as f64)
-        .min(1.);
+    Ok(((work.right - work.left) as f64 / width as f64)
+        .min((work.bottom - work.top) as f64 / height as f64))
+}
+
+fn pin_bounds(point: POINT, work: RECT, width: u32, height: u32) -> Result<Placement> {
+    let fit = pin_scale_limit(work, width, height)?.min(1.);
     let width = ((width as f64 * fit).round() as i32).max(1);
     let height = ((height as f64 * fit).round() as i32).max(1);
     clamp(
@@ -396,6 +488,65 @@ pub fn show_error(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_small_drags_grow_the_outer_frame_at_100_and_150_percent() {
+        for dpi in [96, 144] {
+            for preview in [false, true] {
+                let (w, h) = Popup::logical_size(Config::DEFAULT_SIZE, preview);
+                let mut rect = RECT {
+                    left: -3000,
+                    top: 24,
+                    right: -3000 + scaled(w, dpi),
+                    bottom: 24 + scaled(h, dpi),
+                };
+                let work = RECT {
+                    left: -3200,
+                    top: 0,
+                    right: 0,
+                    bottom: 2000,
+                };
+                for i in 1..=5 {
+                    let frame = ResizeFrame::new(rect, work, dpi, preview, None);
+                    let next = frame.drag(10, 8);
+                    assert_eq!(next.outer.width, rect.right - rect.left + 10);
+                    assert_eq!(next.outer.height, rect.bottom - rect.top + 8);
+                    let logical = |n: u32| (n * 96 + dpi / 2) / dpi;
+                    assert_eq!(next.logical, (660 + logical(i * 10), 540 + logical(i * 8)));
+                    rect.right += 10;
+                    rect.bottom += 8;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drag_changes_only_moved_axes_and_never_persists_a_clamped_axis() {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 820,
+            bottom: 460,
+        };
+        let work = RECT {
+            right: 10000,
+            bottom: 10000,
+            ..rect
+        };
+        let drag = ResizeFrame::new(rect, work, 96, true, Some((660, 540)));
+        assert_eq!(drag.drag(0, 0).logical, (660, 540));
+        assert_eq!(drag.drag(0, 35).logical, (660, 495));
+        assert_eq!(drag.drag(118, 0).logical, (578, 540));
+        assert_eq!(drag.drag(-833, -451).logical, Config::MIN_SIZE);
+        assert_eq!(drag.drag(9000, 9000).logical, Config::MAX_SIZE);
+        let work = RECT {
+            right: 820,
+            bottom: 600,
+            ..rect
+        };
+        let constrained = ResizeFrame::new(rect, work, 96, true, Some((660, 540)));
+        assert_eq!(constrained.drag(250, 230).logical, (660, 600));
+    }
 
     #[test]
     fn remembered_size_is_logical_and_preview_is_added_once() -> Result<()> {

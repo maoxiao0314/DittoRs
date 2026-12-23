@@ -49,7 +49,7 @@ enum Message {
     Archived(Result<Completed>),
     System(Event),
     Preview(bool),
-    Resize((u32, u32), bool),
+    Resize(clip_win32::NativeResize, bool),
     Inspect(media::Request),
     Removed(i64),
     Thumbnail(media::RowImage),
@@ -414,7 +414,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if language_changed {
                     hud.dismiss(cx);
                 }
-                if config.popup_size() != next.popup_size() {
+                if config.popup_size() != next.popup_size() && base_size != next.popup_size() {
                     base_size = next.popup_size();
                     if popup.is_visible() {
                         popup_action(popup.resize(Popup::logical_size(base_size, preview)), &ui);
@@ -442,18 +442,13 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     });
                 })?;
             }
-            Message::Resize(size, finished) => {
-                if !popup.is_visible() {
+            Message::Resize(resize, finished) => {
+                if !popup.is_visible() || !popup_action(popup.apply_drag(resize), &ui) {
                     continue;
                 }
-                if size != base_size {
-                    if !popup_action(popup.resize(Popup::logical_size(size, preview)), &ui) {
-                        continue;
-                    }
-                    base_size = size;
-                }
+                base_size = resize.logical;
                 if finished {
-                    view.update(cx, |v, _| v.remember_size(size));
+                    view.update(cx, |v, _| v.remember_size(base_size));
                 }
             }
             Message::Preview(enabled) => {

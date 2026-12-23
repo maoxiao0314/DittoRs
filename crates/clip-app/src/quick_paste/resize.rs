@@ -1,36 +1,26 @@
 use super::{Message, QuickPasteWindow};
-use crate::{design, preferences::Change};
-use clip_win32::{Config, Popup};
+use crate::preferences::Change;
+use clip_win32::{NativeResize, ResizeFrame};
 use gpui_kit::{component::ActiveTheme, *};
+
+const GRIP: f32 = 16.;
+
+pub(super) fn in_grip(event: &MouseDownEvent, window: &Window) -> bool {
+    let bounds = window.viewport_size();
+    event.position.x >= bounds.width - px(GRIP) && event.position.y >= bounds.height - px(GRIP)
+}
 
 pub(super) struct Drag {
     start: Point<Pixels>,
-    size: Size<Pixels>,
-    preferred: (u32, u32),
-    limit: (u32, u32),
-    preview: bool,
+    scale: f32,
+    frame: ResizeFrame,
 }
 
 impl Drag {
-    fn at(&self, position: Point<Pixels>) -> (u32, u32) {
-        let (min_w, min_h) = Config::MIN_SIZE;
-        let (max_w, max_h) = self.limit;
+    fn at(&self, position: Point<Pixels>) -> NativeResize {
         let delta = position - self.start;
-        let mut size = self.preferred;
-        if max_w >= min_w && delta.x.abs() >= px(1.) {
-            let extra = if self.preview {
-                Popup::PREVIEW_WIDTH
-            } else {
-                0
-            };
-            let width = f32::from(self.size.width + delta.x).round() as u32;
-            size.0 = width.saturating_sub(extra).clamp(min_w, max_w);
-        }
-        if max_h >= min_h && delta.y.abs() >= px(1.) {
-            let height = f32::from(self.size.height + delta.y).round() as u32;
-            size.1 = height.clamp(min_h, max_h);
-        }
-        size
+        let physical = |d: Pixels| (f32::from(d) * self.scale).round() as i32;
+        self.frame.drag(physical(delta.x), physical(delta.y))
     }
 }
 
@@ -46,44 +36,28 @@ impl QuickPasteWindow {
             }
         });
         div()
-            .relative()
-            .w(px(20.))
-            .h(px(design::FOOTER))
-            .flex_none()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .size(px(GRIP))
+            .occlude()
             .cursor_nwse_resize()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let limit = match crate::native_popup(window)
-                        .and_then(|popup| Ok(popup.resize_limit(this.preview_open)?))
+                    let preferred = this.config.remember_size.then(|| this.config.popup_size());
+                    let frame = match crate::native_popup(window)
+                        .and_then(|popup| Ok(popup.resize_frame(this.preview_open, preferred)?))
                     {
-                        Ok(limit) => limit,
+                        Ok(frame) => frame,
                         Err(error) => return this.warn(error.to_string(), cx),
-                    };
-                    let viewport = window.viewport_size();
-                    let preferred = if this.config.remember_size {
-                        this.config.popup_size()
-                    } else {
-                        let extra = if this.preview_open {
-                            Popup::PREVIEW_WIDTH
-                        } else {
-                            0
-                        };
-                        (
-                            (f32::from(viewport.width).round() as u32).saturating_sub(extra),
-                            f32::from(viewport.height).round() as u32,
-                        )
                     };
                     this.resizing = Some(Drag {
                         start: event.position,
-                        size: viewport,
-                        preferred,
-                        limit,
-                        preview: this.preview_open,
+                        scale: window.scale_factor(),
+                        frame,
                     });
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize))
@@ -137,32 +111,5 @@ impl QuickPasteWindow {
         if self.config.remember_size && (width, height) != self.config.popup_size() {
             self.change_preference(Change::Size(width, height));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Config, Drag};
-    use gpui_kit::{point, px, size};
-
-    #[test]
-    fn drag_changes_only_moved_axes_and_never_persists_a_clamped_axis() {
-        let drag = Drag {
-            start: point(px(800.), px(450.)),
-            size: size(px(820.), px(460.)),
-            preview: true,
-            preferred: (660, 540),
-            limit: Config::MAX_SIZE,
-        };
-        assert_eq!(drag.at(drag.start), (660, 540));
-        assert_eq!(drag.at(point(px(800.), px(485.))), (660, 495));
-        assert_eq!(drag.at(point(px(918.), px(450.))), (578, 540));
-        assert_eq!(drag.at(point(px(-33.), px(-1.))), Config::MIN_SIZE);
-        assert_eq!(drag.at(point(px(9000.), px(9000.))), Config::MAX_SIZE);
-        let constrained = Drag {
-            limit: (450, 600),
-            ..drag
-        };
-        assert_eq!(constrained.at(point(px(1050.), px(680.))), (660, 600));
     }
 }

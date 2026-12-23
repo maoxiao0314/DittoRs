@@ -73,6 +73,37 @@ async fn exercise(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let (handle, view) = opening.await?;
+    let check_grip = |enabled: bool, cx: &mut AsyncApp| -> Result<()> {
+        use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+        handle.update(cx, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = window.viewport_size();
+            let position = point(bounds.width - px(9.), bounds.height - px(9.));
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            view.update(cx, |v, _| {
+                assert_eq!(v.resizing.take().is_some(), enabled);
+                if !enabled {
+                    assert!(v.queue_panel || v.panel.is_some());
+                }
+            });
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })?;
+        Ok(())
+    };
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             v.focus(window, cx);
@@ -363,6 +394,7 @@ async fn exercise(
                 })?;
             }
         }
+        check_grip(true, cx)?;
         press(key, cx)?;
         let Message::Edit(Edit::SaveText(target, body, new, saved)) = events.try_recv()? else {
             return Err(io::Error::other("expected a text save").into());
@@ -421,6 +453,7 @@ async fn exercise(
     });
     press("ctrl-shift-q", cx)?;
     assert!(view.read_with(cx, |v, _| v.queue_panel));
+    check_grip(false, cx)?;
     press("ctrl-f8", cx)?;
     assert!(view.read_with(cx, |v, _| !v.queue_panel));
     press("ctrl-f8", cx)?;
@@ -440,6 +473,7 @@ async fn exercise(
         return Err(io::Error::other("reverse paste lost the selection order").into());
     }
     press("shift-f10", cx)?;
+    check_grip(false, cx)?;
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             assert!(v.modal.is_focused(window));
@@ -541,6 +575,7 @@ async fn exercise(
             }
         });
     })?;
+    check_grip(true, cx)?;
     press("ctrl-l", cx)?;
     press("escape", cx)?;
     for _ in 0..2 {
@@ -658,6 +693,7 @@ async fn exercise(
                 })?;
                 for tab in 0..5 {
                     press("right", cx)?;
+                    check_grip(true, cx)?;
                     if tab == 0 {
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {

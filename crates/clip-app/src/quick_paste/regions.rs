@@ -42,14 +42,11 @@ impl Render for Region {
                     v.list(window, cx)
                 }
                 Section::Preview => v.sidebar(window, cx),
-                Section::Footer => div()
-                    .size_full()
-                    .flex()
-                    .child(v.footer(window, cx).flex_1().min_w_0())
-                    .child(v.resize_handle(cx))
-                    .into_any_element(),
+                Section::Footer => v.footer(window, cx).w_full().pr(px(28.)).into_any_element(),
                 Section::Secondary => {
-                    if let Some(edit) = &v.text_edit {
+                    if v.settings.focus.is_none()
+                        && let Some(edit) = &v.text_edit
+                    {
                         v.text_edit_panel(edit, window, cx).into_any_element()
                     } else if v.private.open {
                         v.private_panel(cx).into_any_element()
@@ -113,9 +110,17 @@ impl Regions {
     }
 
     pub fn compose(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {
-        if v.text_edit.is_some() || v.private.open || v.settings.focus.is_some() {
-            return root.child(self.secondary.clone());
-        }
+        let shell = if v.text_edit.is_some() || v.private.open || v.settings.focus.is_some() {
+            root.child(self.secondary.clone())
+        } else {
+            self.history(v, root, cx)
+        };
+        shell.when(v.panel.is_none() && !v.queue_panel, |el| {
+            el.child(v.resize_handle(cx))
+        })
+    }
+
+    fn history(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {
         let band = |height| {
             StyleRefinement::default()
                 .w_full()

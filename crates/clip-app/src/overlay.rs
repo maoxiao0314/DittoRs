@@ -68,6 +68,7 @@ pub async fn pin(
                         ui,
                         focus,
                         alpha: 255,
+                        zoom_level: 0,
                         title: t::pin_title(),
                     }
                 })
@@ -83,17 +84,26 @@ struct PinOverlayWindow {
     ui: Sender<Message>,
     focus: FocusHandle,
     alpha: u8,
+    zoom_level: i32,
     title: &'static str,
 }
 
-// Derive both edges from the source, so repeated wheel steps never distort the aspect ratio.
-fn zoom(source: Size<DevicePixels>, viewport: Size<Pixels>, dpi: f32, grow: bool) -> (u32, u32) {
-    let width = source.width.0.max(1) as f32;
-    let height = source.height.0.max(1) as f32;
-    let edge = f32::from(viewport.width.max(viewport.height)) * dpi;
-    let next = if grow { edge * 1.1 } else { edge / 1.1 };
-    let scale = next.max(16.) / width.max(height);
-    let pixels = |n: f32| (n * scale).round().max(1.) as u32;
+// Level zero is the same fit as show_pin, including images larger than the work area.
+fn zoom(source: (u32, u32), limit: f64, level: &mut i32, grow: bool) -> (u32, u32) {
+    let width = f64::from(source.0);
+    let height = f64::from(source.1);
+    let base = limit.min(1.);
+    let edge = width.max(height);
+    let min = (16. / edge).min(base);
+    let scale = |step| (base * 1.1_f64.powi(step)).clamp(min, limit);
+    // Moving a zoomed pin to a smaller monitor can invalidate several upper steps.
+    *level = (*level).min((limit / base).log(1.1).ceil() as i32);
+    let current = (scale(*level) * edge).round();
+    if (grow && current < (limit * edge).round()) || (!grow && current > (min * edge).round()) {
+        *level += if grow { 1 } else { -1 };
+    }
+    let factor = scale(*level);
+    let pixels = |n: f64| (n * factor).round().max(1.) as u32;
     (pixels(width), pixels(height))
 }
 
@@ -137,22 +147,27 @@ impl PinOverlayWindow {
             };
             self.alpha
         });
-        let (width, height) = zoom(
-            self.image.size(0),
-            window.viewport_size(),
-            window.scale_factor(),
-            delta > 0.,
-        );
-        let popup = native_popup(window);
+        let popup = native_popup(window).and_then(|popup| {
+            let size = if alpha.is_none() {
+                let source = self.image.size(0);
+                let source = (source.width.into(), source.height.into());
+                let limit = popup.pin_scale_limit(source.0, source.1)?;
+                Some(zoom(source, limit, &mut self.zoom_level, delta > 0.))
+            } else {
+                None
+            };
+            Ok((popup, size))
+        });
         let ui = self.ui.clone();
         cx.spawn(async move |pin, _| {
             let Some(_pin) = pin.upgrade() else {
                 return;
             };
-            let result = popup.and_then(|popup| {
-                match alpha {
-                    Some(alpha) => popup.set_opacity(alpha)?,
-                    None => popup.resize_pin(width, height)?,
+            let result = popup.and_then(|(popup, size)| {
+                if let Some(alpha) = alpha {
+                    popup.set_opacity(alpha)?;
+                } else if let Some((width, height)) = size {
+                    popup.resize_pin(width, height)?;
                 }
                 Ok(())
             });
@@ -298,19 +313,39 @@ impl Render for Progress {
 #[cfg(test)]
 mod tests {
     use super::zoom;
-    use gpui_kit::{DevicePixels, px, size};
 
     #[test]
-    fn wheel_uses_physical_size_and_preserves_original_aspect() {
-        let source = size(DevicePixels(1600), DevicePixels(900));
-        assert_eq!(
-            zoom(source, size(px(320.), px(180.)), 1.5, true),
-            (528, 297)
-        );
-        assert_eq!(
-            zoom(source, size(px(352.), px(198.)), 1.5, false),
-            (480, 270)
-        );
-        assert_eq!(zoom(source, size(px(16.), px(9.)), 1., false), (16, 9));
+    fn five_wheel_round_trips_restore_original_or_fitted_outer_size() {
+        for (width, height, limit, expected) in [
+            (1601, 901, 2.0, (1601, 901)),
+            (4000, 3000, 1040.0 / 3000.0, (1387, 1040)),
+            (12, 8, 10.0, (12, 8)),
+        ] {
+            let source = (width, height);
+            let mut level = 0;
+            for _ in 0..5 {
+                let grow = limit > 1.;
+                let larger = zoom(source, limit, &mut level, grow);
+                assert_ne!(larger, expected);
+                assert_eq!(zoom(source, limit, &mut level, !grow), expected);
+                assert_eq!(level, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_limits_do_not_absorb_reverse_wheel_steps() {
+        let source = (1600, 900);
+        let mut level = 0;
+        assert_eq!(zoom(source, 1.05, &mut level, true), (1680, 945));
+        assert_eq!(zoom(source, 1.05, &mut level, true), (1680, 945));
+        assert_eq!(zoom(source, 1.05, &mut level, false), (1600, 900));
+        for _ in 0..100 {
+            zoom(source, 1.05, &mut level, false);
+        }
+        assert_eq!(zoom(source, 1.05, &mut level, false), (16, 9));
+        assert!(zoom(source, 1.05, &mut level, true).0 > 16);
+        level = 5;
+        assert!(zoom(source, 0.5, &mut level, false).0 < 800);
     }
 }

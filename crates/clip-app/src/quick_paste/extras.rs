@@ -477,7 +477,10 @@ impl QuickPasteWindow {
                     .shadow_lg()
                     .text_size(px(13.))
                     .text_color(theme.foreground)
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                        if super::resize::in_grip(event, window) {
+                            return;
+                        }
                         this.queue_panel = false;
                         this.focus(window, cx);
                     }))

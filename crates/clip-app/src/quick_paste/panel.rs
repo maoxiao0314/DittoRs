@@ -690,9 +690,11 @@ impl QuickPasteWindow {
                     .border_1()
                     .border_color(theme.border)
                     .text_size(px(13.))
-                    .on_mouse_down_out(
-                        cx.listener(|this, _, window, cx| this.close_panel(window, cx)),
-                    )
+                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                        if !super::resize::in_grip(event, window) {
+                            this.close_panel(window, cx);
+                        }
+                    }))
                     .child(content),
             )
             .with_animation(

@@ -35,7 +35,7 @@ pub use config::{
     normalize_process, resolve_language,
 };
 pub use keymap::{Hotkey, Keymap, NumberKeys, Shortcut};
-pub use popup::{Anchor, Popup, show_error};
+pub use popup::{Anchor, NativeResize, Popup, ResizeFrame, show_error};
 pub use pump::Controls;
 pub use target::{Placement, Target, enable_dpi, process_permissions, snapshot};
 use worker::Work;
