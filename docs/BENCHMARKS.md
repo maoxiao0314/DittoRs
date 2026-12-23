@@ -1,8 +1,59 @@
 # Windows clipboard benchmarks
 
+## One offline Windows Sandbox
+
+Use Windows 11 x64 with the [Windows Sandbox CLI](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli), PowerShell 7 and a local x64 DittoRs release ZIP. Run from the checkout and keep the guest desktop connected until the script exits.
+
+```powershell
+.\scripts\Run-SandboxBench.ps1 -PortableZip .\dittors-v0.6.0-x86_64-pc-windows-msvc.zip -Report .\run-1.json
+```
+
+The [host script](../scripts/Run-SandboxBench.ps1) resolves stable GitHub releases, verifies SHA-256 before starting a guest, and never launches foreign executables on the host. It maps a read-only kit and an empty output folder. Networking, clipboard sharing, microphone and printer redirection are off. A new sandbox is discarded after each run. To replay a pinned set, pass `-PackageCache` with the four release API responses named `Ditto-latest.json`, `CopyQ-latest.json`, `EcoPaste-latest.json`, `ClipboardX-latest.json`, their packages and the pinned embedded Python ZIP. The same file checks apply.
+
+### December 23, 2026
+
+One x64 run on a Core i7-14700HX, 32 GiB host, Windows 11 build 26300, Sandbox 0.8.114.0. The guest reported build 26100 and 28 logical processors. The DittoRs ZIP came from a local MSVC-target release build with Rust 1.100.1. Its packaged docs and compiler paths can differ from GitHub's build. [Raw samples and input hashes](benchmarks/windows-v0.6.0.json)
+
+**Clean start.** Before extracting Python or any other product, the guest launched DittoRs, displayed its popup and ran `dittors-cli doctor` successfully. The system directory contained the two CLR-specific libraries ending in `_clr0400.dll`. Neither `vcruntime140.dll` nor `vcruntime140_1.dll` was present. The app loaded no VCRUNTIME module. The CLI reported SQLite, WAL and CAS healthy, along with an active listener and tray. This is one x64 guest image.
+
+**Corpus.** [The generator](../scripts/sandbox/Corpus.py) produces 9,000 UTF-8 text samples such as `Clipboard 剪贴板 sample 09999` and 1,000 distinct 64 × 64 RGB PNGs. The same content is represented in each tool's format. Product order and initialization paths follow the table. Import speed is outside this comparison.
+
+| Tool | Load path | Download MiB | Extracted MiB | Profile MiB | First start ms | Restart ms | SQLite scan ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [DittoRs v0.6.0](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.6.0) | JSONL import via the CLI | 16.89 | 44.32 | 10.30 | 1866.8 | 1451.3 | 0.484 |
+| [Ditto 3.25.113.0](https://github.com/sabrogden/Ditto/releases/tag/3.25.113.0) | Portable ZIP, SQLite `Main` and `Data` | 4.88 | 12.95 | 4.43 | 108.1 | 18.2 | 0.729 |
+| [CopyQ v17.0.0](https://github.com/hluk/CopyQ/releases/tag/v17.0.0) | Portable ZIP, CPQ v4 via `importData` | 23.97 | 64.10 | 0.78 | 2123.3 | 1084.1 | — |
+| [EcoPaste v2.1.0](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Extracted setup payload, SQLite and PNG assets | 14.05 | 26.23 | 4.76 | 677.1 | 382.5 | 1.476 |
+| [ClipboardX v0.8.24](https://github.com/GXSZone/ClipboardX/releases/tag/v0.8.24) | Portable ZIP, SQLite and blob files | 15.97 | 42.47 | 7.11 | 613.8 | 44.3 | 1.726 |
+
+| Process tree | Processes | Working set MiB | Private MiB | Handles | CPU % |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DittoRs · idle | 1 | 60.75 | 51.48 | 507 | 0.0000 |
+| DittoRs · hidden again | 1 | 70.80 | 52.50 | 576 | 0.0000 |
+| Ditto · idle | 1 | 15.49 | 3.39 | 205 | 0.0000 |
+| Ditto · hidden again | 1 | 26.90 | 6.52 | 307 | 0.0000 |
+| CopyQ · idle | 2 | 74.01 | 23.84 | 670 | 0.0000 |
+| CopyQ · hidden again | 2 | 89.77 | 35.39 | 731 | 0.0000 |
+| EcoPaste · idle | 1 | 76.49 | 103.71 | 613 | 0.0000 |
+| EcoPaste · hidden again | 1 | 106.78 | 123.96 | 824 | 0.0111 |
+| ClipboardX · idle | 1 | 37.20 | 90.73 | 540 | 0.0334 |
+| ClipboardX · hidden again | 1 | 44.30 | 96.22 | 573 | 0.0111 |
+
+CopyQ's `Benchmark` tab retained 10,000 items after restart. Its [ItemSelection](https://copyq.readthedocs.io/en/latest/scripting-api.html#ItemSelection) search for `09999` took **5 ms** (median of nine, one warm-up, millisecond clock). DittoRs' `dittors-cli search 09999` reported **0.490 ms** internally after opening the profile. The APIs and timers differ. Neither measures keystroke-to-frame latency.
+
+For CopyQ the test raises the item cap to 15,000 and acknowledges the remote desktop capture warning in the guest profile. The three SQLite adapters populate a fresh, empty database created by each application, then relaunch the original executable. This exercises history browsing and skips live clipboard capture. EcoPaste's setup contains a ZIP, so installer registration is excluded. Only the processes actually observed by the guest contribute to the resource totals.
+
+**Startup and storage.** First start uses a fresh profile. Restart uses the populated history. Both timers run from process creation to the first [GUI input idle signal](https://learn.microsoft.com/dotnet/api/system.diagnostics.process.waitforinputidle), which can precede a usable first frame. OS file caches remain intact. Disk figures are sums of file lengths, including assets and indexes, in MiB (1,048,576 bytes). Portable profiles under a program folder use the increase over the unpacked files. Runtime libraries already provided by Windows are excluded.
+
+**Resource sampling.** [The guest](../scripts/sandbox/Guest.ps1) runs one product at a time. It settles for five seconds and then samples five seconds of CPU time, both on restart and after sending `09999` to the foreground panel and hiding it. [PID traversal](../scripts/sandbox/Desktop.cs) sums the parent and all live descendants, including renderers. Shared pages can count more than once in working set. Private bytes measure committed memory. CPU is the process-time delta divided by elapsed wall time and logical processor count. A zero means no measurable change in this interval. Short-lived processes between snapshots, GPU allocations and out-of-tree system services are outside these totals.
+
+**Search.** For SQLite stores the same Python 3.13.12 reader opens each database read-only after exit. It checks for 10,000 rows and 1,000 images and times a parameterized `instr` scan of the text column for `09999`, verifying the only row against the expected text. The median excludes one warm-up and uses nine samples. This isolates a storage operation. It bypasses application search indexes, debounce and rendering. CopyQ uses a different storage engine and has its own measurement. Keep the command and GUI measurements separate.
+
+## Local text-only trials
+
 Use the same Windows 11 x64 machine, account, power plan, DPI, local disk and idle interval for all runs. Record each program's version and whether it is installed or portable. Close other clipboard managers and leave the clipboard untouched during a run. Use generated data only. Never point a test at an existing history folder.
 
-## Automated run
+### Automated run
 
 Extract the portable ZIP to a new directory or build both executables. In PowerShell 7, from the repository root, run one of these commands. Each report name must be new.
 
@@ -36,7 +87,7 @@ For a regression check use two trusted, schema-compatible builds. Supply only th
 
 After the ordinary run, the script alternates launch order for each pair using the same temporary database and settings. It sends a history shortcut message directly to the listener belonging to each test process. A 1.6-second warm-up follows popup creation. In `popup_trials`, `first_ms` and `reopen_ms` stop when Windows reports visibility. These times exclude physical keyboard handling and do not measure the first rendered frame. Memory is sampled after hiding for `-IdleSeconds`. The first open and the reopen have separate timings. Keep the raw observations to show scheduler variance.
 
-## Other managers
+## Assisted live capture tests
 
 The [discovery helper](../scripts/Compare-ClipboardTools.ps1) checks PATH, App Paths and common installation directories for Ditto, CopyQ, EcoPaste and ClipboardX. Set e.g. `$env:DITTORS_BENCH_COPYQ_EXE` to a trusted binary. Use `DITTO`, `ECOPASTE` or `CLIPBOARDX` in place of `COPYQ` for the other tools. A `not installed` result means these locations did not yield an executable. A portable or shared directory can contain personal data, so the normal run only counts dedicated program directories under Program Files or LocalAppData\Programs.
 

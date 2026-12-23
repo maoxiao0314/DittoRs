@@ -1,0 +1,79 @@
+"""Run the benchmark corpus checks against disposable files only."""
+
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from sandbox import Corpus
+
+
+class SandboxCorpusTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def test_copyq_tab_is_repeatable_and_refuses_overwrite(self):
+        path = self.root / "sample.cpq"
+        Corpus.copyq(path)
+        data = path.read_bytes()
+        self.assertTrue(data.startswith(b"\0\0\0\x08CopyQ v4"))
+        self.assertEqual(data.count(b"\x89PNG\r\n\x1a\n"), 1000)
+        self.assertEqual(data.count("Clipboard 剪贴板 sample ".encode()), 9000)
+        self.assertEqual(data.count(Corpus.text(9999).encode()), 1)
+        self.assertEqual(len({image for _, image in Corpus.samples() if image}), 1000)
+        with self.assertRaises(FileExistsError):
+            Corpus.copyq(path)
+
+    def test_offline_scan_validates_count_images_and_exact_result(self):
+        path = self.root / "history.db"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE clips(preview_text, primary_kind)")
+            db.executemany(
+                "INSERT INTO clips VALUES (?, ?)",
+                (
+                    ("" if image else Corpus.text(i), "image" if image else "text")
+                    for i, image in Corpus.samples()
+                ),
+            )
+        result = Corpus.query("dittors", path)
+        self.assertEqual(len(result["samples_ms"]), 9)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE clips SET preview_text='wrong 09999' WHERE rowid=1")
+        with self.assertRaisesRegex(ValueError, "one matching"):
+            Corpus.query("dittors", path)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM clips WHERE rowid=1")
+        with self.assertRaisesRegex(ValueError, "counts"):
+            Corpus.query("dittors", path)
+
+    def test_seed_requires_existing_empty_database_and_known_schema(self):
+        path = self.root / "history.db"
+        with self.assertRaises(sqlite3.OperationalError):
+            Corpus.seed("clipboardx", path)
+        self.assertFalse(path.exists())
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""
+                CREATE TABLE schema_meta(key, value);
+                INSERT INTO schema_meta VALUES ('version', '99');
+                CREATE TABLE clip_items(id);
+            """)
+        with self.assertRaisesRegex(ValueError, "schema v4"):
+            Corpus.seed("clipboardx", path)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO clip_items VALUES(1)")
+        with self.assertRaisesRegex(ValueError, "Nonempty"):
+            Corpus.seed("clipboardx", path)
+
+    def test_cli_rejects_host_environment(self):
+        with (
+            patch("sys.argv", ["Corpus.py", "CopyQ", str(self.root / "sample.cpq"), "--mode", "seed"]),
+            patch("os.getlogin", return_value="HostUser"),
+            patch("sys.stderr"),
+        ):
+            with self.assertRaises(SystemExit):
+                Corpus.main()
+        self.assertFalse((self.root / "sample.cpq").exists())
