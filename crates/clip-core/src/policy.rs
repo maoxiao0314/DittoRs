@@ -166,19 +166,22 @@ const RULES: &[(SensitiveKind, &str)] = &[
         SensitiveKind::PrivateKey,
         r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
     ),
-    (SensitiveKind::Aws, r"(?-u:\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)"),
+    (
+        SensitiveKind::Aws,
+        r"(?:^|[^\w-])(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)",
+    ),
     (
         SensitiveKind::GitHub,
-        r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}",
+        r"(?:^|[^\w-])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}",
     ),
-    (SensitiveKind::OpenAi, r"sk-[A-Za-z0-9_-]{20,}"),
+    (SensitiveKind::OpenAi, r"(?:^|[^\w-])sk-[A-Za-z0-9_-]{20,}"),
     (
         SensitiveKind::Jwt,
-        r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+        r"(?:^|[^\w-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
     ),
     (
         SensitiveKind::Bearer,
-        r"(?i)\bbearer[ \t]+[a-z0-9._~+/-]+=*",
+        r"(?i)(?:^|[^\w-])bearer[ \t]+[a-z0-9._~+/-]+=*",
     ),
     (
         SensitiveKind::ConnectionString,
@@ -356,6 +359,28 @@ mod tests {
             Some(vec![0; limit])
         });
         assert_eq!(reads, [(0xc002, 6), (0xc001, 4)]);
+    }
+
+    #[test]
+    fn credential_prefixes_require_a_left_delimiter() {
+        use crate::privacy::{SensitivePolicy, classify};
+        let key = format!("sk-{}", "a".repeat(20));
+        for command in [
+            format!("EXE=ta{key}.exe"),
+            format!(r"export PATH=/opt/ta{key}/bin:\$PATH"),
+            format!("test-{key}"),
+            format!("test-ghp_{}", "a".repeat(20)),
+            format!("test-AKIA{}", "A".repeat(16)),
+            "test-eyJabc.def.ghi".into(),
+        ] {
+            assert_eq!(detect_sensitive(&command), None);
+            assert!(classify(Box::new(ClipItem::text(&command)), SensitivePolicy::Skip).is_ok());
+        }
+        for prefix in ["", "API_KEY=", "\"", "(", "[", "token:", " "] {
+            let value = format!("{prefix}{key}{}", if prefix == "\"" { "\"" } else { "" });
+            assert_eq!(detect_sensitive(&value), Some(SensitiveKind::OpenAi));
+            assert!(classify(Box::new(ClipItem::text(&value)), SensitivePolicy::Skip).is_err());
+        }
     }
 
     #[test]

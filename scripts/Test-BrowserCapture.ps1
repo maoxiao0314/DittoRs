@@ -46,7 +46,9 @@ $samples = @(
     'powershell.exe -NoProfile -Command "$d = Join-Path $env:TEMP ''sample''; New-Item $d"'
     'export PATH="$HOME/bin:$PATH"'
     'KEY=value'
-    5..10 | ForEach-Object { "echo synthetic-browser-copy-$_" }
+    ('EXE=task-' + ('a' * 20) + '.exe')
+    ('export PATH=/opt/task-' + ('a' * 20) + '/bin:$PATH')
+    7..10 | ForEach-Object { "echo synthetic-browser-copy-$_" }
 )
 $work = Join-Path $env:TEMP ("DittoRs-Capture-" + [guid]::NewGuid())
 $dir = Join-Path $work 'data'
