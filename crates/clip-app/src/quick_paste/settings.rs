@@ -51,9 +51,7 @@ enum Draft {
     Rule {
         existing: Option<String>,
         keys: PasteKeys,
-        process: Entity<InputState>,
-        delay: Entity<InputState>,
-        debounce: Entity<InputState>,
+        fields: [Entity<InputState>; 3],
     },
     Block(Entity<InputState>),
     Shortcut(Shortcut, Entity<InputState>),
@@ -84,23 +82,16 @@ fn parse_limits([items, days, total, format]: [&str; 4]) -> Option<Change> {
 }
 
 impl Draft {
-    fn inputs(&self) -> Vec<&Entity<InputState>> {
+    fn inputs(&self) -> &[Entity<InputState>] {
         match self {
             Self::Rule {
-                existing,
-                process,
-                delay,
-                debounce,
-                ..
+                existing, fields, ..
             } => {
-                let mut fields = vec![delay, debounce];
-                if existing.is_none() {
-                    fields.insert(0, process);
-                }
-                fields
+                // Existing process names are labels, outside the tab order.
+                &fields[usize::from(existing.is_some())..]
             }
-            Self::Block(field) | Self::Shortcut(_, field) => vec![field],
-            Self::Limits(fields) => fields.iter().collect(),
+            Self::Block(field) | Self::Shortcut(_, field) => std::slice::from_ref(field),
+            Self::Limits(fields) => fields,
         }
     }
 
@@ -110,10 +101,8 @@ impl Draft {
         match self {
             Self::Rule {
                 existing,
-                process,
+                fields: [process, delay, debounce],
                 keys,
-                delay,
-                debounce,
             } => {
                 let name = normalize_process(&value(process))?;
                 if existing.is_none() && config.app_rules().any(|(n, _)| n == name) {
@@ -222,8 +211,7 @@ fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn control(id: &'static str, cx: &App) -> Stateful<Div> {
-    let t = cx.theme();
+fn control_base(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -233,9 +221,14 @@ fn control(id: &'static str, cx: &App) -> Stateful<Div> {
         .cursor_pointer()
         .whitespace_nowrap()
         .h(px(28.))
-        .px(px(10.))
         .rounded(px(design::SMALL))
         .text_size(px(12.))
+}
+
+fn control(id: &'static str, cx: &App) -> Stateful<Div> {
+    let t = cx.theme();
+    control_base(id)
+        .px(px(10.))
         .bg(t.muted)
         .text_color(t.foreground)
         .hover(|s| s.bg(t.list_active).text_color(t.primary))
@@ -252,19 +245,9 @@ fn track(cx: &App) -> Div {
 
 fn segment(id: &'static str, selected: bool, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .h(px(28.))
+    control_base(id)
         .px(px(8.))
-        .rounded(px(design::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(12.))
         .when(selected, |el| {
             el.bg(t.popover).text_color(t.primary).shadow_sm()
         })
@@ -400,12 +383,14 @@ impl QuickPasteWindow {
     fn edit_rule(&mut self, existing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let name = existing.as_deref().unwrap_or_default();
         let rule = self.config.rule(name);
-        let mut field =
-            |value: String| cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let fields = [
+            name.to_owned(),
+            rule.delay_ms.to_string(),
+            self.config.debounce_ms(name).to_string(),
+        ]
+        .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value)));
         let draft = Draft::Rule {
-            process: field(name.to_owned()),
-            delay: field(rule.delay_ms.to_string()),
-            debounce: field(self.config.debounce_ms(name).to_string()),
+            fields,
             existing,
             keys: rule.keys,
         };
@@ -734,14 +719,22 @@ impl QuickPasteWindow {
             )
     }
 
+    fn change_button(
+        &self,
+        label: &'static str,
+        change: Change,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button(label, cx).on_click(cx.listener(move |this, _, _, cx| {
+            if this.settings.recording.take().is_some() {
+                cx.notify();
+            }
+            this.change_preference(change.clone());
+        }))
+    }
+
     fn shortcuts(&self, cx: &Context<Self>) -> Div {
-        let defaults = Config::default();
-        let bindings = |global: bool| {
-            let title = if global {
-                t::hotkeys()
-            } else {
-                t::local_keys()
-            };
+        let bindings = |global: bool, title| {
             group(IconName::SquareTerminal, title, cx).children(
                 Shortcut::ALL
                     .iter()
@@ -756,19 +749,15 @@ impl QuickPasteWindow {
                                 .child(self.preference_editor(edit, cx));
                         }
                         let recording = self.settings.recording == Some(action);
-                        let key = self.config.shortcut(action);
-                        let label = if recording {
-                            if self.settings.saving.is_some() {
-                                t::saving()
-                            } else {
-                                t::record()
-                            }
-                            .to_owned()
-                        } else {
-                            key.map(|k| k.to_string())
-                                .unwrap_or_else(|| t::not_bound().into())
+                        let label = match (recording, self.settings.saving) {
+                            (true, Some(_)) => t::saving().to_owned(),
+                            (true, None) => t::record().to_owned(),
+                            _ => self
+                                .config
+                                .shortcut(action)
+                                .map_or_else(|| t::not_bound().into(), |key| key.to_string()),
                         };
-                        let default = defaults.shortcut(action);
+                        let reset = Change::Binding(action, action.default_binding());
                         row().id(action.name()).child(action.label()).child(
                             choices()
                                 .child(
@@ -776,13 +765,10 @@ impl QuickPasteWindow {
                                         .font(design::mono())
                                         .min_w(px(112.))
                                         .border_1()
-                                        .border_color(if recording {
-                                            cx.theme().ring
-                                        } else {
-                                            cx.theme().muted
-                                        })
+                                        .border_color(cx.theme().muted)
                                         .when(recording, |el| {
-                                            el.bg(cx.theme().list_active)
+                                            el.border_color(cx.theme().ring)
+                                                .bg(cx.theme().list_active)
                                                 .text_color(cx.theme().primary)
                                         })
                                         .child(label)
@@ -795,13 +781,7 @@ impl QuickPasteWindow {
                                         move |this, _, w, cx| this.type_shortcut(action, w, cx),
                                     )))
                                 })
-                                .child(button(t::reset(), cx).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.settings.recording = None;
-                                        this.change_preference(Change::Binding(action, default));
-                                        cx.notify();
-                                    },
-                                ))),
+                                .child(self.change_button(t::reset(), reset, cx)),
                         )
                     }),
             )
@@ -830,21 +810,14 @@ impl QuickPasteWindow {
                             }),
                         ),
                     )
-                    .child(
-                        button(t::reset_keys(), cx).on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.recording = None;
-                            this.change_preference(Change::ResetKeys);
-                            cx.notify();
-                        })),
-                    ),
+                    .child(self.change_button(t::reset_keys(), Change::ResetKeys, cx)),
             )
-            .child(bindings(true))
-            .child(bindings(false))
+            .child(bindings(true, t::hotkeys()))
+            .child(bindings(false, t::local_keys()))
     }
 
     fn paste_preferences(&self, cx: &Context<Self>) -> Div {
         let c = &self.config;
-        let default = clip_win32::Config::default();
         sections()
             .child(
                 group(IconName::FileText, t::paste_default(), cx)
@@ -885,15 +858,16 @@ impl QuickPasteWindow {
                                 .id(SharedString::from(name.clone()))
                                 .child(self.preference_editor(edit, cx));
                         }
-                        let edit = app.to_owned();
-                        let reset = edit.clone();
-                        let remove = edit.clone();
-                        let builtin = default.app_rules().any(|(key, _)| key == app);
-                        let modified = builtin
-                            && (default.rule(app) != rule
-                                || default.debounce_ms(app) != c.debounce_ms(app));
+                        let edit = SharedString::from(app.to_owned());
+                        let builtin = c.builtin_rule_modified(app);
+                        let debounce = c.debounce_ms(app);
+                        let remove = if builtin.is_some() {
+                            Change::DisableRule(app.into())
+                        } else {
+                            Change::ResetRule(app.into())
+                        };
                         row()
-                            .id(SharedString::from(edit.clone()))
+                            .id(edit.clone())
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(
@@ -915,43 +889,31 @@ impl QuickPasteWindow {
                             )
                             .child(
                                 control("edit-rule", cx)
-                                    .child(t::timings(
-                                        rule.keys.as_str(),
-                                        rule.delay_ms,
-                                        c.debounce_ms(app),
-                                    ))
+                                    .child(t::timings(rule.keys.as_str(), rule.delay_ms, debounce))
                                     .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.edit_rule(Some(edit.clone()), w, cx)
+                                        this.edit_rule(Some(edit.to_string()), w, cx)
                                     })),
                             )
-                            .when(modified, |el| {
-                                el.child(button(t::reset(), cx).on_click(cx.listener(
-                                    move |this, _, _, _| {
-                                        this.change_preference(Change::ResetRule(reset.clone()));
-                                    },
-                                )))
+                            .when(builtin == Some(true), |el| {
+                                el.child(self.change_button(
+                                    t::reset(),
+                                    Change::ResetRule(app.into()),
+                                    cx,
+                                ))
                             })
-                            .child(button(t::remove(), cx).on_click(cx.listener(
-                                move |this, _, _, _| {
-                                    this.change_preference(if builtin {
-                                        Change::DisableRule(remove.clone())
-                                    } else {
-                                        Change::ResetRule(remove.clone())
-                                    });
-                                },
-                            )))
+                            .child(self.change_button(t::remove(), remove, cx))
                     }))
                     .children(c.disabled_rules().map(|app| {
-                        let name = app.to_owned();
+                        let name = SharedString::from(app.to_owned());
                         row()
-                            .id(SharedString::from(name.clone()))
-                            .child(name.clone())
+                            .id(name.clone())
+                            .child(name)
                             .child(hint(t::disabled(), cx))
-                            .child(button(t::reset(), cx).on_click(cx.listener(
-                                move |this, _, _, _| {
-                                    this.change_preference(Change::ResetRule(name.clone()));
-                                },
-                            )))
+                            .child(self.change_button(
+                                t::reset(),
+                                Change::ResetRule(app.into()),
+                                cx,
+                            ))
                     })),
             )
     }
@@ -992,22 +954,22 @@ impl QuickPasteWindow {
                         group.child(self.preference_editor(edit, cx))
                     })
                     .children(c.policy.blocked_apps.iter().map(|app| {
-                        let name = app.clone();
+                        let name = SharedString::from(app.clone());
                         row()
-                            .id(SharedString::from(name.clone()))
+                            .id(name.clone())
                             .child(
                                 div()
                                     .font(design::mono())
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(name.clone()),
+                                    .child(name),
                             )
-                            .child(button(t::remove(), cx).on_click(cx.listener(
-                                move |this, _, _, _| {
-                                    this.change_preference(Change::Block(name.clone(), false));
-                                },
-                            )))
+                            .child(self.change_button(
+                                t::remove(),
+                                Change::Block(app.clone(), false),
+                                cx,
+                            ))
                     })),
             )
             .child(
@@ -1131,10 +1093,8 @@ impl QuickPasteWindow {
             }
             Draft::Rule {
                 existing,
-                process,
+                fields: [process, delay, debounce],
                 keys,
-                delay,
-                debounce,
             } => group(IconName::Settings, t::rule(), cx)
                 .child(row().child(t::process()).map(|r| {
                     match existing {
@@ -1332,6 +1292,14 @@ impl QuickPasteWindow {
 
     #[cfg(test)]
     pub(super) fn exercise_inline_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tab(Tab::Paste, window, cx);
+        for app in [None, Some("cmd.exe".to_owned())] {
+            let expected = if app.is_some() { 2 } else { 3 };
+            self.edit_rule(app, window, cx);
+            let fields = self.settings.edit.as_ref().unwrap().inputs();
+            assert_eq!(fields.len(), expected);
+            assert!(fields[0].read(cx).focus_handle(cx).is_focused(window));
+        }
         self.show_tab(Tab::Data, window, cx);
         let Some(Draft::Limits(fields)) = &self.settings.edit else {
             panic!("Data must have inline fields without an edit action");

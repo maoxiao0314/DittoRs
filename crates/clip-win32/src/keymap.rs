@@ -230,6 +230,9 @@ shortcuts! {
 }
 
 impl Shortcut {
+    pub fn default_binding(self) -> Option<Hotkey> {
+        (!self.optional()).then(|| self.default_key())
+    }
     pub fn global(self) -> bool {
         matches!(
             self,
