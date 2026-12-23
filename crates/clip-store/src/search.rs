@@ -480,6 +480,44 @@ mod tests {
     }
 
     #[test]
+    fn short_literals_match_all_fields_without_crossing_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,
+                               preview_text,ocr_text,file_paths,note,quick_paste_key,source_app)
+             VALUES ('a','text',0,0,'中文','A%','_!','中','文','xY'),
+                    ('b','text',0,0,'中','文','','',NULL,NULL),
+                    ('c','text',0,0,'','中文','中文','中文','中文','中文');
+             INSERT INTO groups(name,created_at_ms) VALUES ('!%',0),('!!',0);
+             UPDATE clips SET group_id=id WHERE id<=2;
+             UPDATE clips SET note='隐藏' || char(0) || '中文' WHERE id=2",
+        )?;
+        let reader = store.reader()?;
+        for (input, expected) in [
+            ("中文", &[3, 1][..]),
+            ("a%", &[1]),
+            ("_!", &[1]),
+            ("!", &[1]),
+            ("xy", &[1]),
+            ("group:!%", &[1]),
+            ("group:!!", &[2]),
+            ("ocr:中文", &[3]),
+            ("file:中文", &[3]),
+            ("note:中文", &[3]),
+            ("alias:中文", &[3]),
+            ("app:中文", &[3]),
+        ] {
+            let q = Query::parse(input).unwrap();
+            let scope = Scope::default();
+            assert_eq!(reader.ids_in(&q, &scope, 0, 3)?, expected, "{input}");
+            assert_eq!(reader.count_in(&q, &scope)?, expected.len(), "{input}");
+            assert_eq!(reader.count_page(&q, 1, 3)?.1, expected.len() - 1);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dense_pages_apply_all_filters_before_deciding_the_prefix_is_full() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = crate::Store::open(dir.path())?;

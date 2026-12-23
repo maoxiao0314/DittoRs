@@ -11,7 +11,7 @@ cargo build --locked --release -p clip-cli
 python scripts/compare-search.py ..\baseline\target\release\dittors-cli.exe .\target\release\dittors-cli.exe --count 100000
 ```
 
-The [comparison script](../scripts/compare-search.py) creates a temporary profile with the baseline CLI and copies its closed, checkpointed metadata database for the candidate. This keeps newly installed indexes out of the baseline. The script compares the complete output of 20 searches and counts, excluding elapsed time. It exercises metadata only and never opens the synthetic attachments. It alternates execution order, discards the first pair and reports medians of nine more pairs. Query time covers parsing and the database read. Wall time includes process startup, opening the profile and writing the results.
+The [comparison script](../scripts/compare-search.py) creates a temporary profile with the baseline CLI and copies its closed, checkpointed metadata database for the candidate. This keeps newly installed indexes out of the baseline. The script compares the complete output of 24 searches and counts, excluding elapsed time. These include ordered pages and full counts for code and link filters. The synthetic data has commands and no matching links, so both positive and negative classification paths run. It exercises metadata only and never opens the synthetic attachments. It alternates execution order, discards the first pair and reports medians of nine more pairs. Query time covers parsing and the database read. Wall time includes process startup, opening the profile and writing the results.
 
 Report both measurements with the Git revisions, Windows build, CPU, disk and power mode. Cover these cases.
 

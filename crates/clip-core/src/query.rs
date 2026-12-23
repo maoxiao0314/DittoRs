@@ -29,12 +29,13 @@ impl Term {
 }
 
 pub fn is_link(text: &str) -> bool {
-    text.trim_start()
-        .split_once("://")
-        .is_some_and(|(scheme, rest)| {
-            (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-                && rest.starts_with(|c: char| !c.is_whitespace())
-        })
+    let text = text.trim_start();
+    ["http://", "https://"].iter().any(|scheme| {
+        text.split_at_checked(scheme.len())
+            .is_some_and(|(head, rest)| {
+                head.eq_ignore_ascii_case(scheme) && rest.starts_with(|c: char| !c.is_whitespace())
+            })
+    })
 }
 
 pub fn is_command(text: &str) -> bool {
@@ -46,6 +47,11 @@ pub fn is_command(text: &str) -> bool {
 
 pub fn is_code(text: &str) -> bool {
     let text = text.trim_start();
+    // Only an arrow can mark a non-ASCII first token as code. All other
+    // markers (including comment lines to skip) start with ASCII.
+    if text.as_bytes().first().is_some_and(|b| !b.is_ascii()) {
+        return text.contains("=>");
+    }
     !is_link(text)
         && (text.starts_with('{')
             || text.starts_with("[{")
@@ -59,8 +65,18 @@ pub fn snippet_language(start: &str) -> Option<&'static str> {
         .take(12)
         .find(|s| !s.trim().is_empty() && !s.starts_with("//") && !s.starts_with("# "))
         .unwrap_or(start);
-    let prefix = first.split_whitespace().next()?.to_ascii_lowercase();
-    match prefix.as_str() {
+    // All recognized keywords fit in eight ASCII bytes. A long token can
+    // still contain an arrow or start with a call, so keep the fallbacks.
+    let word = first.split_whitespace().next()?;
+    let mut buf = [0; 8];
+    let prefix = if let Some(bytes) = buf.get_mut(..word.len()) {
+        bytes.copy_from_slice(word.as_bytes());
+        bytes.make_ascii_lowercase();
+        std::str::from_utf8(bytes).ok()?
+    } else {
+        ""
+    };
+    match prefix {
         "use" | "mod" | "fn" | "impl" | "pub" | "struct" | "enum" | "trait" | "let"
             if !first.contains("=>") =>
         {
@@ -268,6 +284,38 @@ mod tests {
         }
         assert!(!is_code("https://example.test/?q=>"));
         assert!(!is_code("ordinary notes"));
+    }
+
+    #[test]
+    fn classifiers_preserve_comments_arrows_and_word_boundaries() {
+        for text in ["\u{3000}hTtP://站点", "HtTpS://url?=>", "http://😊"] {
+            assert!(is_link(text));
+            assert!(!is_code(text));
+        }
+        for text in [
+            "htTPs://\u{2003}url",
+            "http://",
+            "httpSx://host",
+            "http:/x",
+            "中文",
+        ] {
+            assert!(!is_link(text));
+        }
+        for (text, language) in [
+            ("// comment\n  FuNcTiOn\u{2003}x", Some("javascript")),
+            ("# lang\nDoCuMeNt", Some("javascript")),
+            ("   待办\nfn example()", None),
+            ("中文\n() => 1", Some("javascript")),
+            ("  \u{3000}lET x = () => 1", Some("javascript")),
+            ("// 中文\nFn main()", Some("rust")),
+            ("SELECT中文", None),
+            ("SELECT\u{3000}中文", Some("sql")),
+            ("#!/usr/bin/env python", Some("python")),
+        ] {
+            assert_eq!(snippet_language(text), language, "{text}");
+            assert_eq!(is_code(text), language.is_some(), "{text}");
+        }
+        assert!(!is_code(&"a".repeat(2000)));
     }
 
     #[test]
