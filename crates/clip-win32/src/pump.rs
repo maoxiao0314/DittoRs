@@ -10,7 +10,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM},
         System::{
             Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler},
             DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener},
@@ -19,7 +19,7 @@ use windows::{
                 NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
                 WTSUnRegisterSessionNotification,
             },
-            Threading::GetCurrentThreadId,
+            Threading::{GetCurrentThreadId, INFINITE},
         },
         UI::{
             Input::KeyboardAndMouse::{MOD_WIN, VK_V},
@@ -34,7 +34,7 @@ use windows::{
 };
 
 use crate::{
-    Config, Error, Event, Hotkey, Result, Status, clipboard,
+    Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
     hotkeys::{Binding, Bindings},
     i18n, snapshot,
     worker::{CaptureGate, Work},
@@ -48,15 +48,34 @@ const TRAY_POSTED: u32 = WM_APP + 2;
 pub(crate) enum Mode {
     Probe,
     Watch,
-    App(CaptureGate, Box<Config>),
+    App(CaptureGate, Box<Config>, Arc<Instance>),
 }
 
 impl Mode {
+    fn wait_for_wake(&self, timeout: u32) -> Result<bool> {
+        let wake = match self {
+            Mode::App(_, _, instance) => Some(instance.wake_handle()),
+            _ => None,
+        };
+        // SAFETY: The mode owns the optional event throughout this wait.
+        match unsafe {
+            MsgWaitForMultipleObjectsEx(
+                Some(wake.as_slice()),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        } {
+            WAIT_FAILED => Err(windows::core::Error::from_thread().into()),
+            result => Ok(result == WAIT_OBJECT_0 && wake.is_some()),
+        }
+    }
+
     fn generation(&self) -> Option<u32> {
         match self {
             Self::Probe => None,
             Self::Watch => Some(0),
-            Self::App(gate, _) => gate.generation(),
+            Self::App(gate, ..) => gate.generation(),
         }
     }
 }
@@ -343,14 +362,28 @@ const OPEN: i32 = 1;
 const TOGGLE: i32 = 2;
 const QUIT: i32 = 3;
 const IMPORT: i32 = 4;
+const SETTINGS: i32 = 5;
+const LOGS: i32 = 6;
+
+fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
+    [
+        (OPEN, i18n::open()),
+        (
+            TOGGLE,
+            if paused {
+                i18n::resume()
+            } else {
+                i18n::pause()
+            },
+        ),
+        (SETTINGS, i18n::settings()),
+        (IMPORT, i18n::import()),
+        (LOGS, i18n::open_logs()),
+    ]
+}
 
 fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
     let mut point = POINT::default();
-    let toggle = if paused {
-        i18n::resume()
-    } else {
-        i18n::pause()
-    };
     // SAFETY: The pump owns hwnd and the unattached popup menu. AppendMenuW copies each UTF-16 label during the call.
     unsafe {
         GetCursorPos(&mut point)?;
@@ -358,9 +391,9 @@ fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
         let append = |id: i32, label: &str| {
             AppendMenuW(*menu, MF_STRING, id as usize, &HSTRING::from(label))
         };
-        append(OPEN, i18n::open())?;
-        append(TOGGLE, toggle)?;
-        append(IMPORT, i18n::import())?;
+        for (id, label) in tray_items(paused) {
+            append(id, label)?;
+        }
         AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
         append(QUIT, i18n::quit())?;
         let _ = SetForegroundWindow(hwnd);
@@ -491,7 +524,7 @@ impl Windows {
             }
             this.conflict = Some(message);
         }
-        if let Mode::App(_, config) = mode {
+        if let Mode::App(_, config, _) = mode {
             this.bindings.keymap = Some(config.keymap.clone());
             for (binding, key) in Bindings::globals(config).into_iter().skip(1) {
                 if let Some(key) = key
@@ -550,7 +583,9 @@ impl Windows {
             }
         }
         let event = match choice {
-            Ok(OPEN) => return Some(target.map_or_else(Event::Warning, Event::Hotkey)),
+            Ok(OPEN) => return Some(Event::Wake(target)),
+            Ok(SETTINGS) => return Some(Event::Settings(target)),
+            Ok(LOGS) => Some(Event::OpenLogs),
             Ok(QUIT) => return Some(Event::Stopped),
             Ok(IMPORT) => Some(Event::ImportDitto),
             Ok(TOGGLE) => Some(Event::Paused(gate.toggle())),
@@ -569,13 +604,17 @@ impl Windows {
     fn run(&mut self, mode: Mode, commands: Sender<Work>, events: &Sender<Event>) -> Result<()> {
         let mut msg = MSG::default();
         loop {
-            // SAFETY: An initialized writable MSG receives messages for this thread only.
-            match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
-                -1 => return Err(windows::core::Error::from_thread().into()),
-                0 => return Ok(()),
-                _ => {}
+            if mode.wait_for_wake(INFINITE)? {
+                let _ = events.send(Event::Wake(snapshot()));
+            }
+            // SAFETY: A sent message can wake the wait without leaving a queued message.
+            if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                continue;
             }
             let message = msg.message;
+            if message == WM_QUIT {
+                return Ok(());
+            }
             if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
                 self.repair(true)?;
                 if self.listening && self.tray && self.session {
@@ -593,7 +632,7 @@ impl Windows {
                     }
                 }
                 TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
-                    let Mode::App(gate, _) = &mode else { continue };
+                    let Mode::App(gate, ..) = &mode else { continue };
                     if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
                         let _ = events.send(event);
                     }
@@ -624,7 +663,7 @@ impl Windows {
                                     .map_err(|_| Error::Stopped)
                             }),
                             Operation::TogglePause => {
-                                if let Mode::App(gate, _) = &mode {
+                                if let Mode::App(gate, ..) = &mode {
                                     let _ = events.send(Event::Paused(gate.toggle()));
                                 }
                                 Ok(())
@@ -667,7 +706,7 @@ impl Windows {
                     let _ = events.send(Event::Stopped);
                 }
                 _ if !msg.hwnd.is_invalid() => {
-                    // SAFETY: The message came directly from GetMessageW on this thread.
+                    // SAFETY: The message came directly from PeekMessageW on this thread.
                     unsafe {
                         DispatchMessageW(&msg);
                     }
@@ -705,6 +744,15 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_settings_and_logs_are_available_even_when_paused() {
+        for paused in [true, false] {
+            let items = tray_items(paused);
+            assert!(items.contains(&(SETTINGS, i18n::settings())));
+            assert!(items.contains(&(LOGS, i18n::open_logs())));
+        }
+    }
 
     #[test]
     fn tray_left_release_toggles_once_and_right_click_is_a_menu() {
@@ -815,9 +863,25 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_wake_preserves_paused_capture() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let owner = Instance::acquire(root.path())?.unwrap();
+        let gate = CaptureGate::default();
+        gate.toggle();
+        let mode = Mode::App(gate, Box::default(), Arc::new(owner));
+        assert!(Instance::acquire(root.path())?.is_none());
+        assert!(mode.wait_for_wake(0)?);
+        assert!(!mode.wait_for_wake(0)?);
+        assert_eq!(mode.generation(), None);
+        Ok(())
+    }
+
+    #[test]
     fn only_app_capture_is_controlled_by_the_tray() {
         let gate = CaptureGate::default();
-        let mode = Mode::App(gate.clone(), Box::default());
+        let root = tempfile::tempdir().unwrap();
+        let owner = Instance::acquire(root.path()).unwrap().unwrap();
+        let mode = Mode::App(gate.clone(), Box::default(), Arc::new(owner));
         assert_eq!(mode.generation(), Some(0));
         gate.toggle();
         assert_eq!(mode.generation(), None);

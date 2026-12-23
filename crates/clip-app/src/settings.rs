@@ -11,6 +11,15 @@ use gpui_kit::{AppContext, AsyncApp, PathPromptOptions, Result};
 
 use crate::{Message, i18n::settings as t};
 
+pub fn open_logs(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    let windows = env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
+    process::Command::new(PathBuf::from(windows).join("explorer.exe"))
+        .arg(path)
+        .spawn()?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Paths {
     root: PathBuf,

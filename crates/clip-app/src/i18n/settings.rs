@@ -120,6 +120,7 @@ clip_core::messages! {
     invalid_restore => "Invalid restore arguments.", "无效的恢复参数";
     invalid_dir => "Invalid restore directory.", "恢复目录无效";
     restore_prompt => "Choose a trusted DittoRs backup and restart", "选择可信的 DittoRs 备份包并重启";
+    logs_failed(error: impl Display) => "Could not open the logs folder. {error}", "无法打开日志目录，{error}";
     startup_error(error: impl Display) => "Could not access Windows startup settings. {error}", "无法访问启动项，{error}";
     memory_help(seconds: u64) => "Keep in memory for {seconds} s, then erase.", "仅在内存保留 {seconds} 秒，到期清除。";
     vault_help(seconds: u64) => "Create a vault before enabling this policy. It locks after {seconds} s of inactivity.", "请先创建保险库。空闲 {seconds} 秒后自动上锁。";

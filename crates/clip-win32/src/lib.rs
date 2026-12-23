@@ -7,6 +7,7 @@ pub mod drag;
 pub mod drop_files;
 mod hotkeys;
 mod i18n;
+mod instance;
 mod keymap;
 pub mod ocr;
 mod popup;
@@ -34,10 +35,13 @@ pub use config::{
     Colors, Config, Density, MiddleClick, PasteKeys, PasteRule, ThemeMode, config_fields,
     normalize_process, resolve_language,
 };
+pub use instance::Instance;
 pub use keymap::{Hotkey, Keymap, NumberKeys, Shortcut};
 pub use popup::{Anchor, NativeResize, Popup, ResizeFrame, show_error};
 pub use pump::Controls;
-pub use target::{Placement, Target, enable_dpi, process_permissions, snapshot};
+pub use target::{
+    Placement, Target, enable_dpi, process_permissions, snapshot, taskbar_foreground,
+};
 use worker::Work;
 
 #[derive(Debug, Error)]
@@ -102,7 +106,7 @@ impl PasteOutcome {
 }
 
 pub enum Captured {
-    Regular(Box<ClipItem>),
+    Regular(Box<ClipItem>, usize),
     Sensitive(clip_core::privacy::Secret),
 }
 
@@ -118,6 +122,9 @@ pub enum Event {
     },
     Ignored(&'static str),
     TrayToggle(Result<Target>),
+    Wake(Result<Target>),
+    Settings(Result<Target>),
+    OpenLogs,
     Hotkey(Target),
     PauseHotkey,
     PlainHotkey {
@@ -160,6 +167,7 @@ pub struct Daemon {
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pump: pump::Thread,
+    _instance: Option<Arc<Instance>>,
 }
 
 impl Daemon {
@@ -192,16 +200,18 @@ impl Daemon {
     /// Close a bounded receiver before dropping the daemon to unblock any pending send.
     pub fn start_app(
         config: Config,
+        instance: Instance,
         capture: impl Fn(Captured) -> bool + Send + 'static,
     ) -> Result<Self> {
-        Self::launch(config, Some(Box::new(capture)))
+        Self::launch(config, Some((instance, Box::new(capture))))
     }
 
-    fn launch(config: Config, capture: Option<worker::CaptureSink>) -> Result<Self> {
+    fn launch(config: Config, app: Option<(Instance, worker::CaptureSink)>) -> Result<Self> {
         enable_dpi()?;
         let gate = worker::CaptureGate::default();
-        let mode = if capture.is_some() {
-            pump::Mode::App(gate.clone(), Box::new(config.clone()))
+        let (instance, capture) = app.map(|(owner, sink)| (Arc::new(owner), sink)).unzip();
+        let mode = if let Some(owner) = &instance {
+            pump::Mode::App(gate.clone(), Box::new(config.clone()), owner.clone())
         } else {
             pump::Mode::Watch
         };
@@ -222,6 +232,7 @@ impl Daemon {
             stopping,
             worker: Some(worker),
             pump,
+            _instance: instance,
         })
     }
 

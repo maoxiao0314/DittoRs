@@ -31,8 +31,8 @@ use clip_core::{
 use clip_migrate::{ImportError, Progress};
 use clip_store::{Group, vault::worker as secrets};
 use clip_win32::{
-    Captured, ClipboardCopy, Config, Daemon, Error, Event, PasteGuard, PasteMode, PasteOutcome,
-    Popup, Target, enable_dpi, show_error,
+    Captured, ClipboardCopy, Config, Daemon, Error, Event, Instance, PasteGuard, PasteMode,
+    PasteOutcome, Popup, Target, enable_dpi, show_error,
 };
 use gpui_kit::{assets::Assets, *};
 use history::{Edit, History, Job, Page, Paste};
@@ -131,10 +131,31 @@ enum TrayAction {
     Ignore,
 }
 
-fn tray_action(visible: bool, since_blur: Option<Duration>) -> TrayAction {
+const SHELL_GRACE: Duration = Duration::from_secs(2);
+
+// Stop extending the tray click grace period once another application takes focus.
+fn watch_taskbar(cx: &AsyncApp) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let started = Instant::now();
+        while started.elapsed() < SHELL_GRACE && clip_win32::taskbar_foreground() {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    })
+}
+
+fn tray_action(visible: bool, since_blur: Option<Duration>, shell: bool) -> TrayAction {
     if visible {
         TrayAction::Hide
-    } else if since_blur.is_some_and(|elapsed| elapsed < Duration::from_millis(300)) {
+    } else if since_blur.is_some_and(|elapsed| {
+        elapsed
+            < if shell {
+                SHELL_GRACE
+            } else {
+                Duration::from_millis(300)
+            }
+    }) {
         // Explorer deactivates the popup on button down, before the tray sends button up.
         TrayAction::Ignore
     } else {
@@ -191,23 +212,31 @@ fn native_popup(window: &mut Window) -> Result<Popup> {
 
 fn main() {
     set_language(clip_win32::resolve_language(Locale::Auto));
-    if let Err(err) = enable_dpi() {
-        show_error(&err.to_string());
-        return;
+    if let Err(err) = launch() {
+        show_error(&t::fatal(err));
     }
-    gpui_kit::application().with_assets(Assets).run(|cx| {
+}
+
+fn launch() -> Result<()> {
+    enable_dpi()?;
+    let paths = Paths::open()?;
+    let Some(instance) = Instance::acquire(&paths.current)? else {
+        return Ok(());
+    };
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
-        cx.spawn(async |cx| {
-            if let Err(err) = run(cx).await {
+        cx.spawn(async move |cx| {
+            if let Err(err) = run(paths, instance, cx).await {
                 show_error(&t::fatal(err));
             }
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
+    Ok(())
 }
 
-async fn run(cx: &mut AsyncApp) -> Result<()> {
+async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> {
     let (ui, messages) = async_channel::unbounded();
 
     let (jobs, work) = async_channel::bounded(8);
@@ -227,7 +256,6 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         },
     ) = cx
         .background_spawn(async move {
-            let paths = Paths::open()?;
             let dir = paths.current.clone();
             let settings = config::settings(&dir)?;
             let config = settings.active.clone();
@@ -242,8 +270,10 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 config.vault_timeout,
             )?;
             let sensitive = secrets.clone();
-            let daemon = Daemon::start_app(config.clone(), move |item| match item {
-                Captured::Regular(item) => capture.send_blocking(Job::Capture(item)).is_ok(),
+            let daemon = Daemon::start_app(config.clone(), instance, move |item| match item {
+                Captured::Regular(item, limit) => {
+                    capture.send_blocking(Job::Capture(item, limit)).is_ok()
+                }
                 Captured::Sensitive(secret) => {
                     sensitive.send(secrets::Command::Capture(secret)).is_ok()
                 }
@@ -295,7 +325,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
 
     let controls = daemon.controls();
     bridge(&mut daemon, ui.clone(), paths.current.join("capture.log"))?;
-    let mut last_blur: Option<Instant> = None;
+    let mut last_blur: Option<(Instant, Option<Task<()>>)> = None;
     let mut idle = None;
     let mut target: Option<Target> = None;
     let mut session = 0;
@@ -321,13 +351,30 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         })
     };
     let _ = ui.try_send(Message::Prune);
-    while let Ok(message) = messages.recv().await {
+    let mut pending_open = None;
+    loop {
+        let busy = picking || writing.is_some() || loading.is_some();
+        let message = if !busy && let Some(settings) = pending_open.take() {
+            let target = clip_win32::snapshot();
+            Message::System(if settings {
+                Event::Settings(target)
+            } else {
+                Event::Wake(target)
+            })
+        } else if let Ok(message) = messages.recv().await {
+            message
+        } else {
+            break;
+        };
         let message = match message {
             Message::System(Event::TrayToggle(snapshot)) => {
-                match tray_action(popup.is_visible(), last_blur.take().map(|at| at.elapsed())) {
-                    TrayAction::Show => {
-                        Message::System(snapshot.map_or_else(Event::Warning, Event::Hotkey))
-                    }
+                let blur = last_blur.take();
+                let shell = blur
+                    .as_ref()
+                    .and_then(|(_, task)| task.as_ref())
+                    .is_some_and(|task| !task.is_ready());
+                match tray_action(popup.is_visible(), blur.map(|(at, _)| at.elapsed()), shell) {
+                    TrayAction::Show => Message::System(Event::Wake(snapshot)),
                     TrayAction::Hide => Message::Escape,
                     TrayAction::Ignore => continue,
                 }
@@ -353,6 +400,16 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::Stopped) => break,
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
             Message::StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
+            Message::System(Event::OpenLogs) => {
+                let path = paths.current.clone();
+                let ui = ui.clone();
+                cx.background_spawn(async move {
+                    if let Err(e) = settings::open_logs(&path) {
+                        let _ = ui.try_send(Message::Error(t::settings::logs_failed(e)));
+                    }
+                })
+                .detach();
+            }
             Message::RevealConfig => {
                 cx.update(|cx| cx.reveal_path(&paths.current.join("config.toml")))
             }
@@ -543,7 +600,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     match clip_win32::drop_files::build(paths, &policy) {
                         Ok(item) => match clip_core::privacy::classify(item, sensitive) {
                             Ok(item) => {
-                                let _ = jobs.send(Job::Capture(item)).await;
+                                let _ = jobs.send(Job::Capture(item, policy.max_total_bytes)).await;
                             }
                             Err(Some(secret)) => {
                                 let _ = ui.try_send(Message::SecretCommand(
@@ -625,20 +682,43 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     .await
                     .map_err(|_| Error::Stopped)?;
             }
-            Message::System(Event::Hotkey(snapshot)) => {
-                if picking || writing.is_some() || loading.is_some() {
+            Message::System(event @ (Event::Hotkey(_) | Event::Settings(_) | Event::Wake(_))) => {
+                let settings = matches!(event, Event::Settings(_));
+                if busy {
+                    if !matches!(event, Event::Hotkey(_)) {
+                        pending_open = Some(settings || pending_open == Some(true));
+                    }
                     continue;
                 }
-                if popup.is_foreground() && popup.is_visible() {
-                    ui.try_send(Message::Escape).ok();
-                    continue;
-                }
+                let active = popup.is_foreground() && popup.is_visible();
+                let snapshot = match event {
+                    Event::Hotkey(_) if active => {
+                        ui.try_send(Message::Escape).ok();
+                        continue;
+                    }
+                    Event::Hotkey(snapshot)
+                    | Event::Settings(Ok(snapshot))
+                    | Event::Wake(Ok(snapshot)) => snapshot,
+                    Event::Settings(Err(_)) | Event::Wake(Err(_)) => {
+                        clip_win32::snapshot().unwrap_or_else(|_| Target::detached())
+                    }
+                    _ => continue,
+                };
                 idle.take();
                 handle.update(cx, |_, window, cx| {
                     gpui_kit::base::apply_system_reduce_motion(cx);
-                    view.update(cx, |view, cx| view.focus(window, cx));
+                    view.update(cx, |view, cx| {
+                        if settings {
+                            view.open_settings(window, cx);
+                        } else {
+                            view.focus(window, cx);
+                        }
+                    });
                     window.refresh();
                 })?;
+                if active {
+                    continue;
+                }
                 base_size = config.popup_size();
                 if !popup_action(
                     popup.show(
@@ -665,10 +745,12 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     continue;
                 }
                 let restore = matches!(message, Message::Escape) && popup.is_foreground();
+                let shell = matches!(message, Message::Blur) && clip_win32::taskbar_foreground();
                 if !popup_action(popup.hide(), &ui) {
                     continue;
                 }
-                last_blur = matches!(message, Message::Blur).then(Instant::now);
+                last_blur = matches!(message, Message::Blur)
+                    .then(|| (Instant::now(), shell.then(|| watch_taskbar(cx))));
                 idle = Some(trim_after_idle(popup, cx));
                 if let Some(previous) = target.take()
                     && restore
@@ -949,7 +1031,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Error, Message, TrayAction, popup_action, tray_action};
+    use super::{Duration, Error, Message, SHELL_GRACE, TrayAction, popup_action, tray_action};
 
     #[test]
     fn failed_window_operation_only_reports_the_failure() {
@@ -966,16 +1048,28 @@ mod tests {
     }
 
     #[test]
-    fn tray_release_after_a_blur_does_not_reopen_the_popup() {
-        assert_eq!(tray_action(true, None), TrayAction::Hide);
+    fn tray_overflow_grace_ends_on_app_switch_or_timeout() {
+        let delayed = Some(Duration::from_millis(1550));
+        assert_eq!(tray_action(false, delayed, true), TrayAction::Ignore);
+        assert_eq!(tray_action(false, delayed, false), TrayAction::Show);
         assert_eq!(
-            tray_action(false, Some(Duration::from_millis(40))),
+            tray_action(false, Some(SHELL_GRACE), true),
+            TrayAction::Show
+        );
+        assert_eq!(tray_action(true, delayed, true), TrayAction::Hide);
+    }
+
+    #[test]
+    fn tray_release_after_a_blur_does_not_reopen_the_popup() {
+        assert_eq!(tray_action(true, None, false), TrayAction::Hide);
+        assert_eq!(
+            tray_action(false, Some(Duration::from_millis(40)), false),
             TrayAction::Ignore
         );
         assert_eq!(
-            tray_action(false, Some(Duration::from_secs(1))),
+            tray_action(false, Some(Duration::from_secs(1)), false),
             TrayAction::Show
         );
-        assert_eq!(tray_action(false, None), TrayAction::Show);
+        assert_eq!(tray_action(false, None, false), TrayAction::Show);
     }
 }

@@ -16,6 +16,7 @@ categories.workspace = true
 test-support = []
 
 [target.'cfg(windows)'.dependencies]
+blake3.workspace = true
 clip-core.workspace = true
 image.workspace = true
 zeroize.workspace = true
@@ -52,3 +53,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile.workspace = true

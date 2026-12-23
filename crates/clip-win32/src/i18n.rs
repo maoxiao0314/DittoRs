@@ -1,5 +1,7 @@
 clip_core::messages! {
     open => "Open", "打开";
+    settings => "Settings", "设置";
+    open_logs => "Open logs folder", "打开日志目录";
     resume => "Resume monitoring", "恢复监听";
     pause => "Pause monitoring", "暂停监听";
     import => "Import Ditto.db…", "导入 Ditto.db…";

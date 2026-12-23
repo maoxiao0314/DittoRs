@@ -34,8 +34,8 @@ use windows::{
                 VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
-                GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
-                GetWindowThreadProcessId, SetForegroundWindow,
+                GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+                GetWindowRect, GetWindowThreadProcessId, SetForegroundWindow,
             },
         },
     },
@@ -154,6 +154,24 @@ fn anchor(hwnd: HWND, info: Option<&GUITHREADINFO>) -> Result<POINT> {
     }
 }
 
+fn taskbar_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+    )
+}
+
+pub fn taskbar_foreground() -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: The foreground handle is borrowed only during this call. A missing or
+    // destroyed window returns zero. GetClassNameW respects the buffer capacity.
+    let len = unsafe { GetClassNameW(GetForegroundWindow(), &mut class) };
+    taskbar_class(&String::from_utf16_lossy(&class[..len as usize]))
+}
+
 pub fn snapshot() -> Result<Target> {
     // SAFETY: This is a borrowed window identifier, validated before use.
     let hwnd = unsafe { GetForegroundWindow() };
@@ -197,6 +215,22 @@ pub(crate) fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result
 }
 
 impl Target {
+    /// Explorer may briefly have no foreground window. A detached target can
+    /// position history but can never pass the identity checks for SendInput.
+    pub fn detached() -> Self {
+        let mut anchor = POINT::default();
+        // SAFETY: The pointer is valid for this synchronous call.
+        let _ = unsafe { GetCursorPos(&mut anchor) };
+        Self {
+            window: 0,
+            focus: None,
+            tid: 0,
+            pid: 0,
+            app: String::new(),
+            anchor,
+        }
+    }
+
     /// All dimensions and returned screen coordinates are physical pixels.
     pub fn placement(&self, width: i32, height: i32) -> Result<Placement> {
         let (_, work) = monitor_at(self.anchor)?;
@@ -453,6 +487,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn taskbar_includes_secondary_and_overflow_but_not_explorer_windows() {
+        for class in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+        ] {
+            assert!(taskbar_class(class));
+        }
+        for class in ["CabinetWClass", "Notepad", ""] {
+            assert!(!taskbar_class(class));
+        }
+    }
+
+    #[test]
     fn physical_bounds_handle_portrait_left_display_and_taskbar() -> Result<()> {
         let work = RECT {
             left: -1032,
@@ -592,5 +641,11 @@ mod tests {
             assert_eq!(ok, accepted == 6);
             assert!(held.is_empty());
         }
+    }
+    #[test]
+    fn detached_wake_target_never_receives_input() {
+        let target = Target::detached();
+        assert!(!target.is_foreground());
+        assert!(!target.restore());
     }
 }

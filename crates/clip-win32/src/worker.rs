@@ -43,7 +43,7 @@ impl CaptureGate {
         if !stopping.load(Ordering::Acquire) && self.generation() == Some(generation) {
             return Some(clip);
         }
-        if let Captured::Regular(item) = &mut clip {
+        if let Captured::Regular(item, _) = &mut clip {
             privacy::wipe(item);
         }
         None
@@ -87,6 +87,7 @@ struct Snapshot {
     sequence: u32,
     item: Box<ClipItem>,
     policy: privacy::SensitivePolicy,
+    max_total_bytes: usize,
 }
 
 struct Worker<'a> {
@@ -181,7 +182,7 @@ impl Worker<'_> {
             return true;
         }
         let clip = match privacy::classify(snapshot.item, snapshot.policy) {
-            Ok(item) => Captured::Regular(item),
+            Ok(item) => Captured::Regular(item, snapshot.max_total_bytes),
             Err(Some(secret)) => Captured::Sensitive(secret),
             Err(None) => return self.events.send(Event::Ignored("sensitive")).is_ok(),
         };
@@ -190,7 +191,7 @@ impl Worker<'_> {
         };
         match (sink, clip) {
             (Some(submit), clip) => submit(clip),
-            (None, Captured::Regular(item)) => self
+            (None, Captured::Regular(item, _)) => self
                 .events
                 .send(Event::Captured {
                     sequence: snapshot.sequence,
@@ -293,6 +294,7 @@ impl Worker<'_> {
                                 sequence: seq,
                                 item,
                                 policy: config.sensitive_policy,
+                                max_total_bytes: config.policy.max_total_bytes,
                             }) {
                                 privacy::wipe(&mut error.0.item);
                                 break;
@@ -422,7 +424,7 @@ mod tests {
     fn pause_during_classification_discards_public_and_private_results() {
         let gate = CaptureGate::default();
         let stopped = AtomicBool::new(false);
-        let public = || Captured::Regular(Box::new(ClipItem::text("public")));
+        let public = || Captured::Regular(Box::new(ClipItem::text("public")), 1024);
         let private = || {
             Captured::Sensitive(privacy::Secret::new(
                 "synthetic".into(),
@@ -437,6 +439,43 @@ mod tests {
         assert!(gate.current(2, &stopped, private()).is_some());
         stopped.store(true, Ordering::Release);
         assert!(gate.current(2, &stopped, public()).is_none());
+    }
+
+    #[test]
+    fn capture_limit_follows_the_snapshot_across_config_reload() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (events, _output) = std::sync::mpsc::channel();
+        let (submit, limits) = std::sync::mpsc::channel();
+        for sequence in [1, 2] {
+            let mut config = Config::default();
+            config.policy.max_total_bytes = sequence as usize * 1024;
+            tx.send(Work::Reload(Box::new(config))).unwrap();
+            tx.send(Work::Changed {
+                sequence,
+                generation: 0,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        Worker {
+            announce_paste: false,
+            owner: 0,
+            events,
+            stopping: &AtomicBool::new(false),
+            gate: CaptureGate::default(),
+        }
+        .run(
+            Config::default(),
+            rx,
+            Some(Box::new(move |clip| {
+                let Captured::Regular(_, limit) = clip else {
+                    panic!("unexpected sensitive item")
+                };
+                submit.send(limit).is_ok()
+            })),
+            |_, _, _, seq| Ok((seq, Capture::Item(Box::new(ClipItem::text("ordinary"))))),
+        );
+        assert_eq!(limits.into_iter().collect::<Vec<_>>(), [1024, 2048]);
     }
 
     #[test]

@@ -232,6 +232,9 @@ pub fn watch(
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }
             | Event::TrayToggle(_)
+            | Event::Settings(_)
+            | Event::OpenLogs
+            | Event::Wake(_)
             | Event::PauseHotkey
             | Event::Copied
             | Event::ImportDitto => {}

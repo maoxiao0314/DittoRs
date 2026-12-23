@@ -177,7 +177,7 @@ pub enum Edit {
 }
 
 pub enum Job {
-    Capture(Box<ClipItem>),
+    Capture(Box<ClipItem>, usize),
     Prune(usize, u32),
     PlainLatest(u64),
     Enqueue(Vec<i64>),
@@ -360,9 +360,9 @@ impl Writer {
                         item,
                     }
                 }
-                Job::Capture(item) => {
+                Job::Capture(item, limit) => {
                     let image = item.primary_kind == clip_core::model::FormatKind::Image;
-                    Message::Captured(db.capture(&item)?, image)
+                    Message::Captured(db.capture_with_limit(&item, limit)?, image)
                 }
                 Job::Enqueue(ids) => Message::Queued(db.queue_labels(&ids)?),
                 Job::Index(id, text, how) => {
@@ -541,7 +541,10 @@ mod tests {
         let mut ids = Vec::new();
         for i in (0..10).chain([0]) {
             let sample = format!("copy number {i}");
-            writer.process(&mut db, Job::Capture(Box::new(ClipItem::text(&sample))));
+            writer.process(
+                &mut db,
+                Job::Capture(Box::new(ClipItem::text(&sample)), 1024),
+            );
             let Message::Captured(id, false) = events.try_recv()? else {
                 return Err(std::io::Error::other("expected committed capture").into());
             };
