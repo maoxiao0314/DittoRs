@@ -1,6 +1,7 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     io::Cursor,
 };
@@ -26,8 +27,8 @@ pub struct FormatInfo {
 }
 
 impl FormatInfo {
-    fn is_dib(&self) -> Option<bool> {
-        match self.name.to_ascii_uppercase().as_str() {
+    fn is_dib(name: &str) -> Option<bool> {
+        match name.to_ascii_uppercase().as_str() {
             "CF_DIB" | "CF_DIBV5" => Some(true),
             "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "WEBP" | "IMAGE/WEBP" | "BMP"
             | "IMAGE/BMP" | "GIF" | "IMAGE/GIF" => Some(false),
@@ -36,7 +37,7 @@ impl FormatInfo {
     }
 
     pub fn is_image(&self) -> bool {
-        self.is_dib().is_some()
+        Self::is_dib(&self.name).is_some()
     }
 }
 
@@ -172,19 +173,16 @@ impl Reader {
     pub fn picture(&self, id: i64, max_edge: Option<u32>) -> Result<Picture> {
         let _lease = blob::snapshot(&self.blobs)?;
         let mut formats = self.formats(id)?;
-        formats.sort_by_key(|format| match format.name.to_ascii_uppercase().as_str() {
-            "PNG" | "IMAGE/PNG" => 0,
-            "CF_DIBV5" => 1,
-            "CF_DIB" => 2,
-            _ => 3,
-        });
+        formats.sort_by_key(|format| image_order(&format.name));
         let mut error = StoreError::Edit(i18n::unsupported_image());
         for format in formats {
-            let Some(dib) = format.is_dib() else { continue };
-            match self.read_format(&format).and_then(|mut data| {
-                let payload = if dib { bitmap_header(&mut data) } else { &data };
-                decode(payload, dib, max_edge)
-            }) {
+            let Some(dib) = FormatInfo::is_dib(&format.name) else {
+                continue;
+            };
+            match self
+                .read_format(&format)
+                .and_then(|data| decode_payload(Cow::Owned(data), dib, max_edge))
+            {
                 Ok(image) => return Ok(image),
                 Err(e) => error = e,
             }
@@ -193,20 +191,41 @@ impl Reader {
     }
 }
 
-// image 0.25.10 skips twelve extra mask bytes even for V4/V5 DIBs where
-// masks are inline. Present the same 56-byte V3 prefix immediately before
-// the pixels in the worker's private buffer, without copying the pixel array.
-fn bitmap_header(data: &mut [u8]) -> &[u8] {
-    if let Some(size @ (108 | 124)) = data.first_chunk().copied().map(u32::from_le_bytes)
+fn image_order(name: &str) -> u8 {
+    match name.to_ascii_uppercase().as_str() {
+        "PNG" | "IMAGE/PNG" => 0,
+        "CF_DIBV5" => 1,
+        "CF_DIB" => 2,
+        _ => 3,
+    }
+}
+
+pub(crate) fn capture_pixels(item: &clip_core::model::ClipItem) -> Option<Picture> {
+    let mut formats: Vec<_> = item.formats.iter().collect();
+    formats.sort_by_key(|f| image_order(&f.name));
+    formats.into_iter().find_map(|f| {
+        let dib = FormatInfo::is_dib(&f.name)?;
+        decode_payload(Cow::Borrowed(&f.data), dib, None).ok()
+    })
+}
+
+fn decode_payload(mut data: Cow<'_, [u8]>, dib: bool, max_edge: Option<u32>) -> Result<Picture> {
+    // image skips twelve extra mask bytes on V4/V5 DIBs with inline masks.
+    // Present a V3 header directly before the pixels. Only copy borrowed
+    // clipboard data for this repair, keeping the original bytes for replay.
+    if dib
+        && data.len() as u64 <= MAX_PAYLOAD
+        && let Some(size @ (108 | 124)) = data.first_chunk().copied().map(u32::from_le_bytes)
         && data.len() >= size as usize
         && data[16..20] == 3u32.to_le_bytes()
     {
         let start = size as usize - 56;
-        data.copy_within(..56, start);
-        data[start..start + 4].copy_from_slice(&56u32.to_le_bytes());
-        return &data[start..];
+        let buffer = data.to_mut();
+        buffer.copy_within(..56, start);
+        buffer[start..start + 4].copy_from_slice(&56u32.to_le_bytes());
+        return decode(&buffer[start..], true, max_edge);
     }
-    data
+    decode(&data, dib, max_edge)
 }
 
 pub fn decode_image(data: &[u8], max_edge: Option<u32>) -> Result<Picture> {
@@ -417,6 +436,42 @@ mod tests {
         data[14] = 24;
         data.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
         data
+    }
+
+    #[test]
+    fn staged_dib_dibv5_and_png_share_pixels_and_preserve_ocr() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.capture(&image(vec![format("CF_DIB", dib(40, 2))]))?;
+        db.set_ocr(id, "识别文字")?;
+        let mut pixels = db.reader()?.picture(id, None)?.pixels;
+        let mut png = Cursor::new(Vec::new());
+        pixels.write_to(&mut png, ImageFormat::Png)?;
+        assert_eq!(
+            db.capture(&image(vec![format("CF_DIBV5", dib(124, 2))]))?,
+            id
+        );
+        assert_eq!(
+            db.capture(&image(vec![format("PNG", png.into_inner())]))?,
+            id
+        );
+        let merged = db.load(id)?;
+        assert_eq!(merged.ocr_text, "识别文字");
+        assert_eq!(merged.formats.len(), 3);
+        assert_eq!(db.reader()?.stats()?.clips, 1);
+        assert_eq!(db.reader()?.stats()?.references, 3);
+        let mut different = Cursor::new(Vec::new());
+        pixels[(0, 0)].0[3] = 123;
+        pixels.write_to(&mut different, ImageFormat::Png)?;
+        assert_ne!(
+            db.capture(&image(vec![format("PNG", different.into_inner())]))?,
+            id
+        );
+        let damaged = image(vec![format("PNG", vec![1, 2, 3])]);
+        let bad = db.capture(&damaged)?;
+        assert_ne!(bad, id);
+        assert_eq!(bad, db.capture(&damaged)?);
+        Ok(())
     }
 
     #[test]

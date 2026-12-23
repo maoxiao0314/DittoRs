@@ -859,3 +859,174 @@ fn pruning_and_gc_defer_shared_blob_deletion_until_snapshot_ends() -> Result<()>
     assert_eq!(store.gc()?, 0);
     Ok(())
 }
+
+#[test]
+fn ten_rapid_captures_keep_every_distinct_full_text() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    for i in 0..10 {
+        let mut clip = ClipItem::text(&format!("{}{i}", "x".repeat(PREVIEW_CHARS)));
+        clip.created_at_ms = 100;
+        clip.last_used_at_ms = 100;
+        db.capture(&clip)?;
+    }
+    assert_eq!(db.reader()?.stats()?.clips, 10);
+    Ok(())
+}
+
+#[test]
+fn staged_text_upgrades_formats_and_later_recopy_replaces_stale_html() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let mut plain = ClipItem::text("你好\r\nworld");
+    plain.note = "retain".into();
+    plain.dont_auto_delete = true;
+    let id = db.capture(&plain)?;
+    let mut rich = ClipItem::text("你好\nworld");
+    rich.source_app = Some("Browser.exe".into());
+    rich.created_at_ms = plain.created_at_ms;
+    rich.last_used_at_ms = plain.created_at_ms;
+    rich.primary_kind = FormatKind::Html;
+    rich.formats.push(ClipFormat {
+        name: "HTML Format".into(),
+        win_format_id: None,
+        data: b"v1".to_vec(),
+        priority: 2,
+    });
+    assert_eq!(db.capture(&rich)?, id);
+    rich.formats[1].data = b"v2".to_vec();
+    assert_eq!(db.capture(&rich)?, id);
+    assert_eq!(db.capture(&plain)?, id);
+    let merged = db.load(id)?;
+    assert_eq!(merged.source_app.as_deref(), Some("Browser.exe"));
+    assert_eq!(merged.primary_kind, FormatKind::Html);
+    assert_eq!(merged.formats.len(), 2);
+    assert_eq!(merged.formats[0].data, b"v2");
+    assert_eq!(db.reader()?.stats()?.references, 2);
+    db.capture(&ClipItem::text("newer"))?;
+    drop(db);
+    let mut db = Store::open(dir.path())?;
+    plain.created_at_ms += 3000;
+    plain.last_used_at_ms = plain.created_at_ms;
+    assert_eq!(db.capture(&plain)?, id);
+    assert_eq!(db.latest_id()?, Some(id));
+    assert_eq!(ids(&db.reader()?, "")[0], id);
+    let refreshed = db.load(id)?;
+    assert!(refreshed.source_app.is_none());
+    assert!(refreshed.dont_auto_delete);
+    assert_eq!(refreshed.note, "retain");
+    assert_eq!(refreshed.primary_kind, FormatKind::Text);
+    assert_eq!(refreshed.formats.len(), 1);
+    db.gc()?;
+    let stats = db.reader()?.stats()?;
+    assert_eq!((stats.references, stats.blobs, stats.clips), (2, 2, 2));
+    db.edit_text(id, "replacement", false)?;
+    assert_ne!(db.capture(&plain)?, id);
+    assert_eq!(db.load(id)?.preview_text, "replacement");
+    Ok(())
+}
+
+#[test]
+fn capture_normalizes_file_order_without_rewriting_drop_payload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let files = |paths: [&str; 2]| {
+        let mut data = vec![0; 20];
+        data[0] = 20;
+        data[16] = 1;
+        data.extend(
+            format!("{}\0{}\0\0", paths[0], paths[1])
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        ClipItem {
+            primary_kind: FormatKind::Files,
+            file_paths: paths.map(str::to_owned).into(),
+            formats: vec![ClipFormat {
+                name: "CF_HDROP".into(),
+                data,
+                win_format_id: Some(15),
+                priority: 1,
+            }],
+            ..Default::default()
+        }
+    };
+    let id = db.capture(&files(["C:/demo/one", "C:/demo/two"]))?;
+    let reverse = files([r"C:\demo\two", r"C:\demo\one"]);
+    assert_eq!(db.capture(&reverse)?, id);
+    assert_eq!(db.formats(id)?[0].data, reverse.formats[0].data);
+    assert_ne!(db.capture(&files(["C:/demo/one", "C:/demo/three"]))?, id);
+    Ok(())
+}
+
+#[test]
+fn capture_preserves_ambiguous_truncated_and_excessive_file_lists() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let files = |wide: bool, names: &[u8]| {
+        let mut data = vec![0; 20];
+        data[0] = 20;
+        data[16] = u8::from(wide);
+        data.extend_from_slice(names);
+        ClipItem {
+            primary_kind: FormatKind::Files,
+            formats: vec![ClipFormat {
+                name: "CF_HDROP".into(),
+                data,
+                win_format_id: Some(15),
+                priority: 1,
+            }],
+            ..Default::default()
+        }
+    };
+    let excessive = |name: &[u8]| {
+        let mut names = name.repeat(65_537);
+        names.push(0);
+        files(false, &names)
+    };
+    for (a, b) in [
+        (files(false, b"C:/\x80\0\0"), files(false, b"C:/\x81\0\0")),
+        (
+            files(true, &[1, 216, 0, 0, 0, 0]),
+            files(true, &[2, 216, 0, 0, 0, 0]),
+        ),
+        (files(false, b"a\0partial"), files(false, b"a\0other")),
+        (excessive(b"a/b\0"), excessive(b"a\\b\0")),
+    ] {
+        let id = db.capture(&a)?;
+        assert_ne!(db.capture(&b)?, id);
+        assert_eq!(db.capture(&a)?, id);
+        assert_eq!(db.formats(id)?[0].data, a.formats[0].data);
+    }
+    Ok(())
+}
+
+#[test]
+fn recopy_promotes_legacy_capture_even_with_tied_clock_and_leaves_imports_alone() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let [a, b, c] = ["first", "second", "third"].map(|text| ClipItem {
+        created_at_ms: 100,
+        last_used_at_ms: 100,
+        ..ClipItem::text(text)
+    });
+    let legacy = db.insert_batch(&[a.clone(), b.clone()])?;
+    db.db.execute(
+        "INSERT INTO import_map(source,original_id,metadata,clip_id) VALUES ('sample',1,'{}',?)",
+        [legacy[1]],
+    )?;
+    assert_eq!(db.capture(&a)?, legacy[0]);
+    assert_eq!(db.latest_id()?, Some(legacy[0]));
+    let copied = db.capture(&b)?;
+    assert_ne!(copied, legacy[1]);
+    assert_eq!(db.latest_id()?, Some(copied));
+    let third = db.capture(&c)?;
+    assert_eq!(db.capture(&b)?, copied);
+    assert_eq!(
+        ids(&db.reader()?, ""),
+        [copied, third, legacy[0], legacy[1]]
+    );
+    assert!(db.delete(copied)?);
+    assert_ne!(db.capture(&b)?, copied);
+    Ok(())
+}

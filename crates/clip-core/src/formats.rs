@@ -115,6 +115,39 @@ pub(crate) fn drop_list(bytes: &[u8]) -> Option<(bool, &[u8])> {
     Some((header[16..20] != [0; 4], bytes.get(offset..)?))
 }
 
+/// Only complete, losslessly decoded lists are safe to use as capture identities.
+pub fn canonical_drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
+    let (unicode, names) = drop_list(bytes)?;
+    if unicode {
+        sorted_paths(char::decode_utf16(wide(names)).map(Result::ok))
+    } else {
+        // DROPFILES does not specify the ANSI code page.
+        sorted_paths(names.iter().map(|&b| b.is_ascii().then_some(char::from(b))))
+    }
+}
+
+fn sorted_paths(chars: impl Iterator<Item = Option<char>>) -> Option<Vec<String>> {
+    // Bound allocations for a malformed list containing millions of tiny paths.
+    const MAX_PATHS: usize = 65_536;
+    const MAX_PATH_BYTES: usize = 128 * 1024;
+    let mut paths = Vec::new();
+    let mut path = String::new();
+    for ch in chars {
+        match ch? {
+            '\0' if path.is_empty() => {
+                paths.sort_unstable();
+                return (!paths.is_empty()).then_some(paths);
+            }
+            '\0' if paths.len() == MAX_PATHS => return None,
+            '\0' => paths.push(std::mem::take(&mut path)),
+            _ if path.len() >= MAX_PATH_BYTES => return None,
+            '/' => path.push('\\'),
+            c => path.push(c),
+        }
+    }
+    None
+}
+
 fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
     let (unicode, names) = drop_list(bytes)?;
     let list = if !unicode {

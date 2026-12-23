@@ -23,10 +23,11 @@ pub struct StagedFormat {
 
 pub(crate) fn content_hash(formats: &[StagedFormat]) -> Hash {
     // The order in which formats were enumerated is not part of the clip identity.
-    let mut parts: Vec<_> = formats
-        .iter()
-        .map(|f| (f.name.as_str(), f.hash.as_bytes()))
-        .collect();
+    hash_parts(formats.iter().map(|f| (f.name.as_str(), &f.hash)))
+}
+
+pub(crate) fn hash_parts<'a>(parts: impl Iterator<Item = (&'a str, &'a Hash)>) -> Hash {
+    let mut parts: Vec<_> = parts.map(|(name, h)| (name, h.as_bytes())).collect();
     parts.sort_unstable();
     let mut combined = blake3::Hasher::new();
     for (name, digest) in parts {

@@ -55,6 +55,18 @@ CREATE INDEX IF NOT EXISTS idx_clips_order
 CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
 CREATE INDEX IF NOT EXISTS idx_clips_quick_key ON clips(quick_paste_key) WHERE quick_paste_key IS NOT NULL;
 
+-- Only live captures participate. Imported rows retain their source identity.
+CREATE TABLE IF NOT EXISTS capture_keys (
+    clip_id INTEGER PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE,
+    fingerprint BLOB NOT NULL UNIQUE,
+    captured_ms INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS invalidate_capture_key AFTER UPDATE OF content_hash ON clips
+WHEN new.content_hash <> old.content_hash BEGIN
+    DELETE FROM capture_keys WHERE clip_id = new.id;
+END;
+
 CREATE TABLE IF NOT EXISTS clip_formats (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     clip_id         INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE,

@@ -2,6 +2,7 @@
 
 pub mod backup;
 mod blob;
+mod capture;
 mod dib;
 mod i18n;
 pub mod import;
