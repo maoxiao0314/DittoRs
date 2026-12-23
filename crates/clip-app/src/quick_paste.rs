@@ -276,7 +276,7 @@ impl QuickPasteWindow {
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
         self.regions.all(cx);
-        if self.text_edit.is_some() {
+        if self.settings.focus.is_none() && self.text_edit.is_some() {
             return self.focus_text_edit(window, cx);
         }
         self.pointer = Some(window.mouse_position());
@@ -300,7 +300,6 @@ impl QuickPasteWindow {
         self.hovered = None;
         self.debounce.cancel();
         self.resizing = None;
-        self.text_edit = None;
         self.wheel = None;
         self.burst = None;
         self.close_private(window, cx);
@@ -862,7 +861,7 @@ impl QuickPasteWindow {
 
     fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.text_edit.is_some() {
+        if self.settings.focus.is_none() && self.text_edit.is_some() {
             return self.text_edit_key(key, window, cx);
         }
         if self.settings.focus.is_some() {

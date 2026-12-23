@@ -288,7 +288,12 @@ fn choices() -> Div {
 }
 
 impl QuickPasteWindow {
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.focus.is_some() {
+            return self.focus(window, cx);
+        }
+        self.close_private(window, cx);
+        self.queue_panel = false;
         self.panel = None;
         self.cancel_actions();
         self.thumbs.retain_rows([], &self.ui, window, cx, false);
@@ -336,6 +341,11 @@ impl QuickPasteWindow {
             self.settings.confirming = false;
             let _ = self.ui.try_send(Message::Archive(action));
         }
+        cx.notify();
+    }
+
+    fn cancel_restore(&mut self, cx: &mut Context<Self>) {
+        self.settings.confirming = false;
         cx.notify();
     }
 
@@ -552,6 +562,8 @@ impl QuickPasteWindow {
         let k = key.key.as_str();
         if let Some(action) = self.settings.recording {
             self.record_key(action, key, cx);
+        } else if self.settings.confirming && k == "escape" {
+            self.cancel_restore(cx);
         } else if let Some(fields) = self.settings.edit.as_ref().map(Draft::inputs)
             && let Some(i) = fields
                 .iter()
@@ -578,7 +590,6 @@ impl QuickPasteWindow {
             }
         } else {
             match k {
-                "escape" if self.settings.confirming => self.show_tab(Tab::Data, window, cx),
                 "escape" => self.close_settings(window, cx),
                 _ if super::actions::shortcut(&self.config, k, key.modifiers)
                     == Some(super::Command::Settings) =>
@@ -1041,9 +1052,9 @@ impl QuickPasteWindow {
                             .child(div().text_color(cx.theme().warning).child(t::confirm()))
                             .child(
                                 choices()
-                                    .child(button(t::cancel(), cx).on_click(cx.listener(
-                                        |this, _, w, cx| this.show_tab(Tab::Data, w, cx),
-                                    )))
+                                    .child(button(t::cancel(), cx).on_click(
+                                        cx.listener(|this, _, _, cx| this.cancel_restore(cx)),
+                                    ))
                                     .child(button(t::restart(), cx).on_click(cx.listener(
                                         |this, _, w, cx| this.archive(Archive::Restore, w, cx),
                                     ))),
@@ -1159,37 +1170,40 @@ impl QuickPasteWindow {
                 )
                 .child(hint(t::process_help(), cx)),
         };
-        body.child(
-            choices()
-                .mt(px(8.))
-                .justify_end()
-                .child(
-                    button(
-                        if matches!(edit, Draft::Limits(_)) {
-                            t::undo()
-                        } else {
-                            t::cancel()
-                        },
-                        cx,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, w, cx| this.show_tab(this.settings.tab, w, cx)),
-                    ),
+        if matches!(edit, Draft::Limits(_)) {
+            body
+        } else {
+            body.child(self.preference_actions(edit, cx).mt(px(8.)))
+        }
+    }
+
+    fn preference_actions(&self, edit: &Draft, cx: &Context<Self>) -> Div {
+        choices()
+            .justify_end()
+            .child(
+                button(
+                    if matches!(edit, Draft::Limits(_)) {
+                        t::undo()
+                    } else {
+                        t::cancel()
+                    },
+                    cx,
                 )
-                .child(
-                    control("save-preference", cx)
-                        .bg(cx.theme().list_active)
-                        .text_color(cx.theme().primary)
-                        .child(if self.settings.saving.is_some() {
-                            t::saving()
-                        } else if matches!(edit, Draft::Block(_)) {
-                            t::block()
-                        } else {
-                            t::save()
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_preference(cx))),
-                ),
-        )
+                .on_click(cx.listener(|this, _, w, cx| this.show_tab(this.settings.tab, w, cx))),
+            )
+            .child(
+                control("save-preference", cx)
+                    .bg(cx.theme().list_active)
+                    .text_color(cx.theme().primary)
+                    .child(if self.settings.saving.is_some() {
+                        t::saving()
+                    } else if matches!(edit, Draft::Block(_)) {
+                        t::block()
+                    } else {
+                        t::save()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_preference(cx))),
+            )
     }
 
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> AnyElement {
@@ -1238,7 +1252,7 @@ impl QuickPasteWindow {
                     .child(button(t::back(), cx).occlude().on_click(cx.listener(
                         |this, _, w, cx| {
                             if this.settings.confirming {
-                                this.show_tab(this.settings.tab, w, cx)
+                                this.cancel_restore(cx)
                             } else {
                                 this.close_settings(w, cx)
                             }
@@ -1273,9 +1287,12 @@ impl QuickPasteWindow {
                     .border_t_1()
                     .border_color(t.border)
                     .px(px(16.))
+                    .pr(px(24.))
                     .py(px(4.))
                     .min_h(px(design::FOOTER))
-                    .child(hint(t::tabs(), cx))
+                    .when(!matches!(p.edit, Some(Draft::Limits(_))), |row| {
+                        row.child(hint(t::tabs(), cx))
+                    })
                     .child(
                         div()
                             .id("show-config")
@@ -1292,6 +1309,10 @@ impl QuickPasteWindow {
                             .on_click(cx.listener(|this, _, _, _| {
                                 let _ = this.ui.try_send(Message::RevealConfig);
                             })),
+                    )
+                    .when_some(
+                        p.edit.as_ref().filter(|e| matches!(e, Draft::Limits(_))),
+                        |row, edit| row.child(self.preference_actions(edit, cx)),
                     ),
             )
             .into_any_element()
@@ -1322,7 +1343,26 @@ impl QuickPasteWindow {
         for (field, value) in fields.iter().zip(["250", "30", "25", "5"]) {
             field.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        let fields = fields.clone();
         fields[0].update(cx, |input, cx| input.focus(window, cx));
+        self.settings.limits_modified = true;
+        for escape in [true, false] {
+            self.archive(Archive::Restore, window, cx);
+            assert!(self.settings.confirming);
+            if escape {
+                self.settings_key(&Keystroke::parse("escape").unwrap(), window, cx);
+            } else {
+                self.cancel_restore(cx);
+            }
+            assert!(!self.settings.confirming && self.settings.limits_modified);
+            let Some(Draft::Limits(after)) = &self.settings.edit else {
+                panic!("missing draft")
+            };
+            assert_eq!(fields, *after);
+            for (field, value) in after.iter().zip(["250", "30", "25", "5"]) {
+                assert_eq!(field.read(cx).value().as_ref(), value);
+            }
+        }
         self.settings_key(&Keystroke::parse("enter").unwrap(), window, cx);
         assert!(self.settings.saving.is_some());
         self.show_tab(Tab::General, window, cx);

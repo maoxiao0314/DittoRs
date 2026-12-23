@@ -6,7 +6,7 @@ use crate::{
 use gpui_kit::{
     component::{
         ActiveTheme,
-        input::{Textarea, TextareaState},
+        input::{Rope, Textarea, TextareaState},
     },
     *,
 };
@@ -14,7 +14,9 @@ use zeroize::Zeroizing;
 
 pub(super) struct TextEdit {
     id: i64,
-    input: Option<Entity<TextareaState>>,
+    pub(super) input: Option<Entity<TextareaState>>,
+    original: Rope,
+    pub(super) confirm: Option<Subscription>,
     // Closing the editor drops the receiver, so a late reply cannot reopen a stale draft.
     pending: Option<Task<()>>,
 }
@@ -69,14 +71,19 @@ impl QuickPasteWindow {
                     let Some(edit) = &mut this.text_edit else {
                         return;
                     };
-                    edit.input =
-                        Some(cx.new(|cx| TextareaState::new(window, cx).default_value(text)));
+                    let input = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+                    edit.original = input.read(cx).text().clone();
+                    edit.input = Some(input);
                     edit.pending = None;
-                    this.focus_text_edit(window, cx);
+                    if this.active {
+                        this.focus(window, cx);
+                    }
                 }
                 Err(error) => {
                     this.text_edit = None;
-                    this.focus(window, cx);
+                    if this.active {
+                        this.focus(window, cx);
+                    }
                     this.warn(error, cx);
                 }
             });
@@ -86,6 +93,8 @@ impl QuickPasteWindow {
         self.text_edit = Some(TextEdit {
             id,
             input: None,
+            original: Rope::new(),
+            confirm: None,
             pending: Some(pending),
         });
         self.selection.clear(self.selected);
@@ -127,11 +136,27 @@ impl QuickPasteWindow {
             return;
         }
         if action == Action::Cancel {
+            if edit.confirm.is_none()
+                && let Some(input) = &edit.input
+                && input.read(cx).text() != &edit.original
+            {
+                edit.confirm = Some(cx.subscribe(input, |this, _, event, cx| {
+                    if matches!(event, super::InputEvent::Change)
+                        && let Some(edit) = &mut this.text_edit
+                    {
+                        edit.confirm = None;
+                        cx.notify();
+                    }
+                }));
+                cx.notify();
+                return;
+            }
             self.text_edit = None;
             self.focus(window, cx);
             return;
         }
         let Some(input) = &edit.input else { return };
+        edit.confirm = None;
         let text = Zeroizing::new(input.read(cx).text().to_string());
         let (reply, result) = async_channel::bounded(1);
         let _ = self.ui.try_send(Message::Edit(Edit::SaveText(
@@ -146,12 +171,16 @@ impl QuickPasteWindow {
                 if let Err(error) = response {
                     if let Some(edit) = &mut this.text_edit {
                         edit.pending = None;
-                        this.focus_text_edit(window, cx);
+                        if this.active {
+                            this.focus(window, cx);
+                        }
                         this.warn(error, cx);
                     }
                 } else {
                     this.text_edit = None;
-                    this.focus(window, cx);
+                    if this.active {
+                        this.focus(window, cx);
+                    }
                     this.status(tr::saved().into(), cx);
                 }
             });
@@ -182,8 +211,16 @@ impl QuickPasteWindow {
             footer = footer.child(tr::saving());
         } else {
             footer = footer.child(button(
-                t::popup::cancel(),
-                ButtonStyle::Normal,
+                if edit.confirm.is_some() {
+                    tr::discard()
+                } else {
+                    t::popup::cancel()
+                },
+                if edit.confirm.is_some() {
+                    ButtonStyle::Danger
+                } else {
+                    ButtonStyle::Normal
+                },
                 Action::Cancel,
             ));
             if !busy {
@@ -224,7 +261,11 @@ impl QuickPasteWindow {
                     .line_height(px(16.))
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(tr::text_only()),
+                    .child(if edit.confirm.is_some() {
+                        tr::confirm()
+                    } else {
+                        tr::text_only()
+                    }),
             )
             .child(match &edit.input {
                 None => body.child(t::loading()),

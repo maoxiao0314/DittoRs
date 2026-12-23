@@ -404,6 +404,42 @@ async fn exercise(
         saved.closed().await;
         assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
     }
+    press("f2", cx)?;
+    let Message::Edit(Edit::ReadText(_, reply)) = events.try_recv()? else {
+        return Err(io::Error::other("expected draft request").into());
+    };
+    reply.try_send(Ok("original".into()))?;
+    reply.closed().await;
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            let input = v.text_edit.as_ref().unwrap().input.clone().unwrap();
+            input.update(cx, |state, cx| state.replace_all("unsaved", window, cx));
+            v.reset(window, cx);
+            assert!(!v.active);
+            v.focus(window, cx);
+            assert_eq!(v.text_edit.as_ref().unwrap().input.as_ref(), Some(&input));
+            assert_eq!(input.read(cx).value().as_ref(), "unsaved");
+            assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        });
+        window.draw(cx).clear(cx);
+    })?;
+    press("escape", cx)?;
+    assert!(view.read_with(cx, |v, _| v.text_edit.as_ref().unwrap().confirm.is_some()));
+    handle.update(cx, |_, window, cx| {
+        let input = view
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .unwrap()
+            .input
+            .clone()
+            .unwrap();
+        input.update(cx, |state, cx| state.replace_all("continued", window, cx));
+    })?;
+    assert!(view.read_with(cx, |v, _| v.text_edit.as_ref().unwrap().confirm.is_none()));
+    press("escape", cx)?;
+    press("escape", cx)?;
+    assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
     view.update(cx, |v, cx| {
         v.click(0, ids[2], Default::default(), 1, cx);
         assert!(events.is_empty());

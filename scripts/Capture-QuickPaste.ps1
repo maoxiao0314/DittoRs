@@ -7,6 +7,7 @@ Run on an unlocked Windows desktop. Still captures never write the clipboard.
 #>
 param(
     [switch]$IncludePanels,
+    [switch]$NarrowData,
     [switch]$RecordDemo,
     [switch]$WithPaste,
     [switch]$CheckDrag,
@@ -18,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run on an unlocked Windows desktop.' }
 if ($RecordDemo) {
-    if (!$WithPaste -or $CheckDrag -or $IncludePanels) { throw 'Record with -RecordDemo -WithPaste only.' }
+    if (!$WithPaste -or $CheckDrag -or $IncludePanels -or $NarrowData) { throw 'Record with -RecordDemo -WithPaste only.' }
     if (Get-Process -Name dittors -ErrorAction SilentlyContinue) { throw 'Exit DittoRs before recording.' }
     $null = Get-Command ffmpeg -CommandType Application
     Add-Type -AssemblyName System.Windows.Forms
@@ -37,6 +38,7 @@ public static class DittoRsCapture {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, [Out] int[] rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, [Out] int[] rect);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, int flags);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int id);
@@ -256,6 +258,9 @@ max_total_bytes = 0
 [keymap]
 settings = "F8"
 "@
+    if ($NarrowData) {
+        $config = $config.Replace('preview = true', "preview = false`nwidth = 520`nheight = 360")
+    }
     [IO.File]::WriteAllText("$data\config.toml", $config)
     $title = if ($Language -eq 'en') { 'DittoRs QuickPaste' } else { 'DittoRs 快速粘贴' }
     $suffix = if ($Language -eq 'en') { '-en' } else { '' }
@@ -289,6 +294,19 @@ settings = "F8"
             Start-Sleep -Milliseconds 80
         }
         Start-Sleep -Milliseconds 1100
+        if ($NarrowData) {
+            $rect = [int[]]::new(4)
+            $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
+            if (![DittoRsCapture]::GetWindowRect($popup, $rect) -or
+                $rect[2] - $rect[0] -ne [Math]::Round(520 * $scale) -or
+                $rect[3] - $rect[1] -ne [Math]::Round(360 * $scale)) { throw 'Unexpected minimum window size.' }
+            Send-TestKey 0x77 0x42 # F8 opens General
+            Start-Sleep -Milliseconds 350
+            Send-TestKey 0x25 0x14B # Left wraps to Data
+            Start-Sleep -Milliseconds 600
+            Save-TestWindow $popup $app.Id "data$suffix-$Theme.png"
+            return
+        }
         # Move back to the pinned row even if the pointer crossed a result on startup.
         Select-PinnedSample
         Start-Sleep -Milliseconds 700
