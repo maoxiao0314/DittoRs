@@ -50,9 +50,8 @@ if ((Get-FileHash $old -Algorithm SHA256).Hash -ne 'bc82214fa134a5c509832c652b95
 
 $bin = (Resolve-Path 'target\debug').Path
 $version = (Get-Item "$bin\dittors.exe").VersionInfo.FileVersion
-Copy-Item scripts,assets,docs,LICENSE,README*.md,CHANGELOG.md,Cargo.toml -Destination $stage -Recurse
-python "$stage\scripts\package.py" --bin-dir $bin --tag "v$version"
-$new = Join-Path $stage "target\dist\DittoRs-$version-windows-x64.msi"
+python scripts/package.py --bin-dir $bin --dist $stage --tag "v$version"
+$new = Join-Path $stage "DittoRs-$version-windows-x64.msi"
 
 try {
     Invoke-Installer /i $old

@@ -4,7 +4,10 @@ Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal 
 
 ## Installer upgrades
 
-`python scripts/test_package.py` checks the WiX upgrade identity and package contents without installing anything.
+`python -m unittest discover -s scripts` checks the WiX upgrade identity, portable ZIP, Scoop manifest and checksums without installing anything. With WiX and PowerShell 7 it also generates WinGet manifests from a test MSI.
+
+The Scoop job on Windows installs the bucket's published ZIP over an existing persistent configuration. It checks that the CLI shim can read history stored under `persist\dittors\data` without a profile override.
+
 On a disposable Windows runner, [CI](../.github/workflows/ci.yml) verifies the published v0.2.0 MSI against its pinned SHA-256, installs it and seeds a test profile. The [upgrade test](../scripts/Test-MsiUpgrade.ps1) installs the current binaries, checks for a single replacement entry in Installed Apps and verifies the original files and default history. It then uninstalls the app and checks that the profile remains.
 
 The test MSI uses the workspace version. Packaging checks that version against the app's Windows file version and writes the test package to the runner's temporary directory.

@@ -10,6 +10,38 @@ permissions:
   contents: read
 
 jobs:
+  scoop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
+          path: target/scoop/apps/scoop/current
+          persist-credentials: false
+      - name: Install the published ZIP through the bucket with existing user data
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:SCOOP = "$PWD\target\scoop"
+          $data = New-Item -ItemType Directory -Path "$env:SCOOP\persist\dittors\data" -Force
+          $bucket = New-Item -ItemType Directory -Path "$env:SCOOP\buckets\dittors\bucket" -Force
+          Copy-Item bucket/dittors.json $bucket
+          Copy-Item docs/windows-config.example.toml "$data\config.toml"
+          pwsh -NoProfile -File "$env:SCOOP\apps\scoop\current\bin\scoop.ps1" install --no-update-scoop dittors/dittors
+          $dir = "$env:SCOOP\apps\dittors\current"
+          if (!(Test-Path "$dir\portable.flag") -or !(Test-Path "$dir\dittors.exe")) { throw 'Invalid portable layout' }
+          if ((Get-FileHash "$dir\data\config.toml").Hash -ne (Get-FileHash docs/windows-config.example.toml).Hash) {
+            throw 'Existing settings were lost'
+          }
+          $cli = "$env:SCOOP\shims\dittors-cli.exe"
+          & $cli --data-dir "$data" bench --count 12
+          $stats = & $cli stats
+          if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Scoop profile mismatch: $stats" }
+
   portable:
     runs-on: ubuntu-24.04
     env:
@@ -20,6 +52,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all -- --check
+      - run: python3 -m unittest discover -s scripts
       - run: cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli --all-targets -- -D warnings
       - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
 
@@ -40,7 +73,7 @@ jobs:
           Get-ChildItem scripts -Filter '*.ps1' | ForEach-Object {
             $null = [scriptblock]::Create((Get-Content -Raw -LiteralPath $_.FullName))
           }
-          python scripts/test_package.py
+          python -m unittest discover -s scripts
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace

@@ -54,11 +54,41 @@ cargo test --locked --workspace
 A normal `cargo build --locked --release` creates both executables in `target\release`. Only packaging needs Python 3.11 or newer. The installer also needs WiX Toolset 3.14 with `WIX` set to its installation folder or its `bin` directory on `PATH`.
 
 ```powershell
-python scripts/test_package.py
+python -m unittest discover -s scripts
 python scripts/package.py --zip-only
 python scripts/package.py
+python scripts/update_scoop.py
 ```
 
-The last command creates the ZIP, per-user MSI and checksums in `target\dist`. Use `--bin-dir` for another binary directory. Maintainers publish by pushing a new `vX.Y.Z` tag matching the Cargo workspace version. The [release workflow](.github/workflows/release.yml) builds on Windows and checks installation, removal and backup recovery before publishing.
+Packaging writes the ZIP, per-user MSI and checksums to `target\dist`. Use `--bin-dir` for another binary directory and `--dist` for a clean output directory. The last command checks the ZIP against the Scoop layout and both checksum files without changing the bucket.
+
+## Publishing
+
+Push a new `vX.Y.Z` tag matching the workspace version and the heading in [CHANGELOG.md](CHANGELOG.md). The [Windows release workflow](.github/workflows/release.yml) checks installation, removal, backup recovery and package metadata before publishing.
+
+### Scoop
+
+Keep the [bucket](bucket/dittors.json) on the last published ZIP until the new release is available. From the matching checkout, download the published artifacts with GitHub CLI. Use a fresh output directory for each release.
+
+```powershell
+$version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+$dist = "target\published\v$version"
+gh release download "v$version" -R maoxiao0314/DittoRs --dir $dist
+python scripts/update_scoop.py --dist $dist --write
+git diff -- bucket/dittors.json
+```
+
+Review the version, URL and SHA-256 and commit that file to `main` so `scoop update dittors` can see it. The manifest also supports Scoop's [checkver and autoupdate](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifest-Autoupdate) using the ZIP's `.sha256` file.
+
+### WinGet
+
+On Windows, use the same release directory. The helper verifies the MSI checksum and reads its product code without installing it. Omit `-ReleaseDir` to download the MSI and checksums from GitHub instead.
+
+```powershell
+$dir = .\scripts\New-WinGetManifest.ps1 -Version $version -ReleaseDir $dist
+winget validate --manifest $dir
+```
+
+Review the three YAML files under `target\winget\manifests` and follow the [WinGet submission checklist](https://github.com/microsoft/winget-pkgs/blob/master/.github/PULL_REQUEST_TEMPLATE.md). When ready to open a public PR, run [`wingetcreate submit`](https://github.com/microsoft/winget-create/blob/main/doc/submit.md) with `$dir`. Each MSI build has a new product code, so submit only manifests generated from the published installer.
 
 Contributions are distributed under [GPL-3.0-only](LICENSE).

@@ -36,6 +36,12 @@ jobs:
           cargo build --locked --release --workspace
       - name: Package the portable ZIP and per-user installer
         run: python scripts/package.py --tag "$env:GITHUB_REF_NAME"
+      - name: Check package manager metadata against the candidate files
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/update_scoop.py
+          ./scripts/New-WinGetManifest.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1)) -ReleaseDir target/dist
       - name: Verify Windows CLI, portable data and installer
         shell: pwsh
         run: |
@@ -118,6 +124,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $tag = $env:GITHUB_REF_NAME
+          python scripts/update_scoop.py --dist dist
           $notes = (Get-Content -Raw CHANGELOG.md) -split '(?m)^## ' |
             Where-Object { $_.StartsWith("$tag ") }
           if (!$notes) { throw "Missing release notes for $tag" }

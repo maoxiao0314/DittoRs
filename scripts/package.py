@@ -12,13 +12,13 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "target/dist"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="expected Git tag (vX.Y.Z)")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--dist", type=Path, default=ROOT / "target/dist")
     parser.add_argument(
         "--zip-only", action="store_true", help="skip the MSI installer"
     )
@@ -33,8 +33,9 @@ def main() -> None:
         parser.error(f"tag {args.tag!r} does not match v{version}")
 
     tag = f"v{version}"
-    DIST.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=DIST) as tmp:
+    dist = args.dist.resolve()
+    dist.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dist) as tmp:
         stage = Path(tmp)
         binaries = ("dittors.exe", "dittors-cli.exe")
         for path in binaries:
@@ -90,12 +91,14 @@ def main() -> None:
             line = f"{digest}  {artifact.name}\n".encode("ascii")
             checksum.write_bytes(line)
             sums.append(line)
-            artifact.replace(DIST / artifact.name)
-            checksum.replace(DIST / checksum.name)
             print(digest, artifact.name)
         manifest = stage / "SHA256SUMS.txt"
         manifest.write_bytes(b"".join(sums))
-        manifest.replace(DIST / manifest.name)
+        for artifact in artifacts:
+            artifact.replace(dist / artifact.name)
+            checksum = stage / f"{artifact.name}.sha256"
+            checksum.replace(dist / checksum.name)
+        manifest.replace(dist / manifest.name)
 
 
 if __name__ == "__main__":
