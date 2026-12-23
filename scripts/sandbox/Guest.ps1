@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne 'C:\Kit') {
     throw 'Run only via Run-SandboxBench.ps1 in a disposable Windows Sandbox.'
 }
+. "$PSScriptRoot\Interactions.ps1"
 $plan = Get-Content C:\Kit\plan.json -Raw -Encoding UTF8 | ConvertFrom-Json
 $report = [ordered]@{date=[datetime]::UtcNow.ToString('o'); build=[Environment]::OSVersion.Version.ToString()
     processors=[Environment]::ProcessorCount; idle=$plan.idle; cpu=$plan.cpu; rows=@()}
@@ -23,12 +24,14 @@ function Invoke-Tool($File, [string[]]$Parameters) {
     if ($LASTEXITCODE) { throw "$(Split-Path $File -Leaf) $LASTEXITCODE $(Get-Content C:\tool-error.txt -First 6)" }
     ([string]$output).Trim()
 }
-function Start-Tool($File, $First) {
+function Start-Tool($File, $First, $InteractionTrace) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.WorkingDirectory = Split-Path $File
     $info.UseShellExecute = $false
-    if ($plan.profile -and $First) {
+    if ($InteractionTrace) {
+        $info.EnvironmentVariables['DITTORS_INTERACTION_TRACE'] = $InteractionTrace
+    } elseif ($plan.profile -and $First) {
         $info.EnvironmentVariables['DITTORS_STARTUP_TRACE'] = 'C:\startup.txt'
         $First.launch_unix_us = ([datetime]::UtcNow.Ticks - 621355968000000000L) / 10
     }
@@ -344,6 +347,9 @@ print(JSON.stringify({images:images, samples_ms:times}))
         }
         if ($name -ne 'CopyQ') {
             $row.scan = Invoke-Tool $python @($corpus,$name,$db,'--mode','query') | ConvertFrom-Json
+        }
+        if ($name -eq 'DittoRs' -and $plan.trials) {
+            $report.interactions = Measure-InteractionTrials $exe $cli $plan.trials
         }
     } finally { Stop-Tool $p }
 }
