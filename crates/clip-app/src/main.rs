@@ -34,7 +34,7 @@ use clip_win32::{
     Captured, ClipboardCopy, Config, Daemon, Error, Event, Instance, PasteGuard, PasteMode,
     PasteOutcome, Popup, Target, enable_dpi, show_error,
 };
-use gpui_kit::{assets::Assets, *};
+use gpui_kit::{assets::Assets, component::ActiveTheme, *};
 use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -332,6 +332,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
         .await?;
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
+    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
     popup.prepare((width, height))?;
     // Lay out and shape the first frame while hidden, without presenting or activating it.
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
@@ -524,6 +525,9 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
                         }
                     });
                 })?;
+                if palette_changed {
+                    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
+                }
             }
             Message::Resize(resize, finished) => {
                 if !popup.is_visible() || !popup_action(popup.apply_drag(resize), &ui) {

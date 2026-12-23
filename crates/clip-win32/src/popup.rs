@@ -1,8 +1,11 @@
 use serde::Deserialize;
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, POINT, RECT},
-        Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+        Foundation::{COLORREF, E_INVALIDARG, HWND, POINT, RECT},
+        Graphics::Dwm::{
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+        },
         System::{ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -182,11 +185,16 @@ impl Popup {
         Ok((rect.right, rect.bottom))
     }
 
+    pub fn set_frame_theme(&self, dark: bool) {
+        if let Ok(hwnd) = self.hwnd() {
+            frame_style(dark, |attr, value| set_attribute(hwnd, attr, value));
+        }
+    }
+
     /// Size the hidden swap chain without activation. Call outside GPUI updates, as
     /// native size and visibility changes synchronously re-enter GPUI's callbacks.
     pub fn prepare(&self, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
-        round_corners(hwnd)?;
         position(hwnd, POINT::default(), None, size)
     }
 
@@ -303,7 +311,7 @@ impl Popup {
     }
 
     /// Place an input-transparent progress indicator near the bottom of the active work area.
-    pub fn show_hud(&self, width: u32, height: u32) -> Result<()> {
+    pub fn show_hud(&self, width: u32, height: u32, dark: bool) -> Result<()> {
         let hwnd = self.hwnd()?;
         let (work, dpi) = work_dpi(pointer()?)?;
         let (width, height) = (scaled(width, dpi), scaled(height, dpi));
@@ -311,7 +319,7 @@ impl Popup {
             x: work.right - width - scaled(20, dpi),
             y: work.bottom - height - scaled(20, dpi),
         };
-        round_corners(hwnd)?;
+        frame_style(dark, |attr, value| set_attribute(hwnd, attr, value));
         // SAFETY: Prevent activation even if the user clicks through the transient popup.
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -434,18 +442,28 @@ fn work_dpi(point: POINT) -> Result<(RECT, u32)> {
     Ok((work, dx))
 }
 
-fn round_corners(hwnd: HWND) -> Result<()> {
-    let round = DWMWCP_ROUND;
-    // SAFETY: The verified GPUI window outlives this call. DWM copies the typed preference.
+fn set_attribute(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, value: i32) -> windows::core::Result<()> {
+    // SAFETY: A validated GPUI window is borrowed for the call. Both the DWM corner
+    // preference and BOOL are 32-bit values, copied synchronously by DWM.
     unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const round).cast(),
-            size_of_val(&round) as u32,
-        )?;
+            attr,
+            (&raw const value).cast(),
+            size_of_val(&value) as u32,
+        )
     }
-    Ok(())
+}
+
+fn frame_style(
+    dark: bool,
+    mut set: impl FnMut(DWMWINDOWATTRIBUTE, i32) -> windows::core::Result<()>,
+) {
+    // Both effects are optional. Older Windows 10 builds used attribute 19 for dark mode.
+    let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+    if set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark.into()).is_err_and(|e| e.code() == E_INVALIDARG) {
+        let _ = set(DWMWINDOWATTRIBUTE(19), dark.into());
+    }
 }
 
 fn position(hwnd: HWND, point: POINT, origin: Option<POINT>, size: (u32, u32)) -> Result<()> {
@@ -488,6 +506,36 @@ pub fn show_error(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win10_rejected_corners_do_not_block_dark_or_light_fallback() {
+        for dark in [true, false] {
+            let mut calls = Vec::new();
+            frame_style(dark, |attr, value| {
+                calls.push((attr.0, value));
+                Err(E_INVALIDARG.into())
+            });
+            assert_eq!(
+                calls,
+                [(33, DWMWCP_ROUND.0), (20, dark.into()), (19, dark.into())]
+            );
+        }
+    }
+
+    #[test]
+    fn accepted_dark_mode_never_writes_legacy_attribute() {
+        for corners_supported in [false, true] {
+            let mut calls = Vec::new();
+            frame_style(true, |attr, _| {
+                calls.push(attr.0);
+                if attr == DWMWA_WINDOW_CORNER_PREFERENCE && !corners_supported {
+                    return Err(E_INVALIDARG.into());
+                }
+                Ok(())
+            });
+            assert_eq!(calls, [33, 20]);
+        }
+    }
 
     #[test]
     fn repeated_small_drags_grow_the_outer_frame_at_100_and_150_percent() {

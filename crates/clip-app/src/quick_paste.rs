@@ -174,6 +174,13 @@ impl QuickPasteWindow {
                 crate::design::apply(&this.config, window.appearance(), cx);
                 this.theme_changed(cx);
             }
+            // GPUI applies the OS frame color after this callback, even for a fixed theme.
+            if let Ok(popup) = crate::native_popup(window) {
+                cx.spawn(async move |_, cx| {
+                    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
+                })
+                .detach();
+            }
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !this.active {

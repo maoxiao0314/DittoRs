@@ -2,6 +2,14 @@
 
 Use a disposable profile and synthetic data as described in [Testing](TESTING.md). Keep these checks when changing the message pump, clipboard worker or popup.
 
+## Windows 10 22H2 and Windows 11
+
+Windows 10 22H2 (build 19045) is the compatibility target. The Windows 10 paths have source and simulated API checks. Hosted CI uses `windows-latest`. A physical Windows 10 session is still needed to verify graphics drivers, taskbar behavior and installed OCR packs.
+
+- **Frames and themes.** [DWM corner and dark mode preferences](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) are optional. A rejected corner preference must leave the popup and HUD usable with square corners. The app tries dark mode attribute 20, then legacy 19 only on an unsupported argument. GPUI reads the system foreground color through WinRT UISettings and defaults its appearance if that query fails. Switch system colors with both a fixed and an automatic app theme.
+- **Taskbar.** Exercise `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, the Windows 10 overflow window `NotifyIconOverflowWindow` and the Windows 11 `TopLevelWindowForOverflowXamlIsland`. Verify that switching to an ordinary Explorer window clears the dismissal state.
+- **Display and OCR.** Check PerMonitorV2 at 100%, 125% and 150% with the same logical popup size. Run `dittors-cli.exe doctor` and check `ocr_available`. Without an installed WinRT recognizer, copying and searching ordinary text must still work. Automatic OCR failures go to `ocr.log`.
+
 ## Capture
 
 - **Burst identity.** Recopy A as plain text after B and check that A has no stale HTML. Match consecutive writes by source and normalized content, keeping the combined payload within the byte limit. Test the same image with two different captions.

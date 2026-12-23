@@ -263,7 +263,8 @@ impl Hud {
             self.active = Some((handle, view.downgrade()));
             handle
         };
-        show(handle, cx, |popup| popup.show_hud(width, height))?;
+        let dark = cx.update(|cx| cx.theme().is_dark());
+        show(handle, cx, |popup| popup.show_hud(width, height, dark))?;
         let delay = cx.background_executor().timer(duration(warning));
         self.timeout = Some(cx.spawn(async move |cx| {
             delay.await;
