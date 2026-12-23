@@ -531,6 +531,7 @@ impl Preview {
                                     Message::ToggleZoom
                                 }))
                                 .child(button(t::popup::overlay(), Message::Pin))
+                                .child(button(t::editor::save_image(), Message::SaveImage))
                                 .child(button(t::recognize(), Message::Ocr))
                                 .when(!self.body.text.is_empty(), |d| {
                                     d.child(button(t::copy_ocr(), Message::CopyOcr))

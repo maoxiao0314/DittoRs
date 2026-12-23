@@ -9,7 +9,9 @@ use std::{
 };
 
 use clap::ValueEnum;
-use clip_win32::{Config, Daemon, Event, Hotkey, PasteGuard, PasteMode, Status, snapshot};
+use clip_win32::{
+    Config, Daemon, Event, Hotkey, PasteGuard, PasteMode, Shortcut, Status, snapshot,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Action {
@@ -79,16 +81,22 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
         )?,
         Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
     }
-    let (status, queue_conflict) = Daemon::probe(config.hotkey, config.queue_hotkey)?;
+    let (status, conflicts) = Daemon::probe(&config)?;
     registrations(config.hotkey, &status)?;
-    writeln!(
-        io::stdout(),
-        "queue_hotkey={} registered={}",
-        config.queue_hotkey,
-        queue_conflict.is_none()
-    )?;
-    if let Some(reason) = &queue_conflict {
-        writeln!(io::stdout(), "queue_hotkey_conflict={reason}")?;
+    for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
+        let Some(key) = config.shortcut(action) else {
+            continue;
+        };
+        let name = action.name();
+        let conflict = conflicts.get(&action);
+        writeln!(
+            io::stdout(),
+            "{name}_hotkey={key} registered={}",
+            conflict.is_none()
+        )?;
+        if let Some(reason) = conflict {
+            writeln!(io::stdout(), "{name}_hotkey_conflict={reason}")?;
+        }
     }
     writeln!(
         io::stdout(),
@@ -119,8 +127,7 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
             let _ = writeln!(io::stderr(), "foreground_unavailable={error}");
         }
     }
-    if status.hotkey_error.is_some() || queue_conflict.is_some() || !status.session || !status.tray
-    {
+    if status.hotkey_error.is_some() || !conflicts.is_empty() || !status.session || !status.tray {
         return Err("Windows registration incomplete".into());
     }
     Ok(())
@@ -223,6 +230,8 @@ pub fn watch(
             Event::Paused(paused) => writeln!(io::stdout(), "paused={paused}")?,
             Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
+            | Event::PlainHotkey { .. }
+            | Event::PauseHotkey
             | Event::Copied
             | Event::ImportDitto => {}
             Event::Stopped => break,

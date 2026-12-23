@@ -108,6 +108,43 @@ async fn exercise(
                 let reduced = cx.reduce_motion();
                 cx.set_reduce_motion(false);
                 window.draw(cx).clear(cx);
+                use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+                let bounds = window.viewport_size();
+                let grip = point(bounds.width - px(9.), bounds.height - px(9.));
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: grip,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(view.read(cx).resizing.is_some());
+                let outside = grip + point(px(42.), px(22.));
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        pressed_button: Some(MouseButton::Left),
+                        position: outside,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                let Ok(Message::Resize(size, false)) = events.try_recv() else {
+                    panic!("a drag outside the old viewport must still resize");
+                };
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: outside,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(
+                    matches!(events.try_recv(), Ok(Message::Resize(saved, true)) if saved == size)
+                );
+                assert!(view.read(cx).resizing.is_none());
+                assert!(events.is_empty());
                 let list = view.read(cx).scroll.0.borrow().base_handle.clone();
                 let position = list.bounds().center();
                 view.update(cx, |v, _| v.drag_source = Some((ids[0], position)));
@@ -160,6 +197,51 @@ async fn exercise(
         press(key, cx)?;
         assert_eq!(view.read_with(cx, |v, _| v.selected), index);
     }
+    press("f2", cx)?;
+    let Message::Edit(Edit::ReadText(id, cancelled)) = events.try_recv()? else {
+        return Err(io::Error::other("expected a text request").into());
+    };
+    assert_eq!(id, ids[2]);
+    press("escape", cx)?;
+    assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
+    cancelled.closed().await;
+
+    for (key, as_new) in [("ctrl-s", false), ("ctrl-shift-s", true)] {
+        press("f2", cx)?;
+        let Message::Edit(Edit::ReadText(id, reply)) = events.try_recv()? else {
+            return Err(io::Error::other("expected a text request").into());
+        };
+        let text = "中文\r\n\t{\"id\": 42}";
+        reply.try_send(Ok(text.into()))?;
+        reply.closed().await;
+        handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+        press(key, cx)?;
+        let Message::Edit(Edit::SaveText(target, body, new, saved)) = events.try_recv()? else {
+            return Err(io::Error::other("expected a text save").into());
+        };
+        assert_eq!((target, body.as_str(), new), (id, text, as_new));
+        saved.try_send(Ok(id))?;
+        saved.closed().await;
+        assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
+    }
+    view.update(cx, |v, cx| {
+        v.click(0, ids[2], Default::default(), 1, cx);
+        assert!(events.is_empty());
+        v.click(0, ids[2], Default::default(), 2, cx);
+        assert!(matches!(events.try_recv(), Ok(Message::Choose(ref selected, _)) if selected == &[ids[2]]));
+        v.config.single_click = true;
+        v.click(0, ids[2], Default::default(), 1, cx);
+        assert!(matches!(events.try_recv(), Ok(Message::Choose(_, _))));
+        v.config.single_click = false;
+        v.middle_click(0, ids[2]);
+        assert!(events.is_empty());
+        v.config.middle_click = clip_win32::MiddleClick::PlainText;
+        v.middle_click(0, ids[2]);
+        assert!(matches!(events.try_recv(), Ok(Message::Choose(_, p)) if p.mode == clip_win32::PasteMode::PlainText));
+        v.config.middle_click = clip_win32::MiddleClick::Pin;
+        v.middle_click(0, ids[2]);
+        assert!(matches!(events.try_recv(), Ok(Message::Edit(Edit::Pin(id, _))) if id == ids[2]));
+    });
     press("shift-down", cx)?;
     view.update(cx, |v, cx| {
         let version = v.version;
@@ -186,6 +268,15 @@ async fn exercise(
         )
     });
     press("ctrl-shift-q", cx)?;
+    view.update(cx, |v, _| {
+        v.config = clip_win32::Config::parse("[keymap]\nqueue_panel='Ctrl+F8'").unwrap();
+    });
+    press("ctrl-shift-q", cx)?;
+    assert!(view.read_with(cx, |v, _| v.queue_panel));
+    press("ctrl-f8", cx)?;
+    assert!(view.read_with(cx, |v, _| !v.queue_panel));
+    press("ctrl-f8", cx)?;
+    view.update(cx, |v, _| v.config = clip_win32::Config::default());
     press("ctrl-down", cx)?;
     view.update(cx, |v, cx| {
         assert_eq!(v.queue.reserve(), Some(ids[1]));
@@ -318,6 +409,62 @@ async fn exercise(
     assert!(matches!(events.try_recv()?, Message::Startup(None)));
     view.update(cx, |v, cx| v.startup_status(Ok(false), cx));
     press("right", cx)?;
+    {
+        use crate::preferences::Change;
+        use clip_win32::Shortcut;
+        let start = |action, cx: &mut AsyncApp| -> Result<()> {
+            handle.update(cx, |_, w, cx| {
+                view.update(cx, |v, cx| v.start_recording(action, w, cx));
+                w.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        };
+        start(Shortcut::Edit, cx)?;
+        press("f3", cx)?;
+        assert!(events.is_empty());
+        assert!(view.read_with(cx, |v, _| v.recording() && v.error.is_some()));
+        press("escape", cx)?;
+        assert!(view.read_with(cx, |v, _| !v.recording() && v.settings.focus.is_some()));
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.type_shortcut(Shortcut::Edit, w, cx));
+            w.draw(cx).clear(cx);
+        })?;
+        press("enter", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::Edit, Some(key))) = events.try_recv()?
+        else {
+            return Err(io::Error::other("expected manual shortcut validation").into());
+        };
+        assert_eq!(key.to_string(), "F2");
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.preference_saved(id, w, cx))
+        })?;
+        start(Shortcut::Pause, cx)?;
+        view.update(cx, |v, cx| {
+            v.record_registered(&clip_win32::Event::PauseHotkey, cx)
+        });
+        assert!(view.read_with(cx, |v, _| !v.recording()));
+        start(Shortcut::PlainLatest, cx)?;
+        press("backspace", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::PlainLatest, None)) =
+            events.try_recv()?
+        else {
+            return Err(io::Error::other("optional binding was not cleared").into());
+        };
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.preference_saved(id, w, cx))
+        })?;
+        start(Shortcut::Edit, cx)?;
+        press("ctrl-alt-f8", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::Edit, Some(key))) = events.try_recv()?
+        else {
+            return Err(io::Error::other("expected a new binding").into());
+        };
+        assert_eq!(key.to_string(), "Ctrl+Alt+F8");
+        view.update(cx, |v, cx| v.preference_failed(id, cx));
+        assert!(view.read_with(cx, |v, _| v.recording()
+            && v.key_label(Shortcut::Edit) == "F2"));
+        press("escape", cx)?;
+    }
     press("left", cx)?;
     assert!(events.is_empty());
     let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
@@ -360,7 +507,7 @@ async fn exercise(
                     );
                     crate::design::check_contrast(cx);
                 })?;
-                for _ in 0..4 {
+                for _ in 0..5 {
                     press("right", cx)?;
                 }
             }
@@ -392,7 +539,7 @@ async fn exercise(
         let version = v.version;
         assert!(v.get(v.selected).is_some());
         assert!(!v.selection.ids.is_empty());
-        v.click(0, ids[0], Default::default(), cx);
+        v.click(0, ids[0], Default::default(), 2, cx);
         assert!(
             events.is_empty(),
             "a recycled row must not paste its replacement"

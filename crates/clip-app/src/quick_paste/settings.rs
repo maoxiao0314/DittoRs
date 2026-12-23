@@ -1,7 +1,10 @@
 use super::QuickPasteWindow;
 use crate::{Message, design, i18n::settings as t, preferences::Change, settings::Archive};
 use clip_core::{i18n::Locale, privacy::SensitivePolicy};
-use clip_win32::{Anchor, Hotkey, PasteKeys, ThemeMode};
+use clip_win32::{
+    Anchor, Config, Density, Event, Hotkey, MiddleClick, NumberKeys, PasteKeys, Shortcut,
+    ThemeMode, config_fields as fields, normalize_process,
+};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable,
@@ -16,17 +19,25 @@ use gpui_kit::{
 enum Tab {
     #[default]
     General,
+    Shortcuts,
     Paste,
     Privacy,
     Data,
 }
 
-const TABS: [Tab; 4] = [Tab::General, Tab::Paste, Tab::Privacy, Tab::Data];
+const TABS: [Tab; 5] = [
+    Tab::General,
+    Tab::Shortcuts,
+    Tab::Paste,
+    Tab::Privacy,
+    Tab::Data,
+];
 
 impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::General => t::general(),
+            Self::Shortcuts => t::shortcuts(),
             Self::Paste => t::paste(),
             Self::Privacy => t::privacy(),
             Self::Data => t::data(),
@@ -34,26 +45,111 @@ impl Tab {
     }
 }
 
-const KEYS: [(PasteKeys, &str); 3] = [
-    (PasteKeys::CtrlV, "Ctrl+V"),
-    (PasteKeys::CtrlShiftV, "Ctrl+Shift+V"),
-    (PasteKeys::ShiftInsert, "Shift+Insert"),
-];
-
-enum Edit {
-    Hotkey(&'static str),
+enum Draft {
     Rule {
-        process: Option<String>,
+        existing: Option<String>,
         keys: PasteKeys,
+        process: Entity<InputState>,
         delay: Entity<InputState>,
+        debounce: Entity<InputState>,
     },
+    Block(Entity<InputState>),
+    Shortcut(Shortcut, Entity<InputState>),
+    Limits([Entity<InputState>; 4]),
+}
+
+fn limits(config: &Config) -> [(&'static str, String); 4] {
+    let mib = |n: usize| (n as f64 / (1024. * 1024.)).to_string();
+    [
+        (t::items(), config.max_items.to_string()),
+        (t::days(), config.max_days.to_string()),
+        (t::total_size(), mib(config.policy.max_total_bytes)),
+        (t::format_size(), mib(config.policy.max_format_bytes)),
+    ]
+}
+
+fn parse_limits([items, days, total, format]: [&str; 4]) -> Option<Change> {
+    let bytes = |v: &str| {
+        let n = (v.parse::<f64>().ok()? * (1024. * 1024.)).round();
+        (n >= 1. && n < i64::MAX as f64).then_some(n as i64)
+    };
+    Some(Change::Limits {
+        items: items.parse::<u64>().ok()?.try_into().ok()?,
+        days: days.parse().ok()?,
+        total: bytes(total)?,
+        format: bytes(format)?,
+    })
+}
+
+impl Draft {
+    fn inputs(&self) -> Vec<&Entity<InputState>> {
+        match self {
+            Self::Rule {
+                existing,
+                process,
+                delay,
+                debounce,
+                ..
+            } => {
+                let mut fields = vec![delay, debounce];
+                if existing.is_none() {
+                    fields.insert(0, process);
+                }
+                fields
+            }
+            Self::Block(field) | Self::Shortcut(_, field) => vec![field],
+            Self::Limits(fields) => fields.iter().collect(),
+        }
+    }
+
+    fn change(&self, config: &Config, cx: &App) -> clip_win32::Result<Change> {
+        use clip_win32::Error;
+        let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
+        match self {
+            Self::Rule {
+                existing,
+                process,
+                keys,
+                delay,
+                debounce,
+            } => {
+                let name = normalize_process(&value(process))?;
+                if existing.is_none() && config.app_rules().any(|(n, _)| n == name) {
+                    return Err(Error::Invalid(t::duplicate()));
+                }
+                let ms = |field| {
+                    value(field)
+                        .parse::<u32>()
+                        .map_err(|_| Error::Invalid(t::invalid_delay()))
+                };
+                Ok(Change::Rule(name, *keys, ms(delay)?, ms(debounce)?))
+            }
+            Self::Block(field) => Ok(Change::Block(normalize_process(&value(field))?, true)),
+            Self::Shortcut(action, field) => {
+                let text = value(field);
+                let binding = if text.is_empty() && action.optional() {
+                    None
+                } else {
+                    Some(Hotkey::chord(&text)?)
+                };
+                Ok(Change::Binding(*action, binding))
+            }
+            Self::Limits(fields) => {
+                let strings = fields.each_ref().map(value);
+                parse_limits(strings.each_ref().map(String::as_str))
+                    .ok_or(Error::Invalid(t::invalid_limit()))
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Preferences {
     pub(super) focus: Option<FocusHandle>,
     tab: Tab,
-    edit: Option<Edit>,
+    edit: Option<Draft>,
+    pub(super) recording: Option<Shortcut>,
+    stale: bool,
     revision: u64,
     saving: Option<u64>,
     startup: Option<bool>,
@@ -66,6 +162,8 @@ impl Preferences {
         self.focus = None;
         self.confirming = false;
         self.edit = None;
+        self.recording = None;
+        self.stale = false;
         self.saving = None;
     }
 }
@@ -240,6 +338,8 @@ impl QuickPasteWindow {
         self.settings.tab = tab;
         self.settings.confirming = false;
         self.settings.edit = None;
+        self.settings.recording = None;
+        self.settings.stale = false;
         self.settings.saving = None;
         if let Some(focus) = &self.settings.focus {
             window.focus(focus, cx);
@@ -247,51 +347,45 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn edit_preference(
-        &mut self,
-        edit: Edit,
-        initial: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = match &edit {
-            Edit::Rule {
-                process: Some(_),
-                delay,
-                ..
-            } => delay,
-            _ => &self.editor,
-        };
-        input.update(cx, |input, cx| {
-            input.set_value(initial, window, cx);
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-        self.settings.edit = Some(edit);
+    fn edit_preference(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = draft.inputs().first() {
+            first.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.select_all(window, cx);
+            });
+        }
+        self.settings.recording = None;
+        self.settings.edit = Some(draft);
+        self.settings.stale = false;
         cx.notify();
     }
 
-    fn edit_rule(&mut self, process: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let rule = self.config.rule(process.as_deref().unwrap_or_default());
-        let initial = if process.is_some() {
-            rule.delay_ms.to_string()
-        } else {
-            String::new()
+    fn edit_rule(&mut self, existing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = existing.as_deref().unwrap_or_default();
+        let rule = self.config.rule(name);
+        let mut field =
+            |value: String| cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let draft = Draft::Rule {
+            process: field(name.to_owned()),
+            delay: field(rule.delay_ms.to_string()),
+            debounce: field(self.config.debounce_ms(name).to_string()),
+            existing,
+            keys: rule.keys,
         };
-        let delay = cx.new(|cx| InputState::new(window, cx).default_value("0"));
-        self.edit_preference(
-            Edit::Rule {
-                process,
-                keys: rule.keys,
-                delay,
-            },
-            initial,
-            window,
-            cx,
-        );
+        self.edit_preference(draft, window, cx);
     }
 
-    fn change_preference(&mut self, change: Change) -> u64 {
+    pub fn external_change(&mut self, cx: &mut Context<Self>) {
+        self.settings.recording = None;
+        if self.settings.edit.is_some() {
+            self.settings.stale = true;
+            self.warn(t::stale().into(), cx);
+        } else {
+            self.status(crate::i18n::reloaded().into(), cx);
+        }
+    }
+
+    pub(super) fn change_preference(&mut self, change: Change) -> u64 {
         self.settings.revision += 1;
         let id = self.settings.revision;
         let _ = self.ui.try_send(Message::Change(id, change));
@@ -317,40 +411,101 @@ impl QuickPasteWindow {
         if self.settings.saving.is_some() {
             return;
         }
-        let value = self.editor.read(cx).value();
-        let value = value.trim();
-        let change = match &self.settings.edit {
-            Some(Edit::Hotkey(name)) => {
-                let Ok(shortcut) = value.parse::<Hotkey>() else {
-                    return self.warn(t::invalid_shortcut().into(), cx);
-                };
-                Change::Text(name, shortcut.to_string())
-            }
-            Some(Edit::Rule {
-                process,
-                keys,
-                delay,
-            }) => {
-                let app = process.as_deref().unwrap_or(value);
-                if app.is_empty() || app.contains(['/', '\\', ':', '\0']) {
-                    return self.warn(t::invalid_app().into(), cx);
-                }
-                if process.is_none()
-                    && self
-                        .config
-                        .app_rules()
-                        .any(|(name, _)| name.eq_ignore_ascii_case(app))
-                {
-                    return self.warn(t::duplicate().into(), cx);
-                }
-                let Ok(ms) = delay.read(cx).value().trim().parse::<u32>() else {
-                    return self.warn(t::invalid_delay().into(), cx);
-                };
-                Change::Rule(app.to_owned(), *keys, ms)
-            }
-            None => return,
+        if self.settings.stale {
+            return self.warn(t::stale().into(), cx);
+        }
+        let Some(edit) = &self.settings.edit else {
+            return;
         };
-        self.settings.saving = Some(self.change_preference(change));
+        match edit.change(&self.config, cx) {
+            Ok(change) => self.settings.saving = Some(self.change_preference(change)),
+            Err(e) => self.warn(e.to_string(), cx),
+        }
+        cx.notify();
+    }
+
+    pub fn recording(&self) -> bool {
+        self.settings.recording.is_some()
+    }
+
+    pub fn record_registered(&mut self, event: &Event, cx: &mut Context<Self>) {
+        let owner = match event {
+            Event::Hotkey(_) => Shortcut::History,
+            Event::QueueHotkey { .. } => Shortcut::Queue,
+            Event::PlainHotkey { .. } => Shortcut::PlainLatest,
+            Event::PauseHotkey => Shortcut::Pause,
+            Event::ItemHotkey { id, .. } => return self.warn(t::item_uses_key(*id), cx),
+            _ => return,
+        };
+        if Some(owner) == self.settings.recording {
+            self.settings.recording = None;
+            self.error = None;
+            cx.notify();
+        } else {
+            self.warn(t::conflict(owner.label()), cx);
+        }
+    }
+
+    pub(super) fn start_recording(
+        &mut self,
+        action: Shortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.saving.is_some() {
+            return;
+        }
+        if let Some(focus) = &self.settings.focus {
+            window.focus(focus, cx);
+            self.settings.recording = Some(action);
+            self.error = None;
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn type_shortcut(
+        &mut self,
+        action: Shortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.saving.is_some() {
+            return;
+        }
+        let value = self.key_label(action);
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        self.edit_preference(Draft::Shortcut(action, field), window, cx);
+    }
+
+    fn record_key(&mut self, action: Shortcut, key: &Keystroke, cx: &mut Context<Self>) {
+        if self.settings.saving.is_some() {
+            return;
+        }
+        let binding = match key.key.as_str() {
+            "escape" => {
+                self.settings.recording = None;
+                self.error = None;
+                cx.notify();
+                return;
+            }
+            "backspace" if action.optional() => None,
+            "backspace" => return self.warn(t::required().into(), cx),
+            "control" | "shift" | "alt" | "win" => return,
+            value => match super::actions::chord(value, key.modifiers) {
+                Ok(key) => Some(key),
+                Err(e) => return self.warn(e.to_string(), cx),
+            },
+        };
+        if binding.is_some()
+            && let Some(other) = Shortcut::ALL
+                .iter()
+                .find(|&&other| other != action && self.config.shortcut(other) == binding)
+        {
+            return self.warn(t::conflict(other.label()), cx);
+        }
+        self.error = None;
+        self.settings.saving = Some(self.change_preference(Change::Binding(action, binding)));
         cx.notify();
     }
 
@@ -361,32 +516,27 @@ impl QuickPasteWindow {
         cx: &mut Context<Self>,
     ) {
         let k = key.key.as_str();
-        if let Some(edit) = &self.settings.edit {
-            let delay = match edit {
-                Edit::Rule { delay, .. } => Some(delay),
-                _ => None,
-            };
-            if self.editor.read(cx).is_composing()
-                || delay.is_some_and(|d| d.read(cx).is_composing())
-            {
+        if let Some(action) = self.settings.recording {
+            self.record_key(action, key, cx);
+        } else if let Some(edit) = &self.settings.edit {
+            let fields = edit.inputs();
+            if fields.iter().any(|field| field.read(cx).is_composing()) {
                 return;
             }
             match k {
                 "escape" => self.show_tab(self.settings.tab, window, cx),
                 "enter" => self.submit_preference(cx),
-                "tab"
-                    if let Edit::Rule {
-                        process: None,
-                        delay,
-                        ..
-                    } = edit =>
-                {
-                    let input = if delay.read(cx).focus_handle(cx).is_focused(window) {
-                        &self.editor
+                "tab" => {
+                    let i = fields
+                        .iter()
+                        .position(|field| field.read(cx).focus_handle(cx).is_focused(window))
+                        .unwrap_or_default();
+                    let next = if key.modifiers.shift {
+                        i + fields.len() - 1
                     } else {
-                        delay
+                        i + 1
                     };
-                    input.update(cx, |input, cx| {
+                    fields[next % fields.len()].update(cx, |input, cx| {
                         input.focus(window, cx);
                         input.select_all(window, cx)
                     });
@@ -397,7 +547,11 @@ impl QuickPasteWindow {
             match k {
                 "escape" if self.settings.confirming => self.show_tab(Tab::Data, window, cx),
                 "escape" => self.close_settings(window, cx),
-                "," if key.modifiers.control => self.close_settings(window, cx),
+                _ if super::actions::shortcut(&self.config, k, key.modifiers)
+                    == Some(super::Command::Settings) =>
+                {
+                    self.close_settings(window, cx)
+                }
                 _ if key.modifiers.modified() => return,
                 "b" => self.archive(Archive::Export, cx),
                 "r" if !self.settings.confirming => self.archive(Archive::Restore, cx),
@@ -454,21 +608,11 @@ impl QuickPasteWindow {
 
     fn general(&self, cx: &Context<Self>) -> Div {
         let c = &self.config;
-        let shortcut = |label: &'static str, name: &'static str, value: Hotkey| {
-            row().child(label).child(
-                control(name, cx)
-                    .font(design::mono())
-                    .child(value.to_string())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.edit_preference(Edit::Hotkey(name), value.to_string(), w, cx)
-                    })),
-            )
-        };
         sections()
             .child(
                 group(IconName::Palette, t::appearance(), cx)
                     .child(row().child(t::language()).child(self.options(
-                        "language",
+                        fields::language(),
                         c.language,
                         &[
                             (Locale::Auto, Locale::Auto.as_str(), t::auto()),
@@ -478,7 +622,7 @@ impl QuickPasteWindow {
                         cx,
                     )))
                     .child(row().child(t::theme()).child(self.options(
-                        "theme",
+                        fields::theme(),
                         c.theme,
                         &[
                             (ThemeMode::System, "system", t::system()),
@@ -488,7 +632,7 @@ impl QuickPasteWindow {
                         cx,
                     )))
                     .child(row().child(t::anchor()).child(self.options(
-                        "anchor",
+                        fields::anchor(),
                         c.anchor,
                         &[
                             (Anchor::Caret, "caret", t::caret()),
@@ -498,8 +642,19 @@ impl QuickPasteWindow {
                         ],
                         cx,
                     )))
-                    .child(self.toggle(t::hide(), "hide_on_blur", c.hide_on_blur, cx))
-                    .child(self.toggle(t::preview(), "preview", c.preview, cx))
+                    .child(self.toggle(t::hide(), fields::hide_on_blur(), c.hide_on_blur, cx))
+                    .child(self.toggle(t::preview(), fields::preview(), c.preview, cx))
+                    .child(self.toggle(t::remember(), fields::remember_size(), c.remember_size, cx))
+                    .child(row().child(t::density()).child(self.options(
+                        fields::density(),
+                        c.density,
+                        &[
+                            (Density::Standard, "standard", t::standard()),
+                            (Density::Compact, "compact", t::compact()),
+                        ],
+                        cx,
+                    )))
+                    .child(self.toggle(t::badges(), fields::show_numbers(), c.show_numbers, cx))
                     .child(
                         row().child(t::startup()).child(
                             Switch::new("startup")
@@ -513,10 +668,120 @@ impl QuickPasteWindow {
                     ),
             )
             .child(
-                group(IconName::SquareTerminal, t::hotkeys(), cx)
-                    .child(shortcut(t::history(), "hotkey", c.hotkey))
-                    .child(shortcut(t::next(), "queue_hotkey", c.queue_hotkey)),
+                group(IconName::SquareTerminal, t::interaction(), cx)
+                    .child(self.toggle(
+                        t::single_click(),
+                        fields::single_click(),
+                        c.single_click,
+                        cx,
+                    ))
+                    .child(hint(t::clicks(), cx))
+                    .child(row().child(t::middle()).child(self.options(
+                        fields::middle_click(),
+                        c.middle_click,
+                        &[
+                            (MiddleClick::Off, "off", t::off()),
+                            (MiddleClick::PlainText, "plain_text", t::middle_plain()),
+                            (MiddleClick::Pin, "pin", t::middle_pin()),
+                        ],
+                        cx,
+                    ))),
             )
+    }
+
+    fn shortcuts(&self, cx: &Context<Self>) -> Div {
+        let defaults = Config::default();
+        let bindings = |global: bool| {
+            let title = if global {
+                t::hotkeys()
+            } else {
+                t::local_keys()
+            };
+            group(IconName::SquareTerminal, title, cx).children(
+                Shortcut::ALL
+                    .iter()
+                    .copied()
+                    .filter(|action| action.global() == global)
+                    .map(|action| {
+                        let recording = self.settings.recording == Some(action);
+                        let key = self.config.shortcut(action);
+                        let label = if recording {
+                            if self.settings.saving.is_some() {
+                                t::saving()
+                            } else {
+                                t::record()
+                            }
+                            .to_owned()
+                        } else {
+                            key.map(|k| k.to_string())
+                                .unwrap_or_else(|| t::not_bound().into())
+                        };
+                        let default = defaults.shortcut(action);
+                        row().id(action.name()).child(action.label()).child(
+                            choices()
+                                .child(
+                                    control("record", cx)
+                                        .font(design::mono())
+                                        .min_w(px(112.))
+                                        .when(recording, |el| {
+                                            el.bg(cx.theme().list_active)
+                                                .text_color(cx.theme().primary)
+                                        })
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.start_recording(action, w, cx)
+                                        })),
+                                )
+                                .when(recording, |el| {
+                                    el.child(button(t::type_key(), cx).on_click(cx.listener(
+                                        move |this, _, w, cx| this.type_shortcut(action, w, cx),
+                                    )))
+                                })
+                                .child(button(t::reset(), cx).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.settings.recording = None;
+                                        this.change_preference(Change::Binding(action, default));
+                                        cx.notify();
+                                    },
+                                ))),
+                        )
+                    }),
+            )
+        };
+        let numbers = self.config.keymap.numbers;
+        sections()
+            .child(hint(t::record_help(), cx))
+            .child(
+                row()
+                    .child(t::numbers())
+                    .child(
+                        track(cx).children(
+                            [
+                                (NumberKeys::Ctrl, "Ctrl 1–9"),
+                                (NumberKeys::Alt, "Alt 1–9"),
+                                (NumberKeys::Off, t::off()),
+                            ]
+                            .map(|(value, name)| {
+                                segment(value.as_str(), numbers == value, cx)
+                                    .child(name)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.settings.recording = None;
+                                        this.change_preference(Change::NumberKeys(value));
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(t::reset_keys(), cx).on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.recording = None;
+                            this.change_preference(Change::ResetKeys);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(bindings(true))
+            .child(bindings(false))
     }
 
     fn paste_preferences(&self, cx: &Context<Self>) -> Div {
@@ -525,8 +790,14 @@ impl QuickPasteWindow {
         sections()
             .child(
                 group(IconName::FileText, t::paste_default(), cx)
-                    .child(self.toggle(t::plain(), "plain_text", c.plain_text, cx))
-                    .child(hint(t::plain_help(), cx)),
+                    .child(self.toggle(t::plain(), fields::plain_text(), c.plain_text, cx))
+                    .child(hint(
+                        t::plain_help(
+                            self.key_label(Shortcut::Paste),
+                            self.key_label(Shortcut::Plain),
+                        ),
+                        cx,
+                    )),
             )
             .child(
                 group(IconName::Settings, t::rules(), cx)
@@ -538,18 +809,15 @@ impl QuickPasteWindow {
                         ),
                     )
                     .children(c.app_rules().map(|(app, rule)| {
-                        let name = app.to_owned();
-                        let edit = name.clone();
-                        let builtin = default
-                            .app_rules()
-                            .any(|(key, _)| key.eq_ignore_ascii_case(app));
-                        let label = match rule.keys {
-                            PasteKeys::CtrlV => "Ctrl+V",
-                            PasteKeys::CtrlShiftV => "Ctrl+Shift+V",
-                            PasteKeys::ShiftInsert => "Shift+Insert",
-                        };
+                        let edit = app.to_owned();
+                        let reset = edit.clone();
+                        let remove = edit.clone();
+                        let builtin = default.app_rules().any(|(key, _)| key == app);
+                        let modified = builtin
+                            && (default.rule(app) != rule
+                                || default.debounce_ms(app) != c.debounce_ms(app));
                         row()
-                            .id(SharedString::from(name.clone()))
+                            .id(SharedString::from(edit.clone()))
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(
@@ -559,22 +827,47 @@ impl QuickPasteWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(name.clone()),
+                                    .child(edit.clone()),
                             )
                             .child(
                                 control("edit-rule", cx)
-                                    .font(design::mono())
-                                    .child(format!("{label}  ·  {} ms", rule.delay_ms))
+                                    .child(t::timings(
+                                        rule.keys.as_str(),
+                                        rule.delay_ms,
+                                        c.debounce_ms(app),
+                                    ))
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.edit_rule(Some(edit.clone()), w, cx)
                                     })),
                             )
-                            .child(
-                                button(if builtin { t::reset() } else { t::remove() }, cx)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.change_preference(Change::ResetRule(name.clone()));
-                                    })),
-                            )
+                            .when(modified, |el| {
+                                el.child(button(t::reset(), cx).on_click(cx.listener(
+                                    move |this, _, _, _| {
+                                        this.change_preference(Change::ResetRule(reset.clone()));
+                                    },
+                                )))
+                            })
+                            .child(button(t::remove(), cx).on_click(cx.listener(
+                                move |this, _, _, _| {
+                                    this.change_preference(if builtin {
+                                        Change::DisableRule(remove.clone())
+                                    } else {
+                                        Change::ResetRule(remove.clone())
+                                    });
+                                },
+                            )))
+                    }))
+                    .children(c.disabled_rules().map(|app| {
+                        let name = app.to_owned();
+                        row()
+                            .id(SharedString::from(name.clone()))
+                            .child(name.clone())
+                            .child(hint(t::disabled(), cx))
+                            .child(button(t::reset(), cx).on_click(cx.listener(
+                                move |this, _, _, _| {
+                                    this.change_preference(Change::ResetRule(name.clone()));
+                                },
+                            )))
                     })),
             )
     }
@@ -590,7 +883,7 @@ impl QuickPasteWindow {
             .child(
                 group(IconName::EyeOff, t::sensitive(), cx)
                     .child(row().child(t::detected()).child(self.options(
-                        "sensitive_policy",
+                        fields::sensitive_policy(),
                         c.sensitive_policy,
                         &[
                             (SensitivePolicy::Skip, "skip", t::skip()),
@@ -603,8 +896,42 @@ impl QuickPasteWindow {
                     .child(hint(t::privacy_help(), cx)),
             )
             .child(
+                group(IconName::EyeOff, t::blocked(), cx)
+                    .child(self.toggle(
+                        t::unknown_source(),
+                        fields::ignore_unknown_source(),
+                        c.policy.ignore_unknown_source,
+                        cx,
+                    ))
+                    .child(hint(t::unknown_help(), cx))
+                    .child(choices().child(button(t::block(), cx).on_click(cx.listener(
+                        |this, _, w, cx| {
+                            let field = cx.new(|cx| InputState::new(w, cx));
+                            this.edit_preference(Draft::Block(field), w, cx);
+                        },
+                    ))))
+                    .children(c.policy.blocked_apps.iter().map(|app| {
+                        let name = app.clone();
+                        row()
+                            .id(SharedString::from(name.clone()))
+                            .child(
+                                div()
+                                    .font(design::mono())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .child(button(t::remove(), cx).on_click(cx.listener(
+                                move |this, _, _, _| {
+                                    this.change_preference(Change::Block(name.clone(), false));
+                                },
+                            )))
+                    })),
+            )
+            .child(
                 group(IconName::Frame, t::ocr(), cx)
-                    .child(self.toggle(t::ocr_auto(), "ocr_enabled", c.ocr_enabled, cx))
+                    .child(self.toggle(t::ocr_auto(), fields::ocr_enabled(), c.ocr_enabled, cx))
                     .child(hint(t::ocr_help(), cx)),
             )
     }
@@ -612,6 +939,25 @@ impl QuickPasteWindow {
     fn data_preferences(&self, cx: &Context<Self>) -> Div {
         let p = &self.settings;
         sections()
+            .child(
+                group(IconName::HardDrive, t::limits(), cx)
+                    .children(limits(&self.config).map(|(name, value)| {
+                        row()
+                            .child(name)
+                            .child(div().font(design::mono()).child(value))
+                    }))
+                    .child(hint(t::limits_help(), cx))
+                    .child(
+                        choices().child(button(t::change(), cx).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                let fields = limits(&this.config).map(|(_, value)| {
+                                    cx.new(|cx| InputState::new(w, cx).default_value(value))
+                                });
+                                this.edit_preference(Draft::Limits(fields), w, cx);
+                            },
+                        ))),
+                    ),
+            )
             .child(
                 group(IconName::FolderOpen, t::migration(), cx)
                     .child(row().child(t::choose_db()).map(|el| {
@@ -662,7 +1008,7 @@ impl QuickPasteWindow {
             )
     }
 
-    fn preference_editor(&self, edit: &Edit, cx: &Context<Self>) -> Div {
+    fn preference_editor(&self, edit: &Draft, cx: &Context<Self>) -> Div {
         let input = |field: &Entity<InputState>| {
             div().flex_1().min_w_0().font(design::mono()).child(
                 Input::new(field)
@@ -671,50 +1017,71 @@ impl QuickPasteWindow {
             )
         };
         let body = match edit {
-            Edit::Hotkey(name) => group(
-                IconName::SquareTerminal,
-                if *name == "hotkey" {
-                    t::history()
-                } else {
-                    t::next()
-                },
-                cx,
-            )
-            .child(row().child(t::shortcut()).child(input(&self.editor)))
-            .child(hint(t::shortcut_help(), cx)),
-            Edit::Rule {
+            Draft::Shortcut(action, field) => group(IconName::SquareTerminal, action.label(), cx)
+                .child(row().child(t::shortcuts()).child(input(field)))
+                .child(hint(t::type_help(), cx)),
+            Draft::Block(field) => group(IconName::EyeOff, t::block(), cx)
+                .child(row().child(t::process()).child(input(field)))
+                .child(hint(t::process_help(), cx)),
+            Draft::Limits(fields) => group(IconName::HardDrive, t::limits(), cx)
+                .children(
+                    limits(&self.config)
+                        .into_iter()
+                        .zip(fields)
+                        .map(|((name, _), field)| row().child(name).child(input(field))),
+                )
+                .child(hint(t::limits_help(), cx)),
+            Draft::Rule {
+                existing,
                 process,
                 keys,
                 delay,
+                debounce,
             } => group(IconName::Settings, t::rule(), cx)
-                .child(row().child(t::process()).map(|row| {
-                    match process {
-                        Some(name) => row.child(
+                .child(row().child(t::process()).map(|r| {
+                    match existing {
+                        Some(name) => r.child(
                             div()
                                 .font(design::mono())
                                 .min_w_0()
                                 .truncate()
                                 .child(name.clone()),
                         ),
-                        None => row.child(input(&self.editor)),
+                        None => r.child(input(process)),
                     }
                 }))
-                .child(row().child(t::keys()).child(track(cx).children(KEYS.map(
-                    |(value, label)| {
-                        segment(label, value == *keys, cx)
-                            .font(design::mono())
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.settings.saving.is_none()
-                                    && let Some(Edit::Rule { keys, .. }) = &mut this.settings.edit
-                                {
-                                    *keys = value;
-                                    cx.notify();
-                                }
-                            }))
-                    },
-                ))))
+                .child(
+                    row().child(t::keys()).child(
+                        track(cx).children(
+                            [
+                                PasteKeys::CtrlV,
+                                PasteKeys::CtrlShiftV,
+                                PasteKeys::ShiftInsert,
+                            ]
+                            .map(|value| {
+                                segment(value.as_str(), value == *keys, cx)
+                                    .font(design::mono())
+                                    .child(value.as_str())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.settings.saving.is_none()
+                                            && let Some(Draft::Rule { keys, .. }) =
+                                                &mut this.settings.edit
+                                        {
+                                            *keys = value;
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
+                    ),
+                )
                 .child(row().child(t::delay()).child(input(delay)).child("ms"))
+                .child(
+                    row()
+                        .child(t::capture_delay())
+                        .child(input(debounce))
+                        .child("ms"),
+                )
                 .child(hint(t::process_help(), cx)),
         };
         body.child(
@@ -746,6 +1113,7 @@ impl QuickPasteWindow {
         } else {
             match p.tab {
                 Tab::General => self.general(cx),
+                Tab::Shortcuts => self.shortcuts(cx),
                 Tab::Paste => self.paste_preferences(cx),
                 Tab::Privacy => self.privacy_preferences(cx),
                 Tab::Data => self.data_preferences(cx),
@@ -855,5 +1223,31 @@ impl QuickPasteWindow {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, parse_limits};
+
+    #[test]
+    fn limits_round_trip_non_whole_mebibytes_and_reject_invalid_ranges() {
+        assert!(matches!(
+            parse_limits(["0", "45", "1.5", "0.25"]),
+            Some(Change::Limits {
+                items: 0,
+                days: 45,
+                total: 1572864,
+                format: 262144
+            })
+        ));
+        for invalid in [
+            ["-1", "0", "1", "1"],
+            ["0", "0", "NaN", "4"],
+            ["0", "0", "4", "0"],
+            ["0", "4294967296", "4", "1"],
+        ] {
+            assert!(parse_limits(invalid).is_none());
+        }
     }
 }

@@ -13,11 +13,6 @@ clip_core::messages! {
     type_files => "Files", "文件";
     type_custom => "Custom", "自定义";
 
-    pinned_tip => "Pinned only   Ctrl+Shift+P", "只看置顶   Ctrl+Shift+P";
-    group_tip => "Groups   Ctrl+G", "分组   Ctrl+G";
-    queue_tip => "Paste queue   Ctrl+Shift+Q", "粘贴队列   Ctrl+Shift+Q";
-    vault_tip => "Vault   Ctrl+Shift+L", "保险库   Ctrl+Shift+L";
-    settings_tip => "Settings   Ctrl+,", "设置   Ctrl+,";
     select => "Select", "选择";
     reorder => "Reorder", "调序";
     clear => "Clear", "清空";
@@ -58,9 +53,9 @@ clip_core::messages! {
     first_clip => "Your clipboard history starts here", "从第一次复制开始";
     first_hint => "Copy text, images or files, or import your history from Ditto.", "复制文本、图片或文件，或从 Ditto 导入以往的记录";
     no_alias => "No matching alias", "没有匹配的别名";
-    alias_hint => "Press F4 to assign an alias to a clip.", "用 F4 为常用条目设置快捷别名";
+    alias_hint => "Assign aliases from the clip menu.", "在条目的右键菜单中设置快捷别名";
     empty_group => "This group is empty", "分组还是空的";
-    group_hint => "Select clips in All history and press Ctrl+M to move them here.", "在全部历史中选择条目，按 Ctrl+M 移入分组";
+    group_hint => "Select clips in All history and use Move clips to put them here.", "在全部历史中选择条目，通过移动条目操作移入此分组";
     no_results => "No matching clips", "没有匹配的记录";
     search_hint => "Try a shorter query or a filter like note:work, alias:sign or keep:true.", "试试更短的关键词，或按字段搜索，如 note:备注、alias:签名、keep:true";
     readonly_import => "Import read-only", "只读导入";
@@ -123,7 +118,7 @@ clip_core::messages! {
     menu_keys(index: usize, total: usize) => "{index} / {total}    ↑ ↓  Select    ↵  OK    Esc  Close", "{index} / {total}    ↑ ↓  选择    ↵  确认    Esc  关闭";
     delete_hint(initial: &str) => "Deleting “{initial}” moves its clips and subgroups up one level.", "删除「{initial}」后，子组和条目将保留在上一级。";
     duplicate_names => "Paths and IDs distinguish groups with the same name.", "同名分组按独立的路径和编号区分。";
-    alias_help => "Search for /q followed by the full alias and press Enter to paste. Leave blank to remove.", "在搜索框输入 /q 和完整别名，按 Enter 粘贴。留空解绑。";
+    alias_help => "Search for /q followed by the full alias to paste. Leave blank to remove.", "在搜索框输入 /q 和完整别名，即可粘贴。留空解绑。";
     hotkey_help => "Try Ctrl+Alt+F10. Press Enter to save, or leave blank to remove.", "例如 Ctrl+Alt+F10。按 Enter 保存，留空解绑。";
     delete => "Delete", "确认删除";
     save => "Save", "保存";

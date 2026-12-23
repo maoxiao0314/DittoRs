@@ -2,7 +2,7 @@ use crate::i18n as t;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -32,6 +32,7 @@ pub enum Request {
         theme: Arc<HighlightTheme>,
     },
     Pin(i64),
+    Export(i64, PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,16 @@ impl Media {
                                 continue;
                             }
                             Message::Inspected(ticket, result)
+                        }
+                        Request::Export(id, path) => {
+                            match previews
+                                .picture(id, None)
+                                .map_err(Into::into)
+                                .and_then(|picture| write_image(&path, &picture.pixels))
+                            {
+                                Ok(()) => Message::Notice(t::editor::image_saved().into()),
+                                Err(_) => Message::Error(t::editor::export_failed().into()),
+                            }
                         }
                         Request::Pin(id) => match previews.picture(id, None) {
                             Ok(image) => Message::Pinned(id, preview::render_image(image.pixels)),
@@ -141,9 +152,34 @@ impl Media {
             let error = clip_win32::Error::Invalid(t::media_stopped());
             let message = match request {
                 Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
-                Request::Pin(_) => Message::Error(error.to_string()),
+                Request::Pin(_) | Request::Export(..) => Message::Error(error.to_string()),
             };
             let _ = self.ui.try_send(message);
+        }
+    }
+
+    pub fn save_image(&self, id: i64, popup: clip_win32::Popup) {
+        let ui = self.ui.clone();
+        let render = self.render.clone();
+        let spawn = thread::Builder::new()
+            .name("image-dialog".into())
+            .spawn(move || {
+                let path = popup.save_image_path();
+                let _ = ui.try_send(Message::DialogClosed);
+                let failed = match path {
+                    Ok(None) => false,
+                    Ok(Some(path)) => render.send(Request::Export(id, path)).is_err(),
+                    Err(_) => true,
+                };
+                if failed {
+                    let _ = ui.try_send(Message::Error(t::editor::export_failed().into()));
+                }
+            });
+        if spawn.is_err() {
+            let _ = self.ui.try_send(Message::DialogClosed);
+            let _ = self
+                .ui
+                .try_send(Message::Error(t::editor::export_failed().into()));
         }
     }
 
@@ -152,6 +188,24 @@ impl Media {
             let _ = self.ui.try_send(Message::Error(t::ocr_stopped().into()));
         }
     }
+}
+
+fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
+    let format = image::ImageFormat::from_path(path)?;
+    let Some(parent) = path
+        .parent()
+        .filter(|_| matches!(format, image::ImageFormat::Png | image::ImageFormat::WebP))
+    else {
+        return Err(clip_win32::Error::Invalid(t::editor::export_failed()).into());
+    };
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut writer = std::io::BufWriter::new(file.as_file_mut());
+        pixels.write_to(&mut writer, format)?;
+        writer.flush()?;
+    }
+    file.persist(path)?;
+    Ok(())
 }
 
 const LOG_LIMIT: u64 = 256 * 1024;
@@ -239,6 +293,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_preserves_dimensions_pixels_and_existing_non_image_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pixels = image::RgbaImage::from_fn(1200, 3, |x, _| image::Rgba([x as u8, 1, 2, 80]));
+        for extension in ["PNG", "webp"] {
+            let path = dir.path().join(format!("图片.{extension}"));
+            fs::write(&path, b"old")?;
+            write_image(&path, &pixels)?;
+            assert_eq!(image::open(&path)?.into_rgba8(), pixels);
+        }
+        let path = dir.path().join("history.db");
+        fs::write(&path, b"keep")?;
+        assert!(write_image(&path, &pixels).is_err());
+        assert_eq!(fs::read(path)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
     fn cached_ocr_copy_obeys_the_current_privacy_policy() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
@@ -306,6 +377,8 @@ mod tests {
             Ok(Message::Inspected(7, Err(_)))
         ));
         media.request(Request::Pin(21));
+        assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
+        media.request(Request::Export(21, PathBuf::from("unused.png")));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.recognize(21, Recognition::Automatic, SensitivePolicy::Skip);
         assert!(events.is_empty());

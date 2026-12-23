@@ -144,7 +144,6 @@ impl QuickPasteWindow {
     fn choices(&self, kind: MenuKind) -> Vec<Choice> {
         use Command::*;
         use MenuKind as M;
-        use PasteMode::*;
         let entry = Choice::new;
         let mut rows = vec![];
         match kind {
@@ -175,78 +174,65 @@ impl QuickPasteWindow {
                 }
             }
             M::Actions => {
+                use clip_win32::Shortcut as S;
+                let mut add = |label, action| {
+                    if let Some(command) = super::actions::command(action, self.config.plain_text) {
+                        rows.push(entry(label, &self.key_label(action), command));
+                    }
+                };
                 if let Some(row) = self.get(self.selected) {
                     if self.selection.ids.len() > 1 {
-                        rows.push(entry(
-                            tr::combine_paste,
-                            "Enter",
-                            Choose(None, Paste::new(Original)),
-                        ));
-                        rows.push(entry(
-                            tr::reverse_paste,
-                            "Ctrl+Shift+Enter",
-                            Choose(
-                                None,
-                                Paste {
-                                    reverse: true,
-                                    ..Paste::new(Original)
-                                },
-                            ),
-                        ));
+                        add(tr::combine_paste, S::Paste);
+                        add(tr::reverse_paste, S::Reverse);
                     } else {
-                        rows.push(entry(
-                            tr::full_paste,
-                            "Alt+Enter",
-                            Choose(None, Paste::new(AllFormats)),
-                        ));
+                        add(tr::full_paste, S::AllFormats);
                     }
-                    rows.push(entry(tr::special_menu, "Ctrl+Shift+V", Special));
-                    rows.push(entry(tr::add_queue, "Ctrl+Q", QueueAdd));
+                    add(tr::special_menu, S::Special);
+                    add(tr::add_queue, S::QueueAdd);
                     if row.kind == super::FormatKind::Image {
-                        rows.push(entry(tr::pin_desktop, "Ctrl+I", PinImage));
-                        rows.push(entry(tr::zoom, "Ctrl+0", Zoom));
-                        rows.push(entry(tr::rerun_ocr, "Ctrl+R", Ocr));
-                        rows.push(entry(tr::copy_ocr, "Ctrl+Shift+C", CopyOcr));
+                        add(tr::pin_desktop, S::PinImage);
+                        add(tr::zoom, S::Zoom);
+                        add(tr::rerun_ocr, S::Ocr);
+                        add(tr::copy_ocr, S::CopyOcr);
+                    } else if row.kind.is_text() && self.selection.ids.len() < 2 {
+                        add(crate::i18n::editor::edit_text, S::Edit);
                     }
-                    rows.push(entry(
-                        tr::copy_only,
-                        "Ctrl+Enter",
-                        Choose(None, Paste::new(CopyOnly)),
-                    ));
-                    rows.push(entry(tr::move_to, "Ctrl+M", MoveItems));
-                    rows.push(entry(
-                        if row.sticky { tr::unpin } else { tr::pin },
-                        "Ctrl+T",
-                        Pin,
-                    ));
+                    add(tr::copy_only, S::Copy);
+                    add(tr::move_to, S::MoveItems);
+                    add(if row.sticky { tr::unpin } else { tr::pin }, S::Pin);
                     if row.sticky {
-                        rows.push(entry(tr::pin_up, "Ctrl+Shift+↑", ShiftPin(Sticky::Up)));
-                        rows.push(entry(tr::pin_down, "Ctrl+Shift+↓", ShiftPin(Sticky::Down)));
+                        add(tr::pin_up, S::PinUp);
+                        add(tr::pin_down, S::PinDown);
                     }
-                    rows.push(entry(
+                    add(
                         if row.dont_auto_delete {
                             tr::allow_cleanup
                         } else {
                             tr::keep
                         },
-                        "Ctrl+D",
-                        Keep,
-                    ));
-                    rows.push(entry(tr::set_alias, "F4", Alias));
-                    rows.push(entry(tr::set_hotkey, "F6", Hotkey));
+                        S::Keep,
+                    );
+                    add(tr::set_alias, S::Alias);
+                    add(tr::set_hotkey, S::Hotkey);
                 }
-                rows.push(entry(tr::sidebar, "F3", Preview));
-                rows.push(entry(tr::queue, "Ctrl+Shift+Q", QueuePanel));
-                rows.push(entry(tr::private, "Ctrl+Shift+L", Vault));
-                rows.push(entry(tr::backups, "Ctrl+,", Settings));
-                rows.push(entry(tr::switch_menu, "Ctrl+G", Groups));
-                rows.push(entry(tr::new_child, "Ctrl+F7", New));
+                add(tr::sidebar, S::Preview);
+                add(tr::queue, S::QueuePanel);
+                add(tr::private, S::Vault);
+                add(tr::backups, S::Settings);
+                add(tr::switch_menu, S::Groups);
+                add(tr::new_child, S::New);
                 if self.group.is_some() {
-                    rows.push(entry(tr::rename, "F2", Rename));
-                    rows.push(entry(tr::move_group, "Ctrl+Shift+M", MoveGroup));
-                    rows.push(entry(tr::delete_group, "Ctrl+Delete", Delete));
+                    add(tr::rename, S::Rename);
+                    add(tr::move_group, S::MoveGroup);
+                    add(tr::delete_group, S::Delete);
                 }
-                rows.push(entry(tr::import_ditto, "Ctrl+O", Import));
+                add(tr::import_ditto, S::Import);
+                if let Some(pos) = rows.iter().position(|c| c.command == PinImage) {
+                    rows.insert(
+                        pos + 1,
+                        entry(crate::i18n::editor::save_image, "", SaveImage),
+                    );
+                }
             }
         }
         rows

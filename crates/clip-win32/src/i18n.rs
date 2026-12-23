@@ -7,6 +7,13 @@ clip_core::messages! {
 
     configuration => "Settings", "配置";
     invalid_config => "Check the syntax and values in config.toml.", "请检查 config.toml 的语法和配置值";
+    invalid_process => "Enter an executable name without a path." , "请输入进程文件名，不要包含路径。";
+    duplicate_block => "This process is already blocked.", "该进程已在忽略列表中。";
+    navigation => "navigation, editing or numbered shortcuts", "导航、编辑或编号快捷键";
+    global_only => "Use the Windows key only for global shortcuts.", "仅全局快捷键支持 Windows 键。";
+    typing => "Use a function key, Enter or a modifier so you can still type in search.", "请使用功能键、回车或组合键，避免影响搜索输入。";
+    duplicate_hotkey(name:&str) => "Remove the legacy setting before defining hotkeys.{name}.", "设置 hotkeys.{name} 前请移除旧版配置项。";
+    conflict(key:crate::Hotkey,first:&str,second:&str) => "{key} conflicts between {first} and {second}.", "{key} 在“{first}”和“{second}”之间冲突。";
     duplicate_app => "Merge duplicate app_rules entries. Process names are case-insensitive.", "请合并 app_rules 中重复的进程配置，进程名不区分大小写。";
     config_line(line: usize) => "Check the syntax or value on line {line} of config.toml.", "请检查 config.toml 第 {line} 行的语法或配置值";
     busy => "Clipboard still busy after 10 attempts", "尝试 10 次后剪贴板仍被占用";
@@ -39,7 +46,7 @@ clip_core::messages! {
     color_format => "Use #RRGGBB for colors", "颜色必须为 #RRGGBB";
     color_value => "Invalid RGB color", "无效的 RGB 色值";
     separator => "Separator cannot contain NUL", "分隔符不能包含 NUL";
-    same_hotkey => "Use different shortcuts for the popup and paste queue", "队列快捷键不能与主热键相同";
+    same_hotkey => "Assign a different key to each global shortcut.", "全局快捷键不能重复";
     timeout => "Temporary storage and vault timeouts must be positive", "暂存和保险库超时必须大于零";
     shortcut_limit => "Global shortcut limit reached", "全局热键数量已达上限";
     popup => "the popup", "主窗口";
@@ -49,7 +56,6 @@ clip_core::messages! {
     bad_hotkey => "Invalid shortcut. Try Ctrl+` or Ctrl+Alt+Space.", "快捷键无效，请尝试 Ctrl+` 或 Ctrl+Alt+Space。";
     win_v => "Windows 11 24H2 reserves Win+V for clipboard history. Disable history in Settings → System → Clipboard or use Ctrl+` or Ctrl+Alt+Space.", "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。";
     registration(key: crate::Hotkey) => "Cannot register {key}. Check other apps’ shortcuts or edit config.toml.", "{key} 注册失败，请检查其他程序的全局快捷键或修改 config.toml。";
-    queue_disabled(error: crate::Error) => "Queue shortcut disabled. Check queue_hotkey. {error}", "粘贴队列热键未启用，请检查 queue_hotkey。{error}";
 
     popup_invalid => "Invalid popup", "弹窗无效";
     popup_owner => "Popup belongs to another process", "弹窗属于其他进程";

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use clip_core::model::PasteTransform;
 use clip_store::{Group, Sticky};
-use clip_win32::PasteMode;
+use clip_win32::{Config, Hotkey as Chord, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::Modifiers;
 
 use crate::history::Paste;
@@ -23,6 +23,8 @@ pub(super) enum Command {
     Jump(usize),
     New,
     Rename,
+    EditText,
+    SaveImage,
     MoveGroup,
     Delete,
     MoveItems,
@@ -46,74 +48,101 @@ pub(super) enum Command {
     Escape,
 }
 
-pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
+pub(super) fn chord(key: &str, m: Modifiers) -> clip_win32::Result<Chord> {
+    Chord::from_key(key, m.control, m.alt, m.shift, m.platform)
+}
+
+pub(super) fn shortcut(config: &Config, key: &str, m: Modifiers) -> Option<Command> {
     use Command::*;
-    use PasteMode::*;
     if m.platform || m.function {
         return None;
     }
-    Some(match (key, m.control, m.alt, m.shift) {
+    let navigation = match (key, m.control, m.alt, m.shift) {
         ("up", false, false, shift) => Move(-1, shift),
         ("down", false, false, shift) => Move(1, shift),
         ("pageup", false, false, shift) => PageBy(-1, shift),
         ("pagedown", false, false, shift) => PageBy(1, shift),
         ("home", true, false, shift) => Move(isize::MIN, shift),
         ("end", true, false, shift) => Move(isize::MAX, shift),
-        ("p", true, false, false) => Move(-1, false),
-        ("p", true, false, true) => PinnedOnly,
-        ("n", true, false, false) => Move(1, false),
         ("escape", false, false, false) => Escape,
-        ("enter", false, false, false) => Choose(None, Paste::new(Original)),
-        ("enter", false, false, true) => Choose(None, Paste::new(PlainText)),
-        ("enter", true, false, false) => Choose(None, Paste::new(CopyOnly)),
-        ("enter", false, true, false) => Choose(None, Paste::new(AllFormats)),
-        ("enter", true, false, true) => Choose(
+        _ => {
+            if !m.shift
+                && let [digit @ b'1'..=b'9'] = key.as_bytes()
+            {
+                let index = usize::from(digit - b'1');
+                if m.control && m.alt {
+                    return Some(Jump(index));
+                }
+                if (m.control && config.keymap.numbers == NumberKeys::Ctrl)
+                    || (m.alt && config.keymap.numbers == NumberKeys::Alt)
+                {
+                    return Some(Choose(Some(index), Paste::new(PasteMode::Original)));
+                }
+            }
+            return command(
+                config.keymap.action(chord(key, m).ok()?)?,
+                config.plain_text,
+            );
+        }
+    };
+    Some(navigation)
+}
+
+pub(super) fn command(action: Shortcut, plain_default: bool) -> Option<Command> {
+    use Command::*;
+    use Shortcut as S;
+    Some(match action {
+        S::History | S::Queue | S::PlainLatest | S::Pause => return None,
+        S::Next => Move(1, false),
+        S::Prev => Move(-1, false),
+        S::Paste => Choose(None, Paste::new(PasteMode::Original)),
+        S::Plain => Choose(
+            None,
+            Paste::new(if plain_default {
+                PasteMode::AllFormats
+            } else {
+                PasteMode::PlainText
+            }),
+        ),
+        S::Copy => Choose(None, Paste::new(PasteMode::CopyOnly)),
+        S::AllFormats => Choose(None, Paste::new(PasteMode::AllFormats)),
+        S::Reverse => Choose(
             None,
             Paste {
                 reverse: true,
-                ..Paste::new(Original)
+                ..Paste::new(PasteMode::Original)
             },
         ),
-        ("space", true, false, false) => Select,
-        ("f10", false, false, true) => Menu,
-        ("v", true, false, true) => Special,
-        ("g", true, false, false) => Groups,
-        ("up", false, true, false) => Parent,
-        ("left", false, true, false) => Previous,
-        ("f7", true, false, false) => New,
-        ("f2", false, false, false) => Rename,
-        ("m", true, false, true) => MoveGroup,
-        ("delete", true, false, false) => Delete,
-        ("m", true, false, false) => MoveItems,
-        ("t", true, false, false) => Pin,
-        ("up", true, false, true) => ShiftPin(Sticky::Up),
-        ("down", true, false, true) => ShiftPin(Sticky::Down),
-        ("d", true, false, false) => Keep,
-        ("f4", false, false, false) => Alias,
-        ("q", false, true, false) => AliasSearch,
-        ("f6", false, false, false) => Hotkey,
-        ("o", true, false, false) => Import,
-        ("f3", false, false, false) => Preview,
-        ("0", true, false, false) => Zoom,
-        ("i", true, false, false) => PinImage,
-        ("r", true, false, false) => Ocr,
-        ("c", true, false, true) => CopyOcr,
-        ("q", true, false, false) => QueueAdd,
-        ("q", true, false, true) => QueuePanel,
-        ("l", true, false, true) => Vault,
-        (",", true, false, false) => Settings,
-        (key, ctrl, alt, false) if ctrl || alt => {
-            let [digit @ b'1'..=b'9'] = key.as_bytes() else {
-                return None;
-            };
-            let index = usize::from(digit - b'1');
-            if ctrl && alt {
-                Jump(index)
-            } else {
-                Choose(Some(index), Paste::new(Original))
-            }
-        }
-        _ => return None,
+        S::PinUp => ShiftPin(Sticky::Up),
+        S::PinDown => ShiftPin(Sticky::Down),
+        S::Edit => EditText,
+        S::Select => Select,
+        S::Menu => Menu,
+        S::Special => Special,
+        S::Groups => Groups,
+        S::Parent => Parent,
+        S::Previous => Previous,
+        S::New => New,
+        S::Rename => Rename,
+        S::MoveGroup => MoveGroup,
+        S::Delete => Delete,
+        S::MoveItems => MoveItems,
+        S::Pin => Pin,
+        S::PinnedOnly => PinnedOnly,
+        S::Keep => Keep,
+        S::Alias => Alias,
+        S::AliasSearch => AliasSearch,
+        S::Hotkey => Hotkey,
+        S::Import => Import,
+        S::Preview => Preview,
+        S::Zoom => Zoom,
+        S::PinImage => PinImage,
+        S::Ocr => Ocr,
+        S::CopyOcr => CopyOcr,
+        S::QueueAdd => QueueAdd,
+        S::QueuePanel => QueuePanel,
+        S::Vault => Vault,
+        S::Settings => Settings,
     })
 }
 
@@ -228,6 +257,8 @@ mod tests {
 
     #[test]
     fn navigation_and_editing_are_exact_chords() {
+        let config = Config::default();
+        let shortcut = |key: &str, m| shortcut(&config, key, m);
         let plain = Modifiers::default();
         let ctrl = Modifiers {
             control: true,
@@ -267,9 +298,10 @@ mod tests {
             Some(Choose(None, Paste { reverse: true, .. }))
         ));
         for digit in 1..=9 {
-            for modifier in [ctrl, alt] {
+            assert_eq!(shortcut(&digit.to_string(), alt), None);
+            {
                 assert_eq!(
-                    shortcut(&digit.to_string(), modifier),
+                    shortcut(&digit.to_string(), ctrl),
                     Some(Choose(Some(digit - 1), Paste::new(Original)))
                 );
             }
@@ -296,6 +328,45 @@ mod tests {
         assert_eq!(shortcut("q", alt), Some(AliasSearch));
         assert_eq!(shortcut("d", ctrl), Some(Keep));
         assert_eq!(shortcut("up", both), Some(ShiftPin(Sticky::Up)));
+    }
+
+    #[test]
+    fn remaps_replace_old_keys_and_reverse_plain_default() -> clip_win32::Result<()> {
+        let plain = Modifiers::default();
+        let alt = Modifiers { alt: true, ..plain };
+        let mut config = Config::parse("plain_text=true\n[keymap]\npreview='F8'\nnumbers='alt'")?;
+        assert_eq!(shortcut(&config, "f3", plain), None);
+        assert_eq!(shortcut(&config, "f8", plain), Some(Preview));
+        assert_eq!(shortcut(&config, "f2", plain), Some(EditText));
+        assert_eq!(
+            shortcut(
+                &config,
+                "enter",
+                Modifiers {
+                    shift: true,
+                    ..plain
+                }
+            ),
+            Some(Choose(None, Paste::new(AllFormats)))
+        );
+        assert_eq!(
+            shortcut(&config, "3", alt),
+            Some(Choose(Some(2), Paste::new(Original)))
+        );
+        config.keymap.numbers = NumberKeys::Off;
+        assert_eq!(shortcut(&config, "3", alt), None);
+        assert_eq!(
+            shortcut(
+                &config,
+                "3",
+                Modifiers {
+                    control: true,
+                    ..plain
+                }
+            ),
+            None
+        );
+        Ok(())
     }
 
     #[test]

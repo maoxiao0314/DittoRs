@@ -161,10 +161,19 @@ pub enum Edit {
     Keep(i64, bool),
     Alias(i64, Option<String>),
     Bind(i64, Option<String>),
+    ReadText(i64, Sender<clip_store::Result<String>>),
+    SaveText(
+        i64,
+        zeroize::Zeroizing<String>,
+        bool,
+        Sender<clip_store::Result<i64>>,
+    ),
 }
 
 pub enum Job {
     Capture(Box<ClipItem>),
+    Prune(usize, u32),
+    PlainLatest(u64),
     Enqueue(Vec<i64>),
     Index(i64, String, Recognition),
     Copy(i64),
@@ -251,7 +260,7 @@ impl Writer {
         Ok(())
     }
 
-    fn edit(&mut self, db: &mut Store, change: Edit) -> Result<Message> {
+    fn edit(&mut self, db: &mut Store, change: Edit) -> Result<Option<Message>> {
         use Edit::*;
         let groups = matches!(change, Create(..) | Rename(..) | MoveGroup(..) | Delete(_));
         let mut enter = None;
@@ -271,17 +280,66 @@ impl Writer {
             Keep(id, value) => db.set_keep(id, value)?,
             Alias(id, name) => db.set_alias(id, name.as_deref())?,
             Bind(id, value) => self.bind_item(db, id, value)?,
+            ReadText(id, reply) => {
+                let _ = reply.try_send(db.editable_text(id));
+                return Ok(None);
+            }
+            SaveText(id, text, as_new, reply) => {
+                let result = db.edit_text(id, &text, as_new);
+                let changed = result.is_ok();
+                let _ = reply.try_send(result);
+                return Ok(changed.then_some(Message::Changed));
+            }
         }
-        Ok(if groups {
+        Ok(Some(if groups {
             Message::Groups(db.groups()?, enter)
         } else {
             Message::Changed
-        })
+        }))
+    }
+
+    fn prune(&mut self, db: &mut Store, items: usize, days: u32) -> Result<Option<Message>> {
+        let removed = db.prune(items, days, jiff::Timestamp::now().as_millisecond());
+        if !self.active.is_empty() {
+            let registered: std::collections::HashSet<_> =
+                db.hotkeys()?.into_iter().map(|(id, _)| id).collect();
+            self.active.retain(|&id, _| {
+                if registered.contains(&id) {
+                    return true;
+                }
+                if let Err(error) = (self.bind)(id, None) {
+                    let _ = self
+                        .ui
+                        .try_send(Message::Error(t::binding_failed(id, error)));
+                    return true;
+                }
+                false
+            });
+        }
+        Ok((removed? > 0).then_some(Message::Changed))
     }
 
     fn process(&mut self, db: &mut Store, job: Job) {
-        let result: Result<Message> = (|| {
-            Ok(match job {
+        let result: Result<Option<Message>> = (|| {
+            Ok(Some(match job {
+                Job::Prune(items, days) => return self.prune(db, items, days),
+                Job::PlainLatest(session) => {
+                    let mut ids = Vec::new();
+                    let mode = PasteMode::PlainText;
+                    let item = (|| {
+                        let id = db
+                            .latest_id()?
+                            .ok_or(clip_win32::Error::Invalid(t::no_history()))?;
+                        ids.push(id);
+                        load(db, &ids, Paste::new(mode), "")
+                    })();
+                    Message::Loaded {
+                        ids,
+                        session,
+                        mode,
+                        item,
+                    }
+                }
                 Job::Capture(item) => {
                     let ids = db.insert_batch(std::slice::from_ref(&item))?;
                     if item.primary_kind == clip_core::model::FormatKind::Image {
@@ -323,13 +381,13 @@ impl Writer {
                     session,
                     mode: paste.mode,
                 },
-                Job::Edit(edit) => self.edit(db, edit)?,
+                Job::Edit(edit) => return self.edit(db, edit),
                 Job::Import(_) => Message::Error(t::import_busy().into()),
-            })
+            }))
         })();
-        let _ = self
-            .ui
-            .try_send(result.unwrap_or_else(|e| Message::Error(e.to_string())));
+        if let Some(message) = result.unwrap_or_else(|e| Some(Message::Error(e.to_string()))) {
+            let _ = self.ui.try_send(message);
+        }
     }
 
     fn run(mut self, mut db: Store, jobs: Receiver<Job>) {
@@ -419,6 +477,34 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pruning_unbinds_deleted_items_and_latest_ignores_pins() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let ids = db.insert_batch(&["discard", "pinned", "latest"].map(ClipItem::text))?;
+        db.set_sticky(ids[1], Sticky::Top)?;
+        let (ui, events) = async_channel::unbounded();
+        let (changes, bound) = mpsc::channel();
+        let mut writer = Writer {
+            ui,
+            active: HashMap::new(),
+            bind: Box::new(move |id, key| {
+                changes.send((id, key)).unwrap();
+                Ok(())
+            }),
+        };
+        writer.bind_item(&db, ids[0], Some("Ctrl+F5".into()))?;
+        writer.process(&mut db, Job::Prune(1, 0));
+        assert!(matches!(events.try_recv(), Ok(Message::Changed)));
+        assert_eq!(bound.try_iter().last(), Some((ids[0], None)));
+        assert!(writer.active.is_empty());
+        writer.process(&mut db, Job::PlainLatest(4));
+        assert!(
+            matches!(events.try_recv(), Ok(Message::Loaded {session:4, ids: found, mode: PasteMode::PlainText, item: Ok(_), ..}) if found == [ids[2]])
+        );
+        Ok(())
+    }
 
     #[test]
     fn restoring_invalid_shortcuts_does_not_echo_the_stored_value() -> Result<()> {

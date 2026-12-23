@@ -1,0 +1,240 @@
+use super::{ButtonStyle, Edit, FormatKind, Message, QuickPasteWindow, action_button};
+use crate::{
+    design,
+    i18n::{self as t, editor as tr},
+};
+use gpui_kit::{
+    component::{
+        ActiveTheme,
+        input::{Textarea, TextareaState},
+    },
+    *,
+};
+use zeroize::Zeroizing;
+
+pub(super) struct TextEdit {
+    id: i64,
+    input: Option<Entity<TextareaState>>,
+    // Closing the editor drops the receiver, so a late reply cannot reopen a stale draft.
+    pending: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Save,
+    SaveAs,
+    Cancel,
+}
+
+fn edit_key(key: &Keystroke, composing: bool) -> Option<Action> {
+    let m = key.modifiers;
+    if composing || m.platform || m.function || m.alt {
+        return None;
+    }
+    match (key.key.as_str(), m.control, m.shift) {
+        ("escape", false, false) => Some(Action::Cancel),
+        ("s", true, false) => Some(Action::Save),
+        ("s", true, true) => Some(Action::SaveAs),
+        _ => None,
+    }
+}
+
+impl QuickPasteWindow {
+    pub(super) fn save_image(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self
+            .get(self.selected)
+            .filter(|r| r.kind == FormatKind::Image)
+        {
+            let _ = self.ui.try_send(Message::SaveImage(row.id));
+        } else {
+            self.warn(t::select_image().into(), cx);
+        }
+    }
+
+    pub(super) fn edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .get(self.selected)
+            .filter(|r| self.selection.ids.len() < 2 && r.kind.is_text())
+            .map(|r| r.id)
+        else {
+            self.warn(tr::select_text().into(), cx);
+            return;
+        };
+        let (reply, result) = async_channel::bounded(1);
+        let _ = self.ui.try_send(Message::Edit(Edit::ReadText(id, reply)));
+        let pending = cx.spawn_in(window, async move |view, cx| {
+            let response = receive(result).await;
+            let _ = view.update_in(cx, |this, window, cx| match response {
+                Ok(text) => {
+                    let Some(edit) = &mut this.text_edit else {
+                        return;
+                    };
+                    edit.input =
+                        Some(cx.new(|cx| TextareaState::new(window, cx).default_value(text)));
+                    edit.pending = None;
+                    this.focus_text_edit(window, cx);
+                }
+                Err(error) => {
+                    this.text_edit = None;
+                    this.focus(window, cx);
+                    this.warn(error, cx);
+                }
+            });
+        });
+        self.text_edit = Some(TextEdit {
+            id,
+            input: None,
+            pending: Some(pending),
+        });
+        self.selection.clear(self.selected);
+        self.focus_text_edit(window, cx);
+    }
+
+    pub(super) fn focus_text_edit(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.text_edit.as_ref().and_then(|edit| edit.input.as_ref()) {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            window.focus(&self.modal, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn text_edit_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composing = self
+            .text_edit
+            .as_ref()
+            .and_then(|e| e.input.as_ref())
+            .is_some_and(|input| input.read(cx).is_composing());
+        if let Some(action) = edit_key(key, composing) {
+            cx.stop_propagation();
+            window.prevent_default();
+            self.finish_edit(action, window, cx);
+        }
+    }
+
+    fn finish_edit(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.text_edit else {
+            return;
+        };
+        if edit.pending.is_some() && edit.input.is_some() {
+            return;
+        }
+        if action == Action::Cancel {
+            self.text_edit = None;
+            self.focus(window, cx);
+            return;
+        }
+        let Some(input) = &edit.input else { return };
+        let text = Zeroizing::new(input.read(cx).text().to_string());
+        let (reply, result) = async_channel::bounded(1);
+        let _ = self.ui.try_send(Message::Edit(Edit::SaveText(
+            edit.id,
+            text,
+            action == Action::SaveAs,
+            reply,
+        )));
+        edit.pending = Some(cx.spawn_in(window, async move |view, cx| {
+            let response = receive(result).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if let Err(error) = response {
+                    if let Some(edit) = &mut this.text_edit {
+                        edit.pending = None;
+                        this.focus_text_edit(window, cx);
+                        this.warn(error, cx);
+                    }
+                } else {
+                    this.text_edit = None;
+                    this.focus(window, cx);
+                    this.status(tr::saved().into(), cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn text_edit_panel(&self, edit: &TextEdit, cx: &Context<Self>) -> AnyElement {
+        let button = |label, style, action| {
+            action_button(label, style, cx).on_click(cx.listener(move |this, _, window, cx| {
+                this.finish_edit(action, window, cx);
+            }))
+        };
+        let busy = edit.pending.is_some();
+        let mut footer = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .flex_wrap();
+        if busy && edit.input.is_some() {
+            footer = footer.child(tr::saving());
+        } else {
+            footer = footer.child(button(
+                t::popup::cancel(),
+                ButtonStyle::Normal,
+                Action::Cancel,
+            ));
+            if !busy {
+                footer = footer
+                    .child(button(tr::save_as(), ButtonStyle::Normal, Action::SaveAs))
+                    .child(button(t::popup::save(), ButtonStyle::Primary, Action::Save));
+            }
+        }
+        let body = div().flex_1().min_h_0().w_full().font(design::mono());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(16.))
+            .gap(px(12.))
+            .track_focus(&self.modal)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr::edit_text()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr::text_only()),
+            )
+            .child(match &edit.input {
+                None => body.child(t::loading()),
+                Some(input) => body.child(Textarea::new(input).h(relative(1.)).disabled(busy)),
+            })
+            .child(footer)
+            .into_any_element()
+    }
+}
+
+async fn receive<T>(
+    reply: async_channel::Receiver<clip_store::Result<T>>,
+) -> std::result::Result<T, String> {
+    reply
+        .recv()
+        .await
+        .map_err(|_| tr::unavailable().to_owned())?
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Keystroke, edit_key};
+
+    #[test]
+    fn editor_leaves_multiline_input_and_ime_commands_alone() {
+        let key = |s| Keystroke::parse(s).expect("valid keystroke");
+        assert_eq!(edit_key(&key("enter"), false), None);
+        assert_eq!(edit_key(&key("ctrl-s"), false), Some(Action::Save));
+        assert_eq!(edit_key(&key("ctrl-shift-s"), false), Some(Action::SaveAs));
+        assert_eq!(edit_key(&key("escape"), false), Some(Action::Cancel));
+        assert_eq!(edit_key(&key("escape"), true), None);
+        assert_eq!(edit_key(&key("ctrl-s"), true), None);
+        assert_eq!(edit_key(&key("ctrl-alt-s"), false), None);
+    }
+}

@@ -80,6 +80,7 @@ impl QuickPasteWindow {
             .filter(|_| {
                 self.active
                     && self.preview_open
+                    && self.text_edit.is_none()
                     && !self.private.open
                     && self.settings.focus.is_none()
             })
@@ -319,7 +320,11 @@ impl QuickPasteWindow {
         cx.stop_propagation();
         let ctrl = key.modifiers.control;
         match key.key.as_str() {
-            "q" if ctrl && key.modifiers.shift => self.queue_panel = false,
+            _ if super::actions::shortcut(&self.config, &key.key, key.modifiers)
+                == Some(super::Command::QueuePanel) =>
+            {
+                self.queue_panel = false
+            }
             "escape" => self.queue_panel = false,
             "delete" if self.queue.clear() => {
                 self.queue_cursor = 0;

@@ -17,7 +17,13 @@ use crate::{Message, preferences::Change};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
-pub fn settings(dir: &Path) -> Result<(Config, String)> {
+/// The text of the exact disk revision accepted by the running daemon.
+pub struct Settings {
+    pub active: Config,
+    disk: String,
+}
+
+pub fn settings(dir: &Path) -> Result<Settings> {
     fs::create_dir_all(dir)?;
     let path = dir.join("config.toml");
     match fs::File::create_new(&path) {
@@ -26,7 +32,10 @@ pub fn settings(dir: &Path) -> Result<(Config, String)> {
         Err(e) => return Err(e.into()),
     }
     let text = fs::read_to_string(path)?;
-    Ok((Config::parse(&text)?, text))
+    Ok(Settings {
+        active: Config::parse(&text)?,
+        disk: text,
+    })
 }
 
 pub struct SettingsWatcher {
@@ -45,7 +54,7 @@ impl SettingsWatcher {
 
 pub fn watch(
     dir: &Path,
-    (mut active, mut last_applied): (Config, String),
+    mut settings: Settings,
     apply: impl Fn(Config) -> clip_win32::Result<()> + Send + 'static,
     ui: Sender<Message>,
 ) -> Result<SettingsWatcher> {
@@ -78,7 +87,15 @@ pub fn watch(
     thread::Builder::new()
         .name("config-reload".into())
         .spawn(move || {
-            while let Ok(mut change) = rx.recv() {
+            let mut reconcile = false;
+            loop {
+                let mut change = if std::mem::take(&mut reconcile) {
+                    None
+                } else if let Ok(change) = rx.recv() {
+                    change
+                } else {
+                    return;
+                };
                 // Coalesce file system events, but never delay or discard an edit from the UI.
                 while change.is_none() {
                     match rx.recv_timeout(Duration::from_millis(200)) {
@@ -91,9 +108,16 @@ pub fn watch(
                 let reload = || -> Result<Option<(Config, String)>> {
                     let source = fs::read_to_string(&path)?;
                     if let Some((_, edit)) = change {
-                        return edit.save(&path, &source, &active, &apply).map(Some);
+                        if settings.disk != source {
+                            return Err(
+                                clip_win32::Error::Invalid(t::settings::external_edit()).into()
+                            );
+                        }
+                        return edit
+                            .save(&path, &source, &settings.active, &apply)
+                            .map(Some);
                     }
-                    if last_applied == source {
+                    if settings.disk == source {
                         return Ok(None);
                     }
                     let config = Config::parse(&source)?;
@@ -102,13 +126,19 @@ pub fn watch(
                 };
                 let message = match reload() {
                     Ok(Some((config, text))) => {
-                        active = config.clone();
-                        last_applied = text;
+                        settings = Settings {
+                            active: config.clone(),
+                            disk: text,
+                        };
                         Message::Configured(revision, Box::new(config))
                     }
                     Ok(None) => continue,
                     Err(e) => match revision {
-                        Some(id) => Message::PreferenceFailed(id, t::save_failed(e)),
+                        Some(id) => {
+                            // The edit may have consumed the only notification of an external save.
+                            reconcile = true;
+                            Message::PreferenceFailed(id, t::save_failed(e))
+                        }
                         None => Message::Error(t::reload_failed(e)),
                     },
                 };
@@ -131,10 +161,10 @@ mod tests {
     fn first_launch_creates_config_and_never_overwrites_the_users_file() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("config.toml");
-        assert!(settings(dir.path())?.0.hide_on_blur);
+        assert!(settings(dir.path())?.active.hide_on_blur);
         assert_eq!(fs::read_to_string(&path)?, DEFAULT_CONFIG);
         fs::write(&path, "hide_on_blur = false")?;
-        assert!(!settings(dir.path())?.0.hide_on_blur);
+        assert!(!settings(dir.path())?.active.hide_on_blur);
         fs::write(&path, "anchor = 'unknown'")?;
         assert!(settings(dir.path()).is_err());
         assert_eq!(fs::read_to_string(&path)?, "anchor = 'unknown'");
@@ -158,6 +188,33 @@ mod tests {
             tx,
         )?;
         assert!(!changes.recv_timeout(Duration::from_secs(5))?);
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_disk_change_wins_and_is_reloaded_even_if_events_coalesce() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = settings(dir.path())?;
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "theme='dark' # external")?;
+        let (ui, events) = async_channel::unbounded();
+        let watcher = watch(dir.path(), state, |_| Ok(()), ui)?;
+        watcher.change(12, Change::Toggle("plain_text", true))?;
+        let mut rejected = false;
+        let mut reloaded = false;
+        let start = std::time::Instant::now();
+        while !(rejected && reloaded) && start.elapsed() < Duration::from_secs(4) {
+            match events.try_recv() {
+                Ok(Message::PreferenceFailed(12, _)) => rejected = true,
+                Ok(Message::Configured(None, cfg)) => {
+                    reloaded = cfg.theme == clip_win32::ThemeMode::Dark
+                }
+                Ok(_) => break,
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert!(reloaded && rejected);
+        assert_eq!(fs::read_to_string(file)?, "theme='dark' # external");
         Ok(())
     }
 
@@ -235,7 +292,7 @@ mod tests {
         assert!(
             matches!(next(), Message::Configured(Some(5), c) if c.language == clip_core::i18n::Locale::En)
         );
-        let (saved, _) = settings(dir.path())?;
+        let saved = settings(dir.path())?.active;
         assert_eq!(saved.language, clip_core::i18n::Locale::En);
         assert!(!saved.hide_on_blur && saved.plain_text);
         assert_eq!(saved.hotkey.to_string(), "Ctrl+F9");

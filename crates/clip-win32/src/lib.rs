@@ -7,14 +7,17 @@ pub mod drag;
 pub mod drop_files;
 mod hotkeys;
 mod i18n;
+mod keymap;
 pub mod ocr;
 mod popup;
 mod pump;
+mod save_dialog;
 pub mod startup;
 mod target;
 mod worker;
 
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -27,7 +30,11 @@ use clip_core::model::ClipItem;
 use thiserror::Error;
 
 pub use clipboard::PasteGuard;
-pub use config::{Colors, Config, Hotkey, PasteKeys, PasteRule, ThemeMode, resolve_language};
+pub use config::{
+    Colors, Config, Density, MiddleClick, PasteKeys, PasteRule, ThemeMode, config_fields,
+    normalize_process, resolve_language,
+};
+pub use keymap::{Hotkey, Keymap, NumberKeys, Shortcut};
 pub use popup::{Anchor, Popup, show_error};
 pub use pump::Controls;
 pub use target::{Placement, Target, enable_dpi, process_permissions, snapshot};
@@ -111,6 +118,11 @@ pub enum Event {
     },
     Ignored,
     Hotkey(Target),
+    PauseHotkey,
+    PlainHotkey {
+        target: Target,
+        sequence: u32,
+    },
     QueueHotkey {
         target: Target,
         sequence: u32,
@@ -151,17 +163,24 @@ pub struct Daemon {
 
 impl Daemon {
     /// Check registration and release everything without opening the clipboard.
-    pub fn probe(hotkey: Hotkey, queue: Hotkey) -> Result<(Status, Option<String>)> {
+    pub fn probe(config: &Config) -> Result<(Status, BTreeMap<Shortcut, String>)> {
         enable_dpi()?;
         let (events, _) = mpsc::channel();
         let (commands, _) = mpsc::channel();
-        let (probe, status) = pump::Thread::start(hotkey, pump::Mode::Probe, commands, events)?;
-        let queue_conflict = probe
-            .controls
-            .bind(0, Some(queue))
-            .err()
-            .map(|e| e.to_string());
-        Ok((status, queue_conflict))
+        let (probe, status) =
+            pump::Thread::start(config.hotkey, pump::Mode::Probe, commands, events)?;
+        let mut conflicts = BTreeMap::new();
+        for (id, action) in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(key) = config.shortcut(action)
+                && let Err(error) = probe.controls.bind(id as i64, Some(key))
+            {
+                conflicts.insert(action, error.to_string());
+            }
+        }
+        Ok((status, conflicts))
     }
 
     pub fn start(config: Config) -> Result<Self> {
@@ -181,7 +200,7 @@ impl Daemon {
         enable_dpi()?;
         let gate = worker::CaptureGate::default();
         let mode = if capture.is_some() {
-            pump::Mode::App(gate.clone(), config.queue_hotkey)
+            pump::Mode::App(gate.clone(), Box::new(config.clone()))
         } else {
             pump::Mode::Watch
         };

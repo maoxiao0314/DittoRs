@@ -1,21 +1,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
-    str::FromStr,
     time::Duration,
 };
 
+use crate::{
+    Anchor, Error, Result, i18n,
+    keymap::{Hotkey, Keymap, KeymapSettings, Shortcut},
+};
 use clip_core::{
     i18n::{Language, Locale},
     policy::CapturePolicy,
     privacy::SensitivePolicy,
 };
 use serde::Deserialize;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1, VK_F24, VK_OEM_3, VK_SPACE,
-};
-
-use crate::{Anchor, Error, Result, i18n};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum PasteKeys {
@@ -33,81 +30,31 @@ pub struct PasteRule {
     pub delay_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hotkey {
-    pub modifiers: u32,
-    pub vk: u32,
-}
-
-const MODIFIERS: [(&str, u32); 4] = [
-    ("Ctrl", MOD_CONTROL.0),
-    ("Alt", MOD_ALT.0),
-    ("Shift", MOD_SHIFT.0),
-    ("Win", MOD_WIN.0),
-];
-
-impl FromStr for Hotkey {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let invalid = || Error::Config(i18n::bad_hotkey().into());
-        let mut parts = value.split('+').map(str::trim);
-        let key = parts.next_back().ok_or_else(invalid)?.to_ascii_uppercase();
-        let mut modifiers = 0;
-        for part in parts {
-            let &(_, mask) = MODIFIERS
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(part))
-                .ok_or_else(invalid)?;
-            if modifiers & mask != 0 {
-                return Err(invalid());
-            }
-            modifiers |= mask;
+impl PasteKeys {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CtrlV => "Ctrl+V",
+            Self::CtrlShiftV => "Ctrl+Shift+V",
+            Self::ShiftInsert => "Shift+Insert",
         }
-        if modifiers == 0
-            || (key == "V"
-                && (modifiers == MOD_CONTROL.0 || modifiers == (MOD_CONTROL | MOD_SHIFT).0))
-        {
-            return Err(invalid());
-        }
-        let vk = match key.as_str() {
-            "`" => VK_OEM_3.0,
-            "SPACE" => VK_SPACE.0,
-            _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
-                u16::from(key.as_bytes()[0])
-            }
-            _ => {
-                let n = key
-                    .strip_prefix('F')
-                    .and_then(|s| s.parse::<u16>().ok())
-                    .filter(|n| (1..=24).contains(n))
-                    .ok_or_else(invalid)?;
-                VK_F1.0 + n - 1
-            }
-        };
-        Ok(Self {
-            modifiers,
-            vk: u32::from(vk),
-        })
     }
 }
 
-impl fmt::Display for Hotkey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (name, mask) in MODIFIERS {
-            if self.modifiers & mask != 0 {
-                write!(f, "{name}+")?;
-            }
-        }
-        match self.vk {
-            vk if vk == u32::from(VK_OEM_3.0) => f.write_str("`"),
-            vk if vk == u32::from(VK_SPACE.0) => f.write_str("Space"),
-            vk if (u32::from(VK_F1.0)..=u32::from(VK_F24.0)).contains(&vk) => {
-                write!(f, "F{}", vk - u32::from(VK_F1.0) + 1)
-            }
-            vk => write!(f, "{}", char::from_u32(vk).unwrap_or('?')),
-        }
-    }
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MiddleClick {
+    #[default]
+    Off,
+    PlainText,
+    Pin,
+}
+
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Standard,
+    Compact,
 }
 
 #[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -151,110 +98,161 @@ pub struct Colors {
     pub selection: Option<HexColor>,
 }
 
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub language: Locale,
-    pub separator: String,
-    pub theme: ThemeMode,
-    pub colors: Colors,
-    pub anchor: Anchor,
-    pub hide_on_blur: bool,
-    pub policy: CapturePolicy,
-    pub hotkey: Hotkey,
-    pub queue_hotkey: Hotkey,
-    pub sensitive_policy: SensitivePolicy,
-    pub ephemeral_ttl: Duration,
-    pub vault_timeout: Duration,
-    pub ocr_enabled: bool,
-    pub preview: bool,
-    pub plain_text: bool,
-    app_rules: BTreeMap<String, PasteRule>,
-}
+// The wire names, runtime fields and defaults live together. Only fields that
+// need unit conversion, merging or legacy aliases have separate representations.
+macro_rules! schema {
+    (shared {$($field:ident : $ty:ty = $value:expr,)*}
+     wire {$($wire:ident : $wire_ty:ty,)*}) => {
+        #[derive(Deserialize, Default)]
+        #[serde(default, deny_unknown_fields)]
+        struct Settings {
+            $($field: Option<$ty>,)*
+            $($wire: $wire_ty,)*
+        }
 
-impl Default for Config {
-    fn default() -> Self {
-        let apps = [
-            "chrome.exe",
-            "msedge.exe",
-            "firefox.exe",
-            "brave.exe",
-            "opera.exe",
-            "excel.exe",
-        ];
-        let policy = CapturePolicy {
-            app_debounce: apps
-                .map(|app| (app.into(), Duration::from_millis(80)))
-                .into(),
-            ..Default::default()
-        };
-        use PasteKeys::*;
-        let app_rules = [
-            ("windowsterminal.exe", CtrlShiftV, 0),
-            ("mintty.exe", ShiftInsert, 0),
-            ("pwsh.exe", ShiftInsert, 0),
-            ("cmd.exe", ShiftInsert, 0),
-            ("mstsc.exe", CtrlV, 100),
-            ("vmware.exe", CtrlV, 100),
-        ]
-        .into_iter()
-        .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
-        .collect();
-        Self {
-            separator: "\r\n".into(),
-            language: Locale::Auto,
-            theme: ThemeMode::System,
-            colors: Colors::default(),
-            anchor: Anchor::Caret,
-            hide_on_blur: true,
-            policy,
-            hotkey: Hotkey {
-                modifiers: MOD_CONTROL.0,
-                vk: u32::from(VK_OEM_3.0),
-            },
-            queue_hotkey: Hotkey {
-                modifiers: (MOD_CONTROL | MOD_SHIFT).0,
-                vk: u32::from(b'G'),
-            },
-            sensitive_policy: SensitivePolicy::Skip,
-            ephemeral_ttl: Duration::from_secs(60),
-            vault_timeout: Duration::from_secs(300),
-            ocr_enabled: true,
-            preview: false,
-            plain_text: false,
-            app_rules,
+        /// TOML names shared by the parser and comment-preserving settings editor.
+        pub mod config_fields {
+            $(pub const fn $field() -> &'static str { stringify!($field) })*
+            $(pub const fn $wire() -> &'static str { stringify!($wire) })*
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct Config {
+            $(pub $field: $ty,)*
+            pub policy: CapturePolicy,
+            pub hotkey: Hotkey,
+            pub queue_hotkey: Hotkey,
+            pub plain_hotkey: Option<Hotkey>,
+            pub pause_hotkey: Option<Hotkey>,
+            pub keymap: Keymap,
+            pub ephemeral_ttl: Duration,
+            pub vault_timeout: Duration,
+            app_rules: BTreeMap<String, PasteRule>,
+            disabled: BTreeSet<String>,
+        }
+
+        impl Default for Config {
+            fn default() -> Self {
+                let (policy, app_rules) = default_rules();
+                Self {
+                    $($field: $value,)*
+                    policy,
+                    app_rules,
+                    hotkey: Shortcut::History.default_key(),
+                    queue_hotkey: Shortcut::Queue.default_key(),
+                    plain_hotkey: None,
+                    pause_hotkey: None,
+                    keymap: Keymap::default(),
+                    ephemeral_ttl: Duration::from_secs(60),
+                    vault_timeout: Duration::from_secs(300),
+                    disabled: BTreeSet::new(),
+                }
+            }
+        }
+
+        impl Settings {
+            fn apply_fields(&mut self, config: &mut Config) {
+                $(if let Some(value) = self.$field.take() { config.$field = value; })*
+            }
         }
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
-struct Settings {
-    language: Locale,
-    separator: Option<String>,
-    theme: ThemeMode,
-    colors: Colors,
-    anchor: Anchor,
-    hide_on_blur: Option<bool>,
-    hotkey: Option<String>,
-    queue_hotkey: Option<String>,
-    sensitive_policy: SensitivePolicy,
-    ephemeral_ttl_secs: Option<u32>,
-    vault_timeout_secs: Option<u32>,
-    ocr_enabled: Option<bool>,
-    preview: bool,
-    plain_text: bool,
-    debounce_ms: Option<u32>,
-    max_format_bytes: Option<usize>,
-    max_total_bytes: Option<usize>,
-    blocked_apps: Vec<String>,
-    blocked_formats: Vec<String>,
-    custom_formats: Vec<String>,
-    app_rules: BTreeMap<String, AppRule>,
+schema! {
+    shared {
+        language: Locale = Locale::Auto,
+        separator: String = "\r\n".into(),
+        theme: ThemeMode = ThemeMode::System,
+        colors: Colors = Colors::default(),
+        anchor: Anchor = Anchor::Caret,
+        hide_on_blur: bool = true,
+        sensitive_policy: SensitivePolicy = SensitivePolicy::Skip,
+        ocr_enabled: bool = true,
+        preview: bool = false,
+        plain_text: bool = false,
+        single_click: bool = false,
+        middle_click: MiddleClick = MiddleClick::Off,
+        remember_size: bool = true,
+        width: u32 = Self::DEFAULT_SIZE.0,
+        height: u32 = Self::DEFAULT_SIZE.1,
+        density: Density = Density::Standard,
+        show_numbers: bool = true,
+        max_days: u32 = 0,
+        max_items: usize = 0,
+    }
+    wire {
+        hotkey: Option<String>,
+        queue_hotkey: Option<String>,
+        hotkeys: BTreeMap<Shortcut, String>,
+        keymap: KeymapSettings,
+        ephemeral_ttl_secs: Option<u32>,
+        vault_timeout_secs: Option<u32>,
+        debounce_ms: Option<u32>,
+        max_format_bytes: Option<usize>,
+        max_total_bytes: Option<usize>,
+        ignore_unknown_source: bool,
+        blocked_apps: Vec<String>,
+        blocked_formats: Vec<String>,
+        custom_formats: Vec<String>,
+        app_rules: BTreeMap<String, AppRule>,
+    }
+}
+
+fn default_rules() -> (CapturePolicy, BTreeMap<String, PasteRule>) {
+    let apps = [
+        "brave.exe",
+        "chrome.exe",
+        "excel.exe",
+        "firefox.exe",
+        "msedge.exe",
+        "opera.exe",
+    ];
+    let policy = CapturePolicy {
+        app_debounce: apps
+            .map(|app| (app.into(), Duration::from_millis(80)))
+            .into(),
+        ..Default::default()
+    };
+    use PasteKeys::*;
+    let mut app_rules: BTreeMap<String, PasteRule> = [
+        ("windowsterminal.exe", CtrlShiftV, 0),
+        ("mintty.exe", ShiftInsert, 0),
+        ("pwsh.exe", ShiftInsert, 0),
+        ("cmd.exe", ShiftInsert, 0),
+        ("mstsc.exe", CtrlV, 100),
+        ("vmware.exe", CtrlV, 100),
+    ]
+    .into_iter()
+    .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
+    .collect();
+    for name in apps {
+        app_rules.insert(
+            name.into(),
+            PasteRule {
+                keys: CtrlV,
+                delay_ms: 0,
+            },
+        );
+    }
+    (policy, app_rules)
+}
+
+pub fn normalize_process(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(Error::Config(i18n::invalid_process().into()));
+    }
+    Ok(name.to_lowercase())
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppRule {
+    #[serde(default)]
+    disabled: bool,
     keys: Option<PasteKeys>,
     delay_ms: Option<u32>,
     debounce_ms: Option<u32>,
@@ -266,8 +264,20 @@ pub fn resolve_language(locale: Locale) -> Language {
 }
 
 impl Config {
+    pub const DEFAULT_SIZE: (u32, u32) = (660, 540);
+
+    pub fn popup_size(&self) -> (u32, u32) {
+        if self.remember_size {
+            (self.width, self.height)
+        } else {
+            Self::DEFAULT_SIZE
+        }
+    }
+
+    pub const MIN_SIZE: (u32, u32) = (520, 360);
+    pub const MAX_SIZE: (u32, u32) = (8192, 8192);
     pub fn parse(text: &str) -> Result<Self> {
-        let s: Settings = toml::from_str(text).map_err(|e| {
+        let mut s: Settings = toml::from_str(text).map_err(|e| {
             // Parser diagnostics can echo an entire line of private configuration into a toast.
             let message = match e.span() {
                 Some(span) => {
@@ -281,33 +291,24 @@ impl Config {
             };
             Error::Config(message)
         })?;
-        let mut config = Self {
-            language: s.language,
-            theme: s.theme,
-            colors: s.colors,
-            anchor: s.anchor,
-            hide_on_blur: s.hide_on_blur.unwrap_or(true),
-            plain_text: s.plain_text,
-            sensitive_policy: s.sensitive_policy,
-            preview: s.preview,
-            ocr_enabled: s.ocr_enabled.unwrap_or(true),
-            ..Self::default()
-        };
-        if let Some(separator) = s.separator {
-            if separator.contains('\0') {
-                return Err(Error::Config(i18n::separator().into()));
-            }
-            config.separator = separator;
+        let mut config = Self::default();
+        s.apply_fields(&mut config);
+        if config.separator.contains('\0') {
+            return Err(Error::Config(i18n::separator().into()));
         }
-        if let Some(hotkey) = s.hotkey {
-            config.hotkey = hotkey.parse()?;
+        if !(Self::MIN_SIZE.0..=Self::MAX_SIZE.0).contains(&config.width)
+            || !(Self::MIN_SIZE.1..=Self::MAX_SIZE.1).contains(&config.height)
+        {
+            return Err(Error::Config(i18n::work_area().into()));
         }
-        if let Some(key) = s.queue_hotkey {
-            config.queue_hotkey = key.parse()?;
-        }
-        if config.queue_hotkey == config.hotkey {
-            return Err(Error::Config(i18n::same_hotkey().into()));
-        }
+        config.apply_shortcuts(
+            s.hotkeys,
+            s.keymap,
+            [
+                (Shortcut::History, s.hotkey),
+                (Shortcut::Queue, s.queue_hotkey),
+            ],
+        )?;
         for (ttl, seconds) in [
             (&mut config.ephemeral_ttl, s.ephemeral_ttl_secs),
             (&mut config.vault_timeout, s.vault_timeout_secs),
@@ -320,7 +321,15 @@ impl Config {
             }
         }
         let policy = &mut config.policy;
-        policy.blocked_apps = s.blocked_apps;
+        policy.ignore_unknown_source = s.ignore_unknown_source;
+        let mut blocked = BTreeSet::new();
+        for name in s.blocked_apps {
+            let name = normalize_process(&name)?;
+            if !blocked.insert(name.clone()) {
+                return Err(Error::Config(i18n::duplicate_block().into()));
+            }
+            policy.blocked_apps.push(name);
+        }
         policy.blocked_formats = s.blocked_formats;
         policy.custom_formats = s.custom_formats;
         if let Some(ms) = s.debounce_ms {
@@ -334,9 +343,18 @@ impl Config {
         }
         let mut configured = BTreeSet::new();
         for (app, entry) in s.app_rules {
-            let app = app.to_ascii_lowercase();
+            let app = normalize_process(&app)?;
             if !configured.insert(app.clone()) {
                 return Err(Error::Config(i18n::duplicate_app().into()));
+            }
+            if entry.disabled {
+                if entry.keys.is_some() || entry.delay_ms.is_some() || entry.debounce_ms.is_some() {
+                    return Err(Error::Config(i18n::invalid_config().into()));
+                }
+                config.app_rules.remove(&app);
+                config.policy.app_debounce.retain(|(name, _)| name != &app);
+                config.disabled.insert(app);
+                continue;
             }
             if let Some(ms) = entry.debounce_ms {
                 config.policy.app_debounce.retain(|(name, _)| name != &app);
@@ -345,7 +363,7 @@ impl Config {
                     .app_debounce
                     .push((app.clone(), Duration::from_millis(ms.into())));
             }
-            if entry.keys.is_none() && entry.delay_ms.is_none() {
+            if entry.keys.is_none() && entry.delay_ms.is_none() && entry.debounce_ms.is_none() {
                 continue;
             }
             let mut rule = config.rule(&app);
@@ -357,7 +375,21 @@ impl Config {
             }
             config.app_rules.insert(app, rule);
         }
+        config.policy.app_debounce.sort_unstable();
         Ok(config)
+    }
+
+    pub fn disabled_rules(&self) -> impl Iterator<Item = &str> {
+        self.disabled.iter().map(String::as_str)
+    }
+
+    pub fn debounce_ms(&self, app: &str) -> u32 {
+        self.policy
+            .app_debounce
+            .iter()
+            .find(|(n, _)| clip_core::policy::process_matches(n, app))
+            .map_or(self.policy.debounce, |(_, delay)| *delay)
+            .as_millis() as u32
     }
 
     pub fn app_rules(&self) -> impl Iterator<Item = (&str, PasteRule)> {
@@ -368,7 +400,7 @@ impl Config {
 
     pub fn rule(&self, app: &str) -> PasteRule {
         self.app_rules
-            .get(&app.to_ascii_lowercase())
+            .get(&app.to_lowercase())
             .copied()
             .unwrap_or(PasteRule {
                 keys: PasteKeys::CtrlV,
@@ -379,6 +411,84 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shipped_config_and_empty_files_have_identical_defaults() -> Result<()> {
+        let example = include_str!("../../../docs/windows-config.example.toml");
+        assert_eq!(Config::parse(example)?, Config::default());
+        assert_eq!(Config::parse("")?, Config::default());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_and_new_shortcuts_share_one_validation_path() -> Result<()> {
+        let old = Config::parse("hotkey='Ctrl+F8'\nqueue_hotkey='Ctrl+F9'")?;
+        let new = Config::parse("[hotkeys]\nhistory='Ctrl+F8'\nqueue='Ctrl+F9'")?;
+        assert_eq!(old, new);
+        let changed = Config::parse(
+            "[hotkeys]\nplain_latest='Ctrl+Alt+P'\npause='Ctrl+Alt+F6'\n[keymap]\nedit='Alt+1'",
+        )?;
+        assert!(changed.pause_hotkey.is_some() && changed.plain_hotkey.is_some());
+        assert_eq!(
+            changed.keymap.action(Hotkey::chord("Alt+1")?),
+            Some(Shortcut::Edit)
+        );
+        for bad in [
+            "hotkey='Ctrl+F9'\n[hotkeys]\nhistory='Ctrl+F9'",
+            "[hotkeys]\npause='Ctrl+Shift+G'",
+            "[hotkeys]\nqueue='Ctrl+Q'",
+            "[keymap]\nedit='Ctrl+1'",
+            "[keymap]\nedit='Shift+Up'",
+            "[keymap]\nedit='Ctrl+Alt+2'",
+            "[keymap]\nedit='Ctrl+P'",
+            "[keymap]\nedit='F3'",
+            "[keymap]\nedit='x'",
+            "[keymap]\nedit='Win+J'",
+            "[keymap]\npause='F3'",
+            "[hotkeys]\nedit='Ctrl+F5'",
+            "[keymap]\nunknown='Ctrl+F5'",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+        let reset = Config::parse("[hotkeys]\nplain_latest=''\npause=''\n[keymap]")?;
+        assert_eq!(reset, Config::default());
+        for &action in Shortcut::ALL {
+            if let Some(key) = reset.shortcut(action) {
+                assert_eq!(Hotkey::chord(&key.to_string())?, key);
+            }
+        }
+        assert_eq!(
+            Hotkey::from_key(",", true, false, false, false)?,
+            Hotkey::chord("Ctrl+,")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn normalized_rules_can_disable_builtin_behavior_and_reject_duplicates() -> Result<()> {
+        let c = Config::parse(
+            "ignore_unknown_source=true\nblocked_apps=[' PWSH.exe ']\n[app_rules.'Excel.exe']\ndisabled=true",
+        )?;
+        assert_eq!(c.policy.blocked_apps, ["pwsh.exe"]);
+        let unicode = Config::parse(
+            "blocked_apps=['ÄPP.exe']\n[app_rules.'Ö.exe']\ndebounce_ms=82\nkeys='Shift+Insert'",
+        )?;
+        assert_eq!(unicode.policy.capture_delay("äpp.exe", &[]), None);
+        assert_eq!(unicode.debounce_ms("ö.exe"), 82);
+        assert_eq!(unicode.rule("ö.exe").keys, PasteKeys::ShiftInsert);
+        assert!(Config::parse("blocked_apps=['Äpp.exe','äpp.exe']").is_err());
+        assert_eq!(c.policy.capture_delay("", &[]), None);
+        assert_eq!(c.debounce_ms("excel.exe"), 40);
+        assert_eq!(c.disabled_rules().collect::<Vec<_>>(), ["excel.exe"]);
+        for bad in [
+            "blocked_apps=['a.exe','A.EXE']",
+            "blocked_apps=['a/b.exe']",
+            "[app_rules.'example.exe']\ndisabled=true\ndebounce_ms=42",
+        ] {
+            assert!(Config::parse(bad).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn language_round_trips_and_old_settings_follow_windows() -> Result<()> {
         #[derive(serde::Serialize)]
@@ -556,6 +666,9 @@ mod tests {
             "Ctrl+V",
             "Ctrl+Shift+V",
             "Ctrl+F25",
+            "Shift+A",
+            "Shift+1",
+            "Shift+Space",
             "Ctrl+AB",
             "Ctrl+Alt",
         ] {

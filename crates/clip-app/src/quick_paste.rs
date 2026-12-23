@@ -1,8 +1,10 @@
 mod actions;
 mod chrome;
+mod editor;
 mod extras;
 mod panel;
 mod private;
+mod resize;
 mod settings;
 mod wheel;
 #[cfg(test)]
@@ -19,7 +21,7 @@ use clip_core::{
     query::{Query, QueryError, Term},
 };
 use clip_store::{Group, HistoryRow, Sticky};
-use clip_win32::PasteMode;
+use clip_win32::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable, Theme,
@@ -174,6 +176,7 @@ pub struct QuickPasteWindow {
     previous: Option<i64>,
     selection: Selection,
     panel: Option<Panel>,
+    text_edit: Option<editor::TextEdit>,
     editor: Entity<InputState>,
     private: private::Private,
     settings: settings::Preferences,
@@ -191,6 +194,7 @@ pub struct QuickPasteWindow {
     inspecting: Option<(i64, bool)>,
     preview: Option<Box<crate::preview::Preview>>,
     original: bool,
+    resizing: Option<resize::Drag>,
     drag_source: Option<(i64, Point<Pixels>)>,
     notice: Option<String>,
     version: u64,
@@ -236,6 +240,8 @@ impl QuickPasteWindow {
                 this.hover_task = None;
                 this.wheel = None;
                 this.drag_source = None;
+                this.resizing = None;
+                this.settings.recording = None;
                 this.close_private(window, cx);
                 let _ = this.ui.try_send(Message::Blur);
             } else if this.settings.focus.is_none()
@@ -276,6 +282,7 @@ impl QuickPasteWindow {
             previous: None,
             selection: Selection::default(),
             panel: None,
+            text_edit: None,
             editor,
             private: private::Private::default(),
             settings: settings::Preferences::default(),
@@ -292,6 +299,7 @@ impl QuickPasteWindow {
             inspecting: None,
             preview: None,
             original: false,
+            resizing: None,
             drag_source: None,
             notice: None,
             version: 0,
@@ -312,6 +320,9 @@ impl QuickPasteWindow {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
+        if self.text_edit.is_some() {
+            return self.focus_text_edit(window, cx);
+        }
         self.pointer = Some(window.mouse_position());
         let modal = self
             .settings
@@ -330,6 +341,8 @@ impl QuickPasteWindow {
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.resizing = None;
+        self.text_edit = None;
         self.wheel = None;
         self.close_private(window, cx);
         self.settings.close();
@@ -417,6 +430,7 @@ impl QuickPasteWindow {
 
     fn interacting(&self) -> bool {
         self.panel.is_some()
+            || self.text_edit.is_some()
             || self.queue_panel
             || self.settings.focus.is_some()
             || self.private.open
@@ -647,7 +661,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn click(&mut self, index: usize, id: i64, m: Modifiers, cx: &mut Context<Self>) {
+    fn click(&mut self, index: usize, id: i64, m: Modifiers, count: usize, cx: &mut Context<Self>) {
         if self.get(index).is_none_or(|row| row.id != id) {
             return;
         }
@@ -660,9 +674,43 @@ impl QuickPasteWindow {
             self.selection.toggle(index, id);
         } else {
             self.selection.clear(index);
-            self.choose(index, Paste::new(PasteMode::Original));
+            if (self.config.single_click && count == 1) || (!self.config.single_click && count == 2)
+            {
+                self.choose(index, Paste::new(PasteMode::Original));
+            }
         }
         cx.notify();
+    }
+
+    fn middle_click(&mut self, index: usize, id: i64) {
+        let Some(row) = self.get(index).filter(|row| row.id == id) else {
+            return;
+        };
+        let action = match self.config.middle_click {
+            MiddleClick::Off => return,
+            MiddleClick::PlainText => Message::Choose(vec![id], Paste::new(PasteMode::PlainText)),
+            MiddleClick::Pin => Message::Edit(Edit::Pin(
+                id,
+                if row.sticky { Sticky::Off } else { Sticky::Top },
+            )),
+        };
+        self.pending_choice = None;
+        self.hover_task = None;
+        let _ = self.ui.try_send(action);
+    }
+
+    fn row_height(&self) -> f32 {
+        match self.config.density {
+            Density::Compact => 40.,
+            Density::Standard => design::ROW,
+        }
+    }
+
+    fn key_label(&self, action: Shortcut) -> String {
+        self.config
+            .shortcut(action)
+            .map(|k| k.to_string())
+            .unwrap_or_default()
     }
 
     fn switch(&mut self, group: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -697,7 +745,7 @@ impl QuickPasteWindow {
                 let step = if matches!(command, PageBy(..)) {
                     let size = self.scroll.0.borrow().last_item_size;
                     step * size
-                        .map_or(1, |s| (s.item.height / px(design::ROW)) as isize)
+                        .map_or(1, |s| (s.item.height / px(self.row_height())) as isize)
                         .max(1)
                 } else {
                     step
@@ -801,6 +849,8 @@ impl QuickPasteWindow {
                 cx.notify();
                 return;
             }
+            EditText => return self.edit_text(window, cx),
+            SaveImage => return self.save_image(cx),
             Settings => return self.open_settings(window, cx),
             Vault => return self.open_private(window, cx),
             Import => {
@@ -842,6 +892,9 @@ impl QuickPasteWindow {
 
     fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.text_edit.is_some() {
+            return self.text_edit_key(key, window, cx);
+        }
         if self.settings.focus.is_some() {
             self.settings_key(key, window, cx);
             return;
@@ -858,7 +911,7 @@ impl QuickPasteWindow {
             self.panel_key(key, window, cx);
             return;
         }
-        let Some(command) = shortcut(&key.key, key.modifiers) else {
+        let Some(command) = shortcut(&self.config, &key.key, key.modifiers) else {
             return;
         };
         if self.input.read(cx).is_composing() {
@@ -880,7 +933,7 @@ impl QuickPasteWindow {
         let theme = cx.theme();
         let base = div()
             .w_full()
-            .h(px(design::ROW))
+            .h(px(self.row_height()))
             .pl(px(8.))
             .pr(px(12.))
             .py(px(1.))
@@ -999,9 +1052,13 @@ impl QuickPasteWindow {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.drag_source.take().is_some_and(|(from, _)| from == id) {
-                    this.click(index, id, event.modifiers(), cx);
+                    this.click(index, id, event.modifiers(), event.click_count(), cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, _| this.middle_click(index, id)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
@@ -1140,30 +1197,44 @@ impl QuickPasteWindow {
                         .text_color(theme.warning),
                 )
             })
-            .when(!compact && index < 9, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .font(design::mono())
-                        .text_size(px(11.))
-                        .line_height(px(18.))
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary.opacity(0.2)
-                        } else {
-                            theme.border
-                        })
-                        .text_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .bg(theme.popover.opacity(if selected { 0.68 } else { 0.36 }))
-                        .child(format!("Ctrl {}", index + 1)),
-                )
-            });
+            .when(
+                !compact
+                    && index < 9
+                    && self.config.show_numbers
+                    && self.config.keymap.numbers != NumberKeys::Off,
+                |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font(design::mono())
+                            .text_size(px(11.))
+                            .line_height(px(18.))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if selected {
+                                theme.primary.opacity(0.2)
+                            } else {
+                                theme.border
+                            })
+                            .text_color(if selected {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .bg(theme.popover.opacity(if selected { 0.68 } else { 0.36 }))
+                            .child(format!(
+                                "{} {}",
+                                if self.config.keymap.numbers == NumberKeys::Ctrl {
+                                    "Ctrl"
+                                } else {
+                                    "Alt"
+                                },
+                                index + 1
+                            )),
+                    )
+                },
+            );
         base.child(line).into_any_element()
     }
 
@@ -1248,6 +1319,7 @@ impl Render for QuickPasteWindow {
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
                 if !this.private.open
+                    && this.text_edit.is_none()
                     && this.settings.focus.is_none()
                     && this.panel.is_none()
                     && !this.queue_panel
@@ -1267,7 +1339,9 @@ impl Render for QuickPasteWindow {
                 }
             }));
         // Detach the previous page so its tooltips and hit targets cannot outlive it.
-        let page = if self.private.open {
+        let page = if let Some(edit) = &self.text_edit {
+            root.child(self.text_edit_panel(edit, cx))
+        } else if self.private.open {
             root.child(self.private_panel(cx))
         } else if self.settings.focus.is_some() {
             root.child(self.settings_panel(cx))
@@ -1296,7 +1370,13 @@ impl Render for QuickPasteWindow {
                             |d| d.child(self.sidebar(window, cx)),
                         ),
                 )
-                .child(self.footer(window, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .child(self.footer(window, cx).flex_1().min_w_0())
+                        .child(self.resize_handle(cx)),
+                )
                 .when(self.queue_panel, |el| el.child(self.queue_view(cx)))
                 .when_some(self.panel.as_ref(), |el, p| el.child(self.overlay(p, cx)))
         };

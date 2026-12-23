@@ -10,7 +10,6 @@ theme = "system"
 # F3 临时开关预览。关闭自动 OCR 后仍可手动识别选中的图片。
 preview = false
 ocr_enabled = true
-queue_hotkey = "Ctrl+Shift+G"
 # Use skip, ephemeral or vault. Set a master password before enabling vault storage.
 # 敏感内容可选 skip、ephemeral、vault。使用 vault 前先在保险库设置主口令。
 sensitive_policy = "skip"
@@ -23,13 +22,33 @@ separator = "\r\n"
 # 弹窗位置可选 caret（输入光标）、mouse（鼠标）、center（居中）、last（上次位置）。
 anchor = "caret"
 hide_on_blur = true
-# Combine Ctrl, Alt, Shift or Win with a letter, digit, backtick, Space or F1–F24.
-# 热键支持 Ctrl、Alt、Shift、Win 与字母、数字、反引号、Space 或 F1–F24 组合。
-hotkey = "Ctrl+`"
+# Logical pixels without the preview pane. Disable memory to always use the initial size.
+# 不含预览栏的逻辑像素。关闭记忆后始终使用初始尺寸。
+remember_size = true
+width = 660
+height = 540
+# standard / compact
+density = "standard"
+show_numbers = true
+# Double-click to paste by default. Middle button actions: off / plain_text / pin.
+# 默认双击粘贴。中键可选 off（关闭）、plain_text（纯文本粘贴）、pin（置顶或取消置顶）。
+single_click = false
+middle_click = "off"
+# true swaps the default and alternate paste modes for text.
+# 启用后互换文本的默认粘贴与备用粘贴模式。
 plain_text = false
 debounce_ms = 40
+# History limits. Zero means unlimited. Pins and kept clips are protected.
+# 历史保留上限，0 表示不限。置顶与永不清理条目受保护。
+max_items = 0
+max_days = 0
+# Byte limits per format and per captured item.
+# 单个格式及整条新捕获内容的字节上限。
 max_format_bytes = 26214400
 max_total_bytes = 26214400
+# Unknown sources still go through the privacy and credential checks.
+# 未知来源仍需通过隐私标记和凭据检查。
+ignore_unknown_source = false
 blocked_apps = []
 blocked_formats = []
 custom_formats = []
@@ -45,8 +64,60 @@ custom_formats = []
 # border = "#DFE3EB"
 # selection = "#E6EAF7"
 
+# Global shortcuts require a modifier. Empty optional shortcuts are unbound.
+# 全局热键需要修饰键。可选热键留空表示不绑定。
+[hotkeys]
+history = "Ctrl+`"
+queue = "Ctrl+Shift+G"
+plain_latest = ""
+pause = ""
+
+# Popup shortcuts. Numbered paste uses ctrl / alt / off. Avoid navigation and typing keys.
+# 弹窗快捷键。编号粘贴可选 ctrl / alt / off。请避开固定导航与文本输入键位。
+[keymap]
+numbers = "ctrl"
+paste = "Enter"
+plain = "Shift+Enter"
+copy = "Ctrl+Enter"
+all_formats = "Alt+Enter"
+reverse = "Ctrl+Shift+Enter"
+edit = "F2"
+preview = "F3"
+pin = "Ctrl+T"
+pin_image = "Ctrl+I"
+ocr = "Ctrl+R"
+copy_ocr = "Ctrl+Shift+C"
+queue_add = "Ctrl+Q"
+queue_panel = "Ctrl+Shift+Q"
+groups = "Ctrl+G"
+vault = "Ctrl+Shift+L"
+settings = "Ctrl+,"
+next = "Ctrl+N"
+prev = "Ctrl+P"
+select = "Ctrl+Space"
+menu = "Shift+F10"
+special = "Ctrl+Shift+V"
+parent = "Alt+Up"
+previous = "Alt+Left"
+new = "Ctrl+F7"
+rename = "Shift+F2"
+move_group = "Ctrl+Shift+M"
+delete = "Ctrl+Delete"
+move_items = "Ctrl+M"
+pinned_only = "Ctrl+Shift+P"
+pin_up = "Ctrl+Shift+Up"
+pin_down = "Ctrl+Shift+Down"
+keep = "Ctrl+D"
+alias = "F4"
+alias_search = "Alt+Q"
+hotkey = "F6"
+import = "Ctrl+O"
+zoom = "Ctrl+0"
+
 # Match executable names case-insensitively. Omitted options retain the per-app defaults.
 # 键名使用进程文件名，忽略大小写。未指定的选项保留各进程默认值。
+# Use disabled = true alone to disable a built-in rule. Delete its table to restore it.
+# 仅填写 disabled = true 可停用内置规则，删除该表即可恢复。
 [app_rules."excel.exe"]
 debounce_ms = 80
 

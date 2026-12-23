@@ -1,3 +1,4 @@
+pub(crate) mod editor;
 pub(crate) mod popup;
 pub(crate) mod private;
 pub(crate) mod settings;
@@ -68,12 +69,13 @@ clip_core::messages! {
     focus_changed => "Focus changed. Automatic paste cancelled.", "焦点已改变，已停止自动粘贴";
     copied => "Copied to clipboard", "已复制到剪贴板";
     queued_failed(reason: &str) => "{reason} Kept at the front of the queue.", "{reason}，已保留队首";
+    no_history => "Clipboard history is empty.", "剪贴板历史为空";
     queue_empty => "The paste queue is empty.", "粘贴队列为空";
     queue_progress(done: usize, total: usize) => "Paste queue   {done}/{total}", "顺序粘贴   {done}/{total}";
     enqueued(added: usize, total: usize) => "Added {added} · In queue {total}", "已加入 {added} 条 · 队列共 {total} 条";
     queue_cleared => "Paste queue cleared", "已清空队列";
     queue_title(count: usize) => "Paste queue · {count}", "粘贴队列 · {count} 条";
-    queue_hint => "Select clips and press Ctrl+Q to add them to the queue.", "选中历史条目，按 Ctrl+Q 加入队列";
+    queue_hint => "Right-click selected clips to add them to the queue.", "选中历史条目，右键加入队列";
     queue_keys => "↑ ↓ Select    Ctrl+↑ ↓ Reorder    Delete Clear", "↑ ↓ 选择    Ctrl+↑ ↓ 调序    Delete 清空";
 
     pin_title => "DittoRs pinned image", "DittoRs 贴图";
@@ -88,7 +90,7 @@ clip_core::messages! {
     unavailable => "Preview unavailable", "预览不可用";
     loading => "Loading…", "正在加载…";
     retry => "Retry", "重新加载";
-    collapse => "Hide  F3", "收起  F3";
+    collapse => "Hide preview", "收起预览";
     unknown => "Unknown", "未知";
     source => "Source", "来源";
     created => "Created", "创建";

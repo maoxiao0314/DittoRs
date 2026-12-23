@@ -20,7 +20,7 @@ use windows::{
 };
 
 use crate::{
-    Error, Placement, Result, Target, i18n,
+    Config, Error, Placement, Result, Target, i18n,
     target::{clamp, identity, monitor_at},
 };
 
@@ -51,7 +51,7 @@ impl Popup {
         Ok(Self { handle, thread })
     }
 
-    fn hwnd(&self) -> Result<HWND> {
+    pub(crate) fn hwnd(&self) -> Result<HWND> {
         let hwnd = HWND(self.handle as _);
         if identity(hwnd) != Some((self.thread, std::process::id())) {
             return Err(Error::Invalid(i18n::popup_closed()));
@@ -59,8 +59,13 @@ impl Popup {
         Ok(hwnd)
     }
 
-    pub fn logical_size(preview: bool) -> (u32, u32) {
-        (if preview { 1020 } else { 660 }, 540)
+    pub const PREVIEW_WIDTH: u32 = 360;
+
+    pub fn logical_size((width, height): (u32, u32), preview: bool) -> (u32, u32) {
+        (
+            width.saturating_add(if preview { Self::PREVIEW_WIDTH } else { 0 }),
+            height,
+        )
     }
 
     /// Exercise the real DPI handler on a hidden test popup without changing desktop settings.
@@ -71,7 +76,7 @@ impl Popup {
             UI::WindowsAndMessaging::{GetClientRect, SendMessageW, WM_DPICHANGED},
         };
         let hwnd = self.hwnd()?;
-        let (width, height) = Self::logical_size(preview);
+        let (width, height) = Self::logical_size(Config::DEFAULT_SIZE, preview);
         let mut rect = bounds(hwnd)?;
         rect.right = rect.left + scaled(width, dpi.into());
         rect.bottom = rect.top + scaled(height, dpi.into());
@@ -93,13 +98,13 @@ impl Popup {
 
     /// Size the hidden swap chain without activation. Call outside GPUI updates, as
     /// native size and visibility changes synchronously re-enter GPUI's callbacks.
-    pub fn prepare(&self, preview: bool) -> Result<()> {
+    pub fn prepare(&self, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
         round_corners(hwnd)?;
-        position(hwnd, POINT::default(), None, preview)
+        position(hwnd, POINT::default(), None, size)
     }
 
-    pub fn show(&self, target: &Target, anchor: Anchor, preview: bool) -> Result<()> {
+    pub fn show(&self, target: &Target, anchor: Anchor, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
         let (point, origin) = match anchor {
             Anchor::Caret => (target.anchor, Some(target.anchor)),
@@ -119,7 +124,7 @@ impl Popup {
                 )
             }
         };
-        position(hwnd, point, origin, preview)?;
+        position(hwnd, point, origin, size)?;
         // SAFETY: The popup is still owned by GPUI. ShowWindow reports prior visibility.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -140,7 +145,24 @@ impl Popup {
         Ok(())
     }
 
-    pub fn resize_preview(&self, preview: bool) -> Result<()> {
+    /// Keep the top-left corner fixed while the user drags the bottom-right grip.
+    pub fn resize_limit(&self, preview: bool) -> Result<(u32, u32)> {
+        let rect = bounds(self.hwnd()?)?;
+        let (work, dpi) = work_dpi(center(rect))?;
+        let logical = |distance: i32| {
+            let physical = u64::from(distance.max(0) as u32);
+            (physical * u64::from(USER_DEFAULT_SCREEN_DPI) / u64::from(dpi.max(1))) as u32
+        };
+        let extra = if preview { Self::PREVIEW_WIDTH } else { 0 };
+        Ok((
+            logical(work.right.saturating_sub(rect.left))
+                .saturating_sub(extra)
+                .min(Config::MAX_SIZE.0),
+            logical(work.bottom.saturating_sub(rect.top)).min(Config::MAX_SIZE.1),
+        ))
+    }
+
+    pub fn resize(&self, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
         let rect = bounds(hwnd)?;
         position(
@@ -150,7 +172,7 @@ impl Popup {
                 x: rect.left,
                 y: rect.top,
             }),
-            preview,
+            size,
         )
     }
 
@@ -298,8 +320,12 @@ fn scaled(pixels: u32, dpi: u32) -> i32 {
     ((u64::from(pixels) * u64::from(dpi) + base / 2) / base).min(i32::MAX as u64) as i32
 }
 
-fn placement(work: RECT, dpi: u32, origin: Option<POINT>, preview: bool) -> Result<Placement> {
-    let (width, height) = Popup::logical_size(preview);
+fn placement(
+    work: RECT,
+    dpi: u32,
+    origin: Option<POINT>,
+    (width, height): (u32, u32),
+) -> Result<Placement> {
     let (width, height) = (scaled(width, dpi), scaled(height, dpi));
     let origin = origin.unwrap_or_else(|| POINT {
         x: work.left.midpoint(work.right) - width / 2,
@@ -330,9 +356,9 @@ fn round_corners(hwnd: HWND) -> Result<()> {
     Ok(())
 }
 
-fn position(hwnd: HWND, point: POINT, origin: Option<POINT>, preview: bool) -> Result<()> {
+fn position(hwnd: HWND, point: POINT, origin: Option<POINT>, size: (u32, u32)) -> Result<()> {
     let (work, dpi) = work_dpi(point)?;
-    apply(hwnd, placement(work, dpi, origin, preview)?)
+    apply(hwnd, placement(work, dpi, origin, size)?)
 }
 
 fn apply(hwnd: HWND, p: Placement) -> Result<()> {
@@ -372,6 +398,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remembered_size_is_logical_and_preview_is_added_once() -> Result<()> {
+        let mut config = Config::parse("width=730\nheight=500")?;
+        assert_eq!(config.popup_size(), (730, 500));
+        let size = Popup::logical_size(config.popup_size(), true);
+        assert_eq!(size, (1090, 500));
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        assert_eq!(placement(work, 144, None, size)?.width, 1635);
+        config.remember_size = false;
+        assert_eq!(config.popup_size(), Config::DEFAULT_SIZE);
+        assert_eq!((config.width, config.height), (730, 500));
+        Ok(())
+    }
+
+    #[test]
     fn anchor_coordinates_are_physical_and_only_size_scales() -> Result<()> {
         let work = RECT {
             left: -1920,
@@ -382,7 +427,7 @@ mod tests {
         let point = POINT { x: -1810, y: 47 };
         for (dpi, width, height) in [(96, 660, 540), (120, 825, 675), (144, 990, 810)] {
             assert_eq!(
-                placement(work, dpi, Some(point), false)?,
+                placement(work, dpi, Some(point), Config::DEFAULT_SIZE)?,
                 Placement {
                     x: point.x,
                     y: point.y,
@@ -392,7 +437,7 @@ mod tests {
             );
         }
         assert_eq!(
-            placement(work, 144, None, false)?,
+            placement(work, 144, None, Config::DEFAULT_SIZE)?,
             Placement {
                 x: -1455,
                 y: 156,
@@ -411,7 +456,16 @@ mod tests {
             right: 0,
             bottom: 1040,
         };
-        assert_eq!(placement(work, 144, None, true)?.width, 1530);
+        assert_eq!(
+            placement(
+                work,
+                144,
+                None,
+                Popup::logical_size(Config::DEFAULT_SIZE, true)
+            )?
+            .width,
+            1530
+        );
         let point = POINT { x: -5, y: 1030 };
         let pin = pin_bounds(point, work, 4000, 3000)?;
         assert_eq!((pin.width, pin.height), (1387, 1040));
@@ -430,7 +484,7 @@ mod tests {
         };
         let last = POINT { x: -1780, y: 155 };
         assert_eq!(
-            placement(work, 144, Some(last), false)?,
+            placement(work, 144, Some(last), Config::DEFAULT_SIZE)?,
             Placement {
                 x: 48,
                 y: -800,
@@ -439,7 +493,7 @@ mod tests {
             }
         );
         assert_eq!(
-            placement(work, 192, None, false)?,
+            placement(work, 192, None, Config::DEFAULT_SIZE)?,
             Placement {
                 x: 48,
                 y: -800,

@@ -5,13 +5,18 @@ use clip_core::{
     model::FormatKind,
     query::{Query, Term},
 };
+use clip_win32::Shortcut;
 use gpui_kit::{
     component::{ActiveTheme, Icon, IconName, Sizable, input::Input, tooltip::Tooltip},
     prelude::FluentBuilder as _,
     *,
 };
 
-type Hint = (&'static str, fn() -> &'static str);
+enum HintKey {
+    Fixed(&'static str),
+    Binding(Shortcut),
+}
+type Hint = (HintKey, fn() -> &'static str);
 
 fn filter_label(term: &Term) -> Option<String> {
     let (field, value) = match term {
@@ -35,7 +40,10 @@ impl QuickPasteWindow {
     pub(super) fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let tool = |label: &'static str, icon: Icon, command: Command, selected: bool| {
+        let tool = |action: Shortcut, icon: Icon, selected: bool| {
+            let command = super::actions::command(action, self.config.plain_text);
+            let key = self.key_label(action);
+            let label = action.label();
             div()
                 .id(label)
                 .size(px(32.))
@@ -50,9 +58,15 @@ impl QuickPasteWindow {
                 .hover(|s| s.bg(t.list_hover).text_color(t.primary))
                 .active(|s| s.bg(t.list_active))
                 .when(self.panel.is_none() && !self.queue_panel, |d| {
-                    d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    d.tooltip(move |window, cx| {
+                        Tooltip::new(format!("{label}   {key}")).build(window, cx)
+                    })
                 })
-                .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(command) = command {
+                        this.execute(command, window, cx);
+                    }
+                }))
                 .child(icon.with_size(px(18.)))
         };
         let queued = self.queue.entries().len();
@@ -110,24 +124,21 @@ impl QuickPasteWindow {
                 self.filter.scope.alias.is_none() && self.search_error.is_none(),
                 |header| {
                     header.child(tool(
-                        tr::pinned_tip(),
+                        Shortcut::PinnedOnly,
                         Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
-                        Command::PinnedOnly,
                         self.filter.query.terms.contains(&Term::Pin(true)),
                     ))
                 },
             )
             .child(tool(
-                tr::group_tip(),
+                Shortcut::Groups,
                 Icon::new(IconName::Folder),
-                Command::Groups,
                 self.group.is_some(),
             ))
             .child(
                 tool(
-                    tr::queue_tip(),
+                    Shortcut::QueuePanel,
                     Icon::empty().data(include_bytes!("../../../../assets/icons/queue.svg")),
-                    Command::QueuePanel,
                     self.queue_panel,
                 )
                 .relative()
@@ -144,15 +155,13 @@ impl QuickPasteWindow {
                 }),
             )
             .child(tool(
-                tr::vault_tip(),
+                Shortcut::Vault,
                 Icon::empty().data(include_bytes!("../../../../assets/icons/vault.svg")),
-                Command::Vault,
                 self.private.open,
             ))
             .child(tool(
-                tr::settings_tip(),
+                Shortcut::Settings,
                 Icon::new(IconName::Settings),
-                Command::Settings,
                 self.settings.focus.is_some(),
             ))
     }
@@ -221,21 +230,23 @@ impl QuickPasteWindow {
     }
 
     fn hints(&self) -> &'static [Hint] {
+        use HintKey::{Binding, Fixed};
+        use Shortcut as S;
         if self.queue_panel {
             &[
-                ("↑↓", tr::select),
-                ("Ctrl ↑↓", tr::reorder),
-                ("Del", tr::clear),
-                ("Esc", tr::back),
+                (Fixed("↑↓"), tr::select),
+                (Fixed("Ctrl ↑↓"), tr::reorder),
+                (Fixed("Del"), tr::clear),
+                (Fixed("Esc"), tr::back),
             ]
         } else if let Some(panel) = &self.panel {
             match panel {
                 Panel::Menu(_) => &[
-                    ("↑↓", tr::select_action),
-                    ("Enter", tr::run),
-                    ("Esc", tr::back),
+                    (Fixed("↑↓"), tr::select_action),
+                    (Fixed("Enter"), tr::run),
+                    (Fixed("Esc"), tr::back),
                 ],
-                Panel::Form(_, _) => &[("Enter", tr::confirm), ("Esc", tr::cancel)],
+                Panel::Form(_, _) => &[(Fixed("Enter"), tr::confirm), (Fixed("Esc"), tr::cancel)],
             }
         } else if self.total == 0
             && !self.pending.contains(&0)
@@ -243,52 +254,55 @@ impl QuickPasteWindow {
                 || !self.filter.query.terms.is_empty()
                 || self.filter.scope.alias.is_some())
         {
-            &[("Ctrl A", tr::select_query), ("Esc", tr::close)]
+            &[
+                (Fixed("Ctrl A"), tr::select_query),
+                (Fixed("Esc"), tr::close),
+            ]
         } else if self.total == 0 && !self.pending.contains(&0) {
             &[
-                ("Ctrl O", tr::import),
-                ("Ctrl ,", tr::settings),
-                ("Esc", tr::close),
+                (Binding(S::Import), tr::import),
+                (Binding(S::Settings), tr::settings),
+                (Fixed("Esc"), tr::close),
             ]
         } else if !self.selection.ids.is_empty() {
             &[
-                ("Enter", tr::combine),
-                ("Ctrl Shift Enter", tr::reverse),
-                ("Ctrl Q", tr::enqueue),
-                ("Esc", tr::close),
+                (Binding(S::Paste), tr::combine),
+                (Binding(S::Reverse), tr::reverse),
+                (Binding(S::QueueAdd), tr::enqueue),
+                (Fixed("Esc"), tr::close),
             ]
         } else if self
             .get(self.selected)
             .is_some_and(|r| r.kind == FormatKind::Image)
         {
             &[
-                ("Enter", tr::paste),
-                ("Ctrl I", tr::overlay),
-                ("Ctrl R", tr::recognize),
-                ("F3", tr::preview),
-                ("Esc", tr::close),
+                (Binding(S::Paste), tr::paste),
+                (Binding(S::PinImage), tr::overlay),
+                (Binding(S::Ocr), tr::recognize),
+                (Binding(S::Preview), tr::preview),
+                (Fixed("Esc"), tr::close),
             ]
         } else if self.get(self.selected).is_some_and(|r| !r.kind.is_text()) {
             &[
-                ("↑↓", tr::select),
-                ("Enter", tr::paste),
-                ("Ctrl Enter", tr::copy),
-                ("Esc", tr::close),
+                (Fixed("↑↓"), tr::select),
+                (Binding(S::Paste), tr::paste),
+                (Binding(S::Copy), tr::copy),
+                (Fixed("Esc"), tr::close),
             ]
         } else if self.config.plain_text {
             &[
-                ("Enter", tr::plain),
-                ("Alt Enter", tr::original),
-                ("Ctrl Enter", tr::copy),
-                ("Esc", tr::close),
+                (Binding(S::Paste), tr::plain),
+                (Binding(S::Plain), tr::original),
+                (Binding(S::Copy), tr::copy),
+                (Fixed("Esc"), tr::close),
             ]
         } else {
             &[
-                ("↑↓", tr::select),
-                ("Enter", tr::paste),
-                ("Shift Enter", tr::plain),
-                ("Ctrl Enter", tr::copy),
-                ("Esc", tr::close),
+                (Fixed("↑↓"), tr::select),
+                (Binding(S::Paste), tr::paste),
+                (Binding(S::Plain), tr::plain),
+                (Binding(S::Copy), tr::copy),
+                (Fixed("Esc"), tr::close),
             ]
         }
     }
@@ -326,7 +340,7 @@ impl QuickPasteWindow {
         let status: SharedString = status.into();
         // Outer padding, border, status dot and gap. Each hint reserves its own leading gap.
         let mut available =
-            window.viewport_size().width - px(40.) - measure(status.clone(), design::mono());
+            window.viewport_size().width - px(60.) - measure(status.clone(), design::mono());
         div()
             .flex()
             .items_center()
@@ -366,11 +380,17 @@ impl QuickPasteWindow {
             .children(
                 hints
                     .iter()
-                    .map(|&(key, label)| (key, label()))
-                    .filter(|&(key, label)| {
+                    .map(|(key, label)| {
+                        let key: SharedString = match key {
+                            HintKey::Fixed(s) => (*s).into(),
+                            HintKey::Binding(action) => self.key_label(*action).into(),
+                        };
+                        (key, label())
+                    })
+                    .filter(|(key, label)| {
                         let width = px(12. + GRID * 3. + 2.)
-                            + measure(key.into(), design::mono())
-                            + measure(label.into(), design::ui());
+                            + measure(key.clone(), design::mono())
+                            + measure((*label).into(), design::ui());
                         if width > available {
                             return false;
                         }

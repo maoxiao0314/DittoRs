@@ -7,18 +7,21 @@ use windows::Win32::{
     },
 };
 
-use crate::{Error, Hotkey, Result, i18n, pump::conflict};
+use crate::{Config, Error, Hotkey, Keymap, Result, Shortcut, i18n, pump::conflict};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Binding {
     Main,
     Queue,
+    Plain,
+    Pause,
     Item(i64),
 }
 
 #[derive(Default)]
 pub(crate) struct Bindings {
     next: i32,
+    pub keymap: Option<Keymap>,
     entries: BTreeMap<i32, (Binding, Hotkey)>,
 }
 
@@ -42,17 +45,41 @@ impl Bindings {
     }
 
     pub fn replace(&mut self, hwnd: HWND, binding: Binding, key: Option<Hotkey>) -> Result<()> {
+        if let Binding::Item(_) = binding
+            && let Some(key) = key
+            && let Some(keymap) = &self.keymap
+        {
+            keymap.check(key)?;
+        }
         self.replace_many(hwnd, &[(binding, key)])
     }
 
-    pub fn reload(&mut self, hwnd: HWND, main: Hotkey, queue: Hotkey) -> Result<()> {
-        if main == queue {
-            return Err(Error::Invalid(i18n::same_hotkey()));
+    pub fn globals(config: &Config) -> [(Binding, Option<Hotkey>); 4] {
+        [
+            (Binding::Main, Some(config.hotkey)),
+            (Binding::Queue, Some(config.queue_hotkey)),
+            (Binding::Plain, config.plain_hotkey),
+            (Binding::Pause, config.pause_hotkey),
+        ]
+    }
+
+    pub fn reload(&mut self, hwnd: HWND, config: &Config) -> Result<()> {
+        for &(binding, key) in self.entries.values() {
+            if let Binding::Item(id) = binding
+                && config.keymap.check(key).is_err()
+            {
+                return Err(Error::Config(i18n::bound(key, &i18n::item(id))));
+            }
         }
-        self.replace_many(
-            hwnd,
-            &[(Binding::Main, Some(main)), (Binding::Queue, Some(queue))],
-        )
+        let changes = Self::globals(config);
+        for (i, (_, key)) in changes.iter().enumerate() {
+            if key.is_some() && changes[..i].iter().any(|(_, other)| key == other) {
+                return Err(Error::Invalid(i18n::same_hotkey()));
+            }
+        }
+        self.replace_many(hwnd, &changes)?;
+        self.keymap = Some(config.keymap.clone());
+        Ok(())
     }
 
     fn replace_many(&mut self, hwnd: HWND, changes: &[(Binding, Option<Hotkey>)]) -> Result<()> {
@@ -63,6 +90,8 @@ impl Bindings {
             } else if changes.iter().any(|&(_, key)| key == Some(registered)) {
                 let name = match binding {
                     Binding::Main => i18n::popup().into(),
+                    Binding::Plain => Shortcut::PlainLatest.label().into(),
+                    Binding::Pause => Shortcut::Pause.label().into(),
                     Binding::Queue => i18n::queue().into(),
                     Binding::Item(id) => i18n::item(id),
                 };

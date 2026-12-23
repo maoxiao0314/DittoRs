@@ -4,7 +4,9 @@ use std::{
     path::Path,
 };
 
-use clip_win32::{Config, Error, PasteKeys};
+use clip_win32::{
+    Config, Error, Hotkey, PasteKeys, Shortcut, config_fields as fields, normalize_process,
+};
 use gpui_kit::Result;
 use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
@@ -14,7 +16,19 @@ use crate::i18n::settings as t;
 pub enum Change {
     Text(&'static str, String),
     Toggle(&'static str, bool),
-    Rule(String, PasteKeys, u32),
+    Binding(Shortcut, Option<Hotkey>),
+    NumberKeys(clip_win32::NumberKeys),
+    ResetKeys,
+    Size(u32, u32),
+    Limits {
+        items: i64,
+        days: u32,
+        total: i64,
+        format: i64,
+    },
+    Block(String, bool),
+    Rule(String, PasteKeys, u32, u32),
+    DisableRule(String),
     ResetRule(String),
 }
 
@@ -28,24 +42,67 @@ fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
     }
 }
 
-fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -> Result<()> {
-    let app = app.trim();
-    if app.is_empty() || app.contains(['/', '\\']) || app.chars().any(char::is_control) {
-        return Err(Error::Invalid(t::invalid_app()).into());
-    }
-    if rule.is_none() && !doc.contains_key("app_rules") {
-        return Ok(());
-    }
-    let parent = doc.entry("app_rules").or_insert(Item::Table(Table::new()));
-    let inline = parent.is_inline_table();
-    let rules = parent
+fn section<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut dyn TableLike> {
+    doc.entry(name)
+        .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .ok_or(Error::Invalid(t::invalid_table()))?;
+        .ok_or_else(|| Error::Invalid(t::invalid_table()).into())
+}
+
+fn bind(doc: &mut DocumentMut, action: Shortcut, key: Option<Hotkey>) -> Result<()> {
+    let value = key.map(|key| key.to_string()).unwrap_or_default();
+    // Keep a legacy field in place so its surrounding comments stay attached.
+    let legacy = match action {
+        Shortcut::History => Some(fields::hotkey()),
+        Shortcut::Queue => Some(fields::queue_hotkey()),
+        _ => None,
+    };
+    if let Some(name) = legacy.filter(|name| doc.contains_key(name)) {
+        set(doc.as_table_mut(), name, value);
+    } else {
+        set(section(doc, action.section())?, action.name(), value);
+    }
+    Ok(())
+}
+
+fn block(doc: &mut DocumentMut, app: &str, add: bool) -> Result<()> {
+    let name = normalize_process(app)?;
+    let array = doc
+        .entry(fields::blocked_apps())
+        .or_insert(Item::Value(Value::Array(Default::default())))
+        .as_array_mut()
+        .ok_or(Error::Invalid(t::malformed_config()))?;
+    let index = array.iter().position(|v| {
+        v.as_str()
+            .is_some_and(|v| normalize_process(v).is_ok_and(|n| n == name))
+    });
+    match (index, add) {
+        (Some(_), true) => return Err(Error::Invalid(t::already_blocked()).into()),
+        (Some(index), false) => {
+            array.remove(index);
+        }
+        (None, true) => array.push(name),
+        (None, false) => {}
+    }
+    Ok(())
+}
+
+fn edit_rule(doc: &mut DocumentMut, app: &str, change: &Change) -> Result<()> {
+    let app = normalize_process(app)?;
+    let name = fields::app_rules();
+    let inline = doc.get(name).is_some_and(Item::is_inline_table);
+    let rules = section(doc, name)?;
     let key = rules
         .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(app))
-        .map_or(app, |(key, _)| key)
-        .to_owned();
+        .find(|(key, _)| normalize_process(key).is_ok_and(|n| n == app))
+        .map_or(app, |(key, _)| key.to_owned());
+    if matches!(change, Change::ResetRule(_)) {
+        rules.remove(&key);
+        if rules.is_empty() {
+            doc.remove(name);
+        }
+        return Ok(());
+    }
     let entry = rules.entry(&key).or_insert(if inline {
         Item::Value(Value::InlineTable(InlineTable::new()))
     } else {
@@ -54,26 +111,16 @@ fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -
     let table = entry
         .as_table_like_mut()
         .ok_or(Error::Invalid(t::invalid_rule()))?;
-    if let Some((keys, delay)) = rule {
-        set(
-            table,
-            "keys",
-            match keys {
-                PasteKeys::CtrlV => "Ctrl+V",
-                PasteKeys::CtrlShiftV => "Ctrl+Shift+V",
-                PasteKeys::ShiftInsert => "Shift+Insert",
-            },
-        );
-        set(table, "delay_ms", i64::from(delay));
+    if let Change::Rule(_, keys, delay, debounce) = change {
+        table.remove("disabled");
+        set(table, "keys", keys.as_str());
+        set(table, "delay_ms", i64::from(*delay));
+        set(table, "debounce_ms", i64::from(*debounce));
     } else {
-        table.remove("keys");
-        table.remove("delay_ms");
-        if table.is_empty() {
-            rules.remove(&key);
+        for field in ["keys", "delay_ms", "debounce_ms"] {
+            table.remove(field);
         }
-        if rules.is_empty() {
-            doc.remove("app_rules");
-        }
+        set(table, "disabled", true);
     }
     Ok(())
 }
@@ -86,8 +133,46 @@ impl Change {
         match self {
             Self::Text(key, value) => set(doc.as_table_mut(), key, value),
             Self::Toggle(key, value) => set(doc.as_table_mut(), key, value),
-            Self::Rule(app, keys, delay) => edit_rule(&mut doc, &app, Some((keys, delay)))?,
-            Self::ResetRule(app) => edit_rule(&mut doc, &app, None)?,
+            Self::Binding(action, key) => bind(&mut doc, action, key)?,
+            Self::NumberKeys(keys) => set(
+                section(&mut doc, fields::keymap())?,
+                "numbers",
+                keys.as_str(),
+            ),
+            Self::ResetKeys => {
+                let defaults = Config::default();
+                for &action in Shortcut::ALL {
+                    bind(&mut doc, action, defaults.shortcut(action))?;
+                }
+                set(
+                    section(&mut doc, fields::keymap())?,
+                    "numbers",
+                    defaults.keymap.numbers.as_str(),
+                );
+            }
+            Self::Size(width, height) => {
+                set(doc.as_table_mut(), fields::width(), i64::from(width));
+                set(doc.as_table_mut(), fields::height(), i64::from(height));
+            }
+            Self::Limits {
+                items,
+                days,
+                total,
+                format,
+            } => {
+                for (field, value) in [
+                    (fields::max_items(), items),
+                    (fields::max_days(), i64::from(days)),
+                    (fields::max_total_bytes(), total),
+                    (fields::max_format_bytes(), format),
+                ] {
+                    set(doc.as_table_mut(), field, value);
+                }
+            }
+            Self::Block(app, add) => block(&mut doc, &app, add)?,
+            Self::Rule(ref app, ..) | Self::DisableRule(ref app) | Self::ResetRule(ref app) => {
+                edit_rule(&mut doc, app, &self)?
+            }
         }
         Ok(doc.to_string())
     }
@@ -125,6 +210,52 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_legacy_keys_then_resetting_preserves_unrelated_settings() -> Result<()> {
+        let source = "hotkey = 'Ctrl+F8' # keep\nqueue_hotkey = 'Ctrl+F9'\npreview = true\n";
+        let updated = Change::Binding(Shortcut::History, Some("Ctrl+F10".parse()?)).edit(source)?;
+        let updated = Change::Binding(Shortcut::Edit, Some(Hotkey::chord("F5")?)).edit(&updated)?;
+        assert!(updated.contains("# keep"));
+        let cfg = Config::parse(&updated)?;
+        assert_eq!(cfg.hotkey.to_string(), "Ctrl+F10");
+        assert_eq!(cfg.queue_hotkey.to_string(), "Ctrl+F9");
+        let reset = Change::ResetKeys.edit(&updated)?;
+        let cfg = Config::parse(&reset)?;
+        let default = Config::default();
+        for &action in Shortcut::ALL {
+            assert_eq!(cfg.shortcut(action), default.shortcut(action));
+        }
+        assert!(cfg.preview && reset.contains("# keep"));
+        Ok(())
+    }
+
+    #[test]
+    fn rule_and_privacy_changes_preserve_unrelated_edits() -> Result<()> {
+        let source =
+            "blocked_apps=['Secret.exe'] # keep\n[app_rules.'CoDe.exe']\ndebounce_ms=37 # user\n";
+        let rule = Change::Rule("code.exe".into(), PasteKeys::CtrlV, 12, 74).edit(source)?;
+        assert!(rule.contains("# user") && rule.contains("CoDe.exe"));
+        assert_eq!(Config::parse(&rule)?.debounce_ms("CODE.exe"), 74);
+        assert!(
+            Change::Block("SECRET.exe".into(), true)
+                .edit(&rule)
+                .is_err()
+        );
+        let rule = Change::Block("secret.EXE".into(), false).edit(&rule)?;
+        assert!(Config::parse(&rule)?.policy.blocked_apps.is_empty() && rule.contains("# keep"));
+        let disabled = Change::DisableRule("pwsh.exe".into()).edit(&rule)?;
+        assert_eq!(
+            Config::parse(&disabled)?.rule("pwsh.exe").keys,
+            PasteKeys::CtrlV
+        );
+        let reset = Change::ResetRule("pwsh.exe".into()).edit(&disabled)?;
+        assert_eq!(
+            Config::parse(&reset)?.rule("pwsh.exe").keys,
+            PasteKeys::ShiftInsert
+        );
+        Ok(())
+    }
 
     #[test]
     fn settings_errors_never_echo_invalid_config_lines() {
@@ -167,13 +298,13 @@ mod tests {
         let updated = Change::Text("theme", "light".into()).edit(original)?;
         assert!(updated.contains("# 我的配置") && updated.contains("# 外观"));
         let updated =
-            Change::Rule("code.EXE".into(), PasteKeys::ShiftInsert, 123).edit(&updated)?;
+            Change::Rule("code.EXE".into(), PasteKeys::ShiftInsert, 123, 82).edit(&updated)?;
         assert!(updated.contains("Code.exe"));
         let config = Config::parse(&updated)?;
         assert_eq!(config.rule("Code.exe").delay_ms, 123);
         assert_eq!(config.rule("Code.exe").keys, PasteKeys::ShiftInsert);
         let reset = Change::ResetRule("CODE.exe".into()).edit(&updated)?;
-        assert!(reset.contains("debounce_ms = 82"));
+        assert!(!reset.contains("Code.exe"));
         assert!(
             !Config::parse(&reset)?
                 .app_rules()
@@ -185,7 +316,7 @@ mod tests {
     #[test]
     fn inline_rule_reset_restores_builtin_defaults() -> Result<()> {
         let source = "app_rules = { \"pwsh.exe\" = { keys = 'Ctrl+V' } }";
-        let updated = Change::Rule("x.exe".into(), PasteKeys::CtrlShiftV, 70).edit(source)?;
+        let updated = Change::Rule("x.exe".into(), PasteKeys::CtrlShiftV, 70, 40).edit(source)?;
         let reset = Change::ResetRule("PWSH.exe".into()).edit(&updated)?;
         let config = Config::parse(&reset)?;
         assert_eq!(config.rule("pwsh.exe"), Config::default().rule("pwsh.exe"));
@@ -200,7 +331,7 @@ mod tests {
         let source = "theme = 'dark'";
         fs::write(&path, source)?;
         let active = Config::parse(source)?;
-        let conflict = Change::Text("hotkey", "Ctrl+F7".into());
+        let conflict = Change::Binding(Shortcut::History, Some("Ctrl+F9".parse()?));
         assert!(
             conflict
                 .save(&path, source, &active, &|_| Err(Error::Invalid("busy")))

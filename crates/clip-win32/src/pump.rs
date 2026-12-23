@@ -48,7 +48,7 @@ const TRAY_POSTED: u32 = WM_APP + 2;
 pub(crate) enum Mode {
     Probe,
     Watch,
-    App(CaptureGate, Hotkey),
+    App(CaptureGate, Box<Config>),
 }
 
 impl Mode {
@@ -86,6 +86,7 @@ enum Operation {
     Bind(i64, Option<Hotkey>),
     Reload(Box<Config>),
     Notify(String),
+    TogglePause,
 }
 
 type Requests = Mutex<VecDeque<(Operation, Sender<Result<()>>)>>;
@@ -118,6 +119,10 @@ impl Controls {
         self.submit(Operation::Reload(Box::new(config)))?
             .recv()
             .map_err(|_| Error::Stopped)?
+    }
+
+    pub fn toggle_pause(&self) {
+        let _ = self.submit(Operation::TogglePause);
     }
 
     pub fn notify(&self, text: &str) {
@@ -472,16 +477,19 @@ impl Windows {
             }
             this.conflict = Some(message);
         }
-        if let Mode::App(_, key) = mode
-            && let Err(error) = this
-                .bindings
-                .replace(this.listener, Binding::Queue, Some(*key))
-        {
-            let message = i18n::queue_disabled(error);
-            this.conflict = Some(match this.conflict.take() {
-                Some(main) => format!("{main}\n{message}"),
-                None => message,
-            });
+        if let Mode::App(_, config) = mode {
+            this.bindings.keymap = Some(config.keymap.clone());
+            for (binding, key) in Bindings::globals(config).into_iter().skip(1) {
+                if let Some(key) = key
+                    && let Err(error) = this.bindings.replace(this.listener, binding, Some(key))
+                {
+                    let message = error.to_string();
+                    this.conflict = Some(match this.conflict.take() {
+                        Some(main) => format!("{main}\n{message}"),
+                        None => message,
+                    });
+                }
+            }
         }
         Ok(this)
     }
@@ -591,11 +599,7 @@ impl Windows {
                                 self.bindings.replace(self.listener, Binding::Item(id), key)
                             }
                             Operation::Reload(config) => (if self.interactive {
-                                self.bindings.reload(
-                                    self.listener,
-                                    config.hotkey,
-                                    config.queue_hotkey,
-                                )
+                                self.bindings.reload(self.listener, &config)
                             } else {
                                 self.bindings.replace(
                                     self.listener,
@@ -608,6 +612,12 @@ impl Windows {
                                     .send(Work::Reload(config))
                                     .map_err(|_| Error::Stopped)
                             }),
+                            Operation::TogglePause => {
+                                if let Mode::App(gate, _) = &mode {
+                                    let _ = events.send(Event::Paused(gate.toggle()));
+                                }
+                                Ok(())
+                            }
                             Operation::Notify(text) => {
                                 notify(self.shell, &text);
                                 Ok(())
@@ -619,16 +629,23 @@ impl Windows {
                 WM_HOTKEY if !matches!(mode, Mode::Probe) && msg.hwnd == self.listener => {
                     if let Some(binding) = self.bindings.lookup(msg.wParam.0, msg.lParam.0) {
                         let sequence = clipboard::sequence();
-                        let event =
-                            snapshot().map_or_else(Event::Warning, |target| match binding {
-                                Binding::Main => Event::Hotkey(target),
-                                Binding::Queue => Event::QueueHotkey { target, sequence },
-                                Binding::Item(id) => Event::ItemHotkey {
+                        let event = match binding {
+                            Binding::Pause => Event::PauseHotkey,
+                            Binding::Main => snapshot().map_or_else(Event::Warning, Event::Hotkey),
+                            Binding::Queue => snapshot().map_or_else(Event::Warning, |target| {
+                                Event::QueueHotkey { target, sequence }
+                            }),
+                            Binding::Plain => snapshot().map_or_else(Event::Warning, |target| {
+                                Event::PlainHotkey { target, sequence }
+                            }),
+                            Binding::Item(id) => {
+                                snapshot().map_or_else(Event::Warning, |target| Event::ItemHotkey {
                                     id,
                                     target,
                                     sequence,
-                                },
-                            });
+                                })
+                            }
+                        };
                         let _ = events.send(event);
                     }
                 }
@@ -740,18 +757,38 @@ mod tests {
         let mut windows = Windows::create(main, &Mode::Probe)?;
         let hwnd = windows.listener;
         let keys = &mut windows.bindings;
-        keys.reload(hwnd, main, queue)?;
-        assert!(keys.reload(hwnd, queue, queue).is_err());
+        let mut config = Config::default();
+        config.hotkey = main;
+        config.queue_hotkey = queue;
+        keys.reload(hwnd, &config)?;
+        config.hotkey = queue;
+        assert!(keys.reload(hwnd, &config).is_err());
         assert!(keys.replace(hwnd, Binding::Item(4), Some(queue)).is_err());
         let (commands, _) = mpsc::channel();
         let (events, _) = mpsc::channel();
         let (blocker, status) = Thread::start(occupied, Mode::Probe, commands, events)?;
         assert!(status.hotkey_error.is_none());
-        assert!(keys.reload(hwnd, spare, occupied).is_err());
+        config.hotkey = main;
+        config.plain_hotkey = Some(spare);
+        config.pause_hotkey = Some(occupied);
+        assert!(keys.reload(hwnd, &config).is_err());
         blocker.controls.bind(2, Some(spare))?;
         assert!(blocker.controls.bind(3, Some(main)).is_err());
         assert!(blocker.controls.bind(3, Some(queue)).is_err());
-        keys.reload(hwnd, queue, main)?;
+        config.hotkey = queue;
+        config.queue_hotkey = main;
+        config.plain_hotkey = None;
+        config.pause_hotkey = None;
+        keys.reload(hwnd, &config)?;
+        assert!(
+            keys.replace(hwnd, Binding::Item(9), Some("Ctrl+T".parse()?))
+                .is_err()
+        );
+        blocker.controls.bind(2, None)?;
+        keys.replace(hwnd, Binding::Item(9), Some(spare))?;
+        config.keymap = Config::parse("[keymap]\nedit='Ctrl+Alt+Shift+F17'")?.keymap;
+        assert!(keys.reload(hwnd, &config).is_err());
+        assert!(blocker.controls.bind(5, Some(spare)).is_err());
         keys.replace(hwnd, Binding::Queue, None)?;
         blocker.controls.bind(3, Some(main))?;
         assert!(blocker.controls.bind(4, Some(queue)).is_err());
@@ -761,7 +798,7 @@ mod tests {
     #[test]
     fn only_app_capture_is_controlled_by_the_tray() {
         let gate = CaptureGate::default();
-        let mode = Mode::App(gate.clone(), Config::default().queue_hotkey);
+        let mode = Mode::App(gate.clone(), Box::default());
         assert_eq!(mode.generation(), Some(0));
         gate.toggle();
         assert_eq!(mode.generation(), None);

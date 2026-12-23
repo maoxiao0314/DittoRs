@@ -22,10 +22,11 @@ const STANDARD_FORMATS: &[(&str, FormatKind)] = &[
     ("Rich Text Format", FormatKind::Rtf),
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturePolicy {
     pub custom_formats: Vec<String>,
     pub blocked_formats: Vec<String>,
+    pub ignore_unknown_source: bool,
     pub blocked_apps: Vec<String>,
     pub max_format_bytes: usize,
     pub max_total_bytes: usize,
@@ -38,6 +39,7 @@ impl Default for CapturePolicy {
         Self {
             custom_formats: vec![],
             blocked_formats: vec![],
+            ignore_unknown_source: false,
             blocked_apps: vec![],
             max_format_bytes: MAX_BYTES,
             max_total_bytes: MAX_BYTES,
@@ -57,11 +59,20 @@ pub fn excludes_capture(name: &str) -> bool {
         || name.eq_ignore_ascii_case("Clipboard Viewer Ignore")
 }
 
+pub fn process_matches(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || (!a.is_ascii() || !b.is_ascii()) && a.to_lowercase() == b.to_lowercase()
+}
+
 impl CapturePolicy {
     /// Check marker metadata before requesting any clipboard payload.
     /// An unreadable history flag is treated as a denial.
     pub fn capture_delay(&self, app: &str, markers: &[(&str, Option<u32>)]) -> Option<Duration> {
-        if contains(&self.blocked_apps, app)
+        if (self.ignore_unknown_source && app.is_empty())
+            || self
+                .blocked_apps
+                .iter()
+                .any(|name| process_matches(name, app))
             || markers.iter().any(|&(name, value)| {
                 excludes_capture(name)
                     || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value != Some(1))
@@ -72,7 +83,7 @@ impl CapturePolicy {
         Some(
             self.app_debounce
                 .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(app))
+                .find(|(name, _)| process_matches(name, app))
                 .map_or(self.debounce, |&(_, delay)| delay),
         )
     }
@@ -223,6 +234,21 @@ fn high_entropy(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_source_is_opt_in_and_never_bypasses_markers() {
+        let mut policy = CapturePolicy::default();
+        assert_eq!(policy.capture_delay("", &[]), Some(policy.debounce));
+        assert_eq!(policy.capture_delay("", &[(HISTORY_FORMAT, Some(0))]), None);
+        policy.blocked_apps.push("Äpp.exe".into());
+        assert_eq!(policy.capture_delay("äpp.exe", &[]), None);
+        policy.ignore_unknown_source = true;
+        assert_eq!(policy.capture_delay("", &[]), None);
+        assert_eq!(
+            policy.capture_delay("example.exe", &[]),
+            Some(policy.debounce)
+        );
+    }
 
     #[test]
     fn privacy_markers_and_app_exclusions_precede_debounce() {

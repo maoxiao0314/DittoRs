@@ -49,12 +49,15 @@ enum Message {
     Archived(Result<Completed>),
     System(Event),
     Preview(bool),
+    Resize((u32, u32), bool),
     Inspect(media::Request),
     Inspected(u64, Result<Box<preview::Preview>>),
     ToggleZoom,
     Pin(i64),
     Pinned(i64, Arc<RenderImage>),
     CopyImage(i64),
+    SaveImage(i64),
+    Prune,
     CopyOcr(i64),
     Copy(Box<ClipItem>),
     Ocr(i64),
@@ -201,7 +204,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         .background_spawn(async move {
             let paths = Paths::open()?;
             let dir = paths.current.clone();
-            let (config, source) = config::settings(&dir)?;
+            let settings = config::settings(&dir)?;
+            let config = settings.active.clone();
             set_language(clip_win32::resolve_language(config.language));
             let updates = background.clone();
             let secrets = secrets::start(
@@ -222,7 +226,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             let reload = daemon.controls();
             let watcher = config::watch(
                 &dir,
-                (config.clone(), source),
+                settings,
                 move |config| reload.reload(config),
                 background.clone(),
             )?;
@@ -241,7 +245,8 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         design::apply(&config, cx.window_appearance(), cx);
     });
     let mut preview = config.preview;
-    let (width, height) = Popup::logical_size(preview);
+    let mut base_size = config.popup_size();
+    let (width, height) = Popup::logical_size(base_size, preview);
     let options = overlay::popup_options(width as f32, height as f32);
     let actions = ui.clone();
     let initial = config.clone();
@@ -256,7 +261,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         .await?;
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
-    popup.prepare(preview)?;
+    popup.prepare((width, height))?;
     // Lay out and shape the first frame while hidden, without presenting or activating it.
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
     if let Some(reason) = daemon.status.hotkey_error.take() {
@@ -275,8 +280,37 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
     let mut archiving = false;
     let mut picking = false;
     let mut discovered = false;
+    let mut cleanup = None;
+    let _age_check = {
+        let ui = ui.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(900))
+                    .await;
+                if ui.try_send(Message::Prune).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let _ = ui.try_send(Message::Prune);
     while let Ok(message) = messages.recv().await {
         let notice = matches!(message, Message::Notice(_));
+        if let Message::System(event) = &message
+            && view.read_with(cx, |v, _| v.recording())
+            && matches!(
+                event,
+                Event::Hotkey(_)
+                    | Event::ItemHotkey { .. }
+                    | Event::QueueHotkey { .. }
+                    | Event::PlainHotkey { .. }
+                    | Event::PauseHotkey
+            )
+        {
+            view.update(cx, |v, cx| v.record_registered(event, cx));
+            continue;
+        }
         match message {
             Message::System(Event::Stopped) => break,
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
@@ -285,7 +319,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 cx.update(|cx| cx.reveal_path(&paths.current.join("config.toml")))
             }
             Message::Archive(action) => {
-                if importing || archiving {
+                if importing || archiving || picking {
                     view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx));
                 } else {
                     archiving = true;
@@ -333,11 +367,20 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         ))
                         .map_err(|_| Error::Stopped)?;
                 }
+                if (next.max_items, next.max_days) != (config.max_items, config.max_days) {
+                    let _ = ui.try_send(Message::Prune);
+                }
                 let palette_changed = (config.theme, config.colors) != (next.theme, next.colors);
                 let next_language = clip_win32::resolve_language(next.language);
                 let language_changed = next_language != language();
                 if language_changed {
                     hud.dismiss(cx);
+                }
+                if config.popup_size() != next.popup_size() {
+                    base_size = next.popup_size();
+                    if popup.is_visible() {
+                        popup_action(popup.resize(Popup::logical_size(base_size, preview)), &ui);
+                    }
                 }
                 config = *next;
                 handle.update(cx, |_, window, cx| {
@@ -355,17 +398,33 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         if let Some(id) = revision {
                             v.preference_saved(id, window, cx);
                         } else {
-                            v.status(t::reloaded().into(), cx);
+                            v.external_change(cx);
                         }
                     });
                 })?;
+            }
+            Message::Resize(size, finished) => {
+                if !popup.is_visible() {
+                    continue;
+                }
+                if size != base_size {
+                    if !popup_action(popup.resize(Popup::logical_size(size, preview)), &ui) {
+                        continue;
+                    }
+                    base_size = size;
+                }
+                if finished {
+                    view.update(cx, |v, _| v.remember_size(size));
+                }
             }
             Message::Preview(enabled) => {
                 if preview == enabled {
                     continue;
                 }
                 view.update(cx, |v, cx| v.set_preview(enabled, cx));
-                if popup.is_visible() && !popup_action(popup.resize_preview(enabled), &ui) {
+                if popup.is_visible()
+                    && !popup_action(popup.resize(Popup::logical_size(base_size, enabled)), &ui)
+                {
                     view.update(cx, |v, cx| v.set_preview(preview, cx));
                     continue;
                 }
@@ -380,6 +439,14 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Message::Pinned(id, image) => {
                 if let Err(e) = overlay::pin(id, image, ui.clone(), cx).await {
                     let _ = ui.try_send(Message::Error(e.to_string()));
+                }
+            }
+            Message::SaveImage(id) => {
+                if picking || archiving || importing {
+                    view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx));
+                } else {
+                    picking = true;
+                    media.save_image(id, popup);
                 }
             }
             Message::CopyImage(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
@@ -461,7 +528,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 cx.notify();
             }),
             Message::System(Event::ImportDitto) | Message::Import | Message::ImportDetected(_) => {
-                if importing || archiving {
+                if importing || archiving || picking {
                     let _ = ui.try_send(Message::Error(t::data_busy().into()));
                     continue;
                 }
@@ -502,6 +569,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }
             Message::Imported(result) => {
                 importing = false;
+                let _ = ui.try_send(Message::Prune);
                 view.update(cx, |v, cx| {
                     v.migration.running = false;
                     v.migration.progress = result.as_ref().ok().copied();
@@ -535,7 +603,15 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |view, cx| view.focus(window, cx));
                     window.refresh();
                 })?;
-                if !popup_action(popup.show(&snapshot, config.anchor, preview), &ui) {
+                base_size = config.popup_size();
+                if !popup_action(
+                    popup.show(
+                        &snapshot,
+                        config.anchor,
+                        Popup::logical_size(base_size, preview),
+                    ),
+                    &ui,
+                ) {
                     handle.update(cx, |_, window, cx| {
                         view.update(cx, |view, cx| view.reset(window, cx));
                     })?;
@@ -568,22 +644,28 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 })?;
             }
 
-            Message::System(Event::ItemHotkey { .. } | Event::QueueHotkey { .. })
-                if picking || writing.is_some() || loading.is_some() => {}
-            Message::System(event @ (Event::ItemHotkey { .. } | Event::QueueHotkey { .. })) => {
+            Message::System(
+                Event::ItemHotkey { .. } | Event::QueueHotkey { .. } | Event::PlainHotkey { .. },
+            ) if picking || writing.is_some() || loading.is_some() => {}
+            Message::System(
+                event @ (Event::ItemHotkey { .. }
+                | Event::QueueHotkey { .. }
+                | Event::PlainHotkey { .. }),
+            ) => {
                 let direct = !popup.is_foreground();
                 let (id, previous, sequence, queued) = match event {
                     Event::ItemHotkey {
                         id,
                         target,
                         sequence,
-                    } => (id, target, sequence, false),
+                    } => (Some(id), target, sequence, false),
+                    Event::PlainHotkey { target, sequence } => (None, target, sequence, false),
                     Event::QueueHotkey { target, sequence } => {
                         let Some(id) = view.update(cx, |v, _| v.queue.reserve()) else {
                             let _ = ui.try_send(Message::Notice(t::queue_empty().into()));
                             continue;
                         };
-                        (id, target, sequence, true)
+                        (Some(id), target, sequence, true)
                     }
                     _ => continue,
                 };
@@ -603,11 +685,14 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     direct,
                     queued,
                 });
-                jobs.send(Job::Load {
-                    ids: vec![id],
-                    session,
-                    paste: Paste::new(PasteMode::Original.resolve(config.plain_text)),
-                    separator: String::new(),
+                jobs.send(match id {
+                    Some(id) => Job::Load {
+                        ids: vec![id],
+                        session,
+                        paste: Paste::new(PasteMode::Original.resolve(config.plain_text)),
+                        separator: String::new(),
+                    },
+                    None => Job::PlainLatest(session),
                 })
                 .await
                 .map_err(|_| Error::Stopped)?;
@@ -734,11 +819,31 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::Warning(error)) => {
                 let _ = ui.try_send(Message::Error(error.to_string()));
             }
+            Message::System(Event::PauseHotkey) => controls.toggle_pause(),
             Message::System(Event::Paused(paused)) => {
                 view.update(cx, |view, cx| view.pause(paused, cx))
             }
             Message::System(_) => {}
+            Message::Prune => {
+                cleanup = None;
+                if !importing && (config.max_items != 0 || config.max_days != 0) {
+                    jobs.send(Job::Prune(config.max_items, config.max_days))
+                        .await
+                        .map_err(|_| Error::Stopped)?;
+                }
+            }
             Message::Changed | Message::CapturedImage(_) => {
+                if !importing
+                    && cleanup.is_none()
+                    && (config.max_items != 0 || config.max_days != 0)
+                {
+                    let ui = ui.clone();
+                    let wait = cx.background_executor().timer(Duration::from_millis(750));
+                    cleanup = Some(cx.background_spawn(async move {
+                        wait.await;
+                        let _ = ui.try_send(Message::Prune);
+                    }));
+                }
                 if let Message::CapturedImage(id) = message
                     && config.ocr_enabled
                 {
