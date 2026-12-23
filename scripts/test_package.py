@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -11,9 +13,16 @@ import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def links(markdown):
+    yield from re.findall(r"\]\(\s*([^\s)]+)", markdown)
+    yield from re.findall(r"""(?:src|href)=["']([^"']+)""", markdown)
+    yield from re.findall(r"(?m)^\[.+?\]:\s+(\S+)", markdown)
 
 
 class PackageTest(unittest.TestCase):
@@ -46,6 +55,55 @@ class PackageTest(unittest.TestCase):
         )
         self.assertEqual(install.get("Name"), "DittoRS")
         self.assertEqual(install.find(".//{*}Shortcut").get("Name"), "DittoRs")
+
+    def test_installer_uses_the_application_icon(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        prop = product.find("{*}Property[@Id='ARPPRODUCTICON']")
+        self.assertIsNotNone(prop)
+        icon = product.find(f"{{*}}Icon[@Id='{prop.get('Value')}']")
+        self.assertIsNotNone(icon)
+        self.assertEqual(icon.get("SourceFile"), "assets/dittors.ico")
+        self.assertEqual((ROOT / icon.get("SourceFile")).read_bytes()[:4], b"\0\0\1\0")
+
+    def test_release_document_links_in_zip_and_installer(self):
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            package = tomllib.load(manifest)["workspace"]["package"]
+        tag = "v" + package["version"]
+        prefix = f"{package['repository']}/blob/{tag}/"
+        installer = ET.parse(ROOT / "scripts/dittors.wxs")
+        installed = {node.get("Source") for node in installer.findall(".//{*}File")}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for exe in ("dittors.exe", "dittors-cli.exe"):
+                (root / exe).write_bytes(b"test")
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts/package.py"), "--zip-only",
+                 "--bin-dir", directory, "--dist", directory, "--tag", tag],
+                check=True, capture_output=True,
+            )
+            with ZipFile(next(root.glob("*.zip"))) as archive:
+                shipped = {path.removeprefix("DittoRs/") for path in archive.namelist()}
+                self.assertEqual(installed, shipped - {"portable.flag"})
+                for path in sorted(shipped):
+                    if not path.endswith(".md"):
+                        continue
+                    source = (ROOT / path).read_text(encoding="utf-8")
+                    result = archive.read("DittoRs/" + path).decode("utf-8")
+                    for before, after in zip(links(source), links(result), strict=True):
+                        with self.subTest(document=path, target=before):
+                            url = urlsplit(before)
+                            if url.scheme or url.netloc or not url.path:
+                                self.assertEqual(after, before)
+                                continue
+                            target = posixpath.normpath(
+                                posixpath.join(posixpath.dirname(path), url.path)
+                            )
+                            if target in installed:
+                                self.assertEqual(after, before)
+                                self.assertIn("DittoRs/" + target, archive.namelist())
+                            else:
+                                self.assertTrue((ROOT / target).is_file())
+                                self.assertEqual(after, prefix + target + before[len(url.path):])
 
     def test_scoop_update_verifies_zip_and_checksums_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -183,6 +241,7 @@ class PackageTest(unittest.TestCase):
 
             if os.environ.get("WIX") or shutil.which("candle.exe"):
                 shutil.copyfile(ROOT / "scripts/dittors.wxs", script.with_name("dittors.wxs"))
+                shutil.copyfile(ROOT / "assets/dittors.ico", root / "assets/dittors.ico")
                 subprocess.run([sys.executable, str(script)], check=True)
                 msi = dist / f"DittoRs-{version}-windows-x64.msi"
                 with msi.open("rb") as installer:

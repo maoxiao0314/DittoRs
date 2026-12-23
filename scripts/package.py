@@ -3,15 +3,34 @@
 import argparse
 import hashlib
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def stage_markdown(path: str, stage: Path, files: tuple[str, ...], base: str) -> None:
+    def rewrite(match: re.Match[str]) -> str:
+        prefix, link = match.groups()
+        url = urlsplit(link)
+        if url.scheme or url.netloc or not url.path:
+            return match[0]
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), url.path))
+        if target in files:
+            return match[0]
+        return prefix + base + target + link[len(url.path):]
+
+    links = r"""(\]\(|(?:src|href)=["']|^\[[^\]]+\]:\s+)([^\s)"']+)"""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    text = re.sub(links, rewrite, source, flags=re.MULTILINE)
+    (stage / path).write_text(text, encoding="utf-8", newline="\n")
 
 
 def main() -> None:
@@ -24,7 +43,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     with (ROOT / "Cargo.toml").open("rb") as f:
-        version = tomllib.load(f)["workspace"]["package"]["version"]
+        package = tomllib.load(f)["workspace"]["package"]
+        version = package["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version) or any(
         int(n) > limit for n, limit in zip(version.split("."), (255, 255, 65535))
     ):
@@ -52,9 +72,13 @@ def main() -> None:
             "assets/screenshots/quick-paste-en-dark.png",
             "assets/screenshots/quick-paste-en-light.png",
         )
+        base = f"{package['repository']}/blob/{tag}/"
         for path in docs:
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / path, stage / path)
+            if path.endswith(".md"):
+                stage_markdown(path, stage, docs + binaries, base)
+            else:
+                shutil.copyfile(ROOT / path, stage / path)
 
         portable = stage / f"dittors-{tag}-x86_64-pc-windows-msvc.zip"
         with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
@@ -66,6 +90,7 @@ def main() -> None:
         if not args.zip_only:
             msi = stage / f"DittoRs-{version}-windows-x64.msi"
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
+            shutil.copyfile(ROOT / "assets/dittors.ico", stage / "assets/dittors.ico")
             wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
             subprocess.run(
                 [

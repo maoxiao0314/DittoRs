@@ -53,6 +53,23 @@ $version = (Get-Item "$bin\dittors.exe").VersionInfo.FileVersion
 python scripts/package.py --bin-dir $bin --dist $stage --tag "v$version"
 $new = Join-Path $stage "DittoRs-$version-windows-x64.msi"
 
+$database = $installer.OpenDatabase($new, 0)
+try {
+    foreach ($query in @(
+        'SELECT `Value` FROM `Property` WHERE `Property` = ''ARPPRODUCTICON''',
+        'SELECT `Name` FROM `Icon` WHERE `Name` = ''DittoRs.ico'''
+    )) {
+        $view = $database.OpenView($query)
+        [void]$view.Execute()
+        $row = $view.Fetch()
+        if (!$row -or $row.StringData(1) -cne 'DittoRs.ico') { throw 'Missing Installed apps icon.' }
+        [void]$view.Close()
+    }
+    Write-Host 'ARPPRODUCTICON=DittoRs.ico'
+} finally {
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+}
+
 try {
     Invoke-Installer /i $old
     $before = Get-InstalledProduct 'DittoRS' '0.2.0'
