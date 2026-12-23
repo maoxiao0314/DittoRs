@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.0 · Windows distribution
+
+**Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.4.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.4.0/README_zh.md)
+
+### Install and update
+
+Scoop users can install the portable edition from the project's bucket.
+
+```powershell
+scoop bucket add dittors https://github.com/maoxiao0314/DittoRs
+scoop install dittors/dittors
+```
+
+Exit DittoRs from the tray before running `scoop update dittors`. Scoop keeps history, settings and the vault in its persistent `data` folder. The MSI uses a separate profile. Back up before switching editions.
+
+For an existing MSI installation, run `DittoRs-0.4.0-windows-x64.msi`. For a manual ZIP upgrade, retain the old `data` folder beside `dittors.exe`. The downloads are unsigned. Compare their hashes with `SHA256SUMS.txt`.
+
+### Changes since v0.3.0
+
+- Added a Scoop manifest with GitHub release detection and checksum updates. Windows CI checks the published package against an existing profile.
+- Added a WinGet manifest generator that verifies the published MSI and reads its actual product code. Submission to the WinGet catalog is a separate step.
+- Added isolated packaging output, ZIP layout and checksum checks, and release checks for both package managers.
+- Updated both guides with installation steps, migration measurements and new English and Chinese screenshots in both themes. The screenshot example uses the workspace version.
+
+### 中文说明
+
+本版新增 Scoop 安装与更新支持。更新前请从托盘退出。Scoop 会保留历史、设置和保险库，和 MSI 安装版使用不同的数据目录，切换前请先备份。安装版可直接运行新版 MSI，手动升级便携版时请保留原有的 `data` 目录。
+
+新增 WinGet 清单生成脚本和打包校验，更新了双语说明、迁移实测摘要及两套主题截图。WinGet 社区仓库收录需另行提交审核。
+
 ## v0.3.0 · English and Simplified Chinese
 
 **Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.3.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.3.0/README_zh.md)

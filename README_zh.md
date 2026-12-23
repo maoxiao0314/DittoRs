@@ -1,23 +1,27 @@
 # DittoRs
 
+[![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重新实现了 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴，并提供离线截图搜索、桌面贴图和顺序粘贴队列。项目独立维护。
+DittoRs 是用 Rust 编写的 **Windows 11 x64** 原生剪贴板管理器。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/DittoRs-0.3.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/dittors-v0.3.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/SHA256SUMS.txt)
+**25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-从 v0.2.0 升级前，请先从托盘退出 DittoRs。安装版可直接运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/DittoRs-0.4.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/dittors-v0.4.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/SHA256SUMS.txt) · [Scoop](#scoop)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
   <img src="assets/screenshots/quick-paste-light.png" alt="快速粘贴窗口中置顶的 JSON 条目、别名与右侧语法高亮预览">
 </picture>
 
-*Windows 11、150% 缩放下的主窗口，选中一条置顶的 JSON 记录。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)。截图使用独立的合成数据。*
+*DittoRs v0.4.0 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
 
 ## 快速上手
 
-1. 在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
+1. 选择 [Scoop](#scoop) 或在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。隐藏后程序常驻系统托盘。
 3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
 
@@ -27,10 +31,24 @@ DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重�
 | --- | --- |
 | 安装版 | `%LOCALAPPDATA%\DittoRS` |
 | 便携版 | 保留 `portable.flag` 时，存放于 `dittors.exe` 同级的 `data` 目录 |
+| Scoop | 默认保存在 `%USERPROFILE%\scoop\persist\dittors\data` |
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
+从托盘退出后再升级。安装版运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
+
 当前安装包和程序未签名。在 PowerShell 中执行 `Get-FileHash -LiteralPath (Read-Host '文件路径')`，输入下载文件的路径，将哈希值与 `SHA256SUMS.txt` 的同名记录核对。如提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+
+### Scoop
+
+已安装 [Scoop](https://scoop.sh/) 和 Git 后，在 PowerShell 中添加项目维护的 bucket，再安装便携版。
+
+```powershell
+scoop bucket add dittors https://github.com/maoxiao0314/DittoRs
+scoop install dittors/dittors
+```
+
+从开始菜单打开 **DittoRs**。更新前先从托盘退出，再运行 `scoop update dittors`。Scoop 保留整个 `data` 目录，包括历史、设置和保险库。安装版和 Scoop 使用独立目录，切换前请先备份。
 
 ## 搜索与粘贴
 
@@ -72,8 +90,6 @@ DittoRs 是面向 **Windows 11 x64** 的原生剪贴板管理器，用 Rust 重�
 迁移器以只读方式分批读取，保留分组、置顶顺序、备注、别名、格式名和原始载荷字节。请核对 `skipped` 和 `skipped_groups` 中跳过的损坏记录数，确认结果前保留源备份。
 
 最后一条搜索跳过前 20 条匹配记录，再显示 20 条。加上 `--count-only` 可只统计这一页的记录数，隐藏剪贴板正文。默认每页最多 20 条。
-
-一次 25.43 GB 离线快照实测中，完整迁入了 38,088 条记录、90,234 个格式载荷。去重与无损压缩后载荷占 1.78 GB，源快照保持不变。详见[实测数据与适用范围](docs/PERFORMANCE.md)。
 
 ## 隐私与恢复
 

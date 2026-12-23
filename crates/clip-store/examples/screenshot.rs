@@ -27,16 +27,20 @@ max_total_bytes = 0
     )?;
     let mut items = [
         (
-            r#"{"name":"DittoRs","theme":"system","preview":true,"shortcut":"F3"}"#,
+            concat!(
+                r#"{"name":"DittoRs","version":""#,
+                env!("CARGO_PKG_VERSION"),
+                r#"","platform":"Windows 11","languages":["en","zh-CN"]}"#
+            ),
             "Code.exe",
             2,
         ),
-        ("Release notes · 更新说明", "Notepad.exe", 6),
+        ("scoop install dittors/dittors", "pwsh.exe", 6),
         ("#305ECA", "Figma.exe", 11),
         ("fn double(n: u32) -> u32 { n * 2 }", "Code.exe", 19),
-        ("https://doc.rust-lang.org/book/", "msedge.exe", 25),
+        ("https://github.com/maoxiao0314/DittoRs", "msedge.exe", 25),
         ("周五 10:30 · Design review", "Teams.exe", 42),
-        ("cargo test -p clip-core", "pwsh.exe", 65),
+        ("Release notes · 更新说明", "Notepad.exe", 65),
         ("SELECT * FROM clips LIMIT 10", "Code.exe", 130),
     ]
     .map(|(text, app, minutes)| {
@@ -48,7 +52,7 @@ max_total_bytes = 0
     });
     items[0].is_sticky = true;
     items[0].sticky_order = 1.;
-    items[0].quick_paste_key = Some("config".into());
+    items[0].quick_paste_key = Some("release".into());
     Store::open(&dir)?.insert_batch(&items)?;
     Ok(())
 }

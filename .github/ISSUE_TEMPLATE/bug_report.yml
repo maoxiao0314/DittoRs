@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: DittoRs version and installation method
-      placeholder: 0.3.0, portable ZIP
+      placeholder: 0.4.0, MSI / portable ZIP / Scoop
     validations:
       required: true
   - type: input

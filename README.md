@@ -1,23 +1,27 @@
 # DittoRs
 
+[![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native clipboard manager for **Windows 11 x64**, written in Rust. DittoRs reimplements the [Ditto](https://github.com/sabrogden/Ditto) workflows for groups, sticky clips, aliases and multi-paste. It adds offline screenshot search, image pinning and a paste queue. DittoRs is an independent project.
+A native **Windows 11 x64** clipboard manager written in Rust. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/DittoRs-0.3.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/dittors-v0.3.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.3.0/SHA256SUMS.txt)
+**25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-Upgrading from v0.2.0? Exit DittoRs from the tray first. Run the new MSI or, for a portable copy, keep the existing `data` folder beside `dittors.exe`.
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/DittoRs-0.4.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/dittors-v0.4.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.4.0/SHA256SUMS.txt) · [Scoop](#scoop)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-en-dark.png">
   <img src="assets/screenshots/quick-paste-en-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
 </picture>
 
-*Quick Paste with a pinned JSON clip on Windows 11 at 150% scaling. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png). Captured with a synthetic profile.*
+*DittoRs v0.4.0 in English, previewing a pinned JSON clip. Windows 11 at 150% scaling, with synthetic data. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
 
 ## Get started
 
-1. Install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
+1. Use [Scoop](#scoop) or install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. The app stays in the notification area when hidden.
 3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
 
@@ -27,10 +31,24 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 | --- | --- |
 | Installer | `%LOCALAPPDATA%\DittoRS` |
 | Portable | `data` beside `dittors.exe` when `portable.flag` is present |
+| Scoop | `%USERPROFILE%\scoop\persist\dittors\data` by default |
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
+Exit the tray app before upgrading. Run the new MSI or keep the existing `data` folder beside `dittors.exe` when updating the portable ZIP.
+
 The downloads are unsigned. Run `Get-FileHash -LiteralPath (Read-Host 'File path')` in PowerShell, enter the path to your download and compare the hash with its entry in `SHA256SUMS.txt`. For a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+### Scoop
+
+With [Scoop](https://scoop.sh/) and Git installed, add the project's bucket and install the portable build in PowerShell.
+
+```powershell
+scoop bucket add dittors https://github.com/maoxiao0314/DittoRs
+scoop install dittors/dittors
+```
+
+Open **DittoRs** from Start. Exit the tray app before running `scoop update dittors`. Scoop keeps the entire `data` folder, including history, settings and the vault. The MSI and Scoop editions use separate profiles. Back up before switching.
 
 ## Find and paste
 
@@ -72,8 +90,6 @@ Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-
 The importer reads the source in batches and preserves groups, sticky order, notes, aliases, format names and original payload bytes. Check `skipped` and `skipped_groups` for damaged records. Keep the source backup until you have checked the result.
 
 The last search skips 20 matching clips and prints the next 20. Add `--count-only` to count just that page without printing clipboard text. The default limit is 20.
-
-One read-only import of a 25.43 GB snapshot preserved 38,088 clips and 90,234 formats. Deduplication and lossless compression reduced the payloads to 1.78 GB. The original snapshot was unchanged. See [measurements and limits](docs/PERFORMANCE.md).
 
 ## Privacy and recovery
 
