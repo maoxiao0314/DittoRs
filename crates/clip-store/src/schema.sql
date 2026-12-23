@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS blobs (
     hash            TEXT PRIMARY KEY,          -- BLAKE3 hex (64 chars)
     raw_size        INTEGER NOT NULL,
     stored_size     INTEGER NOT NULL,
-    compression     TEXT NOT NULL DEFAULT 'zstd', -- 'none' | 'zstd' | 'webp'
+    compression     TEXT NOT NULL DEFAULT 'zstd', -- 'raw' | 'zstd' | 'webp'
     mime_hint       TEXT NULL,
     ref_count       INTEGER NOT NULL DEFAULT 0,
     created_at_ms   INTEGER NOT NULL
@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS blobs (
 CREATE TABLE IF NOT EXISTS clips (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id          INTEGER NULL REFERENCES groups(id) ON DELETE SET NULL,
-    content_hash      TEXT NOT NULL,           -- 组合所有关键格式计算的 BLAKE3 去重键
+    -- Combined BLAKE3. Hex for CAS formats, binary for canonical inline CF_UNICODETEXT.
+    content_hash      TEXT NOT NULL,
     primary_kind      TEXT NOT NULL,           -- 'text'|'html'|'rtf'|'image'|'files'|'custom'
     preview_text      TEXT NOT NULL DEFAULT '',-- 列表摘要最多 2,000 字符
     index_text        TEXT,                    -- 仅在索引正文与摘要不同时存储
@@ -53,8 +54,8 @@ CREATE TABLE IF NOT EXISTS clips (
 );
 
 CREATE INDEX IF NOT EXISTS idx_clips_order
-    ON clips(group_id, is_sticky DESC, sticky_order DESC, last_used_at_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
+    ON clips(group_id, is_sticky DESC, sticky_order DESC, last_used_at_ms DESC) WHERE group_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash) WHERE typeof(content_hash)='text';
 CREATE INDEX IF NOT EXISTS idx_clips_quick_key ON clips(quick_paste_key) WHERE quick_paste_key IS NOT NULL;
 
 -- Only live captures participate. Imported rows retain their source identity.
@@ -107,6 +108,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
     source_app,
     content='clips',
     content_rowid='id',
+    columnsize=0,
     tokenize='trigram'
 );
 
@@ -154,8 +156,12 @@ CREATE TRIGGER IF NOT EXISTS thumbnail_au AFTER UPDATE OF thumbnail_hash ON clip
 END;
 
 -- The source identity and its local row are committed together.
+CREATE TABLE IF NOT EXISTS import_sources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS import_map (
-    source TEXT NOT NULL,
+    source INTEGER NOT NULL REFERENCES import_sources(id),
     original_id INTEGER NOT NULL,
     original_parent INTEGER,
     metadata TEXT NOT NULL,
@@ -170,7 +176,7 @@ CREATE INDEX IF NOT EXISTS idx_import_parent ON import_map(source,original_paren
 
 -- Large source text is archived separately from pasteable clipboard formats.
 CREATE TABLE IF NOT EXISTS import_fields (
-    source TEXT NOT NULL,
+    source INTEGER NOT NULL,
     original_id INTEGER NOT NULL,
     name TEXT NOT NULL,
     blob_hash TEXT NOT NULL REFERENCES blobs(hash),

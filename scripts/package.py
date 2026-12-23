@@ -16,7 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage_markdown(path: str, stage: Path, files: tuple[str, ...], base: str) -> None:
+def stage_markdown(path: str, stage: Path, files: tuple[str, ...], repo: str, tag: str) -> None:
     def rewrite(match: re.Match[str]) -> str:
         prefix, link = match.groups()
         url = urlsplit(link)
@@ -25,9 +25,13 @@ def stage_markdown(path: str, stage: Path, files: tuple[str, ...], base: str) ->
         target = posixpath.normpath(posixpath.join(posixpath.dirname(path), url.path))
         if target in files:
             return match[0]
+        base = f"{repo}/blob/{tag}/"
+        if target.startswith("assets/screenshots/"):
+            slug = repo.removeprefix("https://github.com/")
+            base = f"https://raw.githubusercontent.com/{slug}/{tag}/"
         return prefix + base + target + link[len(url.path):]
 
-    links = r"""(\]\(|(?:src|href)=["']|^\[[^\]]+\]:\s+)([^\s)"']+)"""
+    links = r"""(\]\(|(?:src|srcset|href)=["']|^\[[^\]]+\]:\s+)([^\s)"']+)"""
     source = (ROOT / path).read_text(encoding="utf-8")
     text = re.sub(links, rewrite, source, flags=re.MULTILINE)
     (stage / path).write_text(text, encoding="utf-8", newline="\n")
@@ -75,17 +79,11 @@ def main() -> None:
             "README_zh.md",
             "CHANGELOG.md",
             "docs/windows-config.example.toml",
-            "assets/screenshots/demo.gif",
-            "assets/screenshots/quick-paste-dark.png",
-            "assets/screenshots/quick-paste-light.png",
-            "assets/screenshots/quick-paste-en-dark.png",
-            "assets/screenshots/quick-paste-en-light.png",
         )
-        base = f"{package['repository']}/blob/{tag}/"
         for path in docs:
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             if path.endswith(".md"):
-                stage_markdown(path, stage, docs + binaries, base)
+                stage_markdown(path, stage, docs + binaries, package["repository"], tag)
             else:
                 shutil.copyfile(ROOT / path, stage / path)
 
@@ -94,6 +92,7 @@ def main() -> None:
             builds.append(("aarch64", "arm64", 0xAA64, args.arm64_bin_dir))
         if not args.zip_only:
             shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
+            (stage / "assets").mkdir()
             shutil.copyfile(ROOT / "assets/dittors.ico", stage / "assets/dittors.ico")
             wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
 

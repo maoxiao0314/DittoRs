@@ -116,7 +116,9 @@ impl Reader {
             .db
             .prepare_cached(
                 "SELECT primary_kind,preview_text,ocr_text,source_app,source_title,
-                    created_at_ms,last_used_at_ms,file_paths,content_hash FROM clips WHERE id=?",
+                    created_at_ms,last_used_at_ms,file_paths,
+                    CASE typeof(content_hash) WHEN 'blob' THEN lower(hex(content_hash)) ELSE content_hash END
+                    FROM clips WHERE id=?",
             )?
             .query_row([id], |row| {
                 let kind = kind(&row.get::<_, String>(0)?);
@@ -133,7 +135,17 @@ impl Reader {
                     formats,
                 })
             })?;
-        if details.kind.is_text() {
+        if details.formats.is_empty()
+            && let Some(format) = crate::inline_format(&self.db, id)?
+        {
+            details.formats.push(FormatInfo {
+                name: format.name,
+                raw_bytes: format.data.len() as u64,
+                stored_bytes: details.text.len() as u64,
+                compression: "utf8".into(),
+                hash: String::new(),
+            });
+        } else if details.kind.is_text() {
             for name in [
                 "CF_UNICODETEXT",
                 "CF_TEXT",

@@ -28,7 +28,7 @@ use clip_store::{Reader, Store};
 use clip_win32::ocr::Engine;
 use gpui_kit::{Result, component::highlighter::HighlightTheme};
 
-use crate::{Message, preview, secrets};
+use crate::{Message, history::recv_idle, preview, secrets};
 
 pub enum Request {
     Inspect {
@@ -66,10 +66,11 @@ fn next_request(
     requests: &mpsc::Receiver<Request>,
     rows: &mut VecDeque<(i64, u64)>,
     ui: &Sender<Message>,
+    release: impl Fn(),
 ) -> Option<Request> {
     loop {
         let request = if rows.is_empty() {
-            requests.recv().ok()?
+            recv_idle(requests, Duration::from_secs(4), &release)?
         } else {
             match requests.try_recv() {
                 Ok(request) => request,
@@ -107,7 +108,9 @@ impl Media {
             .name("history-preview".into())
             .spawn(move || {
                 let mut rows = VecDeque::new();
-                while let Some(request) = next_request(&requests, &mut rows, &updates) {
+                while let Some(request) = next_request(&requests, &mut rows, &updates, || {
+                    let _ = previews.release_memory();
+                }) {
                     let message = match request {
                         Request::Inspect {
                             ticket,
@@ -158,21 +161,12 @@ impl Media {
             .name("windows-ocr".into())
             .spawn(move || {
                 let mut engine = None;
-                loop {
-                    let job = match engine {
-                        None => work
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                        Some(_) => work.recv_timeout(Duration::from_secs(30)),
-                    };
-                    let (id, how, policy) = match job {
-                        Ok(job) => job,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            engine = None;
-                            continue;
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    };
+                while let Some((id, how, policy)) =
+                    recv_idle(&work, Duration::from_secs(30), || {
+                        engine = None;
+                        let _ = images.release_memory();
+                    })
+                {
                     match recognize(&images, &mut engine, id, how, policy) {
                         Ok(message) => {
                             if matches!(&message, Message::SecretCommand(_)) {
@@ -445,12 +439,12 @@ mod tests {
         }
         assert!(tx.send(Request::Pin(42)).is_ok());
         assert!(matches!(
-            next_request(&rx, &mut pending, &ui),
+            next_request(&rx, &mut pending, &ui, || {}),
             Some(Request::Pin(42))
         ));
         for expected in 0..3 {
             assert!(
-                matches!(next_request(&rx, &mut pending, &ui), Some(Request::Thumbnail { id,.. }) if id == expected)
+                matches!(next_request(&rx, &mut pending, &ui, || {}), Some(Request::Thumbnail { id,.. }) if id == expected)
             );
         }
         assert!(events.is_empty());

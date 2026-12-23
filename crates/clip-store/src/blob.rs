@@ -40,7 +40,11 @@ pub(crate) fn hash_parts<'a>(parts: impl Iterator<Item = (&'a str, &'a Hash)>) -
 
 pub(crate) fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
     let hex = hash.to_hex();
-    let ext = if codec == "webp" { "webp" } else { "zst" };
+    let ext = match codec {
+        "webp" => "webp",
+        "raw" => "raw",
+        _ => "zst",
+    };
     root.join(&hex[..2])
         .join(&hex[2..4])
         .join(format!("{hex}.{ext}"))
@@ -71,6 +75,7 @@ impl StagedFormat {
         let mut temp = NamedTempFile::new_in(root)?;
         let mut hash = blake3::Hasher::new();
         let mut codec = "zstd";
+        let png = name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png");
         let dib = matches!(win_format_id, Some(8 | 17)) && raw_size <= dib::MAX_DIB_BYTES;
         if raw_size <= 64 * 1024 || dib {
             let mut raw = vec![0; raw_size];
@@ -80,7 +85,13 @@ impl StagedFormat {
                 temp.write_all(&webp)?;
                 codec = "webp";
             } else {
-                temp.write_all(&zstd::bulk::compress(&raw, 3)?)?;
+                let compressed = zstd::bulk::compress(&raw, 3)?;
+                if png && compressed.len() >= raw.len() {
+                    codec = "raw";
+                    temp.write_all(&raw)?;
+                } else {
+                    temp.write_all(&compressed)?;
+                }
             }
         } else {
             let mut encoder = zstd::stream::write::Encoder::new(&mut temp, 3)?;
@@ -96,6 +107,13 @@ impl StagedFormat {
                 remaining -= n;
             }
             encoder.finish()?;
+            if png && temp.as_file().metadata()?.len() >= raw_size as u64 {
+                // The source may be a streaming SQLite reader. Keep peak memory bounded.
+                let mut raw = NamedTempFile::new_in(root)?;
+                zstd::stream::copy_decode(temp.reopen()?, &mut raw)?;
+                temp = raw;
+                codec = "raw";
+            }
         }
         Ok(Self {
             name,
@@ -144,6 +162,8 @@ impl StagedFormat {
             sizes.stored_bytes += stored;
             if self.codec == "webp" {
                 sizes.webp_bytes += stored;
+            } else if self.codec == "raw" {
+                sizes.plain_bytes += stored;
             }
         }
         Ok(())
@@ -158,6 +178,11 @@ fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Writ
             file.take(dib::MAX_DIB_BYTES as u64 + 1)
                 .read_to_end(&mut encoded)?;
             out.write_all(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?)?;
+        }
+        "raw" => {
+            if io::copy(&mut file.take(size as u64 + 1), &mut out)? != size as u64 {
+                return Err(StoreError::InvalidBlob);
+            }
         }
         "zstd" => {
             let mut decoder = zstd::stream::read::Decoder::new(file)?.take(size as u64 + 1);
@@ -238,6 +263,7 @@ pub(crate) fn orphans(
                 let codec = match ext {
                     "zst" => "zstd",
                     "webp" => "webp",
+                    "raw" => "raw",
                     _ => continue,
                 };
                 let Ok(hash) = Hash::from_hex(hex) else {

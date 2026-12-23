@@ -175,11 +175,18 @@ def query(tool, path):
             timings.append(round((time.perf_counter_ns() - started) / 1e6, 4))
             if rows != [(text(9999),)]:
                 raise ValueError("Expected one matching sample")
-        return dict(
+        result = dict(
             query_ms=statistics.median(timings[1:]),
             samples_ms=timings[1:],
             sqlite=sqlite3.sqlite_version,
         )
+        if tool == "dittors" and db.execute(
+            "SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')"
+        ).fetchone()[0]:
+            result["page_bytes"] = dict(
+                db.execute("SELECT name,sum(pgsize) FROM dbstat GROUP BY name")
+            )
+        return result
 
 
 def main():

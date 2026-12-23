@@ -10,6 +10,7 @@ use std::{
         mpsc,
     },
     thread,
+    time::Duration,
 };
 
 use async_channel::{Receiver, Sender};
@@ -442,7 +443,23 @@ impl Writer {
     }
 }
 
-// All database handles are opened on the background executor and stay with their owning thread.
+// Run maintenance once at the end of a burst, then sleep until the next job.
+pub(crate) fn recv_idle<T>(
+    rx: &mpsc::Receiver<T>,
+    delay: Duration,
+    release: impl FnOnce(),
+) -> Option<T> {
+    match rx.recv_timeout(delay) {
+        Ok(job) => Some(job),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            release();
+            rx.recv().ok()
+        }
+    }
+}
+
+// Each connection stays on its owning worker after startup.
 pub fn open(
     dir: &Path,
     ui: Sender<Message>,
@@ -450,6 +467,7 @@ pub fn open(
     bind: Box<Bind>,
 ) -> Result<History> {
     let store = Store::open(dir)?;
+    crate::startup::mark("database");
     let media = Media::start(&store, ui.clone())?;
     let db = store.reader()?;
     let groups = store.groups()?;
@@ -464,10 +482,8 @@ pub fn open(
         .name("history-search".into())
         .spawn(move || {
             let mut revision = None;
-            // Release pages after an idle search burst, then sleep until the next request.
-            while let Ok(request) = rx.recv_timeout(std::time::Duration::from_secs(4)).or_else(|_| {
+            while let Some(request) = recv_idle(&rx, Duration::from_secs(4), || {
                 let _ = db.release_memory();
-                rx.recv()
             }) {
                 if request.version != latest.load(Ordering::Relaxed)
                     || matches!(request.read, Read::Range { ticket, .. } if ticket != latest_range.load(Ordering::Relaxed))
@@ -507,6 +523,20 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_reclaim_preserves_queued_work_and_wakes_without_polling() -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        tx.send(1)?;
+        assert_eq!(recv_idle(&rx, Duration::ZERO, || unreachable!()), Some(1));
+        let next = recv_idle(&rx, Duration::ZERO, || {
+            let _ = tx.send(2);
+        });
+        assert_eq!(next, Some(2));
+        drop(tx);
+        assert_eq!(recv_idle(&rx, Duration::ZERO, || unreachable!()), None);
+        Ok(())
+    }
 
     #[test]
     fn removing_a_clip_requires_releasing_its_binding_and_only_deletes_that_id() -> Result<()> {

@@ -1,7 +1,7 @@
 //! Atomic import batches. Source-specific SQL and format interpretation live in clip-migrate.
 use std::{io::Read, path::PathBuf};
 
-use clip_core::model::{ClipItem, GroupNode};
+use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
@@ -13,6 +13,7 @@ pub struct ImportBytes {
     pub unique_bytes: u64,
     pub stored_bytes: u64,
     pub webp_bytes: u64,
+    pub plain_bytes: u64,
 }
 
 pub struct SourceRow {
@@ -25,15 +26,25 @@ pub struct SourceRow {
 pub struct ImportBatch<'a> {
     tx: Transaction<'a>,
     root: PathBuf,
-    source: &'a str,
+    source: i64,
 }
 
 impl Store {
-    pub fn import_batch<'a>(&'a mut self, source: &'a str) -> Result<ImportBatch<'a>> {
+    pub fn import_batch(&mut self, source: &str) -> Result<ImportBatch<'_>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO import_sources(name) VALUES(?) ON CONFLICT(name) DO NOTHING",
+            [source],
+        )?;
+        let source = tx.query_row(
+            "SELECT id FROM import_sources WHERE name=?",
+            [source],
+            |r| r.get(0),
+        )?;
         Ok(ImportBatch {
-            tx: self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            tx,
             root: self.dir.join("blobs"),
             source,
         })
@@ -112,6 +123,36 @@ impl ImportBatch<'_> {
     }
 
     pub fn item(&self, row: SourceRow, item: ClipItem) -> Result<ImportBytes> {
+        // Only a canonical, complete UTF-16 payload may be reconstructed from the preview.
+        // A title, truncated preview, alternate format ID, priority or extra NUL stays in CAS.
+        if item.primary_kind == FormatKind::Text
+            && let [f] = item.formats.as_slice()
+            && f.data.len() <= 4096
+            && !item.preview_text.contains('\0')
+            && item.preview_text.chars().nth(PREVIEW_CHARS).is_none()
+            && ClipItem::text(&item.preview_text).formats == item.formats
+        {
+            let bytes = f.data.len();
+            let stored = item.preview_text.len() as u64;
+            let digest = crate::unicode_digest(f);
+            let mut item = item;
+            self.resolve_parent(row.parent, &mut item)?;
+            let id = crate::insert_row(
+                &self.tx,
+                &item,
+                digest.as_bytes().as_slice().into(),
+                bytes,
+                crate::index_text(&item),
+            )?;
+            self.record(row, None, Some(id))?;
+            return Ok(ImportBytes {
+                raw_bytes: bytes as u64,
+                unique_bytes: bytes as u64,
+                stored_bytes: stored,
+                plain_bytes: stored,
+                ..Default::default()
+            });
+        }
         let formats = stage_formats(&self.root, &item)?;
         self.clip(row, item, formats)
     }
@@ -122,14 +163,19 @@ impl ImportBatch<'_> {
         mut item: ClipItem,
         formats: Vec<StagedFormat>,
     ) -> Result<ImportBytes> {
-        if let Some(parent) = row.parent {
+        self.resolve_parent(row.parent, &mut item)?;
+        let (id, sizes) = insert(&self.tx, &self.root, &item, formats)?;
+        self.record(row, None, Some(id))?;
+        Ok(sizes)
+    }
+
+    fn resolve_parent(&self, parent: Option<i64>, item: &mut ClipItem) -> Result<()> {
+        if let Some(parent) = parent {
             item.group_id = self.tx.prepare_cached(
                 "SELECT group_id FROM import_map WHERE source=? AND original_id=? AND group_id IS NOT NULL"
             )?.query_row(params![self.source, parent], |r| r.get(0)).optional()?;
         }
-        let (id, sizes) = insert(&self.tx, &self.root, &item, formats)?;
-        self.record(row, None, Some(id))?;
-        Ok(sizes)
+        Ok(())
     }
 
     pub fn commit(self) -> Result<()> {

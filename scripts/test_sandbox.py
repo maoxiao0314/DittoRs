@@ -41,6 +41,9 @@ class SandboxCorpusTest(unittest.TestCase):
             )
         result = Corpus.query("dittors", path)
         self.assertEqual(len(result["samples_ms"]), 9)
+        if "page_bytes" in result:
+            self.assertGreater(result["page_bytes"]["clips"], 0)
+            self.assertEqual(sum(result["page_bytes"].values()), path.stat().st_size)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE clips SET preview_text='wrong 09999' WHERE rowid=1")
         with self.assertRaisesRegex(ValueError, "one matching"):

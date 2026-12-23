@@ -40,7 +40,19 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
     } = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
     let (done, outcome) = mpsc::channel();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
-        gpui_kit::init(cx);
+        crate::design::init(cx);
+        let mut config = clip_win32::Config::default();
+        for (mode, dark) in [
+            (clip_win32::ThemeMode::Dark, true),
+            (clip_win32::ThemeMode::Light, false),
+        ] {
+            config.theme = mode;
+            crate::design::apply(&config, cx.window_appearance(), cx);
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.is_dark(), dark);
+            assert_eq!(theme.highlight_theme.appearance.is_dark(), dark);
+            assert_eq!(theme.mono_font_family, crate::design::mono().family);
+        }
         let options = crate::overlay::popup_options(640., 480.);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {

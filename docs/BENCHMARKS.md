@@ -1,5 +1,7 @@
 # Windows clipboard benchmarks
 
+For a single-product comparison, use the [paired startup, storage and memory procedure](FOOTPRINT.md#startup-method) with the published ZIP and a local build.
+
 ## One offline Windows Sandbox
 
 Use Windows 11 x64 with the [Windows Sandbox CLI](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli), PowerShell 7 and a local x64 DittoRs release ZIP. Run from the checkout and keep the guest desktop connected until the script exits.

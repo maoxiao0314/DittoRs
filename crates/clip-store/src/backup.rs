@@ -71,6 +71,17 @@ fn audit(
     if db.prepare(BAD_REFERENCES)?.exists([])? {
         return Err(Integrity(i18n::cas()));
     }
+    let mut inline = db.prepare(
+        "SELECT preview_text,total_bytes,content_hash FROM clips WHERE typeof(content_hash)='blob'",
+    )?;
+    let mut text = inline.query([])?;
+    while let Some(row) = text.next()? {
+        crate::verified_unicode(
+            &row.get::<_, String>(0)?,
+            row.get(1)?,
+            &row.get::<_, Vec<u8>>(2)?,
+        )?;
+    }
     let vault = snapshot.join(VAULT).try_exists()?;
     if vault {
         let vault_db = checked(&snapshot.join(VAULT))?;

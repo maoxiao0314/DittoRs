@@ -66,7 +66,19 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
     Ok(index_text(item))
 }
 
+pub(super) fn current(db: &Connection) -> Result<bool> {
+    match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(crate::StoreError::Integrity(crate::i18n::future_schema())),
+    }
+}
+
 pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
+    // A concurrent opener could have committed the migration while we waited for the writer.
+    if current(db)? {
+        return Ok(());
+    }
     let upgrade = db
         .prepare(
             "SELECT 1 FROM pragma_table_info('clips') WHERE name='preview_text'
@@ -84,10 +96,42 @@ pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
         )?;
         backfill(db, root)?;
     }
+    let migrate_sources = db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='import_map'")?
+        .exists([])?;
+    db.execute_batch("DROP INDEX IF EXISTS idx_clips_hash; DROP INDEX IF EXISTS idx_clips_order;")?;
+    if migrate_sources {
+        db.execute_batch(
+            "ALTER TABLE import_map RENAME TO legacy_map;
+             ALTER TABLE import_fields RENAME TO legacy_fields;
+             DROP TRIGGER IF EXISTS import_fields_ai;
+             DROP TRIGGER IF EXISTS import_fields_ad;
+             DROP INDEX IF EXISTS idx_import_clip;
+             DROP INDEX IF EXISTS idx_import_group;
+             DROP INDEX IF EXISTS idx_import_parent;
+             DROP INDEX IF EXISTS idx_import_fields_blob;",
+        )?;
+    }
     db.execute_batch(include_str!("schema.sql"))?;
+    if migrate_sources {
+        // The original rows already contributed to ref_count. Copy them without firing the insert trigger.
+        db.execute_batch(
+            "INSERT INTO import_sources(name) SELECT DISTINCT source FROM legacy_map;
+             INSERT INTO import_map
+             SELECT s.id,m.original_id,m.original_parent,m.metadata,m.clip_id,m.group_id
+             FROM legacy_map m JOIN import_sources s ON s.name=m.source;
+             DROP TRIGGER import_fields_ai;
+             INSERT INTO import_fields
+             SELECT s.id,f.original_id,f.name,f.blob_hash
+             FROM legacy_fields f JOIN import_sources s ON s.name=f.source;
+             DROP TABLE legacy_fields; DROP TABLE legacy_map;",
+        )?;
+        db.execute_batch(include_str!("schema.sql"))?;
+    }
     if upgrade {
         db.execute("INSERT INTO clips_fts(clips_fts) VALUES ('rebuild')", [])?;
     }
+    db.execute_batch("PRAGMA user_version=1")?;
     Ok(())
 }
 

@@ -42,6 +42,7 @@ pub struct Progress {
     pub unique_bytes: u64,
     pub stored_bytes: u64,
     pub webp_bytes: u64,
+    pub plain_bytes: u64,
 }
 
 #[derive(Debug, Error)]
@@ -189,6 +190,7 @@ fn stream(
             return Err(ImportError::Cancelled);
         }
     }
+    store.release_memory()?;
     Ok(report)
 }
 
@@ -221,6 +223,7 @@ fn import_clip(
     report.unique_bytes += bytes.unique_bytes;
     report.stored_bytes += bytes.stored_bytes;
     report.webp_bytes += bytes.webp_bytes;
+    report.plain_bytes += bytes.plain_bytes;
     Ok(())
 }
 

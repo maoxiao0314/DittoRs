@@ -42,25 +42,6 @@
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Readme"
                              Type="integer" Value="1" KeyPath="yes"/>
             </Component>
-            <Directory Id="AssetsDir" Name="assets">
-              <Component Id="Assets" Guid="D302A787-767A-4182-B0A4-DB5B2DA3E34A" Win64="yes">
-                <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Assets"
-                               Type="integer" Value="1" KeyPath="yes"/>
-                <RemoveFolder Id="CleanAssetsDir" On="uninstall"/>
-              </Component>
-              <Directory Id="ScreenshotsDir" Name="screenshots">
-                <Component Id="Screenshots" Guid="FF4CF753-D37D-4C55-8552-C42E32EB1B87" Win64="yes">
-                  <File Id="DemoGif" Source="assets/screenshots/demo.gif"/>
-                  <File Id="DarkScreenshot" Source="assets/screenshots/quick-paste-dark.png"/>
-                  <File Id="LightScreenshot" Source="assets/screenshots/quick-paste-light.png"/>
-                  <File Id="EnglishDarkScreenshot" Source="assets/screenshots/quick-paste-en-dark.png"/>
-                  <File Id="EnglishLightScreenshot" Source="assets/screenshots/quick-paste-en-light.png"/>
-                  <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Screenshots"
-                                 Type="integer" Value="1" KeyPath="yes"/>
-                  <RemoveFolder Id="CleanScreenshotsDir" On="uninstall"/>
-                </Component>
-              </Directory>
-            </Directory>
             <Directory Id="DocsDir" Name="docs">
               <Component Id="ConfigExample" Guid="0FB6AECC-E676-48E9-BECC-E917851A1947" Win64="yes">
                 <File Id="ExampleFile" Source="docs/windows-config.example.toml"/>
@@ -77,8 +58,6 @@
       <ComponentRef Id="App"/>
       <ComponentRef Id="Cli"/>
       <ComponentRef Id="Readme"/>
-      <ComponentRef Id="Assets"/>
-      <ComponentRef Id="Screenshots"/>
       <ComponentRef Id="ConfigExample"/>
     </Feature>
   </Product>

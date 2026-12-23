@@ -30,6 +30,7 @@ clip_core::messages! {
     vault_input => "Enter a passphrase and check the lock timeout", "请输入非空口令并检查锁定时间";
     vault_error => "Vault operation failed. Sensitive clips stay out of history.", "保险库操作失败，敏感内容不会转存至普通历史";
 
+    future_schema => "History requires a newer version of DittoRs", "请使用新版 DittoRs 打开此历史库";
     sqlite_check => "SQLite integrity_check failed", "SQLite 完整性检查失败";
     foreign_key => "foreign key mismatch", "外键不匹配";
     cas => "invalid CAS references or sizes", "CAS 引用或大小无效";

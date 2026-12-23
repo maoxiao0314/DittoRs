@@ -310,7 +310,7 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
     }
     format!(
         "batches={} scanned={} imported={} skipped={} existing={} groups={} formats={} \
-         skipped_groups={} raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} \
+         skipped_groups={} raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} plain_bytes={} \
          dedup_saved={:.2}% compression_saved={:.2}% total_saved={:.2}% elapsed_ms={:.3}",
         p.batches,
         p.scanned,
@@ -323,8 +323,9 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
         p.raw_bytes,
         p.unique_bytes,
         p.stored_bytes,
-        p.stored_bytes - p.webp_bytes,
+        p.stored_bytes - p.webp_bytes - p.plain_bytes,
         p.webp_bytes,
+        p.plain_bytes,
         saved(p.raw_bytes, p.unique_bytes),
         saved(p.unique_bytes, p.stored_bytes),
         saved(p.raw_bytes, p.stored_bytes),

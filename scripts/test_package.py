@@ -25,7 +25,7 @@ def pe(machine):
 
 def links(markdown):
     yield from re.findall(r"\]\(\s*([^\s)]+)", markdown)
-    yield from re.findall(r"""(?:src|href)=["']([^"']+)""", markdown)
+    yield from re.findall(r"""(?:src|srcset|href)=["']([^"']+)""", markdown)
     yield from re.findall(r"(?m)^\[.+?\]:\s+(\S+)", markdown)
 
 
@@ -88,6 +88,7 @@ class PackageTest(unittest.TestCase):
             with ZipFile(next(root.glob("*.zip"))) as archive:
                 shipped = {path.removeprefix("DittoRs/") for path in archive.namelist()}
                 self.assertEqual(installed, shipped - {"portable.flag"})
+                self.assertFalse(any(name.startswith("assets/") for name in shipped))
                 for path in sorted(shipped):
                     if not path.endswith(".md"):
                         continue
@@ -107,7 +108,10 @@ class PackageTest(unittest.TestCase):
                                 self.assertIn("DittoRs/" + target, archive.namelist())
                             else:
                                 self.assertTrue((ROOT / target).is_file())
-                                self.assertEqual(after, prefix + target + before[len(url.path):])
+                                base = prefix
+                                if target.startswith("assets/screenshots/"):
+                                    base = f"https://raw.githubusercontent.com/maoxiao0314/DittoRs/{tag}/"
+                                self.assertEqual(after, base + target + before[len(url.path):])
 
     def test_scoop_update_verifies_zip_and_checksums_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -292,17 +296,13 @@ class PackageTest(unittest.TestCase):
                 "README_zh.md",
                 "CHANGELOG.md",
                 "docs/windows-config.example.toml",
-                "assets/screenshots/demo.gif",
-                "assets/screenshots/quick-paste-dark.png",
-                "assets/screenshots/quick-paste-light.png",
-                "assets/screenshots/quick-paste-en-dark.png",
-                "assets/screenshots/quick-paste-en-light.png",
             ]
             for name in files:
                 path = (release if name.endswith(".exe") else root) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(pe(0x8664) if name.endswith(".exe") else name.encode())
             (release / "history.db").touch()
+            (root / "assets/screenshots").mkdir(parents=True)
             (root / "assets/screenshots/private.png").touch()
 
             command = [sys.executable, str(script), "--zip-only", "--tag"]

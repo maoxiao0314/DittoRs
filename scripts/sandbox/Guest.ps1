@@ -28,6 +28,10 @@ function Start-Tool($File, $First) {
     $info.FileName = $File
     $info.WorkingDirectory = Split-Path $File
     $info.UseShellExecute = $false
+    if ($plan.profile -and $First) {
+        $info.EnvironmentVariables['DITTORS_STARTUP_TRACE'] = 'C:\startup.txt'
+        $First.launch_unix_us = ([datetime]::UtcNow.Ticks - 621355968000000000L) / 10
+    }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $p = [Diagnostics.Process]::Start($info)
     try {
@@ -78,6 +82,11 @@ function Measure-Idle($Process) {
         $cost += [Math]::Max(0.0, $b.usage[$key] - $a.usage[$key])
     }
     $b.Remove('usage')
+    if ($plan.profile) {
+        # Preserve both endpoints so a resident-set trim cannot mask committed memory.
+        $b.settled_ws = $a.ws
+        $b.settled_private_bytes = $a.private_bytes
+    }
     $b.cpu_percent = [Math]::Round(100 * $cost / $ms / $report.processors, 4)
     $b.visible = [Desktop]::Visible($Process.Id)
     $b
@@ -111,13 +120,54 @@ function Test-History($Name, $Process) {
     if ([Desktop]::Visible($Process.Id)) { return 'still visible' }
     'typed and hidden'
 }
+function New-ProfileTarget($test) {
+    # The shell after guest logon may have no foreground window to paste into.
+    $command = @'
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form
+$form.add_Shown({$form.Activate()})
+[Windows.Forms.Application]::Run($form)
+'@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $target = Start-Process powershell.exe -ArgumentList "-NoProfile -STA -EncodedCommand $encoded" -WindowStyle Hidden -PassThru
+    for ($i=0; $i -lt 100 -and ![Desktop]::Visible($target.Id); $i++) { Start-Sleep -Milliseconds 80 }
+    [Desktop]::Focus($target.Id)
+    Start-Sleep -Milliseconds 250
+    $test.target_active = [Desktop]::Active($target.Id)
+    if (!$test.target_active) {
+        Stop-Tool $target
+        throw 'Missing foreground test window'
+    }
+    $target
+}
 function Test-Blank($File, $Cli) {
     $test = [ordered]@{system_crt=@(Get-ChildItem "$env:windir\System32\vcruntime140*.dll" | ForEach-Object Name)}
     $report.blank = $test
-    $p = Start-Tool $File $test
+    $p = $null
+    $target = $null
     try {
+        # Measure the startup race separately, without changing the normal seven-second sample.
+        if ($plan.early) { $target = New-ProfileTarget $test }
+        $p = Start-Tool $File $test
+        if ($plan.early) {
+            $test.immediate_hotkey_ms = [Desktop]::OpenHistory($p.Id)
+            if ($test.immediate_hotkey_ms -lt 0) { throw 'Input-idle hotkey timeout' }
+        }
         Start-Sleep 7
         if ($p.HasExited) { throw "Blank launch exit $($p.ExitCode)" }
+        if ($plan.profile) {
+            if (Test-Path C:\startup.txt) {
+                $test.trace_us = Get-Content C:\startup.txt -Raw | ConvertFrom-StringData
+                if (!$test.trace_us.ready) { throw 'Incomplete startup trace' }
+                $test.entry_ms = [Math]::Round(([double]$test.trace_us.entry_unix_us - $test.launch_unix_us) / 1000, 3)
+                $test.hidden_ready_ms = $test.entry_ms + [double]$test.trace_us.ready / 1000
+            }
+            if (!$plan.early) {
+                $target = New-ProfileTarget $test
+                $test.first_hotkey_ms = [Desktop]::OpenHistory($p.Id)
+                if ($test.first_hotkey_ms -lt 0) { throw 'Cold hotkey timeout' }
+            }
+        }
         $test.loaded_crt = @($p.Modules.ModuleName | Where-Object { $_ -like 'vcruntime140*.dll' })
         for ($i=0; $i -lt 3 -and ![Desktop]::Visible($p.Id); $i++) {
             Show-History DittoRs $p
@@ -131,7 +181,7 @@ function Test-Blank($File, $Cli) {
         }
         $test.popup_visible = [Desktop]::Visible($p.Id)
         $test.title = (Get-Process -Id $p.Id).MainWindowTitle
-    } finally { Stop-Tool $p }
+    } finally { Stop-Tool $p; Stop-Tool $target }
     $test.doctor = (Invoke-Tool $Cli @('doctor')) -split '\r?\n'
     $test.doctor_exit = 0
     if (!$test.popup_visible -or $test.loaded_crt.Count -or
@@ -223,6 +273,10 @@ function Test-Product($Product, $Row) {
             }
         }
         $row.idle = Measure-Idle $p
+        if ($plan.profile) {
+            $row.first_hotkey_ms = [Desktop]::OpenHistory($p.Id)
+            if ($row.first_hotkey_ms -lt 0) { throw 'Populated hotkey timeout' }
+        }
         $row.action = Test-History $name $p
         Write-Status "$name $($row.action)"
         if ($row.action -eq 'still visible') {
@@ -231,6 +285,18 @@ function Test-Product($Product, $Row) {
             if (![Desktop]::Visible($p.Id)) { $row.action = 'typed and hidden' }
         }
         $row.after = Measure-Idle $p
+        if ($plan.profile) {
+            Start-Sleep 10
+            $row.cooled = Read-Tree $p
+            $row.cooled.Remove('usage')
+            $row.cooled.visible = [Desktop]::Visible($p.Id)
+            $row.reopen_ms = [Desktop]::OpenHistory($p.Id)
+            if ($row.reopen_ms -lt 0) { throw 'Reopen timeout' }
+            Start-Sleep -Milliseconds 300
+            [Desktop]::Press(27,0)
+            Start-Sleep 1
+            if ([Desktop]::Visible($p.Id)) { throw 'Popup remained open after Esc' }
+        }
         if ($name -eq 'CopyQ') {
             $row.retained = Invoke-Tool $exe @('tab','Benchmark','size')
             if ($row.retained -ne '10000') { throw "Retained $($row.retained) CopyQ items" }
@@ -250,6 +316,13 @@ print(JSON.stringify({images:images, samples_ms:times}))
             $row.copyq = Invoke-Tool $exe @('eval',($js -replace '\r?\n', ';')) | ConvertFrom-Json
             if ($row.copyq.images -ne 1000 -or $row.copyq.samples_ms.Count -ne 9) { throw 'Invalid CopyQ scan' }
         }
+        if ($plan.profile) {
+            $row.files = @{}
+            Get-ChildItem -LiteralPath $data -File -Force | ForEach-Object { $row.files[$_.Name] = $_.Length }
+            $blobs = Get-ChildItem -LiteralPath "$data\blobs" -Recurse -File |
+                Where-Object Length -gt 0 | Measure-Object Length -Sum
+            $row.blobs = @{count=$blobs.Count; bytes=$blobs.Sum}
+        }
         Stop-Tool $p
         if ($name -eq 'Ditto') { $row.data_bytes = (Get-Bytes $dir) - $row.install_bytes }
         elseif ($name -eq 'CopyQ') { $row.data_bytes = (Get-Bytes $data) - $before }
@@ -258,6 +331,14 @@ print(JSON.stringify({images:images, samples_ms:times}))
             $row.cli_ms = @(1..10 | ForEach-Object {
                 $result = Invoke-Tool $cli @('--data-dir',$data,'search','09999')
                 if ($result -notmatch 'returned=1 elapsed_ms=([0-9.]+)') { throw "Unexpected search result $result" }
+                if ($_ -gt 1) { [double]$Matches[1] }
+            })
+        }
+        if ($plan.profile) {
+            $short = -join [char[]](0x526a,0x8d34)
+            $row.like_ms = @(1..10 | ForEach-Object {
+                $result = Invoke-Tool $cli @('--data-dir',$data,'search',$short)
+                if ($result -notmatch 'returned=[1-9][0-9]* elapsed_ms=([0-9.]+)') { throw 'Missing short matches' }
                 if ($_ -gt 1) { [double]$Matches[1] }
             })
         }
@@ -283,6 +364,6 @@ try {
     }
 } catch { $report.error = "$($_.Exception.Message) line $($_.InvocationInfo.ScriptLineNumber)" }
 finally {
-    $report | ConvertTo-Json -Depth 8 | Set-Content C:\Report\result.json -Encoding UTF8
-    Set-Content C:\Report\done 'finished'
+    try { $report | ConvertTo-Json -Depth 8 | Set-Content C:\Report\result.json -Encoding UTF8 }
+    finally { Set-Content C:\Report\done 'finished' }
 }

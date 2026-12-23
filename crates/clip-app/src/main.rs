@@ -13,6 +13,7 @@ mod preferences;
 mod preview;
 mod quick_paste;
 mod settings;
+mod startup;
 
 use std::{
     io,
@@ -200,11 +201,10 @@ fn trim_after_idle(popup: Popup, jobs: &Sender<Job>, cx: &AsyncApp) -> Task<()> 
         if !popup.is_visible() && cx.update(|cx| cx.windows().len() == 1) {
             let _ = jobs.try_send(Job::Reclaim(popup));
         }
-        cx.background_executor()
-            .timer(Duration::from_secs(86))
-            .await;
+        cx.background_executor().timer(Duration::from_secs(4)).await;
         if cx.update(|cx| cx.windows().len() == 1) {
-            popup.trim_if_hidden();
+            cx.background_spawn(async move { popup.trim_if_hidden() })
+                .await;
         }
     })
 }
@@ -227,6 +227,7 @@ fn native_popup(window: &mut Window) -> Result<Popup> {
 }
 
 fn main() {
+    startup::begin();
     set_language(clip_win32::resolve_language(Locale::Auto));
     if let Err(err) = launch() {
         show_error(&t::fatal(err));
@@ -239,10 +240,22 @@ fn launch() -> Result<()> {
     let Some(instance) = Instance::acquire(&paths.current)? else {
         return Ok(());
     };
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
-        gpui_kit::init(cx);
+    startup::mark("mutex");
+    let app = gpui_kit::application();
+    startup::mark("platform");
+    let app = app.with_assets(Assets);
+    startup::mark("assets");
+    // Start watching only after acquiring the profile lock. GPU setup and the
+    // store can proceed independently, and the daemon queues early hotkeys.
+    let backend = app
+        .background_executor()
+        .spawn(async move { start_backend(paths, instance) });
+    app.run(move |cx| {
+        startup::mark("graphics");
+        design::init(cx);
+        startup::mark("kit");
         cx.spawn(async move |cx| {
-            if let Err(err) = run(paths, instance, cx).await {
+            if let Err(err) = run(backend, cx).await {
                 show_error(&t::fatal(err));
             }
             cx.update(|cx| cx.quit());
@@ -252,69 +265,95 @@ fn launch() -> Result<()> {
     Ok(())
 }
 
-async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> {
-    let (ui, messages) = async_channel::unbounded();
+struct Backend {
+    paths: Paths,
+    config: Config,
+    daemon: Daemon,
+    watcher: config::SettingsWatcher,
+    secrets: mpsc::Sender<secrets::Command>,
+    history: History,
+    ui: Sender<Message>,
+    messages: async_channel::Receiver<Message>,
+    jobs: Sender<Job>,
+}
 
+fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
+    let (ui, messages) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(8);
     let capture = jobs.clone();
-    let background = ui.clone();
-    let (
+    let dir = paths.current.clone();
+    let settings = config::settings(&dir)?;
+    startup::mark("config");
+    let config = settings.active.clone();
+    set_language(clip_win32::resolve_language(config.language));
+    let updates = ui.clone();
+    let secrets = secrets::start(
+        &dir,
+        move |update| {
+            let _ = updates.try_send(Message::Private(update));
+        },
+        config.ephemeral_ttl,
+        config.vault_timeout,
+    )?;
+    let sensitive = secrets.clone();
+    startup::mark("vault");
+    let daemon = Daemon::start_app(config.clone(), instance, move |item| match item {
+        Captured::Regular(item, limit) => capture.send_blocking(Job::Capture(item, limit)).is_ok(),
+        Captured::Sensitive(secret) => sensitive.send(secrets::Command::Capture(secret)).is_ok(),
+    })?;
+    let reload = daemon.controls();
+    startup::mark("pump");
+    let watcher = config::watch(
+        &dir,
+        settings,
+        move |config| reload.reload(config),
+        ui.clone(),
+    )?;
+    let controls = daemon.controls();
+    startup::mark("watcher");
+    let history = history::open(
+        &dir,
+        ui.clone(),
+        work,
+        Box::new(move |id, key| controls.bind(id, key)),
+    )?;
+    startup::mark("history");
+    Ok(Backend {
+        paths,
+        config,
+        daemon,
+        watcher,
+        secrets,
+        history,
+        ui,
+        messages,
+        jobs,
+    })
+}
+
+async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
+    let Backend {
         paths,
         mut config,
         mut daemon,
         watcher,
         secrets,
-        History {
-            search,
-            groups,
-            writer,
-            media,
-        },
-    ) = cx
-        .background_spawn(async move {
-            let dir = paths.current.clone();
-            let settings = config::settings(&dir)?;
-            let config = settings.active.clone();
-            set_language(clip_win32::resolve_language(config.language));
-            let updates = background.clone();
-            let secrets = secrets::start(
-                &dir,
-                move |update| {
-                    let _ = updates.try_send(Message::Private(update));
-                },
-                config.ephemeral_ttl,
-                config.vault_timeout,
-            )?;
-            let sensitive = secrets.clone();
-            let daemon = Daemon::start_app(config.clone(), instance, move |item| match item {
-                Captured::Regular(item, limit) => {
-                    capture.send_blocking(Job::Capture(item, limit)).is_ok()
-                }
-                Captured::Sensitive(secret) => {
-                    sensitive.send(secrets::Command::Capture(secret)).is_ok()
-                }
-            })?;
-            let reload = daemon.controls();
-            let watcher = config::watch(
-                &dir,
-                settings,
-                move |config| reload.reload(config),
-                background.clone(),
-            )?;
-            let controls = daemon.controls();
-            let history = history::open(
-                &dir,
-                background,
-                work,
-                Box::new(move |id, key| controls.bind(id, key)),
-            )?;
-            Result::<_>::Ok((paths, config, daemon, watcher, secrets, history))
-        })
-        .await?;
+        history:
+            History {
+                search,
+                groups,
+                writer,
+                media,
+            },
+        ui,
+        messages,
+        jobs,
+    } = backend.await?;
     cx.update(|cx| {
         gpui_kit::component::set_locale(language().tag());
         design::apply(&config, cx.window_appearance(), cx);
     });
+    startup::mark("theme");
     let mut preview = config.preview;
     let mut base_size = config.popup_size();
     let (width, height) = Popup::logical_size(base_size, preview);
@@ -326,16 +365,19 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title(t::popup_title());
+                startup::mark("window");
                 cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
             })
         })
         .await?;
+    startup::mark("view");
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
     popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
     popup.prepare((width, height))?;
     // Lay out and shape the first frame while hidden, without presenting or activating it.
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+    startup::mark("first_frame");
     if let Some(reason) = daemon.status.hotkey_error.take() {
         let _ = ui.try_send(Message::Error(reason));
     }
@@ -343,7 +385,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
     let controls = daemon.controls();
     bridge(&mut daemon, ui.clone(), paths.current.join("capture.log"))?;
     let mut last_blur: Option<(Instant, Option<Task<Instant>>)> = None;
-    let mut idle = None;
+    let mut idle = Some(trim_after_idle(popup, &jobs, cx));
     let mut target: Option<Target> = None;
     let mut session = 0;
     let mut loading: Option<Pending> = None;
@@ -353,7 +395,15 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
     let mut archiving = false;
     let mut picking = false;
     let mut discovered = false;
-    let mut cleanup = None;
+    // Let the first search and hidden frame finish before the first retention sweep.
+    let mut cleanup = {
+        let ui = ui.clone();
+        let wait = cx.background_executor().timer(Duration::from_secs(2));
+        Some(cx.background_spawn(async move {
+            wait.await;
+            let _ = ui.try_send(Message::Prune);
+        }))
+    };
     let _age_check = {
         let ui = ui.clone();
         cx.spawn(async move |cx| {
@@ -367,7 +417,7 @@ async fn run(paths: Paths, instance: Instance, cx: &mut AsyncApp) -> Result<()> 
             }
         })
     };
-    let _ = ui.try_send(Message::Prune);
+    startup::finish();
     let mut pending_open = None;
     loop {
         let busy = picking || writing.is_some() || loading.is_some();

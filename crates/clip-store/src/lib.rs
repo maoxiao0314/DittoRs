@@ -24,7 +24,7 @@ use blob::StagedFormat;
 use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
 use import::ImportBytes;
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, types::ValueRef};
 use thiserror::Error;
 
 pub use organize::{Group, Sticky};
@@ -93,9 +93,11 @@ impl Store {
         let mut db = Connection::open(dir.join("history.db"))?;
         db.execute_batch(PRAGMAS)?;
         organize::register_alias_fold(&db)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        index::install(&tx, &dir.join("blobs"))?;
-        tx.commit()?;
+        if !index::current(&db)? {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            index::install(&tx, &dir.join("blobs"))?;
+            tx.commit()?;
+        }
         Ok(Self { db, dir })
     }
 
@@ -157,6 +159,9 @@ impl Store {
     fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
         let root = self.dir.join("blobs");
         let _lease = blob::snapshot(&root)?;
+        if let Some(format) = inline_format(&self.db, id)? {
+            return Ok(vec![format]);
+        }
         let mut stmt = self.db.prepare_cached(
             "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
              FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
@@ -289,6 +294,23 @@ fn insert(
     }
     let content_hash = blob::content_hash(&pending);
     let bytes: usize = pending.iter().map(|f| f.raw_size).sum();
+    let id = insert_row(
+        db,
+        item,
+        ValueRef::Text(content_hash.to_hex().as_bytes()),
+        bytes,
+        index::staged(item, &pending)?,
+    )?;
+    Ok((id, publish_formats(db, root, id, pending)?))
+}
+
+fn insert_row(
+    db: &Connection,
+    item: &ClipItem,
+    content_hash: ValueRef<'_>,
+    bytes: usize,
+    index_text: Option<String>,
+) -> Result<i64> {
     let preview: String = item.preview_text.chars().take(PREVIEW_CHARS).collect();
     let id = db
         .prepare_cached(
@@ -300,7 +322,7 @@ fn insert(
         )?
         .insert(params![
             item.group_id,
-            content_hash.to_hex().as_str(),
+            content_hash,
             item.primary_kind.as_str(),
             preview,
             item.ocr_text,
@@ -319,9 +341,38 @@ fn insert(
             item.paste_count,
             item.created_at_ms,
             item.last_used_at_ms,
-            index::staged(item, &pending)?
+            index_text
         ])?;
-    Ok((id, publish_formats(db, root, id, pending)?))
+    Ok(id)
+}
+
+fn unicode_digest(format: &ClipFormat) -> blake3::Hash {
+    blob::hash_parts(std::iter::once((
+        &*format.name,
+        &blake3::hash(&format.data),
+    )))
+}
+
+fn verified_unicode(text: &str, bytes: i64, digest: &[u8]) -> Result<ClipFormat> {
+    let format = ClipItem::text(text)
+        .formats
+        .into_iter()
+        .next()
+        .ok_or(StoreError::InvalidBlob)?;
+    if format.data.len() as i64 != bytes || unicode_digest(&format).as_bytes() != digest {
+        return Err(StoreError::InvalidBlob);
+    }
+    Ok(format)
+}
+
+fn inline_format(db: &Connection, id: i64) -> Result<Option<ClipFormat>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT preview_text,total_bytes,content_hash FROM clips WHERE id=? AND typeof(content_hash)='blob'"
+    )?;
+    let mut rows = stmt.query([id])?;
+    rows.next()?
+        .map(|r| verified_unicode(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, Vec<u8>>(2)?))
+        .transpose()
 }
 
 fn publish_formats(
@@ -356,8 +407,12 @@ fn publish_formats(
 impl Reader {
     pub fn stats(&self) -> Result<Stats> {
         Ok(self.db.query_row(
-            "SELECT (SELECT count(*) FROM clips), count(*), coalesce(sum(ref_count),0),
-                    coalesce(sum(raw_size),0), coalesce(sum(stored_size),0) FROM blobs",
+            "SELECT (SELECT count(*) FROM clips), count(hash), coalesce(sum(ref_count),0),
+                    coalesce(sum(raw_size),0), coalesce(sum(stored_size),0) FROM (
+                SELECT hash,ref_count,raw_size,stored_size FROM blobs
+                UNION ALL
+                SELECT NULL,0,total_bytes,octet_length(preview_text) FROM clips WHERE typeof(content_hash)='blob'
+             )",
             [],
             |row| {
                 Ok(Stats {

@@ -18,6 +18,15 @@ impl crate::Reader {
 
 impl Store {
     pub fn release_memory(&self) -> Result<()> {
+        // Never wait for a live reader during idle maintenance. A busy WAL can retry next time.
+        let timeout: u32 = self.db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        self.db.busy_timeout(std::time::Duration::ZERO)?;
+        let checkpoint = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        self.db
+            .busy_timeout(std::time::Duration::from_millis(timeout.into()))?;
+        checkpoint?;
         Ok(self.db.release_memory()?)
     }
 

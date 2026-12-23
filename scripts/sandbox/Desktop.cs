@@ -80,6 +80,23 @@ public static class Desktop {
         return owner == pid;
     }
 
+    // Start at the trigger key, without the normal 20 ms test typing delay.
+    // The endpoint is a visible, uncloaked panel on a monitor, not DWM presentation.
+    public static double OpenHistory(int pid) {
+        if (Visible(pid)) throw new InvalidOperationException("History already visible");
+        keybd_event(17,0,0,UIntPtr.Zero);
+        var timer = Stopwatch.StartNew();
+        keybd_event(192,0,0,UIntPtr.Zero);
+        keybd_event(192,0,2,UIntPtr.Zero);
+        keybd_event(17,0,2,UIntPtr.Zero);
+        while (!Visible(pid)) {
+            if (timer.ElapsedMilliseconds > 2500) return -1;
+            if (timer.ElapsedMilliseconds < 50) Thread.Yield();
+            else Thread.Sleep(5);
+        }
+        return Math.Round(timer.Elapsed.TotalMilliseconds, 3);
+    }
+
     public static void Press(byte key, byte modifier) {
         if (modifier != 0) keybd_event(modifier,0,0,UIntPtr.Zero);
         keybd_event(key,0,0,UIntPtr.Zero);

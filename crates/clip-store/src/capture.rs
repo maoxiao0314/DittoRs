@@ -177,7 +177,7 @@ impl Store {
             // Adopt an exact pre-upgrade match lazily, without scanning or decoding history.
             None => tx
                 .query_row(
-                    "SELECT id,created_at_ms FROM clips c WHERE content_hash=?
+                    "SELECT id,created_at_ms FROM clips c WHERE content_hash=? AND typeof(content_hash)='text'
                 AND NOT EXISTS(SELECT 1 FROM import_map WHERE clip_id=c.id)
                 AND NOT EXISTS(SELECT 1 FROM capture_keys WHERE clip_id=c.id)
                 ORDER BY created_at_ms DESC,id DESC LIMIT 1",

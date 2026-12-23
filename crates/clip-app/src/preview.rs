@@ -1,10 +1,6 @@
-mod sql;
+mod syntax;
 
-use std::{
-    ops::Range,
-    sync::{Arc, Once},
-    time::Duration,
-};
+use std::{ops::Range, sync::Arc};
 
 use clip_core::{
     color,
@@ -13,11 +9,7 @@ use clip_core::{
 };
 use clip_store::{Reader, media::Details};
 use gpui_kit::{
-    component::{
-        ActiveTheme, Rope,
-        highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter},
-        scroll::ScrollableElement,
-    },
+    component::{ActiveTheme, highlighter::HighlightTheme, scroll::ScrollableElement},
     prelude::FluentBuilder as _,
     *,
 };
@@ -238,54 +230,18 @@ struct Body {
 
 impl Body {
     fn new(mut text: String, theme: &HighlightTheme) -> Self {
-        // Bound parser work for large captures. All source bytes remain available to the list.
+        // Bound highlighting work for large captures. All source bytes remain available to the list.
         let language = if text.len() <= 1024 * 1024 {
             language(&mut text)
         } else {
             None
         };
-        let mut styles = Vec::new();
-        if language == Some("sql") {
-            // Bound style allocations even for a one-megabyte list of single-digit values.
-            styles = sql::tokens(&text)
-                .take(32_768)
-                .filter_map(|(range, name)| {
-                    theme.style.syntax.style(name).map(|style| (range, style))
-                })
-                .collect();
-        } else if let Some(lang) = language {
-            static REGISTER: Once = Once::new();
-            REGISTER.call_once(|| {
-                let registry = LanguageRegistry::singleton();
-                registry.register(
-                    "python",
-                    &GrammarConfig::new(
-                        "python",
-                        tree_sitter_python::LANGUAGE.into(),
-                        vec![],
-                        tree_sitter_python::HIGHLIGHTS_QUERY,
-                        "",
-                        "",
-                    ),
-                );
-                registry.register(
-                    "javascript",
-                    &GrammarConfig::new(
-                        "javascript",
-                        tree_sitter_javascript::LANGUAGE.into(),
-                        vec![],
-                        tree_sitter_javascript::HIGHLIGHT_QUERY,
-                        "",
-                        tree_sitter_javascript::LOCALS_QUERY,
-                    ),
-                );
-            });
-            let mut highlighter = SyntaxHighlighter::new(lang);
-            let rope = Rope::from(text.as_str());
-            if highlighter.update(None, &rope, Some(Duration::from_millis(150))) {
-                styles = highlighter.styles(&(0..text.len()), theme);
-            }
-        }
+        let mut styles: Vec<_> = language
+            .into_iter()
+            .flat_map(|lang| syntax::tokens(&text, lang))
+            .take(32_768)
+            .filter_map(|(range, name)| theme.style.syntax.style(name).map(|style| (range, style)))
+            .collect();
         for (_, style) in &mut styles {
             style.color = style
                 .color
@@ -635,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn sql_preview_uses_both_theme_palettes_and_bounds_dense_lists() {
+    fn preview_uses_both_theme_palettes_and_bounds_dense_lists() {
         let sql = "SELECT count(名字), '值' FROM 记录 -- 注释";
         for theme in [
             HighlightTheme::default_dark(),
@@ -647,10 +603,17 @@ mod tests {
                 assert!(body.styles.iter().any(|(range, style)| &sql[range.clone()] == token && style.color.is_some()), "{token}");
             }
         }
-        let dense = format!("select {}", "1,".repeat(40_000));
-        let body = Body::new(dense.clone(), &HighlightTheme::default_light());
-        assert!(body.styles.len() <= 32_768);
-        assert_eq!(body.text, dense);
+        for prefix in [
+            "select ",
+            "fn main() {",
+            "const values = [",
+            "def check():\n    return [",
+        ] {
+            let dense = format!("{prefix}{}", "1,".repeat(40_000));
+            let body = Body::new(dense.clone(), &HighlightTheme::default_light());
+            assert!(!body.styles.is_empty() && body.styles.len() <= 32_768);
+            assert_eq!(body.text, dense);
+        }
     }
 
     #[test]
@@ -668,12 +631,16 @@ mod tests {
         let json = build(&reader, ids[0], false, &theme, None)?;
         assert_eq!(json.body.language, Some("json"));
         assert_eq!(json.caption(), "JSON");
-        assert!(
-            json.body
-                .styles
-                .iter()
-                .any(|(_, style)| style.color.is_some())
-        );
+        for token in [r#""名称""#, r#""示例""#, "1"] {
+            assert!(
+                json.body
+                    .styles
+                    .iter()
+                    .any(|(range, style)| &json.body.text[range.clone()] == token
+                        && style.color.is_some()),
+                "{token}"
+            );
+        }
         assert!(json.body.text.contains("\n  \"名称\": \"示例\""));
         for row in json.body.rows(0..json.body.line_count) {
             let _line = json.body.line(row);

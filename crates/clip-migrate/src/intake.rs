@@ -196,6 +196,7 @@ impl<'a> Input<'a> {
                 return Err(ImportError::Cancelled);
             }
         }
+        store.release_memory()?;
         Ok(report)
     }
 }
@@ -284,6 +285,7 @@ fn save(
         report.unique_bytes += sizes.unique_bytes;
         report.stored_bytes += sizes.stored_bytes;
         report.webp_bytes += sizes.webp_bytes;
+        report.plain_bytes += sizes.plain_bytes;
     }
     if final_batch && *groups {
         batch.link_groups()?;

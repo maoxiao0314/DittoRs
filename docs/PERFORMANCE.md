@@ -1,5 +1,7 @@
 # Measuring DittoRs
 
+See the [startup, storage and installation breakdown](FOOTPRINT.md) for the Windows Sandbox procedure and local build measurements.
+
 ## Compare two Windows builds
 
 Use a local disk and synthetic data. Build the baseline and candidate in separate checkouts with the same Rust toolchain. Save the two release CLIs under distinct paths. In PowerShell, run the following from the candidate checkout with Python 3.11 or newer.

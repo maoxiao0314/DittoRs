@@ -6,7 +6,14 @@ use windows::{
             DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
             DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
         },
-        System::{ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess},
+        System::{
+            Memory::{HeapOptimizeResources, HeapSetInformation},
+            ProcessStatus::K32EmptyWorkingSet,
+            SystemServices::{
+                HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+            },
+            Threading::GetCurrentProcess,
+        },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{GetCapture, ReleaseCapture},
@@ -355,6 +362,23 @@ impl Popup {
 
     /// A single idle trim keeps the hidden renderer alive without pinning its resident pages.
     pub fn trim_if_hidden(&self) {
+        if self.is_visible() {
+            return;
+        }
+        let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            Flags: 0,
+        };
+        // SAFETY: NULL selects this process's heaps. The versioned input remains valid
+        // for this synchronous request to decommit unused heap pages.
+        unsafe {
+            let _ = HeapSetInformation(
+                None,
+                HeapOptimizeResources,
+                Some(std::ptr::from_ref(&info).cast()),
+                size_of_val(&info),
+            );
+        }
         if !self.is_visible() {
             // SAFETY: This affects only the current process. The pseudo-handle is borrowed.
             unsafe {

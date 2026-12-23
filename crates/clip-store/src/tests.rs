@@ -1011,8 +1011,10 @@ fn recopy_promotes_legacy_capture_even_with_tied_clock_and_leaves_imports_alone(
         ..ClipItem::text(text)
     });
     let legacy = db.insert_batch(&[a.clone(), b.clone()])?;
+    db.db
+        .execute("INSERT INTO import_sources(id,name) VALUES(1,'sample')", [])?;
     db.db.execute(
-        "INSERT INTO import_map(source,original_id,metadata,clip_id) VALUES ('sample',1,'{}',?)",
+        "INSERT INTO import_map(source,original_id,metadata,clip_id) VALUES (1,1,'{}',?)",
         [legacy[1]],
     )?;
     assert_eq!(db.capture(&a)?, legacy[0]);
@@ -1067,7 +1069,8 @@ fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Res
     drop(reader);
     // Recreate the pre-upgrade table shape around real CAS objects.
     store.db.execute_batch("DROP TRIGGER clips_ai; DROP TRIGGER clips_ad; DROP TRIGGER clips_au;
-        DROP TABLE clips_fts; ALTER TABLE clips DROP COLUMN search_body; ALTER TABLE clips DROP COLUMN index_text;")?;
+        DROP TABLE clips_fts; ALTER TABLE clips DROP COLUMN search_body; ALTER TABLE clips DROP COLUMN index_text;
+        DROP TABLE import_fields; DROP TABLE import_map; DROP TABLE import_sources; PRAGMA user_version=0;")?;
     drop(store);
     for _ in 0..2 {
         let store = Store::open(dir.path())?;
@@ -1080,6 +1083,238 @@ fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Res
             "INSERT INTO clips_fts(clips_fts,rank) VALUES ('integrity-check',1)",
             [],
         )?;
+    }
+    Ok(())
+}
+
+fn import_row(id: i64) -> import::SourceRow {
+    import::SourceRow {
+        id,
+        parent: None,
+        metadata: "{}".into(),
+        large_fields: vec![],
+    }
+}
+
+#[test]
+fn imported_unicode_roundtrips_without_files_and_preserves_noncanonical_payloads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("source");
+    let mut store = Store::open(&path)?;
+    let item = ClipItem::text("剪贴板\r\n📋");
+    let mut padded = item.clone();
+    padded.formats[0].data.extend([0, 0]);
+    let batch = store.import_batch("archive")?;
+    batch.item(import_row(1), item.clone())?;
+    batch.item(import_row(2), padded.clone())?;
+    batch.commit()?;
+    assert_eq!(backup::inspect(&path)?.blobs, 1);
+    assert!(store.merge_source(1)?.formats == item.formats);
+    assert!(store.formats(2)? == padded.formats);
+    let details = store.reader()?.details(1)?;
+    assert_eq!(details.text, item.preview_text);
+    assert_eq!(details.formats[0].name, "CF_UNICODETEXT");
+    fs::write(path.join("config.toml"), "")?;
+    let archive = root.path().join("backup.tar");
+    let restored = root.path().join("restored");
+    let summary = backup::export(&path, &archive)?;
+    assert_eq!(backup::restore(&archive, &restored)?, summary);
+    let mut restored = Store::open(restored)?;
+    assert!(restored.load(1)?.formats == item.formats);
+    assert!(restored.load(2)?.formats == padded.formats);
+    let captured = restored.capture(&item)?;
+    assert_ne!(captured, 1);
+    assert_eq!(restored.capture(&item)?, captured);
+    assert_eq!(
+        restored.reader()?.details(captured)?.content_hash,
+        details.content_hash
+    );
+    assert!(restored.load_for_paste(1, true)?.formats == item.formats);
+    restored.edit_text(1, "replacement", false)?;
+    assert_eq!(restored.editable_text(1)?, "replacement");
+    assert_eq!(ids(&restored.reader()?, "replacement"), [1]);
+    Ok(())
+}
+
+#[test]
+fn ten_thousand_imports_keep_fts_like_and_resume_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let batch = store.import_batch("synthetic")?;
+    for i in 1..=10_000 {
+        batch.item(import_row(i), ClipItem::text(&format!("条目 {i:05}")))?;
+    }
+    batch.commit()?;
+    store.release_memory()?;
+    assert_eq!(fs::metadata(dir.path().join("history.db-wal"))?.len(), 0);
+    let reader = store.reader()?;
+    assert_eq!(ids(&reader, "09999"), [9999]);
+    assert_eq!(search(&reader, "条目").hits.len(), 20);
+    let stats = reader.stats()?;
+    assert_eq!(stats.blobs, 0);
+    assert_eq!((stats.raw_bytes, stats.stored_bytes), (180000, 120000));
+    assert!(store.import_batch("synthetic")?.contains(10000)?);
+    assert!(!store.import_batch("other")?.contains(10000)?);
+    Ok(())
+}
+
+#[test]
+fn unversioned_imports_migrate_once_with_source_identity_and_blob_references() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let item = ClipItem::text("old format");
+    store.insert_batch(std::slice::from_ref(&item))?;
+    store.db.execute_batch(
+        "DROP TABLE import_fields; DROP TABLE import_map; DROP TABLE IF EXISTS import_sources;
+         CREATE TABLE import_map (source TEXT,original_id INTEGER,original_parent INTEGER,
+           metadata TEXT,clip_id INTEGER,group_id INTEGER,PRIMARY KEY(source,original_id)) WITHOUT ROWID;
+         CREATE TABLE import_fields (source TEXT,original_id INTEGER,name TEXT,blob_hash TEXT,
+           PRIMARY KEY(source,original_id,name),
+           FOREIGN KEY(source,original_id) REFERENCES import_map(source,original_id)) WITHOUT ROWID;
+         INSERT INTO import_map VALUES('v060',42,NULL,'{}',1,NULL);
+         INSERT INTO import_fields SELECT 'v060',42,'description',hash FROM blobs;
+         UPDATE blobs SET ref_count=ref_count+1;
+         PRAGMA user_version=0;"
+    )?;
+    drop(store);
+    let archive = dir.path().join("legacy.tar");
+    let restore = dir.path().join("restored");
+    backup::export(dir.path(), &archive)?;
+    backup::restore(&archive, &restore)?;
+    for _ in 0..2 {
+        let mut store = Store::open(&restore)?;
+        assert_eq!(
+            store
+                .db
+                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert!(store.import_batch("v060")?.contains(42)?);
+        assert!(store.load(1)?.formats == item.formats);
+        assert_eq!(backup::inspect(&restore)?.blobs, 1);
+    }
+    let mut store = Store::open(&restore)?;
+    assert!(store.delete(1)?);
+    assert_eq!(store.gc()?, 1);
+    assert!(!store.import_batch("v060")?.contains(42)?);
+    Ok(())
+}
+
+#[test]
+fn incompressible_png_is_stored_verbatim_and_survives_backup_and_gc() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("source");
+    let mut db = Store::open(&path)?;
+    let mut items = Vec::new();
+    for length in [300, 100_000] {
+        let mut data = vec![0; length];
+        blake3::Hasher::new().finalize_xof().fill(&mut data);
+        data[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        items.push(ClipItem {
+            primary_kind: FormatKind::Image,
+            formats: vec![ClipFormat {
+                name: "PNG".into(),
+                win_format_id: None,
+                priority: 0,
+                data,
+            }],
+            ..Default::default()
+        });
+    }
+    let ids = db.insert_batch(&items)?;
+    let stats = db.reader()?.stats()?;
+    assert_eq!(stats.raw_bytes, stats.stored_bytes);
+    fs::write(path.join("config.toml"), "")?;
+    let archive = root.path().join("backup.tar");
+    let restored = root.path().join("restored");
+    backup::export(&path, &archive)?;
+    backup::restore(&archive, &restored)?;
+    let mut restored = Store::open(restored)?;
+    for (id, item) in ids.into_iter().zip(items) {
+        assert!(restored.formats(id)? == item.formats);
+        restored.delete(id)?;
+    }
+    assert_eq!(restored.gc()?, 2);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_respects_active_reader_and_restores_busy_timeout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let reader = db.reader()?;
+    reader.db.execute_batch("BEGIN")?;
+    assert_eq!(reader.stats()?.clips, 0);
+    db.insert_batch(&[ClipItem::text("concurrent write")])?;
+    db.release_memory()?;
+    assert_eq!(reader.stats()?.clips, 0);
+    assert_eq!(
+        db.db
+            .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, u32>(0))?,
+        5000
+    );
+    reader.db.execute_batch("COMMIT")?;
+    db.release_memory()?;
+    assert_eq!(reader.stats()?.clips, 1);
+    assert_eq!(fs::metadata(dir.path().join("history.db-wal"))?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn damaged_inline_payload_is_never_replayed_or_archived() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let batch = store.import_batch("sample")?;
+    batch.item(import_row(1), ClipItem::text("first"))?;
+    batch.commit()?;
+    store
+        .db
+        .execute("UPDATE clips SET preview_text='other'", [])?;
+    assert!(matches!(store.formats(1), Err(StoreError::InvalidBlob)));
+    assert!(matches!(
+        backup::inspect(dir.path()),
+        Err(StoreError::InvalidBlob)
+    ));
+    Ok(())
+}
+
+#[test]
+fn newer_history_schema_is_not_downgraded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    store.db.execute_batch("PRAGMA user_version=42")?;
+    assert!(Store::open(dir.path()).is_err());
+    assert_eq!(
+        store
+            .db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        42
+    );
+    Ok(())
+}
+
+#[test]
+fn inline_unicode_requires_an_exact_canonical_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut items = [
+        ClipItem::text(""),
+        ClipItem::text("x"),
+        ClipItem::text("y"),
+        ClipItem::text("z"),
+        ClipItem::text(&"x".repeat(PREVIEW_CHARS + 1)),
+    ];
+    items[1].formats[0].priority = 1;
+    items[2].formats[0].win_format_id = None;
+    items[3].formats[0].name.make_ascii_lowercase();
+    let batch = store.import_batch("formats")?;
+    for (i, item) in items.iter().enumerate() {
+        batch.item(import_row(i as i64), item.clone())?;
+    }
+    batch.commit()?;
+    assert_eq!(store.reader()?.stats()?.blobs, 4);
+    for (i, item) in items.iter().enumerate() {
+        assert!(store.load(i as i64 + 1)?.formats == item.formats);
     }
     Ok(())
 }

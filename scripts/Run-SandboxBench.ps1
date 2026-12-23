@@ -4,10 +4,13 @@ param(
     [Parameter(Mandatory)][string]$PortableZip,
     [string]$Report = 'sandbox-bench.json',
     [string]$PackageCache,
+    [switch]$ProfileDittoRs,
+    [switch]$AtInputIdle,
     [ValidateRange(3,60)][int]$IdleSeconds = 5,
     [ValidateRange(3,60)][int]$CpuSeconds = 5
 )
 $ErrorActionPreference = 'Stop'
+$profileRun = $ProfileDittoRs -or $AtInputIdle
 if (!$IsWindows -or !(Get-Command wsb.exe -ErrorAction Ignore)) { throw 'Windows Sandbox CLI required.' }
 $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Report)
 if (Test-Path -LiteralPath $reportPath) { throw 'Choose a new report path.' }
@@ -59,13 +62,15 @@ try {
     Copy-Item -LiteralPath "$PSScriptRoot\sandbox\Guest.ps1","$PSScriptRoot\sandbox\Corpus.py","$PSScriptRoot\sandbox\Desktop.cs" -Destination $inputDir
     $products = @(
         [ordered]@{name='DittoRs'; version=$version; file=$zip.Name; digest="sha256:$((Get-FileHash $zip.FullName).Hash.ToLowerInvariant())"}
-        Get-Product Ditto sabrogden/Ditto '^DittoPortable_[\d_]+\.zip$'
-        Get-Product CopyQ hluk/CopyQ '^copyq-[\d.]+\.zip$'
-        Get-Product EcoPaste EcoPasteHub/EcoPaste '^ecopaste-[\d.]+-windows-x64-setup\.exe$'
-        Get-Product ClipboardX GXSZone/ClipboardX '^clipboardx-windows-x86_64-portable\.zip$'
+        if (!$profileRun) {
+            Get-Product Ditto sabrogden/Ditto '^DittoPortable_[\d_]+\.zip$'
+            Get-Product CopyQ hluk/CopyQ '^copyq-[\d.]+\.zip$'
+            Get-Product EcoPaste EcoPasteHub/EcoPaste '^ecopaste-[\d.]+-windows-x64-setup\.exe$'
+            Get-Product ClipboardX GXSZone/ClipboardX '^clipboardx-windows-x86_64-portable\.zip$'
+        }
     )
     Get-Package python-3.13.12-embed-amd64.zip https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip 'sha256:76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0'
-    @{products=$products; idle=$IdleSeconds; cpu=$CpuSeconds} | ConvertTo-Json -Depth 4 |
+    @{products=$products; profile=$profileRun; early=$AtInputIdle.IsPresent; idle=$IdleSeconds; cpu=$CpuSeconds} | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath "$inputDir\plan.json" -Encoding utf8NoBOM
     $xml = @"
 <Configuration>
@@ -111,6 +116,7 @@ try {
     }
     foreach ($row in $data.rows) {
         if ($row.error -or $row.action -ne 'typed and hidden' -or $row.idle.visible -or $row.after.visible) {
+            if ($profileRun) { throw "Incomplete profile. $($row.error) $($row.action)" }
             Write-Warning "$($row.name) incomplete. Check the report before comparing measurements."
         }
     }

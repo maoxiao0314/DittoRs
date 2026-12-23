@@ -3,7 +3,7 @@ use std::{sync::OnceLock, time::Duration};
 use clip_win32::{Config, ThemeMode};
 use gpui_kit::{
     Animation, App, Font, FontFallbacks, FontFeatures, Hsla, WindowAppearance,
-    component::{Theme, ThemeMode as Appearance},
+    component::{Theme, ThemeMode as Appearance, ThemeRegistry},
     font, px, rgb,
 };
 
@@ -90,9 +90,29 @@ fn accent_label(accent: Hsla) -> Hsla {
     }
 }
 
+/// Kit probes a nonexistent face to detect missing default fonts. On Windows
+/// each miss can refresh the system collection. Give Kit an explicit UI face
+/// for bootstrap, then install our verified stacks before the first window.
+pub fn init(cx: &mut App) {
+    let mut theme = Theme::default();
+    theme.font_family = "Segoe UI".into();
+    theme.mono_font_family = theme.font_family.clone();
+    cx.set_global(theme);
+    gpui_kit::init(cx);
+
+    // A supplied theme owns its two presets, including the syntax palettes.
+    let registry = ThemeRegistry::global(cx);
+    let light = registry.default_light_theme().clone();
+    let dark = registry.default_dark_theme().clone();
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+}
+
 pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
     let fonts = FONTS.get_or_init(|| {
         let installed = cx.text_system().all_font_names();
+        crate::startup::mark("fonts");
         let mut mono = stack(MONO, &installed);
         mono.features = FontFeatures::disable_ligatures();
         Fonts {
@@ -106,10 +126,16 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         ThemeMode::Dark => Appearance::Dark,
     };
     let colors = config.colors;
-    Theme::change(mode, None, cx);
+    let theme = Theme::global_mut(cx);
+    let preset = if mode.is_dark() {
+        &theme.dark_theme
+    } else {
+        &theme.light_theme
+    };
+    theme.apply_config(&preset.clone());
+    theme.font_family = fonts.ui.family.clone();
+    theme.mono_font_family = fonts.mono.family.clone();
     Theme::update(cx, |theme| {
-        theme.font_family = fonts.ui.family.clone();
-        theme.mono_font_family = fonts.mono.family.clone();
         theme.font_size = px(14.);
         theme.mono_font_size = px(13.);
         theme.radius = px(CORNER);
