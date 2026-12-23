@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 · Windows ARM64, portable history and smaller builds
 
-- Windows x64 builds link the Visual C++ runtime statically. CI checks runtime imports, reports executable sizes and checks Rust 1.100.0. The release workflow adds build provenance for the MSI, ZIP and checksums.
-- Settings and the CLI can import offline CopyQ, EcoPaste and ClipboardX history. JSONL exchange keeps ordinary clip formats in a companion asset folder and excludes the vault.
-- SQL preview uses a bounded lexer for syntax colors. Inactive history pages and SQLite caches are released after use.
-- Added a synthetic Windows benchmark with separate CLI timings and assisted desktop trials.
+**Windows 10 22H2 and Windows 11 · x64 and ARM64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.6.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.6.0/README_zh.md)
+
+- Both architectures have a per-user MSI and a portable ZIP. The app and CLI link the Visual C++ runtime statically. Choose the package for your processor and exit the tray app before upgrading.
+- Windows 10 uses the available title bar color attribute and skips unsupported corner styling. The desktop tests ran on Windows 11 x64. Windows 10 fallback tests and ARM64 cross-build and installer checks cover the other targets pending device tests.
+- The x64 app shrank by about 25% in [paired local builds](https://github.com/maoxiao0314/DittoRs/blob/v0.6.0/docs/BENCHMARKS.md#size-and-memory-investigation). A bounded SQL highlighter replaces large grammar tables. Hidden history pages and unused SQLite caches are released after use.
+- Import offline CopyQ, EcoPaste and ClipboardX histories from Settings or the CLI. JSONL exchange preserves ordinary clips and their formats in a companion asset directory. Vault entries stay out of the export.
+- A [Windows Sandbox benchmark](https://github.com/maoxiao0314/DittoRs/blob/v0.6.0/docs/BENCHMARKS.md) measures five tools on the same synthetic history and reports complete process trees before and after opening history.
+- CI checks Rust 1.100.0, the target architecture and runtime imports. GitHub [build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.6.0/docs/SIGNING.md) covers both installers, both ZIPs and `SHA256SUMS.txt`. These downloads do not carry an Authenticode signature.
 
 ## v0.5.2 · Credential detection and tray clicks
 

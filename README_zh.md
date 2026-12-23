@@ -3,15 +3,15 @@
 [![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-0078D4)
+![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
 
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理器，无需 WebView2。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
+DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板管理器，无需 WebView2。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/DittoRs-0.5.2-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/dittors-v0.5.2-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/SHA256SUMS.txt) · [Scoop](#scoop)
+[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -45,7 +45,9 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理�
 
 从托盘退出后再升级。安装版运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
 
-当前安装包和程序未签名。在 PowerShell 中执行 `Get-FileHash -LiteralPath (Read-Host '文件路径')`，输入下载文件的路径，将哈希值与 `SHA256SUMS.txt` 的同名记录核对。本分支的 Windows x64 构建已静态链接运行库。若旧版提示缺少 `VCRUNTIME140.dll`，请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+x64 和 ARM64 版均静态链接 Visual C++ 运行库，支持 Windows 10 22H2（19045）及以上版本。已在 Windows 11 x64 实测，Windows 10 完成了[兼容性审查与模拟测试](docs/WINDOWS_PITFALLS.md)，ARM64 已交叉编译并检查 PE 和安装包。尚未在 Windows 10 或 ARM64 设备上实测。
+
+当前版本未做 Authenticode 签名。可用 PowerShell 的 `Get-FileHash` 比对 `SHA256SUMS.txt`，并[验证 GitHub 构建来源](docs/SIGNING.md)。
 
 ### Scoop
 
@@ -143,7 +145,7 @@ scoop install dittors/dittors
 
 | 工具 | 平台 | 典型用法 |
 | --- | --- | --- |
-| DittoRs | Windows 11 x64 | 只读迁入 Ditto，原样回放已保存的各格式，离线 OCR 搜图，顺序粘贴，独立加密保险库 |
+| DittoRs | Windows 10 22H2 / 11 · x64, ARM64 | 只读迁入 Ditto，原样回放已保存的各格式，离线 OCR 搜图，顺序粘贴，独立加密保险库 |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | 在本地保存文本、图片、HTML 和自定义格式，粘回原窗口 |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows、macOS、Linux | 只读迁入 Ditto，离线 OCR，账号保险库，顺序粘贴与 WebDAV 同步 |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11、macOS 13+ | 分组搜索、富预览、按应用配置规则、备份恢复 |
@@ -155,6 +157,18 @@ DittoRs 可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 
 Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
 
 [Windows 11 快滚测试](docs/PERFORMANCE.md#rapid-scrolling)使用 10,000 条合成记录，连续发送 300 次滚动事件。按行和按像素滚动时，列表位置与请求位置的偏差 P95 均为 **0 px**。测试不含设备输入和屏幕显示延迟。
+
+### Windows 沙盒实测
+
+在同一个 Windows 11 x64 沙盒内，分别载入 9,000 条中英混合文本和 1,000 张 PNG。下表单位为 MiB，内存覆盖整棵进程树。分别在启动空闲后、打开历史输入关键词并隐藏后采样。[方法、启动耗时、CPU、检索耗时与原始记录](docs/BENCHMARKS.md)
+
+| 版本 | 解压体积 | 数据目录 | 空闲工作集 | 空闲私有字节 | 隐藏后私有字节 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DittoRs v0.6.0 | 44.3 | 10.3 | 60.8 | 51.5 | 52.5 |
+| Ditto 3.25.113.0 | 13.0 | 4.4 | 15.5 | 3.4 | 6.5 |
+| CopyQ v17.0.0 | 64.1 | 0.8 | 74.0 | 23.8 | 35.4 |
+| EcoPaste v2.1.0 | 26.2 | 4.8 | 76.5 | 103.7 | 124.0 |
+| ClipboardX v0.8.24 | 42.5 | 7.1 | 37.2 | 90.7 | 96.2 |
 
 ## 在 Windows 上构建
 

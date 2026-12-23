@@ -3,15 +3,15 @@
 [![CI](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maoxiao0314/DittoRs/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-0078D4)
+![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
 
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native **Windows 11 x64** clipboard manager built with Rust and GPUI. It runs without WebView2. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
+A native **Windows 10 22H2 / 11** clipboard manager built with Rust and GPUI. It runs without WebView2. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/DittoRs-0.5.2-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/dittors-v0.5.2-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.2/SHA256SUMS.txt) · [Scoop](#scoop)
+[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -45,7 +45,9 @@ Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the de
 
 Exit the tray app before upgrading. Run the new MSI or keep the existing `data` folder beside `dittors.exe` when updating the portable ZIP.
 
-The downloads are unsigned. Run `Get-FileHash -LiteralPath (Read-Host 'File path')` in PowerShell, enter the path to your download and compare the hash with its entry in `SHA256SUMS.txt`. Windows x64 builds from this branch link the runtime statically. If an older release reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+Both x64 and ARM64 builds link the Visual C++ runtime statically. The minimum target is Windows 10 22H2 (build 19045). Desktop tests run on Windows 11 x64. Windows 10 has [compatibility and simulated fallback tests](docs/WINDOWS_PITFALLS.md). ARM64 has cross-build, PE and installer checks. Device testing on Windows 10 and ARM64 is still pending.
+
+The downloads have no Authenticode signature. Compare the PowerShell `Get-FileHash` result with `SHA256SUMS.txt` and [verify the GitHub build provenance](docs/SIGNING.md).
 
 ### Scoop
 
@@ -157,7 +159,7 @@ These examples cover workflows documented by each project. Follow the links for 
 
 | Tool | Platform | Typical workflow |
 | --- | --- | --- |
-| DittoRs | Windows 11 x64 | Read-only Ditto import, replay of all saved formats, offline OCR, a paste queue and a separate encrypted vault |
+| DittoRs | Windows 10 22H2 / 11 · x64, ARM64 | Read-only Ditto import, replay of all saved formats, offline OCR, a paste queue and a separate encrypted vault |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | Store text, images, HTML and custom formats locally and paste back into the previous window |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows, macOS, Linux | Read-only Ditto import, offline OCR, account vault, sequential paste and WebDAV sync |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11, macOS 13+ | Group search, rich previews, per-app rules, backup and restore |
@@ -169,6 +171,18 @@ DittoRs has **42 configurable shortcuts**. The four global actions use `Register
 In one Linux release run of `dittors-cli bench --count 10000` with synthetic data, the first 20 results took **0.558 ms** for `剪贴板` (FTS5) and **0.156 ms** for `中文` (LIKE). These are query times only.
 
 In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,000 synthetic clips and 300 events, the P95 difference between requested and actual list position was **0 px** for both line and pixel input. This excludes device and display latency.
+
+### Windows Sandbox measurements
+
+One Windows 11 x64 guest, 9,000 bilingual text clips and 1,000 PNGs. All values are MiB. Memory covers the full process tree, first at idle and then after opening history, typing a query and hiding the panel. [Method, startup times, CPU, search timings and raw samples](docs/BENCHMARKS.md)
+
+| Build | Extracted | Profile | Idle working set | Idle private | Private after use |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DittoRs v0.6.0 | 44.3 | 10.3 | 60.8 | 51.5 | 52.5 |
+| Ditto 3.25.113.0 | 13.0 | 4.4 | 15.5 | 3.4 | 6.5 |
+| CopyQ v17.0.0 | 64.1 | 0.8 | 74.0 | 23.8 | 35.4 |
+| EcoPaste v2.1.0 | 26.2 | 4.8 | 76.5 | 103.7 | 124.0 |
+| ClipboardX v0.8.24 | 42.5 | 7.1 | 37.2 | 90.7 | 96.2 |
 
 ## Build on Windows
 
