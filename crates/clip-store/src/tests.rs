@@ -1178,6 +1178,12 @@ fn ten_thousand_imports_keep_fts_like_and_resume_identity() -> Result<()> {
     let stats = reader.stats()?;
     assert_eq!(stats.blobs, 0);
     assert_eq!((stats.raw_bytes, stats.stored_bytes), (180000, 120000));
+    // Rechecking group links on retry must not walk the 10,000 clip mappings.
+    let mut links = store.db.prepare(import::GROUP_LINKS_PENDING)?;
+    assert!(!links.exists(["synthetic"])?);
+    let steps = links.get_status(rusqlite::StatementStatus::VmStep);
+    assert!(steps < 500, "group check took {steps} steps");
+    drop(links);
     assert!(store.import_batch("synthetic")?.contains(10000)?);
     assert!(!store.import_batch("other")?.contains(10000)?);
     Ok(())

@@ -110,6 +110,9 @@ pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String
 impl Source {
     pub fn open(path: &Path, output: &Path) -> Result<Self> {
         let (db, key) = snapshot(path, output)?;
+        // Streamed Ditto BLOB pages are consumed once. Leave room for both
+        // pending batches instead of caching several MiB of read-back data.
+        db.execute_batch("PRAGMA cache_size=-512")?;
         let main = columns(&db, "Main")?;
         let data = columns(&db, "Data")?;
         if !main.contains("lid") || !data.contains("lparentid") || !data.contains("oodata") {

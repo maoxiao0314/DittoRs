@@ -27,6 +27,7 @@ impl ImportPreparation {
             profile.join("history.db"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        db.execute_batch(crate::PRAGMAS)?;
         let root = profile.join("import-staging");
         fs::create_dir_all(&root)?;
         if !fs::symlink_metadata(&root)?.is_dir() {
@@ -101,12 +102,12 @@ impl ImportPreparation {
                WHERE source=(SELECT id FROM import_sources WHERE name=?)
                  AND original_id IN ({args})
              ), objects AS (
-               SELECT p.original_id,f.blob_hash FROM page p JOIN clip_formats f USING(clip_id)
+               SELECT p.original_id,f.blob_hash FROM page p LEFT JOIN clip_formats f USING(clip_id)
                UNION ALL
                SELECT p.original_id,f.blob_hash FROM page p JOIN import_fields f USING(source,original_id)
              )
-             SELECT p.original_id,o.blob_hash,b.compression,b.stored_size FROM page p
-             LEFT JOIN objects o USING(original_id) LEFT JOIN blobs b ON b.hash=o.blob_hash");
+             SELECT o.original_id,o.blob_hash,b.compression,b.stored_size FROM objects o
+             LEFT JOIN blobs b ON b.hash=o.blob_hash");
         let mut stmt = self.db.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(
             std::iter::once(&self.source as &dyn rusqlite::ToSql)
@@ -128,6 +129,11 @@ impl ImportPreparation {
                 }
             }
         }
+        // Each page probes a different set of mappings. Release their SQLite
+        // pages before the next batch instead of retaining the whole scan.
+        drop(rows);
+        drop(stmt);
+        self.db.release_memory()?;
         existing.retain(|id| !missing.contains(id));
         Ok((existing, missing))
     }

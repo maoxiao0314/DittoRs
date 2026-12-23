@@ -31,7 +31,26 @@ pub struct ImportBatch<'a> {
     source: i64,
 }
 
+// Drive this lookup from groups. Starting at the source key scans every
+// imported clip, including large metadata fields, even with no groups.
+pub(super) const GROUP_LINKS_PENDING: &str =
+    "SELECT 1 FROM groups g CROSS JOIN import_map m ON m.group_id=g.id
+     LEFT JOIN import_map p ON p.source=m.source AND p.original_id=m.original_parent
+     LEFT JOIN moved_groups moved ON moved.group_id=g.id
+     WHERE m.source=(SELECT id FROM import_sources WHERE name=?)
+       AND m.group_id IS NOT NULL AND moved.group_id IS NULL
+       AND g.parent_id IS NOT p.group_id";
+
 impl Store {
+    /// A resumed import can have all group mappings but still lack their
+    /// links. Only acquire the writer if link_groups could change a parent.
+    pub fn import_links_pending(&self, source: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(GROUP_LINKS_PENDING)?
+            .exists([source])?)
+    }
+
     pub fn import_batch(&mut self, source: &str) -> Result<ImportBatch<'_>> {
         let tx = self
             .db

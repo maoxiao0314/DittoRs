@@ -39,6 +39,53 @@ fn application_import_yields_the_writer_and_resumes_after_cancellation()
     Ok(())
 }
 
+#[test]
+fn healthy_retry_reports_progress_while_another_writer_is_busy() -> Result<(), Box<dyn Error>> {
+    use clip_migrate::{ImportKind, import_into};
+    for grouped in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("Ditto.db");
+        let output = dir.path().join("out");
+        let src = fixture(&source)?;
+        src.execute_batch(
+            "INSERT INTO Main(lID,mText) VALUES(1,'A');
+             INSERT INTO Data VALUES (1,1,'CF_UNICODETEXT',X'41000000');",
+        )?;
+        if grouped {
+            src.execute_batch(
+                "INSERT INTO Main(lID,mText,bIsGroup,lParentID) VALUES(2,'root',1,-1),(3,'child',1,2);
+                 UPDATE Main SET lParentID=3 WHERE lID=1;",
+            )?;
+        }
+        drop(src);
+        import_ditto(&source, &output, None, |_| {})?;
+        let mut store = Store::open(&output)?;
+        let other = Connection::open(output.join("history.db"))?;
+        other.execute_batch("BEGIN IMMEDIATE")?;
+        let mut pages = Vec::new();
+        import_into(ImportKind::Ditto, &source, &mut store, None, |p, _| {
+            pages.push((p.scanned, p.existing, p.imported));
+            true
+        })?;
+        other.execute_batch("ROLLBACK")?;
+        assert_eq!(pages, [(0, 0, 0), (1, 1, 0)]);
+        if grouped {
+            // A previous run may have committed the groups but not their links.
+            other.execute_batch("UPDATE groups SET parent_id=NULL WHERE name='child'")?;
+            import_ditto(&source, &output, None, |_| {})?;
+            assert!(
+                other
+                    .prepare(
+                        "SELECT 1 FROM groups c JOIN groups p ON c.parent_id=p.id
+                 WHERE c.name='child' AND p.name='root'",
+                    )?
+                    .exists([])?
+            );
+        }
+    }
+    Ok(())
+}
+
 fn fixture(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
     db.execute_batch(
@@ -410,7 +457,7 @@ fn oversized_descriptions_are_archived_outside_paste_formats() -> Result<(), Box
         assert_eq!(
             db.query_row(
                 "SELECT count(*) FROM import_fields WHERE blob_hash=?",
-                [hash],
+                [&hash],
                 |r| r.get::<_, i64>(0)
             )?,
             2
@@ -423,6 +470,15 @@ fn oversized_descriptions_are_archived_outside_paste_formats() -> Result<(), Box
             )?,
             text.chars().take(2000).collect::<String>()
         );
+        let path = output
+            .join("blobs")
+            .join(&hash[..2])
+            .join(&hash[2..4])
+            .join(format!("{hash}.zst"));
+        std::fs::remove_file(&path)?;
+        let retry = import_ditto(&source, &output, None, |_| {})?;
+        assert_eq!((retry.existing, retry.imported), (1, 0));
+        assert!(path.is_file());
         assert!(store.delete(1)?);
         assert_eq!(store.gc()?, 2);
     }

@@ -146,8 +146,6 @@ const PAGE_BYTES: usize = 8 * 1024 * 1024;
 enum Record {
     Group(SourceRow, GroupNode, i64),
     Clip(SourceRow, Box<PreparedClip>),
-    Existing,
-    Skipped,
 }
 
 impl Record {
@@ -155,29 +153,52 @@ impl Record {
         match self {
             Self::Group(row, group, _) => row.pending_bytes().saturating_add(group.name.len()),
             Self::Clip(row, clip) => row.pending_bytes().saturating_add(clip.pending_bytes()),
-            Self::Existing | Self::Skipped => 0,
         }
     }
 }
 
+#[derive(Default)]
 struct Page {
+    existing: u64,
+    skipped: u64,
+    bytes: usize,
     records: Vec<Record>,
     groups: bool,
     link: bool,
 }
 
 impl Page {
+    fn is_empty(&self) -> bool {
+        self.records.is_empty() && self.existing == 0 && self.skipped == 0
+    }
+
+    fn take(&mut self) -> Self {
+        std::mem::replace(
+            self,
+            Self {
+                groups: self.groups,
+                ..Self::default()
+            },
+        )
+    }
+
     fn commit(self, store: &mut Store, source: &str, report: &mut Progress) -> Result<()> {
-        let charge = self
-            .records
-            .iter()
-            .map(Record::pending_bytes)
-            .sum::<usize>();
+        if self.groups {
+            report.groups += self.existing;
+            report.skipped_groups += self.skipped;
+        } else {
+            report.scanned += self.existing + self.skipped + self.records.len() as u64;
+            report.existing += self.existing;
+            report.skipped += self.skipped;
+            report.batches += 1;
+        }
+        // Preserve progress and cancellation checkpoints on a healthy retry
+        // without competing for the writer. Recheck links after a partial import.
+        if self.records.is_empty() && (!self.link || !store.import_links_pending(source)?) {
+            return Ok(());
+        }
         let batch = store.import_batch(source)?;
         for record in self.records {
-            if !self.groups {
-                report.scanned += 1;
-            }
             match record {
                 Record::Group(row, group, created) => {
                     batch.commit_group(row, &group, created)?;
@@ -191,21 +212,14 @@ impl Page {
                         report.existing += 1;
                     }
                 }
-                Record::Existing if self.groups => report.groups += 1,
-                Record::Existing => report.existing += 1,
-                Record::Skipped if self.groups => report.skipped_groups += 1,
-                Record::Skipped => report.skipped += 1,
             }
         }
         if self.link {
             batch.link_groups()?;
         }
         batch.commit()?;
-        report.peak_batch_bytes = report.peak_batch_bytes.max(charge as u64);
-        report.oversized_batches += u64::from(charge > PAGE_BYTES);
-        if !self.groups {
-            report.batches += 1;
-        }
+        report.peak_batch_bytes = report.peak_batch_bytes.max(self.bytes as u64);
+        report.oversized_batches += u64::from(self.bytes > PAGE_BYTES);
         Ok(())
     }
 }
@@ -319,63 +333,58 @@ fn prepare(
             let last = page.len() < PAGE_SIZE;
             let (existing, missing) =
                 stage.existing(&page.iter().filter_map(|(_, id)| *id).collect::<Vec<_>>())?;
-            let mut records = Vec::new();
-            let mut bytes = 0usize;
+            let mut batch = Page {
+                groups,
+                ..Page::default()
+            };
             for (row_id, id) in page {
                 if cancelled.load(Ordering::Relaxed) {
                     return Err(ImportError::Cancelled);
+                }
+                if id.is_some_and(|id| existing.contains(&id)) {
+                    batch.existing += 1;
+                    continue;
                 }
                 let reserved = std::cell::Cell::new(0usize);
                 let mut reserve = |n: usize| -> Result<()> {
                     let previous = reserved.get();
                     reserved.set(previous.saturating_add(n));
-                    if reserved.get().saturating_add(bytes) > PAGE_BYTES && !records.is_empty() {
-                        send(Some(Page {
-                            records: std::mem::take(&mut records),
-                            groups,
-                            link: false,
-                        }))?;
-                        bytes = 0;
+                    if reserved.get().saturating_add(batch.bytes) > PAGE_BYTES && !batch.is_empty()
+                    {
+                        send(Some(batch.take()))?;
                     }
                     if previous <= PAGE_BYTES && reserved.get() > PAGE_BYTES {
                         send(None)?;
                     }
                     Ok(())
                 };
-                let record = if id.is_some_and(|id| existing.contains(&id)) {
-                    Record::Existing
-                } else {
-                    match prepare_record(source, stage, row_id, groups, &mut reserve) {
-                        Ok(record) => record,
-                        Err(e) if e.skippable() && id.is_some_and(|id| missing.contains(&id)) => {
-                            return Err(StoreError::InvalidBlob.into());
-                        }
-                        Err(e) if e.skippable() => Record::Skipped,
-                        Err(e) => return Err(e),
+                let record = match prepare_record(source, stage, row_id, groups, &mut reserve) {
+                    Ok(record) => record,
+                    Err(e) if e.skippable() && id.is_some_and(|id| missing.contains(&id)) => {
+                        return Err(StoreError::InvalidBlob.into());
                     }
+                    Err(e) if e.skippable() => {
+                        batch.skipped += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 };
                 let size = record.pending_bytes();
                 reserve(size.saturating_sub(reserved.get()))?;
-                records.push(record);
-                bytes += size;
-                if bytes >= PAGE_BYTES {
-                    send(Some(Page {
-                        records: std::mem::take(&mut records),
-                        groups,
-                        link: false,
-                    }))?;
-                    if bytes > PAGE_BYTES {
+                batch.records.push(record);
+                batch.bytes += size;
+                if batch.bytes >= PAGE_BYTES {
+                    let full = batch.take();
+                    let oversized = full.bytes > PAGE_BYTES;
+                    send(Some(full))?;
+                    if oversized {
                         send(None)?;
                     }
-                    bytes = 0;
                 }
             }
-            if !records.is_empty() || (groups && last) {
-                send(Some(Page {
-                    records,
-                    groups,
-                    link: groups && last,
-                }))?;
+            batch.link = groups && last;
+            if !batch.is_empty() || batch.link {
+                send(Some(batch))?;
             }
             if last {
                 break;
