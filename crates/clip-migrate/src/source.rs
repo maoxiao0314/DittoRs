@@ -1,7 +1,7 @@
 use std::{cell::Cell, collections::HashSet, fs, io::Read, path::Path, time::UNIX_EPOCH};
 
 use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
-use clip_store::import::{ImportBatch, SourceRow};
+use clip_store::import::{ImportPreparation, SourceRow};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, Row};
 use serde_json::json;
 use url::Url;
@@ -64,6 +64,11 @@ pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
 pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String)> {
     let path = fs::canonicalize(path)?;
     check_destination(&path, output)?;
+    // An offline backup must never be inside the area swept on resume.
+    let staging = output.join("import-staging");
+    if staging.try_exists()? && path.starts_with(staging.canonicalize()?) {
+        return Err(ImportError::SameFile);
+    }
     // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -122,9 +127,9 @@ impl Source {
         let is_group = col("bIsGroup");
         let date = col("lDate");
         // Only IDs and dates can enter the sort, never mText or Data.ooData.
-        let group_ids = format!("SELECT {main_row} FROM Main WHERE coalesce({is_group},0)<>0");
+        let group_ids = format!("SELECT {main_row},lID FROM Main WHERE coalesce({is_group},0)<>0");
         let clip_ids = format!(
-            "SELECT {main_row} FROM Main WHERE coalesce({is_group},0)=0
+            "SELECT {main_row},lID FROM Main WHERE coalesce({is_group},0)=0
             ORDER BY coalesce({date},0) DESC, lID DESC LIMIT ?"
         );
         let note = ["note", "mNote", "notes"]
@@ -239,14 +244,16 @@ impl Source {
         Ok(self.db.prepare_cached(&self.formats)?)
     }
 
-    pub fn entry(&self, row_id: i64, batch: &ImportBatch<'_>) -> Result<Option<Entry>> {
+    pub fn entry(
+        &self,
+        row_id: i64,
+        batch: &ImportPreparation,
+        reserve: &mut impl FnMut(usize) -> Result<()>,
+    ) -> Result<Entry> {
         let mut stmt = self.db.prepare_cached(&self.metadata)?;
         let mut rows = stmt.query([row_id])?;
         let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let id = row.get("lID")?;
-        if batch.contains(id)? {
-            return Ok(None);
-        }
         let mut entry = Entry::from_row(id, row, &self.encoding)?;
         for (flag, field) in [
             ("large_mText", "mText"),
@@ -257,6 +264,7 @@ impl Source {
                 continue;
             }
             let blob = self.db.blob_open(MAIN_DB, "Main", field, row_id, true)?;
+            reserve(blob.len())?;
             let mut prefix = [0; 4 * PREVIEW_CHARS];
             blob.read_at_exact(&mut prefix, 0)?;
             let text = match self.encoding.as_str() {
@@ -288,7 +296,7 @@ impl Source {
                 blob,
             )?);
         }
-        Ok(Some(entry))
+        Ok(entry)
     }
 }
 
@@ -435,5 +443,178 @@ mod tests {
                 format!("{expected}?mode=ro&immutable=1")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+    use crate::{ImportError, import_ditto, prepare, stream};
+    use clip_store::Store;
+    use rusqlite::functions::FunctionFlags;
+    use std::{sync::mpsc, time::Duration};
+
+    fn fixture(path: &Path) -> Result<()> {
+        Connection::open(path)?.execute_batch(
+            "CREATE TABLE Main(lID INTEGER PRIMARY KEY);
+             CREATE TABLE Data(lParentID INTEGER,strClipBoardFormat TEXT,ooData BLOB);
+             INSERT INTO Main VALUES (1);
+             INSERT INTO Data VALUES(1,'custom',X'0102');",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn retry_never_opens_formats_or_builds_parent_index() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        fixture(&input)?;
+        import_ditto(&input, &output, None, |_| {})?;
+        let source = Source::open(&input, &output)?;
+        let staging = ImportPreparation::open(&output, &source.key)?;
+        prepare(
+            &source,
+            &staging,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| Ok(()),
+        )?;
+        assert!(source.pending_index.get().is_some());
+        assert!(
+            !source
+                .db
+                .table_exists(Some(rusqlite::TEMP_DB), c"ditto_parents")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_rows_drain_both_sides_of_the_pipeline() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        fixture(&input)?;
+        Connection::open(&input)?.execute_batch(
+            "INSERT INTO Main VALUES(2),(3);
+             INSERT INTO Data VALUES(2,'custom',zeroblob(8388609)),(3,'custom',X'03');",
+        )?;
+        let source = Source::open(&input, &output)?;
+        let _store = Store::open(&output)?;
+        let staging = ImportPreparation::open(&output, &source.key)?;
+        let mut steps = Vec::new();
+        prepare(
+            &source,
+            &staging,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            |page| {
+                steps.push(page.map(|p| p.records.len()));
+                Ok(())
+            },
+        )?;
+        assert_eq!(steps, [Some(0), Some(1), None, Some(1), None, Some(1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn panicking_checkpoint_releases_pending_acknowledgement_and_workspace() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        fixture(&input)?;
+        let result = std::panic::catch_unwind(|| {
+            import_ditto(&input, &output, None, |_| panic!("test interrupt"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(output.join("import-staging"))?.count(), 0);
+        assert_eq!(import_ditto(&input, &output, None, |_| {})?.existing, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn next_page_prepares_before_checkpoint_and_is_discarded_on_cancel() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        fixture(&input)?;
+        Connection::open(&input)?.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<501)
+             INSERT INTO Main SELECT x FROM n;
+             INSERT INTO Data SELECT lID,'custom',X'0102' FROM Main WHERE lID>1;
+             CREATE INDEX data_parent ON Data(lParentID);",
+        )?;
+        let mut source = Source::open(&input, &output)?;
+        let mut store = Store::open(&output)?;
+        let (signal, ready) = mpsc::channel();
+        source
+            .db
+            .create_scalar_function("probe", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+                let id = ctx.get::<i64>(0)?;
+                if id == 1 {
+                    let _ = signal.send(());
+                }
+                Ok(id)
+            })?;
+        source.metadata = source
+            .metadata
+            .replace("lID AS [lID]", "probe(lID) AS [lID]");
+        let result = stream(
+            move |_| Ok(source),
+            &mut store,
+            None,
+            |progress, _| {
+                if progress.is_some_and(|p| p.batches == 1) {
+                    assert!(ready.recv_timeout(Duration::from_secs(2)).is_ok());
+                    return false;
+                }
+                true
+            },
+        );
+        assert!(matches!(result, Err(ImportError::Cancelled)));
+        assert_eq!(store.reader()?.stats()?.clips, 500);
+        assert_eq!(fs::read_dir(output.join("import-staging"))?.count(), 0);
+        let retry = import_ditto(&input, &output, None, |_| {})?;
+        assert_eq!((retry.existing, retry.imported), (500, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn writer_services_foreground_work_while_source_is_blocked() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        fixture(&input)?;
+        let mut source = Source::open(&input, &output)?;
+        let mut store = Store::open(&output)?;
+        let (waiting, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        source
+            .db
+            .create_scalar_function("gate", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+                waiting.send(()).unwrap();
+                assert!(gate.recv_timeout(Duration::from_secs(5)).is_ok());
+                Ok(1)
+            })?;
+        source.clip_ids = "SELECT rowid,lID FROM Main WHERE gate() LIMIT ?".into();
+        let result = stream(
+            move |_| Ok(source),
+            &mut store,
+            None,
+            |progress, writer| {
+                if progress.is_none() && started.try_recv().is_ok() {
+                    writer
+                        .insert_batch(&[ClipItem::text("foreground")])
+                        .unwrap();
+                    release.send(()).unwrap();
+                    return false;
+                }
+                true
+            },
+        );
+        assert!(matches!(result, Err(ImportError::Cancelled)));
+        assert_eq!(store.reader()?.stats()?.clips, 1);
+        assert_eq!(fs::read_dir(output.join("import-staging"))?.count(), 0);
+        Ok(())
     }
 }

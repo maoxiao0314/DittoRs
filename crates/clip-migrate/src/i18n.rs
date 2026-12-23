@@ -1,4 +1,5 @@
 clip_core::messages! {
+    preparation_failed => "Ditto preparation thread failed", "Ditto 导入准备线程失败";
     cancelled => "Import stopped. The next import will resume after the last saved batch.", "导入已停止，已提交的批次可在下次导入时继续";
     same_file => "Source file points to a destination database or journal", "源文件指向目标数据库或日志文件";
     pending_wal => "Source WAL is not empty. Use an offline database snapshot after checkpointing.", "源库 WAL 非空，请使用已完成检查点写入的离线备份";

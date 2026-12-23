@@ -41,17 +41,31 @@ pub fn import_into(
     path: &Path,
     store: &mut Store,
     limit: Option<usize>,
-    checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
+    mut checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
+) -> Result<Progress> {
+    import_into_scheduled(kind, path, store, limit, |p, db| {
+        p.is_none_or(|p| checkpoint(p, db))
+    })
+}
+
+/// Called with Some after successful commits and None while preparing a
+/// Ditto batch. The writer can service foreground work at either boundary.
+pub fn import_into_scheduled(
+    kind: ImportKind,
+    path: &Path,
+    store: &mut Store,
+    limit: Option<usize>,
+    mut checkpoint: impl FnMut(Option<&Progress>, &mut Store) -> bool,
 ) -> Result<Progress> {
     if kind == ImportKind::Ditto {
         return crate::stream(
-            source::Source::open(path, store.directory())?,
+            |dir| source::Source::open(path, dir),
             store,
             limit,
             checkpoint,
         );
     }
-    Input::open(kind, path, store.directory())?.run(store, limit, checkpoint)
+    Input::open(kind, path, store.directory())?.run(store, limit, |p, db| checkpoint(Some(p), db))
 }
 
 pub(super) enum Record {

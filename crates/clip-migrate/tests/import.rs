@@ -541,3 +541,42 @@ fn a_shadowed_rowid_must_not_swap_payloads() -> Result<(), Box<dyn Error>> {
     assert_eq!(Store::open(output)?.formats(1)?[0].data, b"B\0");
     Ok(())
 }
+
+#[test]
+fn oversized_record_commits_alone_and_retries_repair_missing_objects() -> Result<(), Box<dyn Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID,mText) VALUES (3,'a'),(2,'b'),(1,'c');
+         INSERT INTO Data VALUES (3,3,'custom',X'41'), (2,2,'custom',zeroblob(8388609)),
+            (4,2,'custom2',X'99'), (1,1,'custom',X'43');",
+    )?;
+    let mut commits = Vec::new();
+    let first = import_ditto(&source, &output, None, |p| commits.push(p.imported))?;
+    assert_eq!(commits, [1, 2, 3]);
+    assert_eq!(first.oversized_batches, 1);
+    assert!(first.peak_batch_bytes > 8 * 1024 * 1024);
+    assert_eq!(first.formats, 4);
+    let db = Connection::open(output.join("history.db"))?;
+    let (id, hash): (i64, String) = db.query_row(
+        "SELECT clip_id,hash FROM import_map JOIN clip_formats USING(clip_id)
+         JOIN blobs ON hash=blob_hash WHERE original_id=2 AND blobs.raw_size>8388608",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let path = output
+        .join("blobs")
+        .join(&hash[..2])
+        .join(&hash[2..4])
+        .join(format!("{hash}.zst"));
+    std::fs::remove_file(&path)?;
+    let retry = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((retry.imported, retry.existing), (0, 3));
+    let formats = Store::open(&output)?.formats(id)?;
+    assert_eq!(formats[0].data, [0x99]);
+    assert_eq!(formats[1].data, vec![0; 8388609]);
+    assert_eq!(std::fs::read_dir(output.join("import-staging"))?.count(), 0);
+    Ok(())
+}
