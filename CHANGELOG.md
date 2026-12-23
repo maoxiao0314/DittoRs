@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.1 · Capture, window sizing and draft fixes
+
+**Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.1/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.1/README_zh.md)
+
+### History and privacy
+
+- Opening the same data directory twice now wakes the existing window, even during startup. Paused capture stays paused. Separate profiles can still run side by side.
+- Recopying plain text after another clip no longer brings back an old hyperlink or rich formatting. Only consecutive writes from the same source can supplement a clip during a short burst. The combined formats respect the capture size limit.
+- Screenshots with different captions remain separate while sharing identical image data. Shell paths containing words such as `task-` no longer match an embedded credential prefix.
+- Search covers the first 131,072 Unicode characters of ordinary text clips. List summaries stay at 2,000 characters. The first launch after upgrading rebuilds the index from local data.
+
+### Windows and editing
+
+- Resize from the lower-right corner in history, settings, the text editor and the vault. Small drags use the outer window size at the current DPI. Group and queue panels block the grip. Reversing the mouse wheel restores a floating image to its previous size.
+- Hiding the window keeps an unsaved F2 draft in memory. Esc asks before discarding changes. Cancelling a restore keeps the four pending retention and capture limits. Undo and Save remain visible in the smallest Data view.
+- Clicking the tray icon through Windows' overflow panel no longer reopens a just-dismissed window. The tray menu now includes Settings and Open logs folder.
+
+### Distribution
+
+- Packaged guides link to the matching release when a file is available only on GitHub. The MSI supplies the DittoRs icon for Installed apps and retains its upgrade identity.
+
 ## v0.5.0 · Clipboard capture and Quick Paste
 
 **Windows 11 x64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.5.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.5.0/README_zh.md)

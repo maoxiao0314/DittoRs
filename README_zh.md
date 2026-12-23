@@ -11,7 +11,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理�
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/DittoRs-0.5.0-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/dittors-v0.5.0-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**下载安装版**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/DittoRs-0.5.1-windows-x64.msi) · [便携版 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/dittors-v0.5.1-x86_64-pc-windows-msvc.zip) · [SHA-256 校验值](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -31,7 +31,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 11 x64** 原生剪贴板管理�
 
 1. 选择 [Scoop](#scoop) 或在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。单击托盘图标也可显示或隐藏窗口，右键打开菜单。
-3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可从托盘菜单进入设置修改。
+3. 按 **Ctrl+,** 打开设置，按 **Ctrl+O** [从 Ditto 迁入](#从-ditto-迁入)。若快捷键已被占用，可右键单击托盘图标，选择**设置**修改。选择**打开日志目录**可进入当前数据目录，查看 `capture.log`。
 
 在 **设置 → 常规 → 语言** 中切换，立即生效。也可以编辑 `config.toml`。默认的 `language = "auto"` 会在 Windows 显示语言为中文时使用简体中文，其他语言使用英文。手动指定时填 `"en"` 或 `"zh-CN"`。
 
@@ -59,6 +59,10 @@ scoop install dittors/dittors
 从开始菜单打开 **DittoRs**。更新前先从托盘退出，再运行 `scoop update dittors`。Scoop 保留整个 `data` 目录，包括历史、设置和保险库。安装版和 Scoop 使用独立目录，切换前请先备份。
 
 ## 搜索与粘贴
+
+每个数据目录只运行一个实例。再次启动 DittoRs 会打开已有窗口，暂停中的监听会保持暂停。
+
+普通文本可搜索前 **131,072 个 Unicode 字符**，列表摘要最多 2,000 个字符，粘贴仍使用完整原文。升级后首次启动会重建搜索索引。
 
 点击**链接**或**代码**可添加 `type:link` 或 `type:code`。选择**全部**只清除类型，其余条件保留。悬停在条目上可置顶、复制、编辑、贴图或删除。选中色值后，可在预览里直接复制 HEX、RGB 或 HSL。
 
@@ -92,7 +96,7 @@ scoop install dittors/dittors
 
 在 **设置 → 快捷键** 中点击按键组合，再按下新组合。Esc 取消录制，Backspace 解除可选的全局绑定。纯文本粘贴最近一条、暂停或恢复监听默认未绑定。编号粘贴可选 Ctrl、Alt 或关闭。[配置示例](docs/windows-config.example.toml)
 
-编辑文本时按 Ctrl+S 以纯文本替换原条目，按 Ctrl+Shift+S 另存为新条目。右键菜单和预览栏的“图片另存为…”支持按原始分辨率导出 PNG 或 WebP。
+隐藏窗口会将 F2 草稿保留在内存中，退出程序后清除。连续按两次 Esc 可放弃修改。编辑文本时按 Ctrl+S 以纯文本替换原条目，按 Ctrl+Shift+S 另存为新条目。右键菜单和预览栏的“图片另存为…”支持按原始分辨率导出 PNG 或 WebP。
 
 ## 从 Ditto 迁入
 

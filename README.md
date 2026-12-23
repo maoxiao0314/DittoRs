@@ -11,7 +11,7 @@ A native **Windows 11 x64** clipboard manager built with Rust and GPUI. It runs 
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/DittoRs-0.5.0-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/dittors-v0.5.0-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**Download the installer**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/DittoRs-0.5.1-windows-x64.msi) · [Portable ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/dittors-v0.5.1-x86_64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.5.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -31,7 +31,7 @@ A native **Windows 11 x64** clipboard manager built with Rust and GPUI. It runs 
 
 1. Use [Scoop](#scoop) or install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. You can also click the tray icon to show or hide history. Right-click for the menu.
-3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, open the tray menu to change it.
+3. Press **Ctrl+,** for settings or **Ctrl+O** to [import from Ditto](#import-from-ditto). If the shortcut is already taken, right-click the tray icon and choose **Settings**. **Open logs folder** takes you to the current profile and its `capture.log`.
 
 Choose **Settings → General → Language** to switch immediately. In `config.toml`, `language = "auto"` selects Simplified Chinese for Chinese Windows display languages and English otherwise. Use `"en"` or `"zh-CN"` to override it.
 
@@ -59,6 +59,10 @@ scoop install dittors/dittors
 Open **DittoRs** from Start. Exit the tray app before running `scoop update dittors`. Scoop keeps the entire `data` folder, including history, settings and the vault. The MSI and Scoop editions use separate profiles. Back up before switching.
 
 ## Find and paste
+
+Each data directory runs one instance. Starting DittoRs again opens the existing window and leaves paused capture paused.
+
+Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. The first launch after updating rebuilds the search index.
 
 Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **All** clears the type while keeping other filters. Hover over a result to pin, copy, edit, float an image or delete the clip. Select a color to copy its HEX, RGB or HSL value from the preview.
 
@@ -92,7 +96,7 @@ Click once to select and double-click to paste. Settings lets you enable single-
 
 Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or neither. [Example configuration](docs/windows-config.example.toml)
 
-In the text editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
+Hiding the window keeps your F2 draft in memory until you exit DittoRs. Press Esc twice to discard changes. In the text editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
 
 ## Import from Ditto
 

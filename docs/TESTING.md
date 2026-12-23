@@ -27,15 +27,19 @@ The script sends a hotkey message directly to the test listener. Verify the phys
 
 ## Browser capture and demo recording
 
-Use an unlocked Windows desktop. Exit DittoRs first. The Edge check and the demo **replace the clipboard**. They use disposable profiles. Leave the test windows focused. The browser check uses a local page and Python to verify ten ordered copies, exclusion of a privacy-marked entry and merging of bitmap/PNG and text/HTML writes. If a copy is missing, check the data directory for `capture.log` before sharing diagnostics. It records reason codes without clipboard text.
+Use an unlocked Windows desktop. Exit DittoRs first. The Edge check, the instance test and the demo **replace the clipboard**. They use disposable profiles. Leave the test windows focused. The browser check uses a local page and Python to verify ten ordered copies, exclusion of a privacy-marked entry and merging of bitmap/PNG and text/HTML writes. If a copy is missing, check the data directory for `capture.log` before sharing diagnostics. It records reason codes without clipboard text.
 
 ```powershell
 cargo build --locked --release --workspace
 cargo build --locked -p clip-store --example screenshot
 pwsh -NoProfile -STA -File .\scripts\Test-BrowserCapture.ps1 -WithClipboard
+pwsh -NoProfile -STA -File .\scripts\Test-SingleInstance.ps1 -WithClipboard
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -NarrowData
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste
 ```
+
+The instance test races two launches, wakes a paused owner through a mixed-case relative path and a junction, and checks that a different profile can run concurrently. On a 150% display the narrow capture checks a 780 × 540 physical frame (520 × 360 logical). Review all four Data captures for fully visible Undo and Save buttons above the resize grip.
 
 The last command needs FFmpeg on PATH. If Windows prevents activation, click inside the new blank test field when prompted. Review the six sample frames and the looping GIF in the printed output directory. The recorder captures only the test popup and its temporary paste target. The still-image command leaves the clipboard alone.
 

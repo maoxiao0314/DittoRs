@@ -4,6 +4,7 @@ Use a disposable profile and synthetic data as described in [Testing](TESTING.md
 
 ## Capture
 
+- **Burst identity.** Recopy A as plain text after B and check that A has no stale HTML. Match consecutive writes by source and normalized content, keeping the combined payload within the byte limit. Test the same image with two different captions.
 - **Excel Online and browsers.** Copy several cells in rapid succession. Read each available change immediately. Retry an empty clipboard after the configured delay (40 ms by default). Check the sequence under the lock even when the browser has no visible owner. Verify ten distinct writes and a staged text/HTML update.
 - **Clipboard contention.** Open the clipboard on the worker with an RAII guard. Try up to ten times with exponential delays. Reads start at 1 ms and cap at 16 ms. Writes start at 10 ms and cap at 200 ms. Brief contention should recover. Sustained contention must leave hotkeys and system messages responsive.
 - **Privacy markers.** Enumerate before fetching content. Skip `ExcludeClipboardContentFromMonitorProcessing` and `Clipboard Viewer Ignore`. Reject `CanIncludeInClipboardHistory` when zero or unreadable. Test a marker placed after the text format.
@@ -14,12 +15,12 @@ Use a disposable profile and synthetic data as described in [Testing](TESTING.md
 
 - **Formats.** Plain-text mode keeps original image and file formats. Copy-only must never send a keystroke. Test Office private formats with the receiving application.
 - **Focus and elevation.** Snapshot the target before showing the popup. Write, hide, restore focus, then wait up to 400 ms for modifier release. A stale target, changed focus or elevated destination must prevent automatic input. Check manual paste after a successful write and verify per-app rules in a terminal and Remote Desktop.
-- **Visibility.** A left click on the tray icon toggles the popup once, including when the mouse press already dismissed it. A right click opens the menu. Switch apps from Settings, the editor, vault, forms, context menu and file pickers. These should stay visible. Check Keep Open and the hide-on-blur preference independently.
+- **Visibility.** A left click on the tray icon toggles the popup once, including when the mouse press already dismissed it. Open the notification overflow area and click the icon after one second. Switching to another app ends this grace period. A right click offers Settings and Open logs folder. Switch apps from Settings, the editor, vault, forms, context menu and file pickers. These should stay visible. Check Keep Open and the hide-on-blur preference independently.
 - **Hotkeys.** Use `RegisterHotKey`. Windows 11 24H2 may reserve Win+V. Verify conflict feedback, tray access and rollback of failed shortcut changes. Never intercept global keyboard input.
 - **Mixed DPI.** Use PerMonitorV2 and physical pixels. Clamp to the selected monitor’s `rcWork`, including on negative coordinates, portrait displays and top or left taskbars. Test all four anchors with preview open and closed. Check mouse placement when the caret is unavailable.
 
 ## Lifecycle
 
-The message-only listener receives clipboard events. A hidden top-level window receives broadcasts. Restart Explorer, resume from sleep and unlock the session. `TaskbarCreated` should restore the tray icon. Wake and session events should reattach the listener without accumulating registrations. Exit and verify that a new instance can claim both hotkeys.
+Race two launches against the same data directory and try a directory junction. The second launcher must wake the owner without registering or unpausing. The message-only listener receives clipboard events. A hidden top-level window receives broadcasts. Restart Explorer, resume from sleep and unlock the session. `TaskbarCreated` should restore the tray icon. Wake and session events should reattach the listener without accumulating registrations. Exit and verify that a new instance can claim both hotkeys.
 
 Measure the first and subsequent opens separately. Check that startup leaves the foreground application focused. Window visibility alone does not establish when the first frame was presented.
