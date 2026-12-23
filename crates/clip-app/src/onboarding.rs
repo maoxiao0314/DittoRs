@@ -1,3 +1,4 @@
+use crate::i18n as t;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -16,17 +17,17 @@ impl Migration {
     pub fn summary(&self) -> Option<String> {
         self.progress.map(|p| {
             let phase = if self.running {
-                "导入中"
+                t::importing()
             } else {
-                "导入完成"
+                t::import_done()
             };
-            let mut summary = format!(
-                "{phase} · 已扫描 {} · 新增 {} · 已有 {} · {} 组 · 跳过 {}",
+            let mut summary = t::progress(
+                phase,
                 p.scanned,
                 p.imported,
                 p.existing,
                 p.groups,
-                p.skipped + p.skipped_groups
+                p.skipped + p.skipped_groups,
             );
             if p.raw_bytes > 0 {
                 let saved = |before: u64, after: u64| {
@@ -36,8 +37,7 @@ impl Migration {
                         100. * (1. - after as f64 / before as f64)
                     }
                 };
-                summary.push_str(&format!(
-                    "\n原始 {} → 落盘 {} · 去重 {:.1}% · 压缩节省 {:.1}%",
+                summary.push_str(&t::savings(
                     bytes(p.raw_bytes),
                     bytes(p.stored_bytes),
                     saved(p.raw_bytes, p.unique_bytes),
@@ -157,7 +157,7 @@ mod tests {
             ..Default::default()
         };
         let text = migration.summary().unwrap();
-        assert!(text.contains("去重 25.0%"));
-        assert!(text.contains("压缩节省 50.0%"));
+        assert!(text.contains("25.0%"));
+        assert!(text.contains("50.0%"));
     }
 }

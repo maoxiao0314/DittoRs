@@ -20,7 +20,7 @@ use windows::{
 };
 
 use crate::{
-    Error, Placement, Result, Target,
+    Error, Placement, Result, Target, i18n,
     target::{clamp, identity, monitor_at},
 };
 
@@ -43,9 +43,10 @@ pub struct Popup {
 
 impl Popup {
     pub fn new(handle: isize) -> Result<Self> {
-        let (thread, pid) = identity(HWND(handle as _)).ok_or(Error::Invalid("invalid popup"))?;
+        let (thread, pid) =
+            identity(HWND(handle as _)).ok_or(Error::Invalid(i18n::popup_invalid()))?;
         if pid != std::process::id() {
-            return Err(Error::Invalid("popup belongs to another process"));
+            return Err(Error::Invalid(i18n::popup_owner()));
         }
         Ok(Self { handle, thread })
     }
@@ -53,13 +54,41 @@ impl Popup {
     fn hwnd(&self) -> Result<HWND> {
         let hwnd = HWND(self.handle as _);
         if identity(hwnd) != Some((self.thread, std::process::id())) {
-            return Err(Error::Invalid("popup has been closed"));
+            return Err(Error::Invalid(i18n::popup_closed()));
         }
         Ok(hwnd)
     }
 
     pub fn logical_size(preview: bool) -> (u32, u32) {
-        (if preview { 960 } else { 620 }, 468)
+        (if preview { 1020 } else { 660 }, 540)
+    }
+
+    /// Exercise the real DPI handler on a hidden test popup without changing desktop settings.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_dpi(&self, dpi: u16, preview: bool) -> Result<(i32, i32)> {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{GetClientRect, SendMessageW, WM_DPICHANGED},
+        };
+        let hwnd = self.hwnd()?;
+        let (width, height) = Self::logical_size(preview);
+        let mut rect = bounds(hwnd)?;
+        rect.right = rect.left + scaled(width, dpi.into());
+        rect.bottom = rect.top + scaled(height, dpi.into());
+        let axes = usize::from(dpi) * 0x10001;
+        // SAFETY: hwnd belongs to this process. SendMessageW is synchronous and the
+        // suggested RECT stays valid for the entire WM_DPICHANGED handler.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_DPICHANGED,
+                Some(WPARAM(axes)),
+                Some(LPARAM((&raw mut rect) as isize)),
+            );
+            // SAFETY: The local RECT is writable and the window is still owned by the test.
+            GetClientRect(hwnd, &mut rect)?;
+        }
+        Ok((rect.right, rect.bottom))
     }
 
     /// Size the hidden swap chain without activation. Call outside GPUI updates, as
@@ -246,7 +275,7 @@ fn center(rect: RECT) -> POINT {
 
 fn pin_bounds(point: POINT, work: RECT, width: u32, height: u32) -> Result<Placement> {
     if width == 0 || height == 0 {
-        return Err(Error::Invalid("invalid pin size"));
+        return Err(Error::Invalid(i18n::pin_size()));
     }
     let fit = ((work.right - work.left) as f64 / width as f64)
         .min((work.bottom - work.top) as f64 / height as f64)
@@ -351,7 +380,7 @@ mod tests {
             bottom: 1080,
         };
         let point = POINT { x: -1810, y: 47 };
-        for (dpi, width, height) in [(96, 620, 468), (120, 775, 585), (144, 930, 702)] {
+        for (dpi, width, height) in [(96, 660, 540), (120, 825, 675), (144, 990, 810)] {
             assert_eq!(
                 placement(work, dpi, Some(point), false)?,
                 Placement {
@@ -365,10 +394,10 @@ mod tests {
         assert_eq!(
             placement(work, 144, None, false)?,
             Placement {
-                x: -1425,
-                y: 210,
-                width: 930,
-                height: 702
+                x: -1455,
+                y: 156,
+                width: 990,
+                height: 810
             }
         );
         Ok(())
@@ -382,7 +411,7 @@ mod tests {
             right: 0,
             bottom: 1040,
         };
-        assert_eq!(placement(work, 144, None, true)?.width, 1440);
+        assert_eq!(placement(work, 144, None, true)?.width, 1530);
         let point = POINT { x: -5, y: 1030 };
         let pin = pin_bounds(point, work, 4000, 3000)?;
         assert_eq!((pin.width, pin.height), (1387, 1040));
@@ -404,9 +433,9 @@ mod tests {
             placement(work, 144, Some(last), false)?,
             Placement {
                 x: 48,
-                y: -702,
+                y: -800,
                 width: 920,
-                height: 702
+                height: 800
             }
         );
         assert_eq!(

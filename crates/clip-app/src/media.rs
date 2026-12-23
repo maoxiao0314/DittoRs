@@ -1,3 +1,4 @@
+use crate::i18n as t;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -118,8 +119,7 @@ impl Media {
                             log.warn(error.as_ref());
                             engine = None;
                             if how != Recognition::Automatic {
-                                let _ = updates
-                                    .try_send(Message::Error(format!("OCR 未完成，{error}")));
+                                let _ = updates.try_send(Message::Error(t::ocr_failed(error)));
                             }
                         }
                     }
@@ -138,7 +138,7 @@ impl Media {
             self.latest.store(*ticket, Ordering::Relaxed);
         }
         if let Err(mpsc::SendError(request)) = self.render.send(request) {
-            let error = clip_win32::Error::Invalid("图片和预览服务已停止，请重启 DittoRs");
+            let error = clip_win32::Error::Invalid(t::media_stopped());
             let message = match request {
                 Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
                 Request::Pin(_) => Message::Error(error.to_string()),
@@ -149,9 +149,7 @@ impl Media {
 
     pub fn recognize(&self, id: i64, how: Recognition, policy: SensitivePolicy) {
         if self.ocr.send((id, how, policy)).is_err() && how != Recognition::Automatic {
-            let _ = self
-                .ui
-                .try_send(Message::Error("OCR 服务已停止，请重启 DittoRs".into()));
+            let _ = self.ui.try_send(Message::Error(t::ocr_stopped().into()));
         }
     }
 }

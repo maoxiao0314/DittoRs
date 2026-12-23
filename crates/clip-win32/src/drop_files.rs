@@ -7,17 +7,17 @@ use clip_core::{
 };
 use jiff::Timestamp;
 
-use crate::{Error, Result};
+use crate::{Error, Result, i18n};
 
 const FORMAT: &str = "CF_HDROP";
 
 /// A DROPFILES header followed by double-NUL-terminated UTF-16 paths. No filesystem access.
 pub fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem>> {
     if policy.format_kind(FORMAT) != Some(FormatKind::Files) {
-        return Err(Error::Invalid("已禁用文件列表格式"));
+        return Err(Error::Invalid(i18n::files_disabled()));
     }
     if paths.is_empty() {
-        return Err(Error::Invalid("拖入的文件列表为空"));
+        return Err(Error::Invalid(i18n::files_empty()));
     }
     let limit = policy.max_format_bytes.min(policy.max_total_bytes);
     let mut data = vec![0; 20];
@@ -26,17 +26,17 @@ pub fn build(paths: Vec<PathBuf>, policy: &CapturePolicy) -> Result<Box<ClipItem
     let mut file_paths = Vec::new();
     for path in paths {
         if !path.is_absolute() {
-            return Err(Error::Invalid("文件拖入需要完整路径"));
+            return Err(Error::Invalid(i18n::files_absolute()));
         }
         for unit in path.as_os_str().encode_wide().chain([0]) {
             if data.len() + 4 > limit {
-                return Err(Error::Invalid("拖入的文件列表超过捕获体积限制"));
+                return Err(Error::Invalid(i18n::files_limit()));
             }
             data.extend_from_slice(&unit.to_le_bytes());
         }
         let name = path.to_string_lossy();
         if name.contains(['\0', '\r', '\n']) {
-            return Err(Error::Invalid("文件路径包含无效字符"));
+            return Err(Error::Invalid(i18n::files_invalid()));
         }
         file_paths.push(name.into_owned());
     }

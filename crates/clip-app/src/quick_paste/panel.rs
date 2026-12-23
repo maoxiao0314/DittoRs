@@ -2,8 +2,12 @@ use super::{
     ButtonStyle, Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky, action_button,
     actions::{TRANSFORMS, special},
 };
+use crate::i18n::popup as tr;
 use gpui_kit::{
-    component::{ActiveTheme, input::Input, scroll::ScrollableElement},
+    component::{
+        ActiveTheme, Icon, IconName, Sizable, input::Input, scroll::ScrollableElement,
+        tooltip::Tooltip,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -29,17 +33,73 @@ pub(super) struct Menu {
     scroll: UniformListScrollHandle,
 }
 
+enum Label {
+    Message(fn() -> &'static str),
+    Group(String),
+}
+
+impl Label {
+    fn text(&self) -> &str {
+        match self {
+            Self::Message(get) => get(),
+            Self::Group(name) => name,
+        }
+    }
+}
+
 struct Choice {
-    label: String,
+    label: Label,
     key: String,
     command: Command,
     depth: usize,
 }
 
+fn command_icon(command: Command) -> Icon {
+    use Command::*;
+    let icon = match command {
+        Open(None) => {
+            return Icon::empty().data(include_bytes!("../../../../assets/icons/history.svg"));
+        }
+        Special => {
+            return Icon::empty().data(include_bytes!("../../../../assets/icons/special.svg"));
+        }
+        QueuePanel | QueueAdd => {
+            return Icon::empty().data(include_bytes!("../../../../assets/icons/queue.svg"));
+        }
+        Vault => return Icon::empty().data(include_bytes!("../../../../assets/icons/vault.svg")),
+        Pin | PinImage => {
+            return Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg"));
+        }
+        Preview => IconName::PanelRight,
+        Menu => IconName::Ellipsis,
+        Groups | Open(Some(_)) | MoveItems | MoveGroup => IconName::Folder,
+        ShiftPin(Sticky::Up) => IconName::ArrowUp,
+        ShiftPin(_) => IconName::ArrowDown,
+        New => IconName::Plus,
+        Delete => IconName::Delete,
+        Zoom => IconName::Maximize,
+        Settings => IconName::Settings,
+        Import => IconName::HardDrive,
+        Keep => IconName::Heart,
+        Hotkey => IconName::Asterisk,
+        CopyOcr
+        | Choose(
+            _,
+            Paste {
+                mode: PasteMode::CopyOnly,
+                ..
+            },
+        ) => IconName::Copy,
+        Choose(_, _) => IconName::FileText,
+        _ => IconName::CaseSensitive,
+    };
+    Icon::new(icon)
+}
+
 impl Choice {
-    fn new(label: &str, key: &str, command: Command) -> Self {
+    fn new(label: fn() -> &'static str, key: &str, command: Command) -> Self {
         Self {
-            label: label.into(),
+            label: Label::Message(label),
             key: key.into(),
             command,
             depth: 0,
@@ -59,11 +119,11 @@ pub(super) enum Field {
 impl Field {
     fn title(self) -> &'static str {
         match self {
-            Self::New(_) => "新建下级分组",
-            Self::Rename(_) => "重命名当前分组",
-            Self::Delete(_) => "删除当前分组？",
-            Self::Alias(_) => "快捷别名 · QuickPasteText",
-            Self::Hotkey(_) => "单条全局热键",
+            Self::New(_) => tr::new_child(),
+            Self::Rename(_) => tr::rename_title(),
+            Self::Delete(_) => tr::delete_title(),
+            Self::Alias(_) => tr::alias_title(),
+            Self::Hotkey(_) => tr::hotkey_title(),
         }
     }
 
@@ -89,10 +149,10 @@ impl QuickPasteWindow {
         let mut rows = vec![];
         match kind {
             M::Browse | M::MoveItems | M::MoveGroup => {
-                let root = if kind == M::Browse {
-                    "全部历史"
+                let root: fn() -> &'static str = if kind == M::Browse {
+                    tr::all_history
                 } else {
-                    "根目录（移出分组）"
+                    tr::root
                 };
                 rows.push(entry(root, "", Open(None)));
                 for (index, (group, depth)) in self.tree.rows.iter().enumerate() {
@@ -102,7 +162,7 @@ impl QuickPasteWindow {
                         String::new()
                     };
                     rows.push(Choice {
-                        label: format!("{}  #{}", group.name, group.id),
+                        label: Label::Group(format!("{}  #{}", group.name, group.id)),
                         key,
                         command: Open(Some(group.id)),
                         depth: *depth + 1,
@@ -110,20 +170,20 @@ impl QuickPasteWindow {
                 }
             }
             M::Special => {
-                for (index, (label, step)) in TRANSFORMS.iter().enumerate() {
-                    rows.push(entry(label, &(index + 1).to_string(), special(*step)));
+                for (index, (label, step)) in TRANSFORMS.into_iter().enumerate() {
+                    rows.push(entry(label, &(index + 1).to_string(), special(step)));
                 }
             }
             M::Actions => {
                 if let Some(row) = self.get(self.selected) {
                     if self.selection.ids.len() > 1 {
                         rows.push(entry(
-                            "按选中顺序合并粘贴",
+                            tr::combine_paste,
                             "Enter",
                             Choose(None, Paste::new(Original)),
                         ));
                         rows.push(entry(
-                            "逆序合并粘贴",
+                            tr::reverse_paste,
                             "Ctrl+Shift+Enter",
                             Choose(
                                 None,
@@ -135,62 +195,58 @@ impl QuickPasteWindow {
                         ));
                     } else {
                         rows.push(entry(
-                            "原样粘贴全部格式",
+                            tr::full_paste,
                             "Alt+Enter",
                             Choose(None, Paste::new(AllFormats)),
                         ));
                     }
-                    rows.push(entry("特殊粘贴  ›", "Ctrl+Shift+V", Special));
-                    rows.push(entry("加入粘贴队列", "Ctrl+Q", QueueAdd));
+                    rows.push(entry(tr::special_menu, "Ctrl+Shift+V", Special));
+                    rows.push(entry(tr::add_queue, "Ctrl+Q", QueueAdd));
                     if row.kind == super::FormatKind::Image {
-                        rows.push(entry("钉到桌面", "Ctrl+I", PinImage));
-                        rows.push(entry("原图 / 适应窗口", "Ctrl+0", Zoom));
-                        rows.push(entry("重新识别文字", "Ctrl+R", Ocr));
-                        rows.push(entry("复制 OCR 文字", "Ctrl+Shift+C", CopyOcr));
+                        rows.push(entry(tr::pin_desktop, "Ctrl+I", PinImage));
+                        rows.push(entry(tr::zoom, "Ctrl+0", Zoom));
+                        rows.push(entry(tr::rerun_ocr, "Ctrl+R", Ocr));
+                        rows.push(entry(tr::copy_ocr, "Ctrl+Shift+C", CopyOcr));
                     }
                     rows.push(entry(
-                        "仅复制到系统剪贴板",
+                        tr::copy_only,
                         "Ctrl+Enter",
                         Choose(None, Paste::new(CopyOnly)),
                     ));
-                    rows.push(entry("移动到分组  ›", "Ctrl+M", MoveItems));
+                    rows.push(entry(tr::move_to, "Ctrl+M", MoveItems));
                     rows.push(entry(
-                        if row.sticky { "取消置顶" } else { "置顶" },
+                        if row.sticky { tr::unpin } else { tr::pin },
                         "Ctrl+T",
                         Pin,
                     ));
                     if row.sticky {
-                        rows.push(entry("置顶顺序上移", "Ctrl+Shift+↑", ShiftPin(Sticky::Up)));
-                        rows.push(entry(
-                            "置顶顺序下移",
-                            "Ctrl+Shift+↓",
-                            ShiftPin(Sticky::Down),
-                        ));
+                        rows.push(entry(tr::pin_up, "Ctrl+Shift+↑", ShiftPin(Sticky::Up)));
+                        rows.push(entry(tr::pin_down, "Ctrl+Shift+↓", ShiftPin(Sticky::Down)));
                     }
                     rows.push(entry(
                         if row.dont_auto_delete {
-                            "允许自动清理"
+                            tr::allow_cleanup
                         } else {
-                            "永不自动清理"
+                            tr::keep
                         },
                         "Ctrl+D",
                         Keep,
                     ));
-                    rows.push(entry("设置快捷别名", "F4", Alias));
-                    rows.push(entry("设置单条热键", "F6", Hotkey));
+                    rows.push(entry(tr::set_alias, "F4", Alias));
+                    rows.push(entry(tr::set_hotkey, "F6", Hotkey));
                 }
-                rows.push(entry("侧栏预览", "F3", Preview));
-                rows.push(entry("粘贴队列", "Ctrl+Shift+Q", QueuePanel));
-                rows.push(entry("保险库与临时内容", "Ctrl+Shift+L", Vault));
-                rows.push(entry("设置与备份", "Ctrl+,", Settings));
-                rows.push(entry("切换分组  ›", "Ctrl+G", Groups));
-                rows.push(entry("新建下级分组", "Ctrl+F7", New));
+                rows.push(entry(tr::sidebar, "F3", Preview));
+                rows.push(entry(tr::queue, "Ctrl+Shift+Q", QueuePanel));
+                rows.push(entry(tr::private, "Ctrl+Shift+L", Vault));
+                rows.push(entry(tr::backups, "Ctrl+,", Settings));
+                rows.push(entry(tr::switch_menu, "Ctrl+G", Groups));
+                rows.push(entry(tr::new_child, "Ctrl+F7", New));
                 if self.group.is_some() {
-                    rows.push(entry("重命名当前组", "F2", Rename));
-                    rows.push(entry("移动当前组  ›", "Ctrl+Shift+M", MoveGroup));
-                    rows.push(entry("删除当前组", "Ctrl+Delete", Delete));
+                    rows.push(entry(tr::rename, "F2", Rename));
+                    rows.push(entry(tr::move_group, "Ctrl+Shift+M", MoveGroup));
+                    rows.push(entry(tr::delete_group, "Ctrl+Delete", Delete));
                 }
-                rows.push(entry("导入 Ditto.db…", "Ctrl+O", Import));
+                rows.push(entry(tr::import_ditto, "Ctrl+O", Import));
             }
         }
         rows
@@ -333,22 +389,41 @@ impl QuickPasteWindow {
         command: Command,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let t = cx.theme();
         div()
             .id(label)
             .cursor_pointer()
             .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
             .px(px(8.))
-            .py(px(4.))
-            .rounded(px(4.))
+            .rounded(px(crate::design::SMALL))
+            .when(
+                command == Command::Open(None) && self.group.is_none(),
+                |d| {
+                    d.font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.foreground)
+                        .text_size(px(13.))
+                },
+            )
             .when(command == Command::Preview && self.preview_open, |d| {
-                d.bg(cx.theme().list_active).text_color(cx.theme().blue)
+                d.bg(t.list_active).text_color(t.primary)
             })
-            .hover(|s| {
-                s.bg(cx.theme().list_hover)
-                    .text_color(cx.theme().foreground)
-            })
+            .hover(|s| s.bg(t.list_hover).text_color(t.foreground))
+            .active(|s| s.bg(t.list_active))
+            .when(
+                self.panel.is_none()
+                    && !self.queue_panel
+                    && matches!(command, Command::Menu | Command::Groups),
+                |d| d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
+            )
             .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
-            .child(label)
+            .child(command_icon(command).with_size(px(16.)))
+            .when(!matches!(command, Command::Menu | Command::Groups), |d| {
+                d.child(label)
+            })
     }
 
     pub(super) fn breadcrumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -357,16 +432,13 @@ impl QuickPasteWindow {
         div()
             .flex()
             .items_center()
-            .h(px(36.))
-            .mb(px(4.))
-            .border_b_1()
-            .border_color(theme.border)
+            .h(px(40.))
             .flex_none()
             .px(px(8.))
             .gap(px(4.))
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
-            .child(self.button("全部历史", Command::Open(None), cx))
+            .child(self.button(tr::all_history(), Command::Open(None), cx))
             .when(trail[0].is_some_and(|g| g.parent_id.is_some()), |el| {
                 el.child(self.button("…", Command::Groups, cx))
             })
@@ -395,31 +467,31 @@ impl QuickPasteWindow {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .when(self.total > 0, |el| {
-                el.child(self.button("特殊粘贴", Command::Special, cx))
+            .when(self.total > 0 || self.pending.contains(&0), |el| {
+                el.child(self.button(tr::special(), Command::Special, cx))
             })
-            .when(self.total == 0, |el| {
-                el.child(self.button("新建分组", Command::New, cx))
+            .when(self.total == 0 && !self.pending.contains(&0), |el| {
+                el.child(self.button(tr::new_group(), Command::New, cx))
             })
             .child(self.button(
                 if self.preview_open {
-                    "收起预览"
+                    tr::hide_preview()
                 } else {
-                    "预览"
+                    tr::preview()
                 },
                 Command::Preview,
                 cx,
             ))
-            .child(self.button("操作 ⋯", Command::Menu, cx))
+            .child(self.button(tr::actions_menu(), Command::Menu, cx))
     }
 
     fn menu_content(&self, menu: &Menu, cx: &Context<Self>) -> AnyElement {
         let title = match menu.kind {
-            MenuKind::Browse => "切换分组",
-            MenuKind::MoveItems => "将所选条目移动到",
-            MenuKind::MoveGroup => "选择新的上级分组",
-            MenuKind::Actions => "操作",
-            MenuKind::Special => "特殊粘贴",
+            MenuKind::Browse => tr::switch_group(),
+            MenuKind::MoveItems => tr::move_selection(),
+            MenuKind::MoveGroup => tr::choose_parent(),
+            MenuKind::Actions => tr::actions(),
+            MenuKind::Special => tr::special(),
         };
         let theme = cx.theme();
         let list = uniform_list(
@@ -433,20 +505,20 @@ impl QuickPasteWindow {
                 range
                     .filter_map(|i| {
                         let choice = menu.choices.get(i)?;
-                        let prefix = if choice.depth == 0 {
-                            String::new()
-                        } else if choice.depth <= 8 {
-                            "└  ".into()
-                        } else {
+                        let prefix = if choice.depth > 8 {
                             format!("{} ›  ", choice.depth)
+                        } else {
+                            String::new()
                         };
                         Some(
                             div()
                                 .id(("choice", i))
+                                .w_full()
                                 .flex()
                                 .items_center()
-                                .h(px(32.))
-                                .px(px(12.))
+                                .h(px(36.))
+                                .pl(px(12. + 12. * choice.depth.min(8) as f32))
+                                .pr(px(20.))
                                 .gap(px(8.))
                                 .rounded(px(crate::design::CORNER))
                                 .cursor_pointer()
@@ -457,16 +529,27 @@ impl QuickPasteWindow {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.submit(Some(i), window, cx)
                                 }))
+                                .when(menu.kind != MenuKind::Special, |d| {
+                                    d.child(
+                                        command_icon(choice.command).with_size(px(16.)).text_color(
+                                            if i == menu.cursor {
+                                                theme.primary
+                                            } else {
+                                                theme.muted_foreground
+                                            },
+                                        ),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .pl(px(12. * choice.depth.min(8) as f32))
-                                        .child(format!("{prefix}{}", choice.label)),
+                                        .child(format!("{prefix}{}", choice.label.text())),
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .text_size(px(11.))
                                         .text_color(theme.muted_foreground)
                                         .font(crate::design::mono())
@@ -478,7 +561,8 @@ impl QuickPasteWindow {
             }),
         )
         .track_scroll(&menu.scroll)
-        .h(px((menu.choices.len().min(9) * 32) as f32));
+        .w_full()
+        .h(px((menu.choices.len().min(9) * 36) as f32));
         div()
             .flex()
             .flex_col()
@@ -488,18 +572,25 @@ impl QuickPasteWindow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .px(px(12.))
-                    .py(px(4.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .py(px(8.))
+                    .mb(px(4.))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .child(
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} / {}    ↑ ↓  选择    ↵  确认    Esc  关闭",
-                                menu.cursor + 1,
-                                menu.choices.len()
-                            )),
+                            .min_w_0()
+                            .truncate()
+                            .child(tr::menu_keys(menu.cursor + 1, menu.choices.len())),
                     ),
             )
             .child(
@@ -515,10 +606,10 @@ impl QuickPasteWindow {
         let theme = cx.theme();
         let deleting = matches!(field, Field::Delete(_));
         let hint = match field {
-            Field::Delete(_) => format!("删除「{initial}」后，子组和条目将保留在上一级。"),
-            Field::New(_) | Field::Rename(_) => "同名分组按独立的路径和编号区分。".into(),
-            Field::Alias(_) => "在搜索框输入 /q 和完整别名，按 Enter 粘贴。留空解绑。".into(),
-            Field::Hotkey(_) => "例如 Ctrl+Alt+F10。按 Enter 保存，留空解绑。".into(),
+            Field::Delete(_) => tr::delete_hint(initial),
+            Field::New(_) | Field::Rename(_) => tr::duplicate_names().into(),
+            Field::Alias(_) => tr::alias_help().into(),
+            Field::Hotkey(_) => tr::hotkey_help().into(),
         };
         div()
             .flex()
@@ -541,12 +632,12 @@ impl QuickPasteWindow {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        action_button("取消", ButtonStyle::Normal, cx)
+                        action_button(tr::cancel(), ButtonStyle::Normal, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.close_panel(w, cx))),
                     )
                     .child(
                         action_button(
-                            if deleting { "确认删除" } else { "保存" },
+                            if deleting { tr::delete() } else { tr::save() },
                             if deleting {
                                 ButtonStyle::Danger
                             } else {
@@ -574,11 +665,12 @@ impl QuickPasteWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(black().opacity(0.19))
+            .bg(black().opacity(0.24))
             .child(
                 div()
-                    .w(px(368.))
+                    .w(px(424.))
                     .max_w_full()
+                    .max_h_full()
                     .p(px(8.))
                     .rounded(px(12.))
                     .shadow_lg()
@@ -590,6 +682,11 @@ impl QuickPasteWindow {
                         cx.listener(|this, _, window, cx| this.close_panel(window, cx)),
                     )
                     .child(content),
+            )
+            .with_animation(
+                "command-menu",
+                crate::design::transition(),
+                |d, progress| d.opacity(0.65 + 0.35 * progress),
             )
     }
 }

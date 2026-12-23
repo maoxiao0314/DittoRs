@@ -12,6 +12,7 @@ use std::{
 };
 
 use super::{Vault, VaultError};
+use crate::i18n;
 use clip_core::privacy::{Secret, SensitivePolicy};
 use zeroize::Zeroizing;
 
@@ -87,7 +88,7 @@ pub fn start(
                 _ => match Vault::open(&dir) {
                     Ok(vault) => Some(vault),
                     Err(_) => {
-                        emit(Update::Error("无法打开保险库，敏感内容不会写入历史".into()));
+                        emit(Update::Error(i18n::vault_open().into()));
                         None
                     }
                 },
@@ -155,7 +156,7 @@ impl<F: Fn(Update)> Worker<F> {
         if let Some(vault) = &self.vault {
             match vault.ids() {
                 Ok(entries) => ids.extend(entries),
-                Err(_) => (self.emit)(Update::Error("无法读取保险库目录".into())),
+                Err(_) => (self.emit)(Update::Error(i18n::vault_list().into())),
             }
         }
         let unlocked = self.remaining().is_some_and(|left| !left.is_zero());
@@ -195,13 +196,11 @@ impl<F: Fn(Update)> Worker<F> {
                 self.publish(None);
                 (self.emit)(Update::Error(
                     match error {
-                        VaultError::UpgradeRequired => {
-                            "尚未启用加密捕获，已跳过。请先创建或解锁保险库"
-                        }
-                        VaultError::Locked => "保险库已锁定或临时内容已过期",
-                        VaultError::Authentication(_) => "口令错误或保险库数据已损坏",
-                        VaultError::InvalidInput => "请输入非空口令并检查锁定时间",
-                        _ => "保险库操作失败，敏感内容不会转存至普通历史",
+                        VaultError::UpgradeRequired => i18n::vault_setup(),
+                        VaultError::Locked => i18n::vault_locked(),
+                        VaultError::Authentication(_) => i18n::vault_auth(),
+                        VaultError::InvalidInput => i18n::vault_input(),
+                        _ => i18n::vault_error(),
                     }
                     .into(),
                 ));

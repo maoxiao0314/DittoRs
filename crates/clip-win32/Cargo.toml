@@ -12,6 +12,9 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+test-support = []
+
 [target.'cfg(windows)'.dependencies]
 clip-core.workspace = true
 image.workspace = true
@@ -24,6 +27,7 @@ windows = { workspace = true, features = [
     "Media_Ocr",
     "Graphics_Imaging",
     "Globalization",
+    "Win32_Globalization",
     "Storage_Streams",
     "Security_Cryptography",
     "Win32_System_WinRT",

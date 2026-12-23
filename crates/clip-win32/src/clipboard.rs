@@ -27,7 +27,7 @@ use windows::{
     core::{Owned, PCWSTR},
 };
 
-use crate::{Error, Popup, Result, Target};
+use crate::{Error, Popup, Result, Target, i18n};
 
 // Only standardized formats whose handles are HGLOBAL may enter this path.
 const STANDARD: &[(u32, &str)] = &[
@@ -150,7 +150,7 @@ impl Clipboard {
                 // SAFETY: The registered ID was enumerated and the output slice includes room for NUL.
                 let len = unsafe { GetClipboardFormatNameW(id, &mut buf) };
                 if len <= 0 {
-                    return Err(Error::Invalid("cannot check clipboard privacy markers"));
+                    return Err(Error::Invalid(i18n::privacy_markers()));
                 }
                 formats.push((id, String::from_utf16_lossy(&buf[..len as usize])));
             }
@@ -259,7 +259,7 @@ fn format_id(format: &ClipFormat) -> Result<u32> {
         .find(|(_, name)| name.eq_ignore_ascii_case(&format.name))
     {
         if format.win_format_id.is_some_and(|stored| stored != id) {
-            return Err(Error::Invalid("clipboard format ID mismatch"));
+            return Err(Error::Invalid(i18n::format_id()));
         }
         return Ok(id);
     }
@@ -269,7 +269,7 @@ fn format_id(format: &ClipFormat) -> Result<u32> {
         || format.name.contains('\0')
         || format.name.encode_utf16().count() > 255
     {
-        return Err(Error::Invalid("unsupported clipboard format"));
+        return Err(Error::Invalid(i18n::unsupported()));
     }
     let name: Vec<u16> = format.name.encode_utf16().chain([0]).collect();
     // SAFETY: The NUL-terminated UTF-16 buffer is alive for this registration.
@@ -282,7 +282,7 @@ fn format_id(format: &ClipFormat) -> Result<u32> {
 
 fn allocate(bytes: &[u8]) -> Result<Owned<HGLOBAL>> {
     if bytes.is_empty() {
-        return Err(Error::Invalid("empty clipboard payload"));
+        return Err(Error::Invalid(i18n::empty()));
     }
     // SAFETY: Write exactly the allocation length while locked. Owned frees untransferred handles.
     unsafe {
@@ -344,13 +344,13 @@ impl PasteGuard {
 
     fn check(&self, current: u32) -> Result<()> {
         if self.expected != current || (current == 0 && !matches!(self.origin, Origin::Popup(_))) {
-            return Err(Error::Invalid("剪贴板已变化，已取消写回"));
+            return Err(Error::Invalid(i18n::copy_changed()));
         }
         let active = match &self.origin {
             Origin::Replay => true,
             Origin::Secret(permitted) => {
                 if !permitted() {
-                    return Err(Error::Invalid("敏感内容已锁定或过期"));
+                    return Err(Error::Invalid(i18n::expired()));
                 }
                 true
             }
@@ -358,7 +358,7 @@ impl PasteGuard {
             Origin::Direct(target) => target.is_foreground(),
         };
         if !active {
-            return Err(Error::Invalid("焦点已变化，已取消写回"));
+            return Err(Error::Invalid(i18n::copy_focus()));
         }
         Ok(())
     }
@@ -369,7 +369,7 @@ pub(crate) fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>
     for format in formats {
         let id = format_id(format)?;
         if prepared.iter().any(|&(previous, _)| previous == id) {
-            return Err(Error::Invalid("duplicate clipboard format"));
+            return Err(Error::Invalid(i18n::duplicate()));
         }
         prepared.push((id, allocate(&format.data)?));
     }
@@ -384,7 +384,7 @@ pub(crate) fn write(
     stopping: &AtomicBool,
 ) -> Result<u32> {
     if owner.is_invalid() || formats.is_empty() {
-        return Err(Error::Invalid("missing clipboard owner or formats"));
+        return Err(Error::Invalid(i18n::missing()));
     }
     let prepared = prepare(formats)?;
     let clipboard = Clipboard::open(Some(owner))?;

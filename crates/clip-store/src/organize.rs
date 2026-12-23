@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use clip_core::model::ClipLabel;
 use rusqlite::{Connection, TransactionBehavior, functions::FunctionFlags, params};
 
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, i18n};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
@@ -22,7 +23,7 @@ pub enum Sticky {
 pub(super) fn name(value: &str) -> Result<&str> {
     let value = value.trim();
     if value.is_empty() || value.contains('\0') {
-        return Err(StoreError::Edit("名称不能为空或包含空字符"));
+        return Err(StoreError::Edit(i18n::invalid_name()));
     }
     Ok(value)
 }
@@ -44,21 +45,26 @@ pub(super) fn register_alias_fold(db: &Connection) -> Result<()> {
 
 fn changed(rows: usize) -> Result<()> {
     if rows == 0 {
-        return Err(StoreError::Edit("记录或分组已不存在"));
+        return Err(StoreError::Edit(i18n::entry_missing()));
     }
     Ok(())
 }
 
 impl Store {
-    pub fn queue_labels(&self, ids: &[i64]) -> Result<Vec<(i64, String)>> {
+    pub fn queue_labels(&self, ids: &[i64]) -> Result<Vec<(i64, ClipLabel)>> {
         let mut query = self.db.prepare_cached(
-            "SELECT substr(coalesce(nullif(preview_text, ''),nullif(file_paths,''),primary_kind),1,120)
+            "SELECT substr(coalesce(nullif(preview_text, ''),nullif(file_paths,'')),1,120),primary_kind
              FROM clips WHERE id=?",
         )?;
         ids.iter()
             .map(|&id| {
-                let label = query.query_row([id], |row| row.get::<_, String>(0))?;
-                Ok((id, label.replace(['\r', '\n'], " ")))
+                let label = query.query_row([id], |row| {
+                    Ok(match row.get::<_, Option<String>>(0)? {
+                        Some(text) => ClipLabel::Text(text.replace(['\r', '\n'], " ")),
+                        None => ClipLabel::Kind(crate::kind(&row.get::<_, String>(1)?)),
+                    })
+                })?;
+                Ok((id, label))
             })
             .collect()
     }
@@ -98,7 +104,7 @@ impl Store {
                 |r| r.get(0),
             )?;
             if cycle {
-                return Err(StoreError::Edit("不能移入自身或子分组"));
+                return Err(StoreError::Edit(i18n::group_cycle()));
             }
         }
         changed(tx.execute(
@@ -169,7 +175,7 @@ impl Store {
             (Sticky::Top, _) => 0,
             (Sticky::Up, Some(i)) => i.saturating_sub(1),
             (Sticky::Down, Some(i)) => (i + 1).min(pins.len() - 1),
-            _ => return Err(StoreError::Edit("请先置顶该条目")),
+            _ => return Err(StoreError::Edit(i18n::pin_first())),
         };
         if let Some(i) = pos {
             pins.remove(i);
@@ -204,7 +210,7 @@ impl Store {
             params![value, id],
         )?;
         if rows == 0 {
-            return Err(StoreError::Edit("快捷别名已占用或条目已不存在"));
+            return Err(StoreError::Edit(i18n::alias_taken()));
         }
         Ok(())
     }
@@ -218,7 +224,7 @@ impl Store {
             params![value, id],
         )?;
         if rows == 0 {
-            return Err(StoreError::Edit("快捷键已占用或条目已不存在"));
+            return Err(StoreError::Edit(i18n::shortcut_taken()));
         }
         Ok(())
     }

@@ -36,7 +36,7 @@ use windows::{
 use crate::{
     Config, Error, Event, Hotkey, Result, Status, clipboard,
     hotkeys::{Binding, Bindings},
-    snapshot,
+    i18n, snapshot,
     worker::{CaptureGate, Work},
 };
 
@@ -186,7 +186,7 @@ impl Thread {
     pub fn stop_on_ctrl_c(&mut self) -> Result<()> {
         CONSOLE_THREAD
             .compare_exchange(0, self.id, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| Error::Invalid("console handler already registered"))?;
+            .map_err(|_| Error::Invalid(i18n::console()))?;
         // SAFETY: The static callback holds no borrowed state and is removed in Drop.
         if let Err(err) = unsafe { SetConsoleCtrlHandler(Some(console), true) } {
             CONSOLE_THREAD.store(0, Ordering::Release);
@@ -336,19 +336,22 @@ const IMPORT: i32 = 4;
 fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
     let mut point = POINT::default();
     let toggle = if paused {
-        w!("恢复监听")
+        i18n::resume()
     } else {
-        w!("暂停监听")
+        i18n::pause()
     };
-    // SAFETY: The pump owns hwnd and the unattached popup menu. All item labels are static.
+    // SAFETY: The pump owns hwnd and the unattached popup menu. AppendMenuW copies each UTF-16 label during the call.
     unsafe {
         GetCursorPos(&mut point)?;
         let menu = Owned::new(CreatePopupMenu()?);
-        AppendMenuW(*menu, MF_STRING, OPEN as usize, w!("打开"))?;
-        AppendMenuW(*menu, MF_STRING, TOGGLE as usize, toggle)?;
-        AppendMenuW(*menu, MF_STRING, IMPORT as usize, w!("导入 Ditto.db…"))?;
+        let append = |id: i32, label: &str| {
+            AppendMenuW(*menu, MF_STRING, id as usize, &HSTRING::from(label))
+        };
+        append(OPEN, i18n::open())?;
+        append(TOGGLE, toggle)?;
+        append(IMPORT, i18n::import())?;
         AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
-        AppendMenuW(*menu, MF_STRING, QUIT as usize, w!("退出"))?;
+        append(QUIT, i18n::quit())?;
         let _ = SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
             *menu,
@@ -370,9 +373,9 @@ fn windows_history(hotkey: Hotkey) -> bool {
 
 pub(crate) fn conflict(hotkey: Hotkey) -> String {
     if windows_history(hotkey) {
-        "Win+V 已被 Windows 11 24H2 剪贴板历史占用。可在设置 → 系统 → 剪贴板关闭历史，若系统仍保留该组合，请改用 Ctrl+` 或 Ctrl+Alt+Space。".into()
+        i18n::win_v().into()
     } else {
-        format!("{hotkey} 注册失败，请检查其他程序的全局快捷键或修改 config.toml 中的 hotkey。")
+        i18n::registration(hotkey)
     }
 }
 
@@ -468,7 +471,7 @@ impl Windows {
                 .bindings
                 .replace(this.listener, Binding::Queue, Some(*key))
         {
-            let message = format!("粘贴队列热键未启用，请检查 queue_hotkey。{error}");
+            let message = i18n::queue_disabled(error);
             this.conflict = Some(match this.conflict.take() {
                 Some(main) => format!("{main}\n{message}"),
                 None => message,

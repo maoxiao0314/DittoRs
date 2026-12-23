@@ -9,7 +9,7 @@ use html5ever::tokenizer::{
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, codecs::bmp::BmpDecoder};
 use rusqlite::params;
 
-use crate::{Reader, Result, Store, StoreError, blob, kind};
+use crate::{Reader, Result, Store, StoreError, blob, i18n, kind};
 
 const MAX_PAYLOAD: u64 = 128 * 1024 * 1024;
 const MAX_EDGE: u32 = 16_384;
@@ -47,7 +47,7 @@ impl Store {
             params![text, id],
         )?;
         if rows == 0 {
-            return Err(StoreError::Edit("图片条目已不存在"));
+            return Err(StoreError::Edit(i18n::image_missing()));
         }
         Ok(())
     }
@@ -79,7 +79,7 @@ impl Reader {
 
     fn read_format(&self, format: &FormatInfo) -> Result<Vec<u8>> {
         if format.raw_bytes > MAX_PAYLOAD {
-            return Err(StoreError::Edit("载荷过大，无法预览"));
+            return Err(StoreError::Edit(i18n::preview_limit()));
         }
         blob::read(
             &self.blobs,
@@ -156,7 +156,7 @@ impl Reader {
             "CF_DIB" => 2,
             _ => 3,
         });
-        let mut error = StoreError::Edit("未找到支持的图片格式");
+        let mut error = StoreError::Edit(i18n::unsupported_image());
         for format in formats {
             let dib = match format.name.to_ascii_uppercase().as_str() {
                 "CF_DIB" | "CF_DIBV5" => true,
@@ -198,7 +198,7 @@ pub fn decode_image(data: &[u8], max_edge: Option<u32>) -> Result<Picture> {
 
 fn decode(data: &[u8], dib: bool, max_edge: Option<u32>) -> Result<Picture> {
     if max_edge == Some(0) || data.len() as u64 > MAX_PAYLOAD {
-        return Err(StoreError::Edit("图片载荷过大或尺寸无效"));
+        return Err(StoreError::Edit(i18n::image_size()));
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_EDGE);

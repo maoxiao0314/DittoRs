@@ -3,6 +3,7 @@
 pub mod backup;
 mod blob;
 mod dib;
+mod i18n;
 pub mod import;
 pub mod media;
 mod organize;
@@ -27,23 +28,23 @@ pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
-    #[error("历史已变化，请重新选择")]
+    #[error("{}", i18n::history_changed())]
     HistoryChanged,
-    #[error("backup or integrity check: {0}")]
+    #[error("{}: {}", i18n::integrity(), .0)]
     Integrity(&'static str),
     #[error("{0}")]
     Edit(&'static str),
-    #[error("history database: {0}")]
+    #[error("{}: {}", i18n::database(), .0)]
     Database(#[from] rusqlite::Error),
-    #[error("image decoding: {0}")]
+    #[error("{}: {}", i18n::image(), .0)]
     Image(#[from] image::ImageError),
-    #[error("blob storage: {0}")]
+    #[error("{}: {}", i18n::blobs(), .0)]
     Io(#[from] std::io::Error),
-    #[error("a clip needs at least one named format")]
+    #[error("{}", i18n::invalid_clip())]
     InvalidClip,
-    #[error("blob length or BLAKE3 digest mismatch")]
+    #[error("{}", i18n::invalid_blob())]
     InvalidBlob,
-    #[error("could not read a source payload: {0}")]
+    #[error("{}: {}", i18n::source_read(), .0)]
     SourceRead(std::io::Error),
 }
 

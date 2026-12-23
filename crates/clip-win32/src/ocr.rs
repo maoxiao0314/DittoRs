@@ -13,7 +13,7 @@ use windows::{
     },
 };
 
-use crate::{Error, Result};
+use crate::{Error, Result, i18n};
 
 struct Apartment(PhantomData<Rc<()>>);
 
@@ -77,7 +77,7 @@ impl Engine {
         let recognizer = candidates
             .iter()
             .find_map(|(_, lang)| OcrEngine::TryCreateFromLanguage(lang).ok())
-            .ok_or(Error::Invalid("Windows 没有可用的离线 OCR 语言包"))?;
+            .ok_or(Error::Invalid(i18n::no_ocr()))?;
         let limit = OcrEngine::MaxImageDimension()?;
         Ok(Self {
             recognizer,
@@ -93,7 +93,7 @@ impl Engine {
     pub fn recognize(&mut self, pixels: &RgbaImage) -> Result<String> {
         let (w, h) = pixels.dimensions();
         if w == 0 || h == 0 || self.limit == 0 {
-            return Err(Error::Invalid("OCR 图片尺寸无效"));
+            return Err(Error::Invalid(i18n::ocr_size()));
         }
         let resized;
         let image = if w.max(h) > self.limit {

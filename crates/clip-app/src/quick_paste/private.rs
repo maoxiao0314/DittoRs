@@ -1,11 +1,12 @@
 use super::{ButtonStyle, QuickPasteWindow, action_button};
+use crate::i18n::private as t;
 use crate::{
     Message, design,
     secrets::{Command, Permit, State},
 };
 use gpui_kit::{
     component::{
-        ActiveTheme,
+        ActiveTheme, Icon, Sizable,
         input::{Input, InputState},
     },
     prelude::FluentBuilder as _,
@@ -17,7 +18,7 @@ use zeroize::Zeroizing;
 pub(super) struct Private {
     pub(super) open: bool,
     state: State,
-    password: Option<Entity<InputState>>,
+    pub(super) password: Option<Entity<InputState>>,
     focus: Option<FocusHandle>,
     cursor: usize,
     scroll: UniformListScrollHandle,
@@ -58,7 +59,7 @@ impl QuickPasteWindow {
         self.private.password = Some(cx.new(|cx| {
             let input = InputState::new(window, cx)
                 .masked(true)
-                .placeholder("主口令");
+                .placeholder(t::password());
             input.focus(window, cx);
             input
         }));
@@ -137,7 +138,7 @@ impl QuickPasteWindow {
         });
         if password.is_empty() {
             self.password_field(window, cx);
-            self.warn("请输入主口令".into(), cx);
+            self.warn(t::enter_password().into(), cx);
             return;
         }
         self.error = None;
@@ -169,7 +170,7 @@ impl QuickPasteWindow {
             return;
         };
         if id > 0 && !self.private.state.unlocked {
-            self.warn("请先输入主口令解锁".into(), cx);
+            self.warn(t::unlock_first().into(), cx);
             return;
         }
         self.error = None;
@@ -240,19 +241,21 @@ impl QuickPasteWindow {
                     .filter_map(|i| {
                         let id = *this.private.state.ids.get(i)?;
                         let label = if id < 0 {
-                            format!("临时  #{}", id.unsigned_abs())
+                            t::temporary(id.unsigned_abs())
                         } else {
-                            format!("保险库  #{id}")
+                            t::vault(id)
                         };
                         Some(
                             div()
                                 .id(("secret", i))
+                                .w_full()
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .rounded(px(design::CORNER))
-                                .h(px(36.))
+                                .h(px(design::ROW))
                                 .px(px(12.))
+                                .gap(px(8.))
                                 .cursor_pointer()
                                 .when(i == this.private.cursor, |el| {
                                     el.bg(theme.list_active).text_color(theme.primary)
@@ -263,42 +266,56 @@ impl QuickPasteWindow {
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.select_private(i, cx)),
                                 )
-                                .child(label)
-                                .child("••••••"),
+                                .active(|s| s.bg(theme.list_active))
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted_foreground)
+                                        .child("••••••"),
+                                ),
                         )
                     })
                     .collect()
             }),
         )
         .track_scroll(&private.scroll)
+        .w_full()
         .flex_1()
         .min_h_0();
-        let detail = match &state.revealed {
-            Some((_, text)) if state.permit.valid() => SharedString::new(text.as_str()),
-            Some(_) => "内容已过期".into(),
-            None if state.ids.is_empty() => "暂无敏感内容".into(),
-            None if state.ids.get(private.cursor).is_some_and(|id| *id < 0) => {
-                "仅保留在内存中，到期后自动清除。".into()
-            }
-            None if !state.unlocked => "保险库已锁定。输入主口令后可查看和复制。".into(),
-            None => "选择一条记录，按 Enter 查看。".into(),
+        let emblem = || {
+            Icon::empty()
+                .data(include_bytes!("../../../../assets/icons/vault.svg"))
+                .with_size(px(24.))
+                .text_color(theme.primary)
         };
         let heading = div()
             .flex()
+            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap(px(8.))
+            .min_h(px(56.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme.border)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(16.))
-                    .child("隐私与保险库"),
+                    .text_size(px(17.))
+                    .child(t::title()),
             )
             .child(
                 div()
                     .rounded_full()
                     .px(px(8.))
                     .py(px(2.))
-                    .bg(theme.muted)
+                    .bg(if state.unlocked {
+                        theme.success.opacity(0.12)
+                    } else {
+                        theme.muted
+                    })
                     .text_size(px(12.))
                     .text_color(if state.unlocked {
                         theme.success
@@ -306,52 +323,132 @@ impl QuickPasteWindow {
                         theme.muted_foreground
                     })
                     .child(if state.unlocked {
-                        "已解锁"
+                        t::unlocked()
                     } else {
-                        "已锁定"
+                        t::locked()
                     }),
             )
             .child(div().flex_1())
             .when(state.unlocked, |el| {
                 el.child(
-                    button("锁定  Ctrl+L")
+                    button(t::lock())
                         .on_click(cx.listener(|this, _, w, cx| this.lock_private(w, cx))),
                 )
             })
             .child(
-                button("关闭  Esc")
+                button(t::close())
                     .on_click(cx.listener(|this, _, w, cx| this.dismiss_private(w, cx))),
             );
         let unlock = if state.initialized {
-            "解锁"
+            t::unlock()
         } else {
-            "创建保险库"
+            t::create()
         };
         let prompt = div()
             .flex()
-            .items_center()
+            .flex_col()
             .gap(px(8.))
-            .when_some(private.password.as_ref(), |el, field| {
-                el.child(div().flex_1().child(Input::new(field)))
+            .when(!state.initialized, |el| {
+                el.child(div().text_color(theme.muted_foreground).child(t::warning()))
             })
-            .child(
-                action_button(unlock, ButtonStyle::Primary, cx)
-                    .on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))),
-            );
+            .map(|el| match &private.password {
+                Some(field) => el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(Input::new(field)))
+                        .child(
+                            action_button(unlock, ButtonStyle::Primary, cx)
+                                .on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))),
+                        ),
+                ),
+                None => el.child(t::verifying()),
+            });
+        let panel = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .when_some(private.focus.as_ref(), |el, focus| el.track_focus(focus))
+            .flex()
+            .flex_col()
+            .font(design::ui())
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_size(px(13.))
+            .child(heading);
+        if state.ids.is_empty() {
+            return panel
+                .child(
+                    div()
+                        .flex_1()
+                        .bg(theme.muted)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(px(16.))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(416.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .p(px(24.))
+                                .rounded(px(design::CORNER))
+                                .bg(theme.popover)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(16.))
+                                        .child(emblem())
+                                        .child(if state.unlocked {
+                                            t::empty()
+                                        } else if state.initialized {
+                                            t::locked()
+                                        } else {
+                                            t::create()
+                                        }),
+                                )
+                                .when(!state.unlocked && state.initialized, |el| {
+                                    el.child(
+                                        div().text_color(theme.muted_foreground).child(t::prompt()),
+                                    )
+                                })
+                                .when(!state.unlocked, |el| el.child(prompt)),
+                        ),
+                )
+                .into_any_element();
+        }
+        let temporary = state.ids.get(private.cursor).is_some_and(|id| *id < 0);
+        let detail = match &state.revealed {
+            Some((_, text)) if state.permit.valid() => SharedString::new(text.as_str()),
+            Some(_) => t::expired().into(),
+            None if temporary => t::memory().into(),
+            None if !state.unlocked => t::prompt().into(),
+            None => t::select().into(),
+        };
         let show = if state.revealed.is_some() {
-            "隐藏  Enter"
+            t::hide()
         } else {
-            "查看  Enter"
+            t::show()
         };
         let actions = div()
             .flex()
+            .flex_wrap()
+            .flex_none()
             .gap(px(8.))
             .justify_end()
             .child(
                 button(show).on_click(cx.listener(|this, _, _, cx| this.access_private(false, cx))),
             )
             .child(
-                button("复制  Ctrl+Enter")
+                button(t::copy())
                     .on_click(cx.listener(|this, _, _, cx| this.access_private(true, cx))),
             );
         let preview = div()
@@ -363,9 +460,21 @@ impl QuickPasteWindow {
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
-            .p(px(12.))
-            .when(state.revealed.is_some(), |el| el.font(design::mono()))
-            .child(detail);
+            .p(px(16.))
+            .map(|el| {
+                if state.revealed.is_some() {
+                    el.font(design::mono()).child(detail)
+                } else {
+                    el.flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(emblem())
+                        .child(detail)
+                }
+            });
         let body = div()
             .flex()
             .flex_1()
@@ -387,35 +496,20 @@ impl QuickPasteWindow {
                     .flex_col()
                     .gap(px(12.))
                     .child(preview)
-                    .child(actions),
+                    .when(state.unlocked || temporary, |el| el.child(actions)),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .when_some(private.focus.as_ref(), |el, focus| el.track_focus(focus))
-            .flex()
-            .flex_col()
-            .p(px(16.))
-            .gap(px(12.))
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .text_size(px(13.))
-            .child(heading)
-            .when(!state.unlocked && private.password.is_some(), |el| {
-                el.child(prompt)
-            })
-            .when(!state.unlocked && private.password.is_none(), |el| {
-                el.child("正在验证主口令…")
-            })
-            .when(!state.initialized, |el| {
-                el.child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("首次创建请牢记主口令。丢失后无法恢复，创建前不会保存保险库条目。"),
-                )
-            })
-            .child(body)
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .when(!state.unlocked, |el| el.child(prompt))
+                    .child(body),
+            )
             .into_any_element()
     }
 }

@@ -1,10 +1,13 @@
 use super::{Edit, Message, QuickPasteWindow};
 use crate::history::{self, History};
-use clip_core::model::{ClipItem, GroupNode, PasteTransform};
+use clip_core::{
+    i18n::Language,
+    model::{ClipItem, ClipLabel, GroupNode, PasteTransform},
+};
 use clip_store::Store;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, Result, Task,
-    assets::Assets,
+    AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, PlatformInput, Result,
+    ScrollDelta, ScrollEvent, Task, assets::Assets, point, px,
 };
 use std::{io, sync::mpsc};
 
@@ -22,6 +25,10 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         item
     });
     let ids = store.insert_batch(&items)?;
+    let history: Vec<_> = (0..20)
+        .map(|i| ClipItem::text(&format!("Item {i}")))
+        .collect();
+    store.insert_batch(&history)?;
     drop(store);
     let (ui, events) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(4);
@@ -97,6 +104,36 @@ async fn exercise(
         };
         view.update(cx, |v, cx| v.receive(version, result, cx));
         if page == 0 {
+            handle.update(cx, |_, window, cx| {
+                let reduced = cx.reduce_motion();
+                cx.set_reduce_motion(false);
+                window.draw(cx).clear(cx);
+                let list = view.read(cx).scroll.0.borrow().base_handle.clone();
+                let position = list.bounds().center();
+                let scroll = |delta| {
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta,
+                        ..Default::default()
+                    })
+                };
+                let notch = ScrollDelta::Lines(point(0., -3.));
+                window.dispatch_event(scroll(notch), cx);
+                assert!(view.read(cx).wheel.is_some());
+                assert_eq!(
+                    list.offset().y,
+                    px(0.),
+                    "one notch must not also jump the native list"
+                );
+                window.dispatch_event(scroll(ScrollDelta::Pixels(point(px(0.), px(-8.)))), cx);
+                assert!(view.read(cx).wheel.is_none());
+                assert_eq!(list.offset().y, px(-8.));
+                cx.set_reduce_motion(true);
+                window.dispatch_event(scroll(notch), cx);
+                assert!(view.read(cx).wheel.is_none());
+                assert!(list.offset().y < px(-8.));
+                cx.set_reduce_motion(reduced);
+            })?;
             press("ctrl-g", cx)?;
             press("down", cx)?;
             press("enter", cx)?;
@@ -134,7 +171,7 @@ async fn exercise(
         v.enqueued(
             selected
                 .into_iter()
-                .map(|id| (id, id.to_string()))
+                .map(|id| (id, ClipLabel::Text(id.to_string())))
                 .collect(),
             cx,
         )
@@ -231,6 +268,22 @@ async fn exercise(
         events.try_recv()?,
         Message::SecretCommand(crate::secrets::Command::List)
     ));
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            let password = v.private.password.clone().unwrap();
+            password.update(cx, |field, cx| field.set_value("sample", window, cx));
+            for (language, hint) in [
+                (Language::ZhCn, "主口令"),
+                (Language::En, "Master password"),
+            ] {
+                v.apply_language(language, window, cx);
+                let field = password.read(cx);
+                assert_eq!(field.presentation().placeholder().as_ref(), hint);
+                assert_eq!(field.value().as_ref(), "sample");
+                assert!(field.focus_handle(cx).is_focused(window));
+            }
+        });
+    })?;
     press("ctrl-l", cx)?;
     press("escape", cx)?;
     for _ in 0..2 {
@@ -250,13 +303,53 @@ async fn exercise(
     press("right", cx)?;
     press("left", cx)?;
     assert!(events.is_empty());
-    for mode in ["light", "dark", "system"] {
-        let config = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
-        handle.update(cx, |_, window, cx| {
-            crate::design::apply(&config, window.appearance(), cx);
-            window.draw(cx).clear(cx);
-        })?;
+    let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
+    for dpi in [96, 120, 144] {
+        // Native resizes can re-enter GPUI, so issue them outside the update.
+        let (width, height) = popup.simulate_dpi(dpi, false)?;
+        for mode in ["light", "dark"] {
+            let config = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
+            for (language, placeholder, fallback) in [
+                (Language::ZhCn, "搜索剪贴板历史", "图片 · 640 × 480"),
+                (
+                    Language::En,
+                    "Search clipboard history",
+                    "Image · 640 × 480",
+                ),
+            ] {
+                handle.update(cx, |_, window, cx| {
+                    crate::design::apply(&config, window.appearance(), cx);
+                    view.update(cx, |v, cx| {
+                        let before = (v.group, v.selected, v.version);
+                        v.apply_language(language, window, cx);
+                        assert_eq!(
+                            v.input.read(cx).presentation().placeholder().as_ref(),
+                            placeholder
+                        );
+                        assert_eq!(crate::i18n::label(&ClipLabel::Image(640, 480)), fallback);
+                        assert_eq!(crate::i18n::label(&ClipLabel::Text("图片".into())), "图片");
+                        assert_eq!((v.group, v.selected, v.version), before);
+                        assert!(v.settings.focus.is_some());
+                    });
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.scale_factor(), f32::from(dpi) / 96.);
+                    let client = window.viewport_size();
+                    assert!(
+                        (f32::from(client.width) * window.scale_factor() - width as f32).abs() < 1.
+                    );
+                    assert!(
+                        (f32::from(client.height) * window.scale_factor() - height as f32).abs()
+                            < 1.
+                    );
+                    crate::design::check_contrast(cx);
+                })?;
+                for _ in 0..4 {
+                    press("right", cx)?;
+                }
+            }
+        }
     }
+    assert!(!popup.is_visible());
     press("r", cx)?;
     assert!(events.is_empty());
     press("escape", cx)?;
@@ -290,6 +383,34 @@ async fn exercise(
     press("ctrl-shift-p", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {
         return Err(io::Error::other("alias search was not activated").into());
+    }
+    for dpi in [96, 120, 144] {
+        popup.simulate_dpi(dpi, false)?;
+        for query in [
+            "type:text group:LongGroupNameForLayoutChecks pin:true",
+            "pin:bad",
+        ] {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.set_query(query.into(), window, cx));
+                for (language, error) in [
+                    (Language::ZhCn, "请检查 pin: 后的筛选值"),
+                    (Language::En, "Check the value after pin:"),
+                ] {
+                    view.update(cx, |v, cx| {
+                        let version = v.version;
+                        v.apply_language(language, window, cx);
+                        assert_eq!(v.version, version);
+                        assert_eq!(v.input.read(cx).value().as_ref(), query);
+                        if query == "pin:bad" {
+                            assert_eq!(v.search_error.as_ref().unwrap().message(), error);
+                        } else {
+                            assert_eq!(v.filter.query.terms.len(), 3);
+                        }
+                    });
+                    window.draw(cx).clear(cx);
+                }
+            })?;
+        }
     }
     Ok(())
 }

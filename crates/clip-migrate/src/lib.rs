@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod i18n;
 mod source;
 
 use std::{
@@ -38,25 +39,25 @@ pub struct Progress {
 
 #[derive(Debug, Error)]
 pub enum ImportError {
-    #[error("导入已停止，已提交的批次可在下次导入时继续")]
+    #[error("{}", i18n::cancelled())]
     Cancelled,
-    #[error("source file aliases a destination database or journal")]
+    #[error("{}", i18n::same_file())]
     SameFile,
-    #[error("source has a nonempty WAL; use an offline, checkpointed Ditto backup")]
+    #[error("{}", i18n::pending_wal())]
     PendingWal,
-    #[error("source has a pending rollback journal; use a clean offline Ditto backup")]
+    #[error("{}", i18n::pending_journal())]
     PendingJournal,
-    #[error("building the temporary format index: {0}")]
+    #[error("{}: {}", i18n::lookup(), .0)]
     Lookup(#[source] rusqlite::Error),
-    #[error("source path cannot be encoded as a file URI")]
+    #[error("{}", i18n::invalid_path())]
     InvalidPath,
-    #[error("unsupported Ditto schema: {0}")]
+    #[error("{}: {}", i18n::schema(), .0)]
     Schema(&'static str),
-    #[error("missing or invalid clipboard payload")]
+    #[error("{}", i18n::payload())]
     InvalidPayload,
-    #[error("source file: {0}")]
+    #[error("{}: {}", i18n::file(), .0)]
     File(#[from] io::Error),
-    #[error("source SQLite: {0}")]
+    #[error("{}: {}", i18n::sqlite(), .0)]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Store(#[from] StoreError),

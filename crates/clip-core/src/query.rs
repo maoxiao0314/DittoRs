@@ -23,11 +23,11 @@ pub struct Query {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum QueryError {
-    #[error("missing closing double quote")]
+    #[error("{}", crate::i18n::missing_quote())]
     UnclosedQuote,
-    #[error("invalid or missing value for {0}:")]
+    #[error("{}", crate::i18n::invalid_filter(.0))]
     InvalidValue(String),
-    #[error("NUL is not allowed in a search term")]
+    #[error("{}", crate::i18n::invalid_query())]
     Nul,
 }
 

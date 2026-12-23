@@ -5,6 +5,7 @@
 mod config;
 mod design;
 mod history;
+mod i18n;
 mod media;
 mod onboarding;
 mod overlay;
@@ -21,8 +22,12 @@ use std::{
     time::Duration,
 };
 
+use crate::i18n as t;
 use async_channel::Sender;
-use clip_core::model::ClipItem;
+use clip_core::{
+    i18n::{Locale, language, set_language},
+    model::{ClipItem, ClipLabel},
+};
 use clip_migrate::{ImportError, Progress};
 use clip_store::{Group, vault::worker as secrets};
 use clip_win32::{
@@ -59,7 +64,7 @@ enum Message {
     SecretCommand(secrets::Command),
     Private(secrets::Update),
     Enqueue(Vec<i64>),
-    Queued(Vec<(i64, String)>),
+    Queued(Vec<(i64, ClipLabel)>),
     Drag(i64),
     DropFiles(Vec<PathBuf>),
     Configured(Option<u64>, Box<Config>),
@@ -104,7 +109,7 @@ fn pick_database(ui: Sender<Message>, cx: &mut AsyncApp) {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择离线 Ditto.db 备份".into()),
+            prompt: Some(t::choose_backup().into()),
         })
     });
     cx.spawn(async move |_| {
@@ -129,10 +134,13 @@ fn bridge(daemon: &mut Daemon, ui: Sender<Message>) -> io::Result<()> {
 }
 
 fn trim_after_idle(popup: Popup, cx: &AsyncApp) -> Task<()> {
-    let idle = cx.background_executor().timer(Duration::from_secs(3));
-    cx.background_spawn(async move {
+    // Trimming faults the whole process back in, including any visible desktop pins.
+    let idle = cx.background_executor().timer(Duration::from_secs(90));
+    cx.spawn(async move |cx| {
         idle.await;
-        popup.trim_if_hidden();
+        if cx.update(|cx| cx.windows().len() == 1) {
+            popup.trim_if_hidden();
+        }
     })
 }
 
@@ -145,15 +153,16 @@ fn popup_action(result: clip_win32::Result<()>, ui: &Sender<Message>) -> bool {
 }
 
 fn native_popup(window: &mut Window) -> Result<Popup> {
-    let handle = HasWindowHandle::window_handle(window)
-        .map_err(|_| Error::Invalid("GPUI window unavailable"))?;
+    let handle =
+        HasWindowHandle::window_handle(window).map_err(|_| Error::Invalid(t::no_window()))?;
     let RawWindowHandle::Win32(hwnd) = handle.as_raw() else {
-        return Err(Error::Invalid("expected Win32 window").into());
+        return Err(Error::Invalid(t::no_handle()).into());
     };
     Ok(Popup::new(hwnd.hwnd.get())?)
 }
 
 fn main() {
+    set_language(clip_win32::resolve_language(Locale::Auto));
     if let Err(err) = enable_dpi() {
         show_error(&err.to_string());
         return;
@@ -162,7 +171,7 @@ fn main() {
         gpui_kit::init(cx);
         cx.spawn(async |cx| {
             if let Err(err) = run(cx).await {
-                show_error(&format!("DittoRs 无法继续运行\n{err:#}"));
+                show_error(&t::fatal(err));
             }
             cx.update(|cx| cx.quit());
         })
@@ -193,6 +202,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             let paths = Paths::open()?;
             let dir = paths.current.clone();
             let config = config::settings(&dir)?;
+            set_language(clip_win32::resolve_language(config.language));
             let updates = background.clone();
             let secrets = secrets::start(
                 &dir,
@@ -226,7 +236,10 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Result::<_>::Ok((paths, config, daemon, watcher, secrets, history))
         })
         .await?;
-    cx.update(|cx| design::apply(&config, cx.window_appearance(), cx));
+    cx.update(|cx| {
+        gpui_kit::component::set_locale(language().tag());
+        design::apply(&config, cx.window_appearance(), cx);
+    });
     let mut preview = config.preview;
     let (width, height) = Popup::logical_size(preview);
     let options = overlay::popup_options(width as f32, height as f32);
@@ -236,7 +249,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
         .update(|cx| {
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("DittoRs QuickPaste");
+                window.set_window_title(t::popup_title());
                 cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
             })
         })
@@ -252,7 +265,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
 
     let controls = daemon.controls();
     bridge(&mut daemon, ui.clone())?;
-    let mut idle = Some(trim_after_idle(popup, cx));
+    let mut idle = None;
     let mut target: Option<Target> = None;
     let mut session = 0;
     let mut loading: Option<Pending> = None;
@@ -273,7 +286,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }
             Message::Archive(action) => {
                 if importing || archiving {
-                    view.update(cx, |v, cx| v.warn("已有数据任务正在运行".into(), cx));
+                    view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx));
                 } else {
                     archiving = true;
                     picking = true;
@@ -293,7 +306,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         let _ = ui.try_send(Message::Notice(text));
                     }
                     Err(e) => {
-                        let _ = ui.try_send(Message::Error(format!("备份或恢复失败，{e}")));
+                        let _ = ui.try_send(Message::Error(t::archive_failed(e)));
                     }
                 }
             }
@@ -321,6 +334,11 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                         .map_err(|_| Error::Stopped)?;
                 }
                 let palette_changed = (config.theme, config.colors) != (next.theme, next.colors);
+                let next_language = clip_win32::resolve_language(next.language);
+                let language_changed = next_language != language();
+                if language_changed {
+                    hud.dismiss(cx);
+                }
                 config = *next;
                 handle.update(cx, |_, window, cx| {
                     if palette_changed {
@@ -328,23 +346,30 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     }
                     view.update(cx, |v, cx| {
                         v.config = config.clone();
+                        if language_changed {
+                            v.apply_language(next_language, window, cx);
+                        }
                         if palette_changed {
                             v.theme_changed(cx);
                         }
                         if let Some(id) = revision {
                             v.preference_saved(id, window, cx);
                         } else {
-                            v.status("配置已重载".into(), cx);
+                            v.status(t::reloaded().into(), cx);
                         }
                     });
                 })?;
             }
             Message::Preview(enabled) => {
+                if preview == enabled {
+                    continue;
+                }
+                view.update(cx, |v, cx| v.set_preview(enabled, cx));
                 if popup.is_visible() && !popup_action(popup.resize_preview(enabled), &ui) {
+                    view.update(cx, |v, cx| v.set_preview(preview, cx));
                     continue;
                 }
                 preview = enabled;
-                view.update(cx, |v, cx| v.set_preview(enabled, cx));
             }
             Message::Inspect(request) => media.request(request),
             Message::Inspected(ticket, result) => {
@@ -362,7 +387,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 media.recognize(id, media::Recognition::Copy, config.sensitive_policy)
             }
             Message::Ocr(id) => {
-                view.update(cx, |v, cx| v.status("正在离线识别图片…".into(), cx));
+                view.update(cx, |v, cx| v.status(t::offline_ocr().into(), cx));
                 media.recognize(id, media::Recognition::Manual, config.sensitive_policy)
             }
             Message::Recognized(id, text, how) => jobs
@@ -374,11 +399,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 if how != media::Recognition::Automatic
                     && (empty || how == media::Recognition::Manual)
                 {
-                    let text = if empty {
-                        "OCR 未识别到文字"
-                    } else {
-                        "OCR 已完成，搜索索引已更新"
-                    };
+                    let text = if empty { t::no_text() } else { t::indexed() };
                     let _ = ui.try_send(Message::Notice(text.into()));
                 }
             }
@@ -398,7 +419,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                 }
             }
             Message::System(Event::Copied) => {
-                let _ = ui.try_send(Message::Notice("已复制到剪贴板".into()));
+                let _ = ui.try_send(Message::Notice(t::copied().into()));
             }
             Message::Enqueue(ids) => jobs
                 .send(Job::Enqueue(ids))
@@ -441,7 +462,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }),
             Message::System(Event::ImportDitto) | Message::Import | Message::ImportDetected(_) => {
                 if importing || archiving {
-                    let _ = ui.try_send(Message::Error("已有数据任务正在运行".into()));
+                    let _ = ui.try_send(Message::Error(t::data_busy().into()));
                     continue;
                 }
                 importing = true;
@@ -487,15 +508,11 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     cx.notify();
                 });
                 let message = match result {
-                    Ok(p) => Message::Notice(format!(
-                        "导入完成 · 新增 {} 条 · 跳过 {} 条",
-                        p.imported,
-                        p.skipped + p.skipped_groups
-                    )),
+                    Ok(p) => Message::Notice(t::imported(p.imported, p.skipped + p.skipped_groups)),
                     Err(ImportError::PendingWal | ImportError::PendingJournal) => {
-                        Message::Error("请先退出 Ditto，待写入完成后再导入离线数据库。".into())
+                        Message::Error(t::offline_only().into())
                     }
-                    Err(e) => Message::Error(format!("导入失败，{e}")),
+                    Err(e) => Message::Error(t::import_failed(e)),
                 };
                 let _ = ui.try_send(message);
             }
@@ -512,15 +529,20 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     ui.try_send(Message::Escape).ok();
                     continue;
                 }
+                idle.take();
+                handle.update(cx, |_, window, cx| {
+                    gpui_kit::base::apply_system_reduce_motion(cx);
+                    view.update(cx, |view, cx| view.focus(window, cx));
+                    window.refresh();
+                })?;
                 if !popup_action(popup.show(&snapshot, config.anchor, preview), &ui) {
+                    handle.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.reset(window, cx));
+                    })?;
                     continue;
                 }
                 session += 1;
-                idle.take();
                 target = Some(snapshot);
-                handle.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| view.focus(window, cx));
-                })?;
             }
             Message::Blur if picking || !config.hide_on_blur || popup.is_foreground() => {}
             Message::Escape | Message::Blur => {
@@ -558,7 +580,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
                     } => (id, target, sequence, false),
                     Event::QueueHotkey { target, sequence } => {
                         let Some(id) = view.update(cx, |v, _| v.queue.reserve()) else {
-                            let _ = ui.try_send(Message::Notice("粘贴队列为空".into()));
+                            let _ = ui.try_send(Message::Notice(t::queue_empty().into()));
                             continue;
                         };
                         (id, target, sequence, true)
@@ -662,7 +684,7 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             }
             Message::HideAfterWrite(done) => {
                 if !popup.is_foreground() {
-                    let _ = done.send(Err(Error::Invalid("焦点已改变，已停止自动粘贴")));
+                    let _ = done.send(Err(Error::Invalid(t::focus_changed())));
                     continue;
                 }
                 if let Err(error) = popup.hide() {
@@ -679,18 +701,21 @@ async fn run(cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::Pasted { item, outcome, .. }) => {
                 let queued = writing.as_ref().is_some_and(|(_, queued)| *queued);
                 if let Some(reason) = outcome.notice() {
-                    let suffix = if queued { "，已保留队首" } else { "" };
-                    let _ = ui.try_send(Message::Error(format!("{reason}{suffix}")));
+                    let text = if queued {
+                        t::queued_failed(reason)
+                    } else {
+                        reason.into()
+                    };
+                    let _ = ui.try_send(Message::Error(text));
                 } else if outcome == PasteOutcome::Copied {
-                    let _ = ui.try_send(Message::Notice("已复制到剪贴板".into()));
+                    let _ = ui.try_send(Message::Notice(t::copied().into()));
                 }
                 if let Some((ids, queued)) = writing.take() {
                     if queued {
                         let sent = outcome == PasteOutcome::Sent;
                         let progress = view.update(cx, |v, cx| v.queue_finished(sent, cx));
                         if let Some((done, total)) = progress {
-                            let _ =
-                                ui.try_send(Message::Notice(format!("顺序粘贴   {done}/{total}")));
+                            let _ = ui.try_send(Message::Notice(t::queue_progress(done, total)));
                         } else {
                             continue;
                         }

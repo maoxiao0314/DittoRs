@@ -42,7 +42,7 @@ use windows::{
     core::{Owned, PWSTR},
 };
 
-use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result};
+use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result, i18n};
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -157,7 +157,7 @@ fn anchor(hwnd: HWND, info: Option<&GUITHREADINFO>) -> Result<POINT> {
 pub fn snapshot() -> Result<Target> {
     // SAFETY: This is a borrowed window identifier, validated before use.
     let hwnd = unsafe { GetForegroundWindow() };
-    let (tid, pid) = identity(hwnd).ok_or(Error::Invalid("no foreground window"))?;
+    let (tid, pid) = identity(hwnd).ok_or(Error::Invalid(i18n::no_foreground()))?;
     let info = gui_info(tid);
     Ok(Target {
         window: hwnd.0 as isize,
@@ -186,7 +186,7 @@ pub(crate) fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result
     let width = width.min(work.right.saturating_sub(work.left));
     let height = height.min(work.bottom.saturating_sub(work.top));
     if width <= 0 || height <= 0 {
-        return Err(Error::Invalid("invalid popup size or monitor work area"));
+        return Err(Error::Invalid(i18n::work_area()));
     }
     Ok(Placement {
         x: point.x.clamp(work.left, work.right - width),
@@ -348,12 +348,12 @@ fn integrity(process: HANDLE) -> Result<u32> {
         )?;
         let sid = level.label.Label.Sid;
         if sid.0.is_null() || !IsValidSid(sid).as_bool() {
-            return Err(Error::Invalid("invalid integrity SID"));
+            return Err(Error::Invalid(i18n::integrity_sid()));
         }
         let count = *GetSidSubAuthorityCount(sid);
         let index = count
             .checked_sub(1)
-            .ok_or(Error::Invalid("missing integrity RID"))?;
+            .ok_or(Error::Invalid(i18n::integrity_rid()))?;
         Ok(*GetSidSubAuthority(sid, index.into()))
     }
 }

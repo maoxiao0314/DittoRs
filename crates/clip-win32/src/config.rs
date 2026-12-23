@@ -1,12 +1,16 @@
 use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
 
-use clip_core::{policy::CapturePolicy, privacy::SensitivePolicy};
+use clip_core::{
+    i18n::{Language, Locale},
+    policy::CapturePolicy,
+    privacy::SensitivePolicy,
+};
 use serde::Deserialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F1, VK_F24, VK_OEM_3, VK_SPACE,
 };
 
-use crate::{Anchor, Error, Result};
+use crate::{Anchor, Error, Result, i18n};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum PasteKeys {
@@ -41,11 +45,7 @@ impl FromStr for Hotkey {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let invalid = || {
-            Error::Config(format!(
-                "invalid hotkey {value:?}, try Ctrl+` or Ctrl+Alt+Space"
-            ))
-        };
+        let invalid = || Error::Config(i18n::bad_hotkey(value));
         let mut parts = value.split('+').map(str::trim);
         let key = parts.next_back().ok_or_else(invalid)?.to_ascii_uppercase();
         let mut modifiers = 0;
@@ -126,11 +126,11 @@ impl TryFrom<String> for HexColor {
             .strip_prefix('#')
             .filter(|hex| hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
         else {
-            return Err("颜色必须为 #RRGGBB");
+            return Err(i18n::color_format());
         };
         u32::from_str_radix(hex, 16)
             .map(Self)
-            .map_err(|_| "无效的 RGB 色值")
+            .map_err(|_| i18n::color_value())
     }
 }
 
@@ -148,6 +148,7 @@ pub struct Colors {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub language: Locale,
     pub separator: String,
     pub theme: ThemeMode,
     pub colors: Colors,
@@ -195,6 +196,7 @@ impl Default for Config {
         .collect();
         Self {
             separator: "\r\n".into(),
+            language: Locale::Auto,
             theme: ThemeMode::System,
             colors: Colors::default(),
             anchor: Anchor::Caret,
@@ -222,6 +224,7 @@ impl Default for Config {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
+    language: Locale,
     separator: Option<String>,
     theme: ThemeMode,
     colors: Colors,
@@ -252,10 +255,29 @@ struct AppRule {
     debounce_ms: Option<u32>,
 }
 
+pub fn resolve_language(locale: Locale) -> Language {
+    // SAFETY: The API takes no pointers and returns a LANGID by value.
+    locale.resolve(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        let s: Settings = toml::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
+        let s: Settings = toml::from_str(text).map_err(|e| {
+            // Parser diagnostics can echo an entire line of private configuration into a toast.
+            let message = match e.span() {
+                Some(span) => {
+                    let line = 1 + text.as_bytes()[..span.start]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count();
+                    i18n::config_line(line)
+                }
+                None => i18n::invalid_config().into(),
+            };
+            Error::Config(message)
+        })?;
         let mut config = Self {
+            language: s.language,
             theme: s.theme,
             colors: s.colors,
             anchor: s.anchor,
@@ -268,7 +290,7 @@ impl Config {
         };
         if let Some(separator) = s.separator {
             if separator.contains('\0') {
-                return Err(Error::Config("分隔符不能包含 NUL".into()));
+                return Err(Error::Config(i18n::separator().into()));
             }
             config.separator = separator;
         }
@@ -279,7 +301,7 @@ impl Config {
             config.queue_hotkey = key.parse()?;
         }
         if config.queue_hotkey == config.hotkey {
-            return Err(Error::Config("队列快捷键不能与主热键相同".into()));
+            return Err(Error::Config(i18n::same_hotkey().into()));
         }
         for (ttl, seconds) in [
             (&mut config.ephemeral_ttl, s.ephemeral_ttl_secs),
@@ -287,7 +309,7 @@ impl Config {
         ] {
             if let Some(seconds) = seconds {
                 if seconds == 0 {
-                    return Err(Error::Config("暂存和保险库超时必须大于零".into()));
+                    return Err(Error::Config(i18n::timeout().into()));
                 }
                 *ttl = Duration::from_secs(seconds.into());
             }
@@ -348,6 +370,29 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn language_round_trips_and_old_settings_follow_windows() -> Result<()> {
+        #[derive(serde::Serialize)]
+        struct Preference {
+            language: Locale,
+        }
+
+        assert_eq!(Config::parse("theme='dark'")?.language, Locale::Auto);
+        assert_eq!(Config::default().language, Locale::Auto);
+        for language in [Locale::Auto, Locale::En, Locale::ZhCn] {
+            let text = toml::to_string(&Preference { language }).unwrap();
+            assert_eq!(Config::parse(&text)?.language, language);
+        }
+        assert_eq!(resolve_language(Locale::En), Language::En);
+        assert_eq!(resolve_language(Locale::ZhCn), Language::ZhCn);
+        let error = Config::parse("# settings\nlanguage='unrecognized-value'")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("config.toml") && error.contains('2'));
+        assert!(!error.contains("unrecognized-value"));
+        Ok(())
+    }
+
     #[test]
     fn theme_colors_are_optional_and_strict() -> super::Result<()> {
         let config =

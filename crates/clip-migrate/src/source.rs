@@ -6,7 +6,7 @@ use rusqlite::{Connection, MAIN_DB, OpenFlags, Row};
 use serde_json::json;
 use url::Url;
 
-use crate::{ImportError, PREFIX, Result};
+use crate::{ImportError, PREFIX, Result, i18n};
 
 pub(crate) struct Source {
     pub db: Connection,
@@ -89,9 +89,7 @@ impl Source {
         let main = columns(&db, "Main")?;
         let data = columns(&db, "Data")?;
         if !main.contains("lid") || !data.contains("lparentid") || !data.contains("oodata") {
-            return Err(ImportError::Schema(
-                "expected Main.lID and Data(lParentID,ooData)",
-            ));
+            return Err(ImportError::Schema(i18n::required_fields()));
         }
         let col = |name: &'static str| {
             if main.contains(&name.to_ascii_lowercase()) {
@@ -160,7 +158,7 @@ impl Source {
             }
         }
         if names.is_empty() {
-            return Err(ImportError::Schema("missing clipboard format name"));
+            return Err(ImportError::Schema(i18n::format_missing()));
         }
         let order = if data.contains("lid") {
             "d.lID"

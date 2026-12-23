@@ -486,7 +486,7 @@ mod tests {
                 assert_eq!(outcome, PasteOutcome::Copied);
                 assert_eq!(*order.borrow(), ["write", "hide"]);
             } else {
-                assert!(outcome.notice().is_some_and(|s| s.contains("管理员")));
+                assert_eq!(outcome.notice(), Some(crate::i18n::elevated()));
                 assert_eq!(*order.borrow(), ["write", "hide", "send"]);
             }
         }

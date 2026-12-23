@@ -1,17 +1,21 @@
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
 use clip_win32::{Config, ThemeMode};
 use gpui_kit::{
-    App, Font, FontFallbacks, FontFeatures, Hsla, WindowAppearance,
+    Animation, App, Font, FontFallbacks, FontFeatures, Hsla, WindowAppearance,
     component::{Theme, ThemeMode as Appearance},
     font, px, rgb,
 };
 
 pub const GRID: f32 = 4.;
-pub const ROW: f32 = 40.;
-pub const FOOTER: f32 = 26.;
+pub const ROW: f32 = 50.;
+pub const FOOTER: f32 = 34.;
 pub const CORNER: f32 = 8.;
-pub const SMALL: f32 = 4.;
+pub const SMALL: f32 = 6.;
+
+pub fn transition() -> Animation {
+    Animation::new(Duration::from_millis(135)).with_easing(|t| 1. - (1. - t).powi(3))
+}
 
 const UI: &[&str] = &[
     "Segoe UI Variable",
@@ -63,18 +67,19 @@ pub fn mono() -> Font {
         .map_or_else(|| stack(MONO, &[]), |fonts| fonts.mono.clone())
 }
 
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 fn accent_label(accent: Hsla) -> Hsla {
-    let luminance = |color: Hsla| {
-        let rgb = color.to_rgb();
-        let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| {
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    };
     // Compare the contrast ratios for the two label colors in linear sRGB.
     let dark = rgb(0x101720).into();
     let background = luminance(accent) + 0.05;
@@ -113,34 +118,34 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         let tone = |light, night| -> Hsla { rgb(if dark { night } else { light }).into() };
         let accent = colors
             .accent
-            .map_or(tone(0x305eca, 0x94b6ff), |v| rgb(v.0).into());
+            .map_or(tone(0x215cb3, 0x94bdff), |v| rgb(v.0).into());
         let c = &mut theme.colors;
         c.background = colors
             .background
-            .map_or(tone(0xfafafc, 0x181a1f), |v| rgb(v.0).into());
+            .map_or(tone(0xffffff, 0x1e2024), |v| rgb(v.0).into());
         c.foreground = colors
             .foreground
-            .map_or(tone(0x20232b, 0xe9ecf2), |v| rgb(v.0).into());
+            .map_or(tone(0x1b1e26, 0xf1f2f6), |v| rgb(v.0).into());
         c.muted = colors
             .muted
-            .map_or(tone(0xeff1f5, 0x22252c), |v| rgb(v.0).into());
+            .map_or(tone(0xf5f6f9, 0x181a1d), |v| rgb(v.0).into());
         c.muted_foreground = colors
             .muted_foreground
-            .map_or(tone(0x5c6575, 0xa4adbd), |v| rgb(v.0).into());
+            .map_or(tone(0x565f6f, 0xafb5c0), |v| rgb(v.0).into());
         c.popover = if colors.background.is_some() {
             c.background
                 .blend(c.foreground.opacity(if dark { 0.085 } else { 0.035 }))
         } else {
-            tone(0xffffff, 0x2b2f38)
+            tone(0xffffff, 0x292c31)
         };
         c.popover_foreground = c.foreground;
         c.border = colors
             .border
-            .map_or(tone(0xdfe3eb, 0x353a44), |v| rgb(v.0).into());
+            .map_or(tone(0xe4e7ed, 0x36393e), |v| rgb(v.0).into());
         c.cyan = tone(0x087288, 0x71cee3);
         c.magenta = tone(0x854893, 0xd3a4eb);
         c.green = tone(0x12734e, 0x70d6ac);
-        c.warning = tone(0x946011, 0xefbd70);
+        c.warning = tone(0x83530a, 0xf1c079);
         c.red = tone(0xb83242, 0xff939e);
         c.success = c.green;
         c.info = accent;
@@ -154,12 +159,16 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
         c.ring = accent;
         c.caret = accent;
         c.input = c.border;
+        c.switch = tone(0x7c8492, 0x7b879b);
+        c.switch_thumb = c.primary_foreground;
         c.list = c.background;
-        c.list_hover = c.muted;
+        c.list_hover = c
+            .background
+            .blend(c.foreground.opacity(if dark { 0.064 } else { 0.044 }));
         c.list_active = colors.selection.map_or_else(
             || {
                 c.background
-                    .blend(accent.opacity(if dark { 0.16 } else { 0.10 }))
+                    .blend(accent.opacity(if dark { 0.145 } else { 0.092 }))
             },
             |v| rgb(v.0).into(),
         );
@@ -176,8 +185,58 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
 }
 
 #[cfg(test)]
+pub(super) fn check_contrast(cx: &App) {
+    use gpui_kit::component::ActiveTheme;
+    let c = cx.theme();
+    let contrast = |a, b| {
+        let a = luminance(a) + 0.05;
+        let b = luminance(b) + 0.05;
+        a.max(b) / a.min(b)
+    };
+    for surface in [c.background, c.popover, c.muted, c.list_active] {
+        for text in [
+            c.foreground,
+            c.muted_foreground,
+            c.primary,
+            c.success,
+            c.warning,
+        ] {
+            assert!(
+                contrast(text, surface) >= 4.5,
+                "low contrast {text:?} on {surface:?}"
+            );
+        }
+        assert!(contrast(c.ring, surface) >= 3.);
+    }
+    assert!(contrast(c.primary_foreground, c.primary) >= 4.5);
+    assert_eq!(c.list_active_border, c.ring);
+    assert!(contrast(c.switch, c.switch_thumb) >= 3.);
+    assert!(contrast(c.switch, c.popover) >= 3.);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_icons_are_available_without_the_build_directory() -> gpui_kit::Result<()> {
+        use gpui_kit::{
+            AssetSource,
+            assets::Assets,
+            component::{IconName, IconNamed},
+        };
+
+        for icon in [
+            IconName::Search,
+            IconName::Folder,
+            IconName::Settings,
+            IconName::Close,
+        ] {
+            let bytes = Assets.load(&icon.path())?;
+            assert!(matches!(bytes, Some(std::borrow::Cow::Borrowed(svg)) if !svg.is_empty()));
+        }
+        Ok(())
+    }
 
     #[test]
     fn accent_labels_account_for_the_brightness_of_saturated_colors() {

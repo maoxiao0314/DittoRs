@@ -9,6 +9,8 @@ use gpui_kit::Result;
 use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use crate::i18n::settings as t;
+
 pub enum Change {
     Text(&'static str, String),
     Toggle(&'static str, bool),
@@ -29,7 +31,7 @@ fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
 fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -> Result<()> {
     let app = app.trim();
     if app.is_empty() || app.contains(['/', '\\']) || app.chars().any(char::is_control) {
-        return Err(Error::Invalid("请输入进程文件名，例如 Code.exe").into());
+        return Err(Error::Invalid(t::invalid_app()).into());
     }
     if rule.is_none() && !doc.contains_key("app_rules") {
         return Ok(());
@@ -38,7 +40,7 @@ fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -
     let inline = parent.is_inline_table();
     let rules = parent
         .as_table_like_mut()
-        .ok_or(Error::Invalid("app_rules 必须是表格"))?;
+        .ok_or(Error::Invalid(t::invalid_table()))?;
     let key = rules
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(app))
@@ -51,7 +53,7 @@ fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -
     });
     let table = entry
         .as_table_like_mut()
-        .ok_or(Error::Invalid("应用规则格式无效"))?;
+        .ok_or(Error::Invalid(t::invalid_rule()))?;
     if let Some((keys, delay)) = rule {
         set(
             table,
@@ -78,7 +80,9 @@ fn edit_rule(doc: &mut DocumentMut, app: &str, rule: Option<(PasteKeys, u32)>) -
 
 impl Change {
     fn edit(self, text: &str) -> Result<String> {
-        let mut doc = text.parse::<DocumentMut>()?;
+        let mut doc = text
+            .parse::<DocumentMut>()
+            .map_err(|_| Error::Invalid(t::malformed_config()))?;
         match self {
             Self::Text(key, value) => set(doc.as_table_mut(), key, value),
             Self::Toggle(key, value) => set(doc.as_table_mut(), key, value),
@@ -98,14 +102,14 @@ impl Change {
         let next = self.edit(source)?;
         let config = Config::parse(&next)?;
         let mut staged =
-            NamedTempFile::new_in(path.parent().ok_or(Error::Invalid("配置路径无效"))?)?;
+            NamedTempFile::new_in(path.parent().ok_or(Error::Invalid(t::invalid_config()))?)?;
         staged.write_all(next.as_bytes())?;
         staged.as_file().sync_all()?;
         // Register the new hotkeys before publishing the file. A conflict leaves the original intact.
         apply(config.clone())?;
         let publish = || -> io::Result<()> {
             if fs::read_to_string(path)? != source {
-                return Err(io::Error::other("配置已被外部修改，请重试"));
+                return Err(io::Error::other(t::external_edit()));
             }
             staged.persist(path)?;
             Ok(())
@@ -121,6 +125,40 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_errors_never_echo_invalid_config_lines() {
+        let error = Change::Text("language", "en".into())
+            .edit("separator = 'private sample")
+            .unwrap_err();
+        assert!(error.to_string().contains("config.toml"));
+        assert!(!error.to_string().contains("private sample"));
+    }
+
+    #[test]
+    fn language_changes_apply_and_persist_in_legacy_configs() -> Result<()> {
+        use clip_core::i18n::Locale;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let mut source = String::from("theme = 'dark' # keep\n[colors]\naccent = '#123456'\n");
+        fs::write(&path, &source)?;
+        let mut config = Config::parse(&source)?;
+        assert_eq!(config.language, Locale::Auto);
+        let colors = config.colors;
+        for locale in [Locale::En, Locale::ZhCn, Locale::Auto] {
+            let change = Change::Text("language", locale.as_str().into());
+            (config, source) = change.save(&path, &source, &config, &|next| {
+                assert_eq!(next.language, locale);
+                Ok(())
+            })?;
+            assert_eq!(config.language, locale);
+            assert_eq!(fs::read_to_string(&path)?, source);
+            assert!(source.contains("theme = 'dark' # keep"));
+            assert_eq!(Config::parse(&source)?.colors, colors);
+        }
+        Ok(())
+    }
 
     #[test]
     fn edits_keep_user_comments_and_debounce() -> Result<()> {

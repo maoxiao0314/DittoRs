@@ -1,18 +1,19 @@
+use crate::model::ClipLabel;
 use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct PasteQueue {
-    entries: VecDeque<(i64, String)>,
+    entries: VecDeque<(i64, ClipLabel)>,
     completed: usize,
     in_flight: bool,
 }
 
 impl PasteQueue {
-    pub fn entries(&self) -> &VecDeque<(i64, String)> {
+    pub fn entries(&self) -> &VecDeque<(i64, ClipLabel)> {
         &self.entries
     }
 
-    pub fn extend(&mut self, entries: Vec<(i64, String)>) {
+    pub fn extend(&mut self, entries: Vec<(i64, ClipLabel)>) {
         self.entries.extend(entries);
     }
 
@@ -66,7 +67,7 @@ mod tests {
     fn five_pastes_preserve_duplicates_order_and_progress() {
         let mut queue = PasteQueue::default();
         let ids = [4, 8, 4, 3, 1];
-        queue.extend(ids.map(|id| (id, id.to_string())).into());
+        queue.extend(ids.map(|id| (id, ClipLabel::Text(id.to_string()))).into());
         for (index, id) in ids.into_iter().enumerate() {
             assert_eq!(queue.reserve(), Some(id));
             assert_eq!(queue.reserve(), None);
@@ -74,7 +75,7 @@ mod tests {
             assert_eq!(queue.finish(true), None);
         }
         assert_eq!(queue.reserve(), None);
-        queue.extend(vec![(9, String::new())]);
+        queue.extend(vec![(9, ClipLabel::Text(String::new()))]);
         assert_eq!(queue.reserve(), Some(9));
         assert_eq!(queue.finish(true), Some((1, 1)));
     }
@@ -84,7 +85,10 @@ mod tests {
         let mut queue = PasteQueue::default();
         assert_eq!(queue.reserve(), None);
         assert_eq!(queue.shift(0, -1), None);
-        queue.extend(vec![(7, "a".into()), (8, "b".into())]);
+        queue.extend(vec![
+            (7, ClipLabel::Text("a".into())),
+            (8, ClipLabel::Text("b".into())),
+        ]);
         assert_eq!(queue.shift(1, 1), None);
         assert_eq!(queue.shift(1, -1), Some(0));
         assert_eq!(queue.reserve(), Some(8));

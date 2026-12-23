@@ -205,7 +205,7 @@ fn rejects_traversal_links_and_duplicate_members() -> Result<()> {
                 matches!(error, crate::StoreError::Io(e) if e.kind()==io::ErrorKind::AlreadyExists)
             );
         } else {
-            assert!(matches!(error, Integrity("non-file member")));
+            assert!(matches!(error, Integrity(msg) if msg == crate::i18n::non_file()));
         }
         assert!(!dest.exists() && !root.path().join("outside").exists());
     }

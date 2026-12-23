@@ -15,7 +15,7 @@ use windows::{
     core::{Owned, PCWSTR, w},
 };
 
-use crate::{Error, Result};
+use crate::{Error, Result, i18n};
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("DittoRS");
@@ -27,7 +27,7 @@ fn command(exe: &Path, dir: Option<&Path>) -> Result<Vec<u16>> {
     let mut line = Vec::new();
     for path in [Some(exe), dir].into_iter().flatten() {
         if !path.is_absolute() {
-            return Err(Error::Invalid("启动路径必须为绝对路径"));
+            return Err(Error::Invalid(i18n::startup_absolute()));
         }
         if !line.is_empty() {
             line.extend(" --data-dir ".encode_utf16());
@@ -35,7 +35,7 @@ fn command(exe: &Path, dir: Option<&Path>) -> Result<Vec<u16>> {
         line.push(QUOTE);
         for unit in path.as_os_str().encode_wide() {
             if matches!(unit, 0 | QUOTE) {
-                return Err(Error::Invalid("启动路径含无效字符"));
+                return Err(Error::Invalid(i18n::startup_invalid()));
             }
             line.push(unit);
         }
@@ -45,7 +45,7 @@ fn command(exe: &Path, dir: Option<&Path>) -> Result<Vec<u16>> {
         line.push(QUOTE);
     }
     if line.len() > MAX_COMMAND {
-        return Err(Error::Invalid("启动命令超过 Windows Run 项的 260 字符限制"));
+        return Err(Error::Invalid(i18n::startup_length()));
     }
     line.push(0);
     Ok(line)
@@ -88,9 +88,7 @@ pub fn set_enabled(value: bool, dir: Option<&Path>) -> Result<()> {
     }
     let line = command(&env::current_exe()?, dir)?;
     if current.as_ref().is_some_and(|existing| existing != &line) {
-        return Err(Error::Invalid(
-            "DittoRs 启动项指向其他路径，请先在原实例取消自启",
-        ));
+        return Err(Error::Invalid(i18n::startup_owner()));
     }
     if current.is_some() == value {
         return Ok(());
@@ -116,7 +114,7 @@ pub fn set_enabled(value: bool, dir: Option<&Path>) -> Result<()> {
 
 pub fn wait_for_exit(pid: u32) -> Result<()> {
     if pid == 0 || pid == std::process::id() {
-        return Err(Error::Invalid("恢复进程标识无效"));
+        return Err(Error::Invalid(i18n::restore_id()));
     }
     // SAFETY: Request synchronization only. Owned closes the process handle after waiting.
     unsafe {
@@ -127,7 +125,7 @@ pub fn wait_for_exit(pid: u32) -> Result<()> {
         };
         match WaitForSingleObject(*process, 30_000) {
             WAIT_OBJECT_0 => Ok(()),
-            WAIT_TIMEOUT => Err(Error::Invalid("等待原进程退出超时，已取消恢复")),
+            WAIT_TIMEOUT => Err(Error::Invalid(i18n::restore_timeout())),
             _ => Err(windows::core::Error::from_thread().into()),
         }
     }

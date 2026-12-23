@@ -1,3 +1,4 @@
+use crate::i18n as t;
 use std::{
     fs,
     io::{self, Write},
@@ -63,7 +64,7 @@ pub fn watch(
                 let _ = tx.send(None);
             }
             Err(e) => {
-                let _ = errors.try_send(Message::Error(format!("配置监听失败，{e}")));
+                let _ = errors.try_send(Message::Error(t::watch_failed(e)));
             }
             _ => {}
         })?;
@@ -103,8 +104,8 @@ pub fn watch(
                     }
                     Ok(None) => continue,
                     Err(e) => match revision {
-                        Some(id) => Message::PreferenceFailed(id, format!("设置未保存，{e}")),
-                        None => Message::Error(format!("配置未生效，{e}")),
+                        Some(id) => Message::PreferenceFailed(id, t::save_failed(e)),
+                        None => Message::Error(t::reload_failed(e)),
                     },
                 };
                 if ui.try_send(message).is_err() {
@@ -176,6 +177,7 @@ mod tests {
             r#"
             hotkey = "Ctrl+F9"
             theme = "dark"
+            language = "zh-CN"
             separator = " | "
             [colors]
             accent = '#97b6f4'
@@ -190,6 +192,7 @@ mod tests {
         };
         assert_eq!(config.hotkey.to_string(), "Ctrl+F9");
         assert_eq!(config.theme, clip_win32::ThemeMode::Dark);
+        assert_eq!(config.language, clip_core::i18n::Locale::ZhCn);
         assert_eq!(config.colors.accent.map(|c| c.0), Some(0x97b6f4));
         assert_eq!(config.separator, " | ");
         assert_eq!(config.rule("PWSH.EXE").keys, clip_win32::PasteKeys::CtrlV);
@@ -204,7 +207,12 @@ mod tests {
         assert!(matches!(next(), Message::Configured(Some(3), c) if c.plain_text));
         watcher.change(4, Change::Text("hotkey", "Ctrl+F6".into()))?;
         assert!(matches!(next(), Message::PreferenceFailed(4, reason) if reason.contains("busy")));
+        watcher.change(5, Change::Text("language", "en".into()))?;
+        assert!(
+            matches!(next(), Message::Configured(Some(5), c) if c.language == clip_core::i18n::Locale::En)
+        );
         let saved = settings(dir.path())?;
+        assert_eq!(saved.language, clip_core::i18n::Locale::En);
         assert!(!saved.hide_on_blur && saved.plain_text);
         assert_eq!(saved.hotkey.to_string(), "Ctrl+F9");
         assert_eq!(saved.rule("pwsh.exe").delay_ms, 85);

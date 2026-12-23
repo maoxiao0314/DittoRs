@@ -13,6 +13,14 @@ pub enum FormatKind {
     Custom,
 }
 
+/// Fallback labels stay distinct from copied text until the view picks a language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipLabel {
+    Text(String),
+    Kind(FormatKind),
+    Image(u32, u32),
+}
+
 impl FormatKind {
     pub fn is_text(self) -> bool {
         matches!(self, Self::Text | Self::Html | Self::Rtf)

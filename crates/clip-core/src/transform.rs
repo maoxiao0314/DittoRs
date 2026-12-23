@@ -10,19 +10,19 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum TransformError {
-    #[error("请先选择要粘贴的条目")]
+    #[error("{}", crate::i18n::no_selection())]
     EmptySelection,
-    #[error("无法合并或转换这些格式，请选择带有完整文本的条目或仅选择文件")]
+    #[error("{}", crate::i18n::unsupported())]
     Unsupported,
-    #[error("文本编码无效或含有嵌入的空字符")]
+    #[error("{}", crate::i18n::invalid_text())]
     InvalidText,
-    #[error("文件列表损坏或编码不一致")]
+    #[error("{}", crate::i18n::invalid_files())]
     InvalidFiles,
-    #[error("invalid URL percent escape")]
+    #[error("{}", crate::i18n::invalid_escape())]
     InvalidEscape,
-    #[error("URL does not decode to UTF-8")]
+    #[error("{}", crate::i18n::invalid_utf8())]
     InvalidUtf8(#[from] std::str::Utf8Error),
-    #[error("invalid JSON: {0}")]
+    #[error("{}", crate::i18n::invalid_json(.0.line(), .0.column()))]
     Json(#[from] serde_json::Error),
 }
 

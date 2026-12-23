@@ -22,19 +22,19 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use crate::{Message, QuickPasteWindow, design};
+use crate::{Message, QuickPasteWindow, design, i18n as t};
 
 pub struct Preview {
     pub id: i64,
     pub image: Option<Arc<RenderImage>>,
     original: bool,
     zoom: f32,
-    paths: bool,
+    kind: FormatKind,
     dimensions: Option<(u32, u32)>,
-    caption: String,
+    image_error: Option<clip_store::StoreError>,
     color: Option<u32>,
     body: Arc<Body>,
-    metadata: Vec<(String, String)>,
+    metadata: Metadata,
 }
 
 pub fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
@@ -44,93 +44,101 @@ pub fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
-fn time(ms: i64) -> String {
-    Timestamp::from_millisecond(ms)
-        .map(|t| {
-            t.to_zoned_datetime(TimeZone::system())
-                .strftime("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_else(|_| "未知".into())
+struct Metadata {
+    app: Option<String>,
+    title: Option<String>,
+    created: Option<String>,
+    last_used: Option<String>,
+    sizes: String,
+    formats: Vec<(String, String)>,
 }
 
-fn metadata(details: &Details) -> Vec<(String, String)> {
-    let mut rows = vec![
-        (
-            "来源".into(),
-            details.source_app.clone().unwrap_or_else(|| "未知".into()),
-        ),
-        ("创建".into(), time(details.created_at_ms)),
-        ("最近使用".into(), time(details.last_used_at_ms)),
-    ];
-    if let Some(title) = &details.source_title {
-        rows.push(("窗口".into(), title.clone()));
+fn time(ms: i64) -> Option<String> {
+    Timestamp::from_millisecond(ms).ok().map(|t| {
+        t.to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M:%S")
+            .to_string()
+    })
+}
+
+impl Metadata {
+    fn new(details: Details) -> Self {
+        let mut raw = 0;
+        let mut stored = 0;
+        let formats = details
+            .formats
+            .into_iter()
+            .map(|f| {
+                raw += f.raw_bytes;
+                stored += f.stored_bytes;
+                (
+                    f.name,
+                    format!(
+                        "{} B → {} B · {}",
+                        f.raw_bytes, f.stored_bytes, f.compression
+                    ),
+                )
+            })
+            .collect();
+        Self {
+            app: details.source_app,
+            title: details.source_title,
+            created: time(details.created_at_ms),
+            last_used: time(details.last_used_at_ms),
+            sizes: format!("{raw} B → {stored} B"),
+            formats,
+        }
     }
-    let mut raw = 0;
-    let mut stored = 0;
-    for f in &details.formats {
-        raw += f.raw_bytes;
-        stored += f.stored_bytes;
-    }
-    rows.push((
-        format!("{} 种格式", details.formats.len()),
-        format!("{raw} B → {stored} B"),
-    ));
-    rows.extend(details.formats.iter().map(|f| {
-        (
-            f.name.clone(),
-            format!(
-                "{} B → {} B · {}",
-                f.raw_bytes, f.stored_bytes, f.compression
-            ),
+
+    fn rows(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        let value = |s: &Option<String>| s.clone().unwrap_or_else(|| t::unknown().into());
+        [
+            (t::source(), value(&self.app)),
+            (t::created(), value(&self.created)),
+            (t::last_used(), value(&self.last_used)),
+        ]
+        .into_iter()
+        .chain(
+            self.title
+                .as_ref()
+                .map(|title| (t::window(), title.clone())),
         )
-    }));
-    rows
+    }
 }
 
 /// Run from the media worker, including all text shaping inputs and bitmap conversion.
 pub fn build(db: &Reader, id: i64, original: bool, theme: &HighlightTheme) -> Result<Preview> {
-    let details = db.details(id)?;
-    let metadata = metadata(&details);
+    let mut details = db.details(id)?;
     let mut image = None;
     let mut dimensions = None;
-    let (text, caption) = if details.kind == FormatKind::Image {
-        let caption = match db.picture(id, (!original).then_some(720)) {
+    let mut image_error = None;
+    let text = if details.kind == FormatKind::Image {
+        match db.picture(id, (!original).then_some(720)) {
             Ok(picture) => {
                 dimensions = Some((picture.width, picture.height));
                 image = Some(render_image(picture.pixels));
-                format!("{} × {} px", picture.width, picture.height)
             }
-            Err(error) => format!("图片不可用 · {error}"),
-        };
-        (details.ocr_text, caption)
+            Err(error) => image_error = Some(error),
+        }
+        std::mem::take(&mut details.ocr_text)
     } else {
-        let label = match details.kind {
-            FormatKind::Text => "文本",
-            FormatKind::Files => "文件路径",
-            FormatKind::Rtf => "RTF",
-            FormatKind::Html => "HTML",
-            _ => "自定义格式",
-        };
-        (details.text, label.to_owned())
+        std::mem::take(&mut details.text)
     };
-    let color = color::parse(&text);
-    let body = Body::new(text, theme);
-    let caption = body
-        .language
-        .filter(|_| dimensions.is_none())
-        .map_or(caption, str::to_owned);
     Ok(Preview {
         id,
         image,
         original,
         zoom: 1.,
-        paths: details.kind == FormatKind::Files,
+        kind: details.kind,
         dimensions,
-        caption,
-        color,
-        body: Arc::new(body),
-        metadata,
+        image_error,
+        color: if details.kind.is_text() && text.len() <= 96 {
+            color::parse(&text)
+        } else {
+            None
+        },
+        body: Arc::new(Body::new(text, theme)),
+        metadata: Metadata::new(details),
     })
 }
 
@@ -142,6 +150,10 @@ fn language(text: &mut String) -> Option<&'static str> {
         *text = pretty;
         return Some("json");
     }
+    snippet_language(start)
+}
+
+pub(super) fn snippet_language(start: &str) -> Option<&'static str> {
     let first = start
         .lines()
         .take(12)
@@ -171,6 +183,17 @@ fn language(text: &mut String) -> Option<&'static str> {
 }
 
 const BLOCK_ROWS: usize = 128;
+
+// Keep the grammar's hue distinctions without the default pure red/green on white.
+fn syntax_color(mut color: Hsla, dark: bool) -> Hsla {
+    color.s = color.s.min(if dark { 0.60 } else { 0.58 });
+    color.l = if dark {
+        color.l.max(0.74)
+    } else {
+        color.l.min(0.30)
+    };
+    color
+}
 
 // Both indexing and scrolling use the same byte boundaries. Keep line endings
 // in the source range so syntax spans stay relative to the original text.
@@ -246,6 +269,11 @@ impl Body {
             let rope = Rope::from(text.as_str());
             if highlighter.update(None, &rope, Some(Duration::from_millis(150))) {
                 styles = highlighter.styles(&(0..text.len()), theme);
+                for (_, style) in &mut styles {
+                    style.color = style
+                        .color
+                        .map(|color| syntax_color(color, theme.appearance.is_dark()));
+                }
             }
         }
         let mut blocks = Vec::new();
@@ -334,6 +362,32 @@ fn zoom_step(scale: f32, delta: f32) -> f32 {
 }
 
 impl Preview {
+    pub fn caption(&self) -> String {
+        if let Some((width, height)) = self.dimensions {
+            return format!("{width} × {height} px");
+        }
+        if self.color.is_some() {
+            return t::color().into();
+        }
+        if let Some(language) = self.body.language {
+            return match language {
+                "json" => "JSON",
+                "javascript" => "JavaScript",
+                "python" => "Python",
+                "rust" => "Rust",
+                "sql" => "SQL",
+                other => other,
+            }
+            .to_owned();
+        }
+        match self.kind {
+            FormatKind::Files => t::paths(),
+            FormatKind::Custom => t::custom(),
+            kind => t::kind(kind),
+        }
+        .into()
+    }
+
     pub fn zoom_by(&mut self, delta: f32) {
         self.zoom = zoom_step(self.zoom, delta);
     }
@@ -350,12 +404,13 @@ impl Preview {
             let ui = ui.clone();
             div()
                 .id(label)
+                .flex_none()
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .rounded(px(design::SMALL))
                 .px(px(8.))
                 .py(px(4.))
-                .bg(theme.popover)
-                .text_color(theme.blue)
+                .text_color(theme.primary)
                 .hover(|s| s.bg(theme.list_active))
                 .on_click(move |_, _, _| {
                     let _ = ui.try_send(event(id));
@@ -377,36 +432,13 @@ impl Preview {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .px(px(12.))
-            .pb(px(12.))
+            .px(px(16.))
+            .pb(px(16.))
             .text_size(px(12.))
             .text_color(theme.foreground)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(design::GRID))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(
-                                self.dimensions.is_some() || self.body.language.is_some(),
-                                |d| d.font(design::mono()),
-                            )
-                            .child(self.caption.clone()),
-                    )
-                    .when(self.original && self.image.is_some(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(format!("{:.0}% · Ctrl + 滚轮", self.zoom * 100.)),
-                        )
-                    }),
-            )
+            .when_some(self.image_error.as_ref(), |d, error| {
+                d.child(div().text_color(theme.danger).child(t::image_failed(error)))
+            })
             .when_some(self.color, |d, value| {
                 let [r, g, b, a] = value.to_be_bytes();
                 let hex = if a == 255 {
@@ -414,23 +446,37 @@ impl Preview {
                 } else {
                     format!("#{value:08X}")
                 };
+                let literal = self.body.text.trim();
+                let detail = if !literal.starts_with('#') {
+                    literal.to_owned()
+                } else if a == 255 {
+                    format!("rgb({r}, {g}, {b})")
+                } else {
+                    format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.)
+                };
                 d.child(
-                    card().child(div().h(px(88.)).bg(rgba(value))).child(
-                        div()
-                            .p(px(8.))
-                            .font(design::mono())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(design::GRID))
-                            .child(hex)
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("rgb({r}, {g}, {b})")),
-                            ),
-                    ),
+                    card()
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .rounded(px(design::SMALL))
+                                .bg(checkerboard(theme.border, 8.))
+                                .child(
+                                    div().h(px(112.)).rounded(px(design::SMALL)).bg(rgba(value)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(12.))
+                                .font(design::mono())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(design::GRID))
+                                .child(hex)
+                                .child(div().text_color(theme.muted_foreground).child(detail)),
+                        ),
                 )
             })
             .when_some(
@@ -474,41 +520,100 @@ impl Preview {
                             .child(picture)
                             .into_any_element()
                     };
-                    d.child(card().child(picture)).child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .flex_wrap()
-                            .gap(px(design::GRID))
-                            .child(button(if self.original { "适应" } else { "1:1" }, |_| {
-                                Message::ToggleZoom
-                            }))
-                            .child(button("贴图", Message::Pin))
-                            .child(button("重新识别", Message::Ocr))
-                            .when(!self.body.text.is_empty(), |d| {
-                                d.child(button("复制 OCR", Message::CopyOcr))
-                            }),
-                    )
+                    d.child(card().p(px(6.)).child(picture))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_wrap()
+                                .gap(px(design::GRID))
+                                .child(button(if self.original { t::fit() } else { "1:1" }, |_| {
+                                    Message::ToggleZoom
+                                }))
+                                .child(button(t::popup::overlay(), Message::Pin))
+                                .child(button(t::recognize(), Message::Ocr))
+                                .when(!self.body.text.is_empty(), |d| {
+                                    d.child(button(t::copy_ocr(), Message::CopyOcr))
+                                }),
+                        )
+                        .when(self.original, |d| {
+                            d.child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t::zoom(self.zoom * 100.)),
+                            )
+                        })
                 },
             )
-            .when(!self.body.text.is_empty(), |d| {
+            .when(self.color.is_none() && !self.body.text.is_empty(), |d| {
                 d.when(self.image.is_some(), |d| {
-                    d.child(div().text_color(theme.muted_foreground).child("识别文字"))
+                    d.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(t::recognized()),
+                    )
                 })
-                .child(card().p(px(8.)).child(self.body.render(id, self.paths)))
+                .child(
+                    card()
+                        .p(px(12.))
+                        .child(self.body.render(id, self.kind == FormatKind::Files)),
+                )
             })
-            .child(div().flex_none().border_t_1().border_color(theme.border))
-            .children(self.metadata.iter().map(|(key, value)| {
+            .child(
                 div()
                     .flex()
                     .flex_none()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap(px(design::GRID))
-                    .text_size(px(12.))
-                    .child(div().text_color(theme.muted_foreground).child(key.clone()))
-                    .child(div().font(design::mono()).child(value.clone()))
-            }))
+                    .flex_col()
+                    .gap(px(8.))
+                    .line_height(px(18.))
+                    .children(self.metadata.rows().map(|(key, value)| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap(px(design::GRID))
+                            .child(div().text_color(theme.muted_foreground).child(key))
+                            .child(div().font(design::mono()).child(value))
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .pt(px(12.))
+                    .gap(px(8.))
+                    .line_height(px(18.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap(px(design::GRID))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t::formats(self.metadata.formats.len())),
+                            )
+                            .child(
+                                div()
+                                    .font(design::mono())
+                                    .child(self.metadata.sizes.clone()),
+                            ),
+                    )
+                    .children(self.metadata.formats.iter().map(|(name, sizes)| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap(px(design::GRID))
+                            .text_color(theme.muted_foreground)
+                            .child(name.clone())
+                            .child(div().font(design::mono()).child(sizes.clone()))
+                    })),
+            )
             .overflow_y_scrollbar()
             .id(("preview", id as u64))
             .into_any_element()
@@ -520,8 +625,20 @@ mod tests {
     use super::{Body, HighlightTheme, build, render_image};
     use clip_core::model::ClipItem;
     use clip_store::Store;
-    use gpui_kit::Result;
+    use gpui_kit::{Result, rgb};
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn syntax_preserves_token_hues_and_softens_both_palettes() {
+        for source in [0xff0000, 0x00ff00, 0x0000ff] {
+            let token = rgb(source).into();
+            let light = super::syntax_color(token, false);
+            let dark = super::syntax_color(token, true);
+            assert_eq!((light.h, dark.h), (token.h, token.h));
+            assert!(light.s < token.s && dark.s < token.s);
+            assert!(light.l < token.l && dark.l > token.l);
+        }
+    }
 
     #[test]
     fn zoom_changes_continuously_with_scroll_and_clamps_extremes() {
@@ -553,6 +670,7 @@ mod tests {
         let theme = HighlightTheme::default_light();
         let json = build(&reader, ids[0], false, &theme)?;
         assert_eq!(json.body.language, Some("json"));
+        assert_eq!(json.caption(), "JSON");
         assert!(
             json.body
                 .styles
@@ -573,6 +691,8 @@ mod tests {
         );
         let swatch = build(&reader, ids[2], false, &theme)?;
         assert_eq!(swatch.color, Some(0x00ff00ff));
+        assert!(matches!(swatch.caption().as_str(), "Color" | "颜色"));
+        assert_eq!(swatch.body.text, "hsl(120, 100%, 50%)");
         Ok(())
     }
 

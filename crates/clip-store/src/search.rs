@@ -1,7 +1,7 @@
 use std::fmt;
 
 use clip_core::{
-    model::FormatKind,
+    model::{ClipLabel, FormatKind},
     query::{Query, Term},
 };
 use rusqlite::{params_from_iter, types::Value};
@@ -48,7 +48,7 @@ pub struct Scope {
 pub struct HistoryRow {
     pub id: i64,
     pub kind: FormatKind,
-    pub preview: String,
+    pub preview: ClipLabel,
     pub source_app: Option<String>,
     pub sticky: bool,
     pub group_id: Option<i64>,
@@ -312,18 +312,21 @@ impl Reader {
                 let preview = match (kind, text.trim()) {
                     (FormatKind::Image, "") => {
                         match (row.get::<_, Option<u32>>(6)?, row.get::<_, Option<u32>>(7)?) {
-                            (Some(w), Some(h)) => format!("图片 · {w} × {h}"),
-                            _ => "图片".into(),
+                            (Some(w), Some(h)) => ClipLabel::Image(w, h),
+                            _ => ClipLabel::Kind(kind),
                         }
                     }
                     (FormatKind::Files, "") => row
                         .get::<_, String>(8)?
                         .lines()
                         .next()
-                        .unwrap_or("文件")
-                        .to_owned(),
-                    (_, "") => kind.as_str().to_owned(),
-                    (_, text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+                        .map_or(ClipLabel::Kind(kind), |path| {
+                            ClipLabel::Text(path.to_owned())
+                        }),
+                    (_, "") => ClipLabel::Kind(kind),
+                    (_, text) => {
+                        ClipLabel::Text(text.split_whitespace().collect::<Vec<_>>().join(" "))
+                    }
                 };
                 Ok(HistoryRow {
                     id: row.get(0)?,

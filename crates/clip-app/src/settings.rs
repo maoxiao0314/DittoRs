@@ -9,7 +9,7 @@ use clip_store::{backup, profile};
 use clip_win32::{Config, Error, startup};
 use gpui_kit::{AppContext, AsyncApp, PathPromptOptions, Result};
 
-use crate::Message;
+use crate::{Message, i18n::settings as t};
 
 #[derive(Clone)]
 pub struct Paths {
@@ -24,7 +24,7 @@ impl Paths {
         let explicit = if args.peek().is_some_and(|arg| arg == "--data-dir") {
             args.next();
             Some(PathBuf::from(
-                args.next().ok_or(Error::Invalid("缺少数据目录"))?,
+                args.next().ok_or(Error::Invalid(t::missing_dir()))?,
             ))
         } else {
             profile::configured_root()
@@ -36,7 +36,7 @@ impl Paths {
             None => profile::default_root()?,
         };
         if let Some(action) = args.next() {
-            let invalid = Error::Invalid("无效的恢复参数");
+            let invalid = Error::Invalid(t::invalid_restore());
             if action != "--after-restore" {
                 return Err(invalid.into());
             }
@@ -69,7 +69,7 @@ impl Paths {
                 staged
                     .path()
                     .file_name()
-                    .ok_or(Error::Invalid("恢复目录无效"))?,
+                    .ok_or(Error::Invalid(t::invalid_dir()))?,
             )
             .spawn()?;
         let _ = staged.keep();
@@ -117,7 +117,7 @@ impl Paths {
                         files: true,
                         directories: false,
                         multiple: false,
-                        prompt: Some("选择可信的 DittoRs 备份包并重启".into()),
+                        prompt: Some(t::restore_prompt().into()),
                     })
                 })
                 .await??
@@ -131,10 +131,9 @@ impl Paths {
             match action {
                 Archive::Export => {
                     let summary = backup::export(&self.current, &file)?;
-                    Ok(Completed::Exported(format!(
-                        "备份完成 · {} 个 Blob · {}",
+                    Ok(Completed::Exported(t::export_done(
                         summary.blobs,
-                        file.display()
+                        file.display(),
                     )))
                 }
                 Archive::Restore => {

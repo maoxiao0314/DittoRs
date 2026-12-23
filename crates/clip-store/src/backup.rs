@@ -2,7 +2,7 @@
 use crate::{
     Result,
     StoreError::{Integrity, InvalidBlob},
-    blob,
+    blob, i18n,
 };
 use blake3::{Hash, Hasher};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, backup::NO_PROGRESS};
@@ -52,10 +52,10 @@ fn checked(path: &Path) -> Result<Connection> {
     let db = read_only(path)?;
     let status: String = db.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     if status != "ok" {
-        return Err(Integrity("SQLite integrity_check failed"));
+        return Err(Integrity(i18n::sqlite_check()));
     }
     if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
-        return Err(Integrity("foreign key mismatch"));
+        return Err(Integrity(i18n::foreign_key()));
     }
     Ok(db)
 }
@@ -69,7 +69,7 @@ fn audit(
     let mode: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     let clips = db.query_row("SELECT count(*) FROM clips", [], |row| row.get::<_, i64>(0))? as u64;
     if db.prepare(BAD_REFERENCES)?.exists([])? {
-        return Err(Integrity("invalid CAS references or sizes"));
+        return Err(Integrity(i18n::cas()));
     }
     let vault = snapshot.join(VAULT).try_exists()?;
     if vault {
@@ -170,7 +170,7 @@ fn append(
     let mut limited = input.take(size);
     builder.append_data(&mut header, name, &mut limited)?;
     if limited.limit() != 0 {
-        return Err(Integrity("backup source truncated"));
+        return Err(Integrity(i18n::source_truncated()));
     }
     Ok(())
 }
@@ -183,7 +183,7 @@ fn parent(path: &Path) -> &Path {
 
 pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
     if archive.try_exists()? {
-        return Err(Integrity("backup destination already exists"));
+        return Err(Integrity(i18n::backup_exists()));
     }
     let tmp = tempdir_in(parent(archive))?;
     for name in [HISTORY, VAULT] {
@@ -245,7 +245,7 @@ fn safe_path(name: &str) -> Result<PathBuf> {
     if matches!(name, CONFIG | HISTORY | VAULT) {
         return Ok(name.into());
     }
-    let bad = || Integrity("unexpected archive path");
+    let bad = || Integrity(i18n::unexpected_path());
     let (hex, ext) = name
         .rsplit('/')
         .next()
@@ -267,7 +267,7 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
     let mut trailer = [0; TRAILER];
     file.read_exact(&mut trailer)?;
     if trailer != [0; TRAILER] {
-        return Err(Integrity("unexpected data after checksum"));
+        return Err(Integrity(i18n::extra_data()));
     }
     file.rewind()?;
     let mut manifest = Manifest::default();
@@ -275,23 +275,23 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
     for entry in tar.entries()?.raw(true) {
         let mut entry = entry?;
         if !entry.header().entry_type().is_file() {
-            return Err(Integrity("non-file member"));
+            return Err(Integrity(i18n::non_file()));
         }
         let name = String::from_utf8(entry.path_bytes().into_owned())
-            .map_err(|_| Integrity("invalid archive path"))?;
+            .map_err(|_| Integrity(i18n::invalid_path()))?;
         let size = entry.size();
         if name == CHECKSUM {
             if size != 32 || total.checked_sub(entry.raw_file_position()) != Some(1536) {
-                return Err(Integrity("invalid backup footer"));
+                return Err(Integrity(i18n::invalid_footer()));
             }
             let mut digest = [0; 32];
             entry.read_exact(&mut digest)?;
             if manifest.digest.finalize().as_bytes() != &digest {
-                return Err(Integrity("backup checksum mismatch"));
+                return Err(Integrity(i18n::checksum()));
             }
             fs::create_dir_all(dir.join("blobs"))?;
             if !dir.join(CONFIG).is_file() || inspect(dir)?.blobs != manifest.summary.blobs {
-                return Err(Integrity("incomplete or unexpected backup contents"));
+                return Err(Integrity(i18n::contents()));
             }
             return Ok(manifest.summary);
         }
@@ -299,17 +299,17 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
         fs::create_dir_all(parent(&path))?;
         let mut output = File::create_new(path)?;
         if io::copy(&mut manifest.payload(&name, size, entry), &mut output)? != size {
-            return Err(Integrity("truncated backup"));
+            return Err(Integrity(i18n::truncated()));
         }
     }
-    Err(Integrity("missing backup footer"))
+    Err(Integrity(i18n::missing_footer()))
 }
 
 /// Stage on the destination volume. Never mix restored files into an existing profile.
 pub fn restore(archive: &Path, dir: &Path) -> Result<Summary> {
     let existed = dir.try_exists()?;
     if existed && (!dir.symlink_metadata()?.is_dir() || fs::read_dir(dir)?.next().is_some()) {
-        return Err(Integrity("restore destination must be empty"));
+        return Err(Integrity(i18n::restore_destination()));
     }
     fs::create_dir_all(parent(dir))?;
     let tmp = tempdir_in(parent(dir))?;

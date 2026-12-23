@@ -1,3 +1,4 @@
+use crate::i18n::popup as tr;
 use std::collections::HashMap;
 
 use clip_core::model::PasteTransform;
@@ -116,16 +117,17 @@ pub(super) fn shortcut(key: &str, m: Modifiers) -> Option<Command> {
     })
 }
 
-pub(super) const TRANSFORMS: [(&str, PasteTransform); 9] = [
-    ("纯文本", PasteTransform::PlainText),
-    ("去除首尾空白", PasteTransform::Trim),
-    ("合并换行", PasteTransform::JoinLines),
-    ("全部大写", PasteTransform::Uppercase),
-    ("全部小写", PasteTransform::Lowercase),
-    ("URL 编码", PasteTransform::UrlEncode),
-    ("URL 解码", PasteTransform::UrlDecode),
-    ("格式化 JSON", PasteTransform::PrettyJson),
-    ("Markdown 转纯文本", PasteTransform::MarkdownToText),
+type Transform = (fn() -> &'static str, PasteTransform);
+pub(super) const TRANSFORMS: [Transform; 9] = [
+    (tr::plain, PasteTransform::PlainText),
+    (tr::trim, PasteTransform::Trim),
+    (tr::join_lines, PasteTransform::JoinLines),
+    (tr::uppercase, PasteTransform::Uppercase),
+    (tr::lowercase, PasteTransform::Lowercase),
+    (tr::url_encode, PasteTransform::UrlEncode),
+    (tr::url_decode, PasteTransform::UrlDecode),
+    (tr::format_json, PasteTransform::PrettyJson),
+    (tr::markdown, PasteTransform::MarkdownToText),
 ];
 
 pub(super) fn special(step: PasteTransform) -> Command {

@@ -1,11 +1,16 @@
 use super::{Message, QuickPasteWindow};
+use crate::i18n as t;
 use crate::{design, media::Request, preview::Preview};
-use clip_core::query::Term;
-use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder as _, *};
+use clip_core::{model::ClipLabel, query::Term};
+use gpui_kit::{
+    component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
+    prelude::FluentBuilder as _,
+    *,
+};
 
 impl QuickPasteWindow {
     fn can_hover(&self) -> bool {
-        self.active && self.preview_open && !self.interacting()
+        self.active && self.preview_open && self.wheel.is_none() && !self.interacting()
     }
 
     pub(super) fn hover_row(&mut self, index: usize, id: i64, cx: &mut Context<Self>) {
@@ -71,6 +76,9 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_hover() {
+            self.hover_task = None;
+        }
         let selected = self
             .get(self.selected)
             .filter(|_| {
@@ -100,12 +108,15 @@ impl QuickPasteWindow {
         self.inspecting = next;
         self.preview_failed = false;
         if let Some((id, original)) = next {
-            let _ = self.ui.try_send(Message::Inspect(Request::Inspect {
-                ticket: self.preview_ticket,
-                id,
-                original,
-                theme: cx.theme().highlight_theme.clone(),
-            }));
+            self.preview_failed = self
+                .ui
+                .try_send(Message::Inspect(Request::Inspect {
+                    ticket: self.preview_ticket,
+                    id,
+                    original,
+                    theme: cx.theme().highlight_theme.clone(),
+                }))
+                .is_err();
         }
     }
 
@@ -127,7 +138,7 @@ impl QuickPasteWindow {
             }
             Err(e) => {
                 self.preview_failed = true;
-                self.warn(format!("无法加载预览，{e}"), cx);
+                self.warn(t::preview_failed(e), cx);
             }
         }
         cx.notify();
@@ -151,21 +162,57 @@ impl QuickPasteWindow {
 
     pub(super) fn sidebar(&self, window: &mut Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let row = self.get(self.selected);
+        let (icon, color) = row.map_or_else(
+            || (Icon::new(IconName::FileText), theme.muted_foreground),
+            |row| super::clip_icon(row.kind, &t::label(&row.preview), theme),
+        );
+        let title = self.preview.as_ref().map_or_else(
+            || {
+                row.map_or_else(t::popup::preview, |row| t::kind(row.kind))
+                    .to_owned()
+            },
+            |preview| preview.caption(),
+        );
         let body = match &self.preview {
             Some(preview) => preview.render(&self.ui, window, cx),
-            None => div()
+            None if self.preview_failed => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .p(px(16.))
                 .text_color(theme.muted_foreground)
                 .text_size(px(13.))
-                .child(if self.preview_failed {
-                    "预览不可用"
-                } else {
-                    "正在加载…"
-                })
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .with_size(px(16.))
+                        .text_color(theme.warning),
+                )
+                .child(t::unavailable())
+                .into_any_element(),
+            None => div()
+                .id("preview-loading")
+                .mx(px(16.))
+                .rounded(px(design::CORNER))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(16.))
+                .children([0.8, 0.55, 0.7].map(|width| {
+                    div()
+                        .w(relative(width))
+                        .h(px(8.))
+                        .rounded(px(4.))
+                        .bg(theme.muted)
+                }))
+                .tooltip(|window, cx| Tooltip::new(t::loading()).build(window, cx))
                 .into_any_element(),
         };
         div()
-            .w(px(320.))
+            .w(px(360.))
             .max_w(relative(0.44))
             .h_full()
             .flex_none()
@@ -177,22 +224,37 @@ impl QuickPasteWindow {
             .overflow_hidden()
             .child(
                 div()
-                    .h(px(36.))
+                    .h(px(48.))
                     .flex_none()
-                    .px(px(12.))
+                    .pl(px(16.))
+                    .pr(px(12.))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(8.))
                     .text_size(px(12.))
                     .text_color(theme.muted_foreground)
-                    .child("预览")
+                    .child(icon.with_size(px(16.)).text_color(color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(theme.foreground)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .when(self.preview_failed, |d| {
                         d.child(
                             div()
                                 .id("retry-preview")
                                 .cursor_pointer()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(design::SMALL))
+                                .hover(|s| s.bg(theme.list_active))
                                 .text_color(theme.primary)
-                                .child("重新加载")
+                                .child(t::retry())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.inspecting = None;
                                     cx.notify();
@@ -204,10 +266,14 @@ impl QuickPasteWindow {
                             .id("close-preview")
                             .cursor_pointer()
                             .rounded(px(design::SMALL))
-                            .px(px(4.))
-                            .py(px(2.))
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .hover(|s| s.bg(theme.list_active).text_color(theme.primary))
-                            .child("收起  F3")
+                            .tooltip(|window, cx| Tooltip::new(t::collapse()).build(window, cx))
+                            .child(Icon::new(IconName::Close).with_size(px(15.)))
                             .on_click(cx.listener(|this, _, _, _| {
                                 let _ = this.ui.try_send(Message::Preview(false));
                             })),
@@ -217,16 +283,10 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    pub fn enqueued(&mut self, entries: Vec<(i64, String)>, cx: &mut Context<Self>) {
+    pub fn enqueued(&mut self, entries: Vec<(i64, ClipLabel)>, cx: &mut Context<Self>) {
         let added = entries.len();
         self.queue.extend(entries);
-        self.status(
-            format!(
-                "已加入 {added} 条 · 队列共 {} 条",
-                self.queue.entries().len()
-            ),
-            cx,
-        );
+        self.status(t::enqueued(added, self.queue.entries().len()), cx);
     }
 
     pub fn queue_finished(&mut self, sent: bool, cx: &mut Context<Self>) -> Option<(usize, usize)> {
@@ -255,7 +315,7 @@ impl QuickPasteWindow {
             "delete" if self.queue.clear() => {
                 self.queue_cursor = 0;
                 self.queue_panel = false;
-                self.status("已清空队列".into(), cx);
+                self.status(t::queue_cleared().into(), cx);
             }
             "up" | "down" => {
                 let step = if key.key == "up" { -1 } else { 1 };
@@ -282,6 +342,7 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn queue_view(&self, cx: &Context<Self>) -> AnyElement {
+        const ROW: f32 = 40.;
         let theme = cx.theme();
         let count = self.queue.entries().len();
         let list = uniform_list(
@@ -291,16 +352,20 @@ impl QuickPasteWindow {
                 range
                     .filter_map(|index| {
                         let (_, description) = this.queue.entries().get(index)?;
+                        let selected = this.queue_cursor == index;
+                        let theme = cx.theme();
                         Some(
                             div()
                                 .id(("queued", index))
-                                .h(px(32.))
-                                .px(px(8.))
+                                .w_full()
+                                .h(px(ROW))
+                                .pr(px(12.))
                                 .flex()
                                 .items_center()
                                 .rounded(px(design::CORNER))
                                 .gap(px(8.))
-                                .when(this.queue_cursor == index, |d| d.bg(cx.theme().list_active))
+                                .when(selected, |d| d.bg(theme.list_active))
+                                .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.queue_cursor = index;
@@ -308,9 +373,23 @@ impl QuickPasteWindow {
                                 }))
                                 .child(
                                     div()
+                                        .w(px(3.))
+                                        .h(px(20.))
+                                        .flex_none()
+                                        .rounded(px(2.))
+                                        .when(selected, |d| d.bg(theme.primary)),
+                                )
+                                .child(
+                                    div()
                                         .font(design::mono())
-                                        .w(px(36.))
-                                        .text_color(cx.theme().blue)
+                                        .min_w(px(24.))
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .text_color(if selected {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        })
                                         .child((index + 1).to_string()),
                                 )
                                 .child(
@@ -318,7 +397,7 @@ impl QuickPasteWindow {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(description.clone()),
+                                        .child(t::label(description)),
                                 ),
                         )
                     })
@@ -326,7 +405,9 @@ impl QuickPasteWindow {
             }),
         )
         .track_scroll(&self.queue_scroll)
-        .h(px((count.min(8) * 32) as f32));
+        .w_full()
+        .h(px(count.min(8) as f32 * ROW))
+        .min_h_0();
         div()
             .absolute()
             .inset_0()
@@ -335,13 +416,15 @@ impl QuickPasteWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(black().opacity(0.19))
+            .p(px(16.))
+            .bg(black().opacity(0.22))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(432.))
+                    .w(px(448.))
                     .max_w_full()
+                    .max_h_full()
                     .rounded(px(12.))
                     .p(px(16.))
                     .gap(px(12.))
@@ -350,6 +433,7 @@ impl QuickPasteWindow {
                     .border_color(theme.border)
                     .shadow_lg()
                     .text_size(px(13.))
+                    .text_color(theme.foreground)
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                         this.queue_panel = false;
                         this.focus(window, cx);
@@ -357,40 +441,71 @@ impl QuickPasteWindow {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
-                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                Icon::empty()
+                                    .data(include_bytes!("../../../../assets/icons/queue.svg"))
+                                    .with_size(px(18.))
+                                    .text_color(theme.primary),
+                            )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("粘贴队列 · {count} 条")),
+                                    .child(t::queue_title(count)),
                             )
                             .child(
                                 div()
                                     .id("queue-close")
                                     .cursor_pointer()
                                     .rounded(px(design::SMALL))
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .text_size(px(12.))
+                                    .size(px(28.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .text_color(theme.muted_foreground)
                                     .hover(|s| s.bg(theme.list_hover).text_color(theme.primary))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.queue_panel = false;
                                         this.focus(window, cx);
                                     }))
-                                    .child("返回  Esc"),
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new(t::settings::back()).build(window, cx)
+                                    })
+                                    .child(Icon::new(IconName::Close).with_size(px(15.))),
                             ),
                     )
-                    .when(count == 0, |d| d.child("选中历史条目，按 Ctrl+Q 加入队列"))
-                    .when(count > 0, |d| d.child(list))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .font(design::mono())
-                            .child("↑ ↓ 选择    Ctrl+↑ ↓ 调序    Delete 清空"),
-                    ),
+                    .when(count == 0, |d| {
+                        d.child(
+                            div()
+                                .py(px(20.))
+                                .text_center()
+                                .text_color(theme.muted_foreground)
+                                .child(t::queue_hint()),
+                        )
+                    })
+                    .when(count > 0, |d| {
+                        d.child(list).child(
+                            div()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .pt(px(12.))
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .child(t::queue_keys()),
+                        )
+                    }),
             )
+            .with_animation("queue-panel", design::transition(), |d, progress| {
+                d.opacity(0.65 + 0.35 * progress)
+            })
             .into_any_element()
     }
 }

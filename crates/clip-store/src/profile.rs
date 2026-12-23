@@ -7,7 +7,7 @@ use std::{
 
 use tempfile::{Builder, NamedTempFile, TempDir};
 
-use crate::{Result, StoreError::Integrity, backup};
+use crate::{Result, StoreError::Integrity, backup, i18n};
 
 const MARKER: &str = ".active-profile";
 const PREFIX: &str = "restored-";
@@ -26,7 +26,7 @@ pub fn default_root() -> Result<PathBuf> {
     }
     env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("DittoRS"))
-        .ok_or(Integrity("LOCALAPPDATA is unavailable"))
+        .ok_or(Integrity(i18n::local_app_data()))
 }
 
 #[cfg(not(windows))]
@@ -41,7 +41,7 @@ fn restored(root: &Path, name: &str) -> Result<PathBuf> {
         || !path.symlink_metadata()?.is_dir()
         || !path.join("history.db").symlink_metadata()?.is_file()
     {
-        return Err(Integrity("invalid restored profile"));
+        return Err(Integrity(i18n::restored_profile()));
     }
     Ok(path)
 }

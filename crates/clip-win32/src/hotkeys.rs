@@ -7,7 +7,7 @@ use windows::Win32::{
     },
 };
 
-use crate::{Error, Hotkey, Result, pump::conflict};
+use crate::{Error, Hotkey, Result, i18n, pump::conflict};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Binding {
@@ -38,7 +38,7 @@ impl Bindings {
                 return Ok(self.next);
             }
         }
-        Err(Error::Invalid("全局热键数量已达上限"))
+        Err(Error::Invalid(i18n::shortcut_limit()))
     }
 
     pub fn replace(&mut self, hwnd: HWND, binding: Binding, key: Option<Hotkey>) -> Result<()> {
@@ -47,7 +47,7 @@ impl Bindings {
 
     pub fn reload(&mut self, hwnd: HWND, main: Hotkey, queue: Hotkey) -> Result<()> {
         if main == queue {
-            return Err(Error::Invalid("主窗口和粘贴队列不能使用同一个快捷键"));
+            return Err(Error::Invalid(i18n::same_hotkey()));
         }
         self.replace_many(
             hwnd,
@@ -62,13 +62,11 @@ impl Bindings {
                 old.push((id, registered));
             } else if changes.iter().any(|&(_, key)| key == Some(registered)) {
                 let name = match binding {
-                    Binding::Main => "主窗口".into(),
-                    Binding::Queue => "粘贴队列".into(),
-                    Binding::Item(id) => format!("条目 #{id}"),
+                    Binding::Main => i18n::popup().into(),
+                    Binding::Queue => i18n::queue().into(),
+                    Binding::Item(id) => i18n::item(id),
                 };
-                return Err(Error::Config(format!(
-                    "{registered} 已绑定到{name}，原绑定保持不变"
-                )));
+                return Err(Error::Config(i18n::bound(registered, &name)));
             }
         }
 

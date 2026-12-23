@@ -1,3 +1,4 @@
+use crate::i18n as t;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -226,9 +227,9 @@ impl Writer {
                 Ok(())
             });
             if let Err(error) = result {
-                let _ = self.ui.try_send(Message::Error(format!(
-                    "条目 {id} 的快捷键 {key} 未启用，{error}"
-                )));
+                let _ = self
+                    .ui
+                    .try_send(Message::Error(t::binding_failed(id, &key, error)));
             }
         }
         Ok(())
@@ -303,7 +304,7 @@ impl Writer {
                 Job::Drag(id) => {
                     let ui = self.ui.clone();
                     clip_win32::drag::start(Box::new(db.load(id)?), move |error| {
-                        let _ = ui.try_send(Message::Error(format!("无法拖出剪贴板记录，{error}")));
+                        let _ = ui.try_send(Message::Error(t::drag_failed(error)));
                     })?;
                     Message::Escape
                 }
@@ -323,7 +324,7 @@ impl Writer {
                     mode: paste.mode,
                 },
                 Job::Edit(edit) => self.edit(db, edit)?,
-                Job::Import(_) => Message::Error("已有导入正在运行".into()),
+                Job::Import(_) => Message::Error(t::import_busy().into()),
             })
         })();
         let _ = self
@@ -446,7 +447,10 @@ mod tests {
         let Message::Page(_, Ok(fresh)) = rx.recv_blocking()? else {
             panic!()
         };
-        assert_eq!(fresh.rows[0].preview, "D");
+        assert_eq!(
+            fresh.rows[0].preview,
+            clip_core::model::ClipLabel::Text("D".into())
+        );
         drop(jobs);
         assert!(writer.join().is_ok());
         Ok(())
@@ -506,7 +510,10 @@ mod tests {
             panic!()
         };
         let item = item?;
-        assert_eq!(item.preview_text, last.rows[0].preview);
+        assert_eq!(
+            clip_core::model::ClipLabel::Text(item.preview_text.clone()),
+            last.rows[0].preview
+        );
         assert_eq!(item.formats.len(), 1);
         assert!(jobs.send_blocking(Job::Used(ids, 12345)).is_ok());
         drop(jobs);

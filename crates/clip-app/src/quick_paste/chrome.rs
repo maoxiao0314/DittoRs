@@ -1,5 +1,6 @@
 use super::{ButtonStyle, Command, Message, Panel, QuickPasteWindow, action_button};
 use crate::design::{self, CORNER, FOOTER, GRID, SMALL};
+use crate::i18n::popup as tr;
 use clip_core::{
     model::FormatKind,
     query::{Query, Term},
@@ -10,19 +11,24 @@ use gpui_kit::{
     *,
 };
 
+type Hint = (&'static str, fn() -> &'static str);
+
 fn filter_label(term: &Term) -> Option<String> {
-    Some(match term {
-        Term::Kind(kind) => format!("type:{}", kind.as_str()),
-        Term::Group(name) => format!("group:{name}"),
-        Term::Note(note) => format!("note:{note}"),
-        Term::Alias(alias) => format!("alias:{alias}"),
-        Term::Keep(keep) => format!("keep:{keep}"),
-        Term::Pin(pin) => format!("pin:{pin}"),
-        Term::App(app) => format!("app:{app}"),
-        Term::File(file) => format!("file:{file}"),
-        Term::Ocr(text) => format!("ocr:{text}"),
+    let (field, value) = match term {
+        Term::Kind(kind) => (tr::filter_type(), crate::i18n::kind(*kind)),
+        Term::Group(name) => (tr::filter_group(), name.as_str()),
+        Term::Note(note) => (tr::filter_note(), note.as_str()),
+        Term::Alias(alias) => (tr::filter_alias(), alias.as_str()),
+        Term::Keep(true) => return Some(tr::keep().into()),
+        Term::Keep(false) => return Some(tr::allow_cleanup().into()),
+        Term::Pin(true) => return Some(tr::filter_pinned().into()),
+        Term::Pin(false) => return Some(tr::filter_unpinned().into()),
+        Term::App(app) => (tr::filter_app(), app.as_str()),
+        Term::File(file) => (tr::filter_file(), file.as_str()),
+        Term::Ocr(text) => (tr::filter_ocr(), text.as_str()),
         Term::Text(_) => return None,
-    })
+    };
+    Some(format!("{field} · {value}"))
 }
 
 impl QuickPasteWindow {
@@ -41,10 +47,13 @@ impl QuickPasteWindow {
                 .cursor_pointer()
                 .text_color(t.muted_foreground)
                 .when(selected, |el| el.bg(t.list_active).text_color(t.primary))
-                .hover(|s| s.bg(t.muted).text_color(t.primary))
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .hover(|s| s.bg(t.list_hover).text_color(t.primary))
+                .active(|s| s.bg(t.list_active))
+                .when(self.panel.is_none() && !self.queue_panel, |d| {
+                    d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
-                .child(icon.with_size(px(17.)))
+                .child(icon.with_size(px(18.)))
         };
         let queued = self.queue.entries().len();
         div()
@@ -53,23 +62,21 @@ impl QuickPasteWindow {
             .h(px(56.))
             .items_center()
             .gap(px(GRID))
-            .px(px(12.))
+            .pl(px(20.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(t.border)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .h(px(36.))
-                    .rounded(px(CORNER))
-                    .border_1()
-                    .border_color(if focused { t.ring } else { t.border })
-                    .bg(if focused { t.popover } else { t.muted })
-                    .px(px(8.))
-                    .gap(px(GRID))
+                    .h(px(40.))
+                    .gap(px(8.))
                     .child(
                         Icon::new(IconName::Search)
-                            .with_size(px(16.))
+                            .with_size(px(21.))
                             .text_color(if focused {
                                 t.primary
                             } else {
@@ -77,24 +84,33 @@ impl QuickPasteWindow {
                             }),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.input).appearance(false).cleanable(true)),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.input)
+                                .large()
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
                     ),
             )
             .child(
                 div()
                     .flex_none()
-                    .w(px(GRID))
+                    .px(px(8.))
                     .h_full()
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(1.)).h(px(22.)).bg(t.border))
                     .window_control_area(WindowControlArea::Drag),
+            )
+            .when(
+                self.filter.scope.alias.is_some() || self.search_error.is_some(),
+                |el| el.child(div().flex_none().size(px(32.))),
             )
             .when(
                 self.filter.scope.alias.is_none() && self.search_error.is_none(),
                 |header| {
                     header.child(tool(
-                        "只看置顶   Ctrl+Shift+P",
+                        tr::pinned_tip(),
                         Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
                         Command::PinnedOnly,
                         self.filter.query.terms.contains(&Term::Pin(true)),
@@ -102,14 +118,14 @@ impl QuickPasteWindow {
                 },
             )
             .child(tool(
-                "分组   Ctrl+G",
+                tr::group_tip(),
                 Icon::new(IconName::Folder),
                 Command::Groups,
                 self.group.is_some(),
             ))
             .child(
                 tool(
-                    "粘贴队列   Ctrl+Shift+Q",
+                    tr::queue_tip(),
                     Icon::empty().data(include_bytes!("../../../../assets/icons/queue.svg")),
                     Command::QueuePanel,
                     self.queue_panel,
@@ -128,13 +144,13 @@ impl QuickPasteWindow {
                 }),
             )
             .child(tool(
-                "保险库   Ctrl+Shift+L",
+                tr::vault_tip(),
                 Icon::empty().data(include_bytes!("../../../../assets/icons/vault.svg")),
                 Command::Vault,
                 self.private.open,
             ))
             .child(tool(
-                "设置   Ctrl+,",
+                tr::settings_tip(),
                 Icon::new(IconName::Settings),
                 Command::Settings,
                 self.settings.focus.is_some(),
@@ -161,11 +177,16 @@ impl QuickPasteWindow {
                 .items_center()
                 .gap(px(GRID))
                 .px(px(12.))
-                .h(px(28.))
+                .h(px(32.))
+                .pt(px(4.))
                 .overflow_x_scroll()
                 .children(terms.map(|(index, label)| {
                     div()
                         .id(("filter", index))
+                        .tooltip({
+                            let label = label.clone();
+                            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                        })
                         .flex_none()
                         .flex()
                         .items_center()
@@ -179,9 +200,8 @@ impl QuickPasteWindow {
                         .cursor_pointer()
                         .child(
                             div()
-                                .max_w(px(172.))
+                                .max_w(px(196.))
                                 .truncate()
-                                .font(design::mono())
                                 .text_size(px(12.))
                                 .child(label),
                         )
@@ -200,89 +220,113 @@ impl QuickPasteWindow {
         )
     }
 
-    fn hints(&self) -> &'static [(&'static str, &'static str)] {
+    fn hints(&self) -> &'static [Hint] {
         if self.queue_panel {
             &[
-                ("↑↓", "选择"),
-                ("Ctrl ↑↓", "调序"),
-                ("Del", "清空"),
-                ("Esc", "返回"),
+                ("↑↓", tr::select),
+                ("Ctrl ↑↓", tr::reorder),
+                ("Del", tr::clear),
+                ("Esc", tr::back),
             ]
         } else if let Some(panel) = &self.panel {
             match panel {
-                Panel::Menu(_) => &[("↑↓", "选择操作"), ("Enter", "执行"), ("Esc", "返回")],
-                Panel::Form(_, _) => &[("Enter", "确认"), ("Esc", "取消")],
+                Panel::Menu(_) => &[
+                    ("↑↓", tr::select_action),
+                    ("Enter", tr::run),
+                    ("Esc", tr::back),
+                ],
+                Panel::Form(_, _) => &[("Enter", tr::confirm), ("Esc", tr::cancel)],
             }
         } else if self.total == 0
+            && !self.pending.contains(&0)
             && (self.search_error.is_some()
                 || !self.filter.query.terms.is_empty()
                 || self.filter.scope.alias.is_some())
         {
-            &[("Ctrl A", "全选搜索词"), ("Esc", "关闭")]
-        } else if self.total == 0 {
-            &[("Ctrl O", "导入"), ("Ctrl ,", "设置"), ("Esc", "关闭")]
+            &[("Ctrl A", tr::select_query), ("Esc", tr::close)]
+        } else if self.total == 0 && !self.pending.contains(&0) {
+            &[
+                ("Ctrl O", tr::import),
+                ("Ctrl ,", tr::settings),
+                ("Esc", tr::close),
+            ]
         } else if !self.selection.ids.is_empty() {
             &[
-                ("Enter", "合并"),
-                ("Ctrl Shift Enter", "逆序"),
-                ("Ctrl Q", "入队"),
-                ("Esc", "关闭"),
+                ("Enter", tr::combine),
+                ("Ctrl Shift Enter", tr::reverse),
+                ("Ctrl Q", tr::enqueue),
+                ("Esc", tr::close),
             ]
         } else if self
             .get(self.selected)
             .is_some_and(|r| r.kind == FormatKind::Image)
         {
             &[
-                ("Enter", "粘贴"),
-                ("Ctrl I", "贴图"),
-                ("Ctrl R", "识别"),
-                ("F3", "预览"),
-                ("Esc", "关闭"),
+                ("Enter", tr::paste),
+                ("Ctrl I", tr::overlay),
+                ("Ctrl R", tr::recognize),
+                ("F3", tr::preview),
+                ("Esc", tr::close),
             ]
         } else if self.get(self.selected).is_some_and(|r| !r.kind.is_text()) {
             &[
-                ("↑↓", "选择"),
-                ("Enter", "粘贴"),
-                ("Ctrl Enter", "仅复制"),
-                ("Esc", "关闭"),
+                ("↑↓", tr::select),
+                ("Enter", tr::paste),
+                ("Ctrl Enter", tr::copy),
+                ("Esc", tr::close),
             ]
         } else if self.config.plain_text {
             &[
-                ("Enter", "纯文本"),
-                ("Alt Enter", "原样"),
-                ("Ctrl Enter", "仅复制"),
-                ("Esc", "关闭"),
+                ("Enter", tr::plain),
+                ("Alt Enter", tr::original),
+                ("Ctrl Enter", tr::copy),
+                ("Esc", tr::close),
             ]
         } else {
             &[
-                ("↑↓", "选择"),
-                ("Enter", "粘贴"),
-                ("Shift Enter", "纯文本"),
-                ("Ctrl Enter", "仅复制"),
-                ("Esc", "关闭"),
+                ("↑↓", tr::select),
+                ("Enter", tr::paste),
+                ("Shift Enter", tr::plain),
+                ("Ctrl Enter", tr::copy),
+                ("Esc", tr::close),
             ]
         }
     }
 
-    pub(super) fn footer(&self, width: Pixels, cx: &Context<Self>) -> Div {
+    pub(super) fn footer(&self, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let status = if self.paused {
-            "已暂停".into()
+        let status: String = if self.paused {
+            tr::paused().into()
         } else if self.pending.contains(&0) {
-            "正在搜索…".into()
+            tr::searching().into()
         } else if self.selection.waiting {
-            "选择中…".into()
+            tr::selecting().into()
         } else if !self.selection.ids.is_empty() {
-            format!("已选 {} 条", self.selection.ids.len())
+            tr::selected(self.selection.ids.len())
         } else if !self.queue.entries().is_empty() {
-            format!("队列 {} 条", self.queue.entries().len())
+            tr::queued(self.queue.entries().len())
         } else if self.total == 0 {
-            "0 条".into()
+            tr::empty_count().into()
         } else {
-            format!("{} / {} 条", self.selected + 1, self.total)
+            tr::position(self.selected + 1, self.total)
         };
         let hints = self.hints();
-        let compact = width < px(540.);
+        let measure = |text: SharedString, font| {
+            let run = TextRun {
+                len: text.len(),
+                font,
+                ..Default::default()
+            };
+            window
+                .text_system()
+                .shape_line(text, px(11.), &[run], None)
+                .width
+                .ceil()
+        };
+        let status: SharedString = status.into();
+        // Outer padding, border, status dot and gap. Each hint reserves its own leading gap.
+        let mut available =
+            window.viewport_size().width - px(40.) - measure(status.clone(), design::mono());
         div()
             .flex()
             .items_center()
@@ -292,7 +336,7 @@ impl QuickPasteWindow {
             .gap(px(12.))
             .border_t_1()
             .border_color(t.border)
-            .bg(t.muted.opacity(0.65))
+            .bg(t.muted)
             .text_color(t.muted_foreground)
             .text_size(px(11.))
             .line_height(px(16.))
@@ -311,13 +355,29 @@ impl QuickPasteWindow {
                             .rounded_full()
                             .bg(if self.paused { t.warning } else { t.success }),
                     )
-                    .child(div().truncate().font(design::mono()).child(status)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font(design::mono())
+                            .child(status),
+                    ),
             )
             .children(
                 hints
                     .iter()
-                    .filter(|(k, _)| !compact || matches!(*k, "Enter" | "Esc" | "Ctrl O" | "↑↓"))
-                    .map(|&(key, label)| {
+                    .map(|&(key, label)| (key, label()))
+                    .filter(|&(key, label)| {
+                        let width = px(12. + GRID * 3. + 2.)
+                            + measure(key.into(), design::mono())
+                            + measure(label.into(), design::ui());
+                        if width > available {
+                            return false;
+                        }
+                        available -= width;
+                        true
+                    })
+                    .map(|(key, label)| {
                         div()
                             .flex()
                             .items_center()
@@ -329,7 +389,7 @@ impl QuickPasteWindow {
                                     .border_color(t.border)
                                     .bg(t.background)
                                     .px(px(GRID))
-                                    .rounded(px(SMALL))
+                                    .rounded(px(4.))
                                     .text_color(t.foreground)
                                     .font(design::mono())
                                     .child(key),
@@ -398,59 +458,29 @@ impl QuickPasteWindow {
             .gap(px(12.))
             .text_size(px(13.))
             .text_color(t.muted_foreground);
-        if self.pending.contains(&0) {
-            return shell.into_any_element();
-        }
         let fresh = self.empty_history();
         let candidate = self
             .migration
             .candidate
             .as_ref()
             .filter(|_| fresh && self.migration.progress.is_none());
-        let (icon, title, detail) = if let Some(error) = &self.search_error {
-            (IconName::CircleAlert, "请检查搜索条件", error.as_str())
+        let error = self.search_error.as_ref().map(super::SearchError::message);
+        let (icon, title, detail) = if let Some(error) = error.as_deref() {
+            (IconName::CircleAlert, tr::check_search(), error)
         } else if self.migration.running && fresh {
-            (
-                IconName::HardDrive,
-                "正在导入历史",
-                "可以关闭窗口，导入将继续在后台运行",
-            )
+            (IconName::HardDrive, tr::importing(), tr::importing_hint())
         } else if candidate.is_some() {
-            (
-                IconName::HardDrive,
-                "发现本机 Ditto 历史",
-                "请先退出 Ditto。导入只读访问源库，保留分组和原始格式。",
-            )
+            (IconName::HardDrive, tr::detected(), tr::detected_hint())
         } else if self.paused && fresh {
-            (
-                IconName::Pause,
-                "剪贴板监听已暂停",
-                "从托盘菜单恢复监听后，新复制的内容会出现在这里",
-            )
+            (IconName::Pause, tr::capture_paused(), tr::resume_hint())
         } else if fresh {
-            (
-                IconName::Inbox,
-                "从第一次复制开始",
-                "复制文本、图片或文件，或从 Ditto 导入以往的记录",
-            )
+            (IconName::Inbox, tr::first_clip(), tr::first_hint())
         } else if self.filter.scope.alias.is_some() {
-            (
-                IconName::Search,
-                "没有匹配的别名",
-                "用 F4 为常用条目设置快捷别名",
-            )
+            (IconName::Search, tr::no_alias(), tr::alias_hint())
         } else if self.filter.query.terms.is_empty() {
-            (
-                IconName::FolderOpen,
-                "分组还是空的",
-                "在全部历史中选择条目，按 Ctrl+M 移入分组",
-            )
+            (IconName::FolderOpen, tr::empty_group(), tr::group_hint())
         } else {
-            (
-                IconName::Search,
-                "没有匹配的记录",
-                "试试更短的关键词，或按字段搜索，如 note:备注、alias:签名、keep:true",
-            )
+            (IconName::Search, tr::no_results(), tr::search_hint())
         };
         let button = |label| action_button(label, ButtonStyle::Normal, cx);
         shell
@@ -469,15 +499,30 @@ impl QuickPasteWindow {
                             .rounded(px(12.))
                             .bg(t.popover)
                     })
-                    .child(Icon::new(icon).with_size(px(28.)).text_color(t.primary))
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .size(px(56.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(16.))
+                            .bg(t.list_active)
+                            .child(Icon::new(icon).with_size(px(27.)).text_color(t.primary)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.foreground)
                             .child(title),
                     )
-                    .child(div().text_center().child(detail.to_owned()))
+                    .child(
+                        div()
+                            .max_w(px(360.))
+                            .line_height(px(20.))
+                            .text_center()
+                            .child(detail.to_owned()),
+                    )
                     .when_some(candidate, |d, path| {
                         let path = path.clone();
                         let label = path.display().to_string();
@@ -499,23 +544,32 @@ impl QuickPasteWindow {
                             div()
                                 .flex()
                                 .items_center()
+                                .max_w_full()
+                                .flex_wrap()
+                                .justify_center()
                                 .gap(px(8.))
                                 .when_some(candidate, |d, path| {
                                     let path = path.clone();
                                     d.child(
-                                        action_button("只读导入", ButtonStyle::Primary, cx)
-                                            .on_click(cx.listener(move |this, _, _, _| {
+                                        action_button(
+                                            tr::readonly_import(),
+                                            ButtonStyle::Primary,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, _| {
                                                 let _ = this.ui.try_send(Message::ImportDetected(
                                                     path.clone(),
                                                 ));
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 })
                                 .child(if fresh {
                                     button(if candidate.is_some() {
-                                        "选择其他数据库"
+                                        tr::other_database()
                                     } else {
-                                        "选择 Ditto.db…"
+                                        tr::choose_database()
                                     })
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
@@ -523,7 +577,7 @@ impl QuickPasteWindow {
                                         },
                                     ))
                                 } else {
-                                    button("清除筛选").on_click(cx.listener(
+                                    button(tr::clear_filters()).on_click(cx.listener(
                                         |this, _, window, cx| this.switch(None, window, cx),
                                     ))
                                 }),
@@ -531,5 +585,37 @@ impl QuickPasteWindow {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FormatKind, Query, Term, filter_label, tr};
+
+    #[test]
+    fn chips_keep_search_values_and_source_term_indices() {
+        let source = r#"draft group:"工作 Docs" pin:false type:image keep:true"#;
+        let query = Query::parse(source).unwrap();
+        let chips: Vec<_> = query
+            .terms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, term)| filter_label(term).map(|label| (i, label)))
+            .collect();
+        assert_eq!(chips.len(), 4);
+        assert!(chips[0].1.ends_with("工作 Docs"));
+        assert_eq!(chips[1].1, tr::filter_unpinned());
+        assert!(chips[2].1.ends_with(tr::type_image()));
+        assert_eq!(chips[3].1, tr::keep());
+        let removed = Query::remove_term(source, chips[1].0).unwrap();
+        assert_eq!(
+            Query::parse(&removed).unwrap().terms,
+            [
+                Term::Text("draft".into()),
+                Term::Group("工作 Docs".into()),
+                Term::Kind(FormatKind::Image),
+                Term::Keep(true),
+            ]
+        );
     }
 }

@@ -6,6 +6,7 @@ mod config;
 pub mod drag;
 pub mod drop_files;
 mod hotkeys;
+mod i18n;
 pub mod ocr;
 mod popup;
 mod pump;
@@ -26,7 +27,7 @@ use clip_core::model::ClipItem;
 use thiserror::Error;
 
 pub use clipboard::PasteGuard;
-pub use config::{Colors, Config, Hotkey, PasteKeys, PasteRule, ThemeMode};
+pub use config::{Colors, Config, Hotkey, PasteKeys, PasteRule, ThemeMode, resolve_language};
 pub use popup::{Anchor, Popup, show_error};
 pub use pump::Controls;
 pub use target::{Placement, Target, enable_dpi, process_permissions, snapshot};
@@ -36,15 +37,15 @@ use worker::Work;
 pub enum Error {
     #[error("Windows: {0}")]
     Win(#[from] windows::core::Error),
-    #[error("configuration: {0}")]
+    #[error("{}: {}", i18n::configuration(), .0)]
     Config(String),
     #[error("{0}")]
     Invalid(&'static str),
-    #[error("clipboard still busy after 10 attempts")]
+    #[error("{}", i18n::busy())]
     Busy,
-    #[error("cannot start worker: {0}")]
+    #[error("{}: {}", i18n::no_worker(), .0)]
     Thread(#[from] std::io::Error),
-    #[error("Windows daemon stopped")]
+    #[error("{}", i18n::stopped())]
     Stopped,
 }
 
@@ -84,11 +85,11 @@ impl PasteOutcome {
     pub fn notice(self) -> Option<&'static str> {
         match self {
             Self::Sent | Self::Copied => None,
-            Self::Elevated => Some("目标为管理员窗口，已写入剪贴板，请手动粘贴"),
-            Self::FocusLost => Some("原窗口或输入焦点已变化，已停止自动粘贴"),
-            Self::ModifiersHeld => Some("修饰键仍按下，已写入剪贴板，请手动粘贴"),
-            Self::InputBlocked => Some("系统阻止自动输入，已写入剪贴板，请手动粘贴"),
-            Self::ClipboardChanged => Some("剪贴板已变化，已停止自动粘贴"),
+            Self::Elevated => Some(i18n::elevated()),
+            Self::FocusLost => Some(i18n::focus_lost()),
+            Self::ModifiersHeld => Some(i18n::held()),
+            Self::InputBlocked => Some(i18n::blocked()),
+            Self::ClipboardChanged => Some(i18n::paste_changed()),
         }
     }
 }

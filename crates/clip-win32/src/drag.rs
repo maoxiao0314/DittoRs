@@ -18,7 +18,7 @@ use windows::{
     core::Owned,
 };
 
-use crate::{Error, Result, clipboard};
+use crate::{Error, Result, clipboard, i18n};
 
 struct Apartment;
 
@@ -49,7 +49,7 @@ fn descriptor(id: u16) -> FORMATETC {
 
 fn data_object(item: &ClipItem) -> Result<IDataObject> {
     if item.formats.is_empty() {
-        return Err(Error::Invalid("没有可拖出的格式"));
+        return Err(Error::Invalid(i18n::drag_empty()));
     }
     // SAFETY: The Shell provides IDataObject in the current STA, with no initial PIDLs.
     let object: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };

@@ -1,8 +1,9 @@
+use crate::i18n as t;
 use std::{sync::Arc, time::Duration};
 
 use async_channel::Sender;
 use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable},
+    component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
     *,
 };
 
@@ -50,7 +51,7 @@ pub async fn pin(
     let (handle, _) = cx
         .update(|cx| {
             gpui_kit::open_window(popup_options(320., 240.), cx, move |window, cx| {
-                window.set_window_title("DittoRs 贴图");
+                window.set_window_title(t::pin_title());
                 cx.new(|cx: &mut Context<PinOverlayWindow>| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
@@ -67,6 +68,7 @@ pub async fn pin(
                         ui,
                         focus,
                         alpha: 255,
+                        title: t::pin_title(),
                     }
                 })
             })
@@ -81,6 +83,7 @@ struct PinOverlayWindow {
     ui: Sender<Message>,
     focus: FocusHandle,
     alpha: u8,
+    title: &'static str,
 }
 
 // Derive both edges from the source, so repeated wheel steps never distort the aspect ratio.
@@ -163,9 +166,14 @@ impl PinOverlayWindow {
 }
 
 impl Render for PinOverlayWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.title != t::pin_title() {
+            self.title = t::pin_title();
+            window.set_window_title(self.title);
+        }
         div()
             .id("pin")
+            .tooltip(|window, cx| Tooltip::new(t::pin_hint()).build(window, cx))
             .size_full()
             .bg(cx.theme().background)
             .track_focus(&self.focus)
@@ -204,6 +212,13 @@ pub struct Hud {
 }
 
 impl Hud {
+    pub fn dismiss(&mut self, cx: &mut AsyncApp) {
+        self.timeout = None;
+        if let Some((handle, _)) = self.active.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     pub async fn show(&mut self, text: String, warning: bool, cx: &mut AsyncApp) -> Result<()> {
         let units: u32 = text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
         let width = (units.saturating_mul(8).saturating_add(56)).clamp(160, 392);

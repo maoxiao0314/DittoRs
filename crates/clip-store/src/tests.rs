@@ -1,4 +1,5 @@
 use super::*;
+use clip_core::model::ClipLabel;
 use clip_core::{model::FormatKind, query::Query};
 
 fn search(reader: &Reader, query: &str) -> SearchResult {
@@ -341,8 +342,9 @@ fn history_pages_share_query_semantics_and_load_only_on_demand() -> Result<()> {
     let page = reader.history_in(&all, &scope, 0, 3)?;
     assert!(page[0].sticky);
     assert_eq!(page[1].id, inserted[1]);
-    assert!(page[2].preview.starts_with("中文 摘要"));
-    assert!(page[2].preview.chars().count() <= 160);
+    assert!(
+        matches!(&page[2].preview, ClipLabel::Text(text) if text.starts_with("中文 摘要") && text.chars().count() <= 160)
+    );
     assert_eq!(page[2].source_app.as_deref(), Some("Code.exe"));
     let stats = reader.stats()?;
     store.record_uses(&[inserted[0]], 200)?;
@@ -368,9 +370,9 @@ fn queue_labels_keep_selection_order_without_loading_blob_content() -> Result<()
     assert_eq!(
         db.queue_labels(&[ids[1], ids[0], ids[1]])?,
         [
-            (ids[1], "尾".into()),
-            (ids[0], "首 行".into()),
-            (ids[1], "尾".into())
+            (ids[1], ClipLabel::Text("尾".into())),
+            (ids[0], ClipLabel::Text("首 行".into())),
+            (ids[1], ClipLabel::Text("尾".into()))
         ]
     );
     assert!(db.queue_labels(&[ids[1], -1]).is_err());
@@ -478,10 +480,14 @@ fn history_uses_image_dimensions_and_first_file_when_text_is_empty() -> Result<(
     let scope = Scope::default();
     let reader = store.reader()?;
     let page = reader.history_in(&Query::parse("type:img").unwrap(), &scope, 0, 1)?;
-    assert_eq!(page[0].preview, "图片 · 640 × 480");
+    assert_eq!(page[0].preview, ClipLabel::Image(640, 480));
+    assert_eq!(
+        store.queue_labels(&inserted[..1])?[0].1,
+        ClipLabel::Kind(FormatKind::Image)
+    );
     assert_eq!(page[0].kind, FormatKind::Image);
     let page = reader.history_in(&Query::parse("file:二").unwrap(), &scope, 0, 1)?;
-    assert_eq!(page[0].preview, "一.txt");
+    assert_eq!(page[0].preview, ClipLabel::Text("一.txt".into()));
     assert_eq!(store.load(inserted[1])?.file_paths, ["一.txt", "二.txt"]);
     Ok(())
 }

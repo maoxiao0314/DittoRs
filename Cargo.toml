@@ -61,6 +61,14 @@ tempfile = "3"
 tar = { version = "0.4.46", default-features = false }
 clap = { version = "4", features = ["derive"] }
 
+# Bundle icons even when a dev build runs away from Cargo's source directory.
+# RustEmbed and its generated code must select the same static asset representation.
+[profile.dev.package.gpui-kit-assets]
+debug-assertions = false
+
+[profile.dev.package.rust-embed]
+debug-assertions = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
