@@ -202,8 +202,27 @@ pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
     if let Some(index) = patterns.matches(text).iter().next() {
         return Some(RULES[index].0);
     }
-    text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+' | '/'))
-        .any(high_entropy)
+    let separator = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+' | '/');
+    let mut variable = false;
+    text.split_inclusive(separator)
+        .any(|part| {
+            let token = part.trim_end_matches(separator);
+            let shell = variable;
+            variable = part.ends_with('$');
+            if token.len() < 32 {
+                return false;
+            }
+            // Slash is also Base64. Require path context before testing components separately.
+            let path = (shell && token.contains('/'))
+                || ["/mnt/", "/usr/", "/home/", "/opt/", "/var/"]
+                    .iter()
+                    .any(|root| token.starts_with(root));
+            if path {
+                token.split('/').any(high_entropy)
+            } else {
+                high_entropy(token)
+            }
+        })
         .then_some(SensitiveKind::HighEntropy)
 }
 
@@ -387,6 +406,43 @@ mod tests {
         }
         assert_eq!(detect_sensitive("reset_password_button=true"), None);
         assert_eq!(detect_sensitive("password: help"), None);
+    }
+
+    #[test]
+    fn browser_shell_commands_are_not_credentials() {
+        for command in [
+            r#"EXE="$(wslpath -w "$PWD/target/x86_64-pc-windows-msvc/release/dittors.exe")""#,
+            r#"powershell.exe -NoProfile -Command "$d = Join-Path $env:TEMP 'sample'; New-Item $d""#,
+            r#"export PATH="/mnt/c/ProgramFiles/PowerShell/7/bin:/usr/local/bin:$PATH""#,
+            r#"export PATH="$PROJECT_ROOT/Artifacts/Windows/x86_64-pc-windows-msvc/bin:$PATH""#,
+            "KEY=value",
+        ] {
+            assert_eq!(detect_sensitive(command), None, "{command}");
+            assert!(
+                crate::privacy::classify(
+                    Box::new(ClipItem::text(command)),
+                    crate::privacy::SensitivePolicy::Skip
+                )
+                .is_ok()
+            );
+        }
+        let token = ('A'..='Z').chain('0'..='5').collect::<String>();
+        for command in [
+            format!("KEY={token}"),
+            format!("curl /api/keys/{token}/get"),
+        ] {
+            assert_eq!(detect_sensitive(&command), Some(SensitiveKind::HighEntropy));
+        }
+    }
+
+    #[test]
+    fn anonymous_slash_tokens_are_not_shell_paths() {
+        for token in [
+            "/g9pBExM7QaZ/AFtKvcr3+2YzX8ujR4nL",
+            "ACD/9pBExM7QaZ/AFtKvcr3+2YzX8ujR4nL",
+        ] {
+            assert_eq!(detect_sensitive(token), Some(SensitiveKind::HighEntropy));
+        }
     }
 
     #[test]
