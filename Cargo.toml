@@ -6,6 +6,7 @@ members = [
     "crates/clip-migrate",
     "crates/clip-platform",
     "crates/clip-win32",
+    "crates/clip-linux",
     "crates/clip-cli",
     "crates/clip-app",
 ]
@@ -29,6 +30,18 @@ clip-store = { path = "crates/clip-store" }
 clip-migrate = { path = "crates/clip-migrate" }
 clip-platform = { path = "crates/clip-platform" }
 clip-win32 = { path = "crates/clip-win32" }
+clip-linux = { path = "crates/clip-linux" }
+
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
+async-signal = "0.2"
+futures-lite = "2.7"
+rustix = { version = "1.1", features = ["event", "pipe", "fs", "process"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+x11rb = { version = "0.13.2", features = ["xfixes", "randr", "xtest"] }
+xkeysym = "0.2"
+zbus = "5.19"
 
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 async-channel = "2.5"

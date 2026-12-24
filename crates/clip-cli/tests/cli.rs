@@ -8,12 +8,19 @@ fn cli() -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    cli()
-        .arg("--data-dir")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap()
+    let mut cmd = cli();
+    #[cfg(target_os = "linux")]
+    if args.first() == Some(&"doctor") {
+        cmd.env("XDG_CONFIG_HOME", dir)
+            .env("XDG_RUNTIME_DIR", dir)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        if std::env::var("DITTORS_TEST_X11").as_deref() != Ok("1") {
+            cmd.env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("WAYLAND_SOCKET");
+        }
+    }
+    cmd.arg("--data-dir").arg(dir).args(args).output().unwrap()
 }
 
 fn success(dir: &Path, args: &[&str]) -> String {
@@ -226,6 +233,15 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
     let ok = success(dir, &["doctor"]);
     assert!(ok.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
     assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=4 orphans=0"));
+    #[cfg(target_os = "linux")]
+    if std::env::var("DITTORS_TEST_X11").as_deref() == Ok("1") {
+        assert!(ok.contains("host=linux session=x11 listener=true"), "{ok}");
+        assert!(ok.contains("clipboard_protocol=XFixes"));
+        assert!(
+            ok.contains("global_hotkeys=true auto_paste=true offline_ocr=false"),
+            "{ok}"
+        );
+    }
     std::fs::write(dir.join("history.db"), b"bad").unwrap();
     assert!(!run(dir, &["doctor"]).status.success());
 }
@@ -290,4 +306,80 @@ fn jsonl_round_trip_keeps_text_out_of_reports_and_respects_out() {
     assert!(success(&dest, &["search", "中文"]).contains("returned=3 "));
     let retry = success(&dest, &["import-jsonl", path, "--limit", "2"]);
     assert!(retry.contains("existing=2 "));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let lock = std::fs::File::create(dir.join(".dittors.lock")).unwrap();
+    lock.try_lock().unwrap();
+    for backend in ["x11", "wayland"] {
+        let out = cli()
+            .env_clear()
+            .env("DITTORS_LINUX_BACKEND", backend)
+            .env("XDG_CONFIG_HOME", dir)
+            .env("XDG_RUNTIME_DIR", dir)
+            .arg("--data-dir")
+            .arg(dir)
+            .arg("doctor")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report = String::from_utf8(out.stdout).unwrap();
+        assert!(report.contains("storage=uninitialized"));
+        assert!(report.contains("instance_running=true"));
+        assert!(report.contains("login_startup=false"));
+        assert!(report.contains(&format!(
+            "host=linux session={backend} listener=false tray=false"
+        )));
+        assert!(report.contains("clipboard_protocol=unavailable reason="));
+        assert!(report.contains("global_hotkeys=false auto_paste=false offline_ocr=false"));
+        assert_eq!(report.contains("dittors --toggle"), backend == "wayland");
+        assert!(!report.contains("registered=true"));
+    }
+    assert!(!dir.join("history.db").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_profile_precedence_is_explicit_env_portable_xdg_then_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let exe = root.join("dittors-cli");
+    std::fs::copy(cli().get_program(), &exe).unwrap();
+    let check = |env: &[(&str, &str)], args: &[&str], expected: &str| {
+        let mut cmd = Command::new(&exe);
+        cmd.env_clear().current_dir(root).env("HOME", root);
+        for &(key, value) in env {
+            cmd.env(key, root.join(value));
+        }
+        let output = cmd.args(args).arg("doctor").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let line = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            line.lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("data_dir={expected}")),
+            "{line}"
+        );
+    };
+    let xdg = ("XDG_DATA_HOME", "xdg");
+    let data = ("DITTORS_DATA_DIR", "env");
+    check(
+        &[],
+        &[],
+        root.join(".local/share/dittors").to_str().unwrap(),
+    );
+    check(&[xdg], &[], root.join("xdg/dittors").to_str().unwrap());
+    std::fs::write(root.join("portable.flag"), "").unwrap();
+    check(&[xdg], &[], root.join("data").to_str().unwrap());
+    check(&[xdg, data], &[], root.join("env").to_str().unwrap());
+    check(&[xdg, data], &["--data-dir", "explicit"], "explicit");
 }

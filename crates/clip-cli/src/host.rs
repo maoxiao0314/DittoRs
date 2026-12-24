@@ -53,6 +53,44 @@ impl Options {
 }
 
 fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let session = if Host::wayland() { "wayland" } else { "x11" };
+        writeln!(
+            io::stdout(),
+            "host=linux session={session} listener={} tray={}",
+            status.session,
+            status.tray
+        )?;
+        match Host::protocol() {
+            Ok(name) => writeln!(io::stdout(), "clipboard_protocol={name}")?,
+            Err(error) => writeln!(
+                io::stdout(),
+                "clipboard_protocol=unavailable reason={error}"
+            )?,
+        }
+        let caps = Host::capabilities();
+        writeln!(
+            io::stdout(),
+            "global_hotkeys={} auto_paste={} offline_ocr={}",
+            caps.global_hotkeys && status.session,
+            caps.auto_paste,
+            caps.offline_ocr
+        )?;
+        if Host::wayland() {
+            writeln!(
+                io::stdout(),
+                "shortcut_hint=Bind dittors --toggle in the compositor settings."
+            )?;
+        } else if status.session {
+            writeln!(
+                io::stdout(),
+                "hotkey={hotkey} registered={}",
+                status.hotkey_error.is_none()
+            )?;
+        }
+    }
+    #[cfg(windows)]
     writeln!(
         io::stdout(),
         "host=windows dpi=PerMonitorV2 listener=true tray={} wts={} hotkey={hotkey} registered={}",
@@ -66,44 +104,64 @@ fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub fn profile(dir: &Path) -> io::Result<()> {
+    match Host::instance_running(dir) {
+        Ok(running) => writeln!(io::stdout(), "instance_running={running}")?,
+        Err(error) => writeln!(io::stdout(), "instance_running=unknown reason={error}")?,
+    }
+    match Host::startup_installed() {
+        Ok(enabled) => writeln!(io::stdout(), "login_startup={enabled}")?,
+        Err(error) => writeln!(io::stdout(), "login_startup=unknown reason={error}")?,
+    }
+    Ok(())
+}
+
 pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
-    let (elevated, integrity) = Host::process_permissions()?;
-    writeln!(
-        io::stdout(),
-        "permissions elevated={elevated} integrity_rid={integrity}"
-    )?;
-    if Host::CAPABILITIES.offline_ocr {
-        let languages = std::thread::Builder::new()
-            .name("ocr-probe".into())
-            .spawn(Host::installed_languages)?
-            .join()
-            .map_err(|_| "OCR probe failed")?;
-        match languages {
-            Ok(tags) => writeln!(
-                io::stdout(),
-                "ocr_enabled={} ocr_available={} ocr_languages={}",
-                config.ocr_enabled,
-                !tags.is_empty(),
-                tags.join(",")
-            )?,
-            Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
+    #[cfg(windows)]
+    {
+        let (elevated, integrity) = Host::process_permissions()?;
+        writeln!(
+            io::stdout(),
+            "permissions elevated={elevated} integrity_rid={integrity}"
+        )?;
+        if Host::capabilities().offline_ocr {
+            let languages = std::thread::Builder::new()
+                .name("ocr-probe".into())
+                .spawn(Host::installed_languages)?
+                .join()
+                .map_err(|_| "OCR probe failed")?;
+            match languages {
+                Ok(tags) => writeln!(
+                    io::stdout(),
+                    "ocr_enabled={} ocr_available={} ocr_languages={}",
+                    config.ocr_enabled,
+                    !tags.is_empty(),
+                    tags.join(",")
+                )?,
+                Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
+            }
         }
     }
     let Diagnostics { status, conflicts } = Host::probe(&config)?;
     registrations(config.hotkey, &status)?;
-    for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
-        let Some(key) = config.shortcut(action) else {
-            continue;
-        };
-        let name = action.name();
-        let conflict = conflicts.get(&action);
-        writeln!(
-            io::stdout(),
-            "{name}_hotkey={key} registered={}",
-            conflict.is_none()
-        )?;
-        if let Some(reason) = conflict {
-            writeln!(io::stdout(), "{name}_hotkey_conflict={reason}")?;
+    let caps = Host::capabilities();
+    let available = cfg!(windows) || status.session;
+    if caps.global_hotkeys && available {
+        for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
+            let Some(key) = config.shortcut(action) else {
+                continue;
+            };
+            let name = action.name();
+            let conflict = conflicts.get(&action);
+            writeln!(
+                io::stdout(),
+                "{name}_hotkey={key} registered={}",
+                conflict.is_none()
+            )?;
+            if let Some(reason) = conflict {
+                writeln!(io::stdout(), "{name}_hotkey_conflict={reason}")?;
+            }
         }
     }
     writeln!(
@@ -114,7 +172,7 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
         config.policy.max_total_bytes,
         config.plain_text
     )?;
-    if Host::CAPABILITIES.foreground_app_detection {
+    if caps.foreground_app_detection && available {
         match Target::snapshot() {
             Ok(target) => {
                 let rect = target.placement(640, 480)?;
@@ -137,10 +195,11 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    #[cfg(windows)]
     if status.hotkey_error.is_some()
         || !conflicts.is_empty()
         || !status.session
-        || (Host::CAPABILITIES.system_tray && !status.tray)
+        || (caps.system_tray && !status.tray)
     {
         return Err("Windows registration incomplete".into());
     }
@@ -152,10 +211,20 @@ pub fn watch(
     action: Action,
     seconds: Option<NonZeroU32>,
 ) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    if Host::wayland() && action != Action::Inspect {
+        return Err(
+            "Wayland does not support global hotkey replay. Use --on-hotkey inspect.".into(),
+        );
+    }
     let hotkey = config.hotkey;
     let mut daemon = Host::watch(config)?;
     daemon.stop_on_ctrl_c()?;
     registrations(hotkey, daemon.status())?;
+    #[cfg(target_os = "linux")]
+    if !daemon.status().session {
+        return Err("Clipboard monitoring is unavailable in this session.".into());
+    }
     let events = daemon.take_events()?;
     writeln!(
         io::stdout(),
@@ -220,7 +289,7 @@ pub fn watch(
                         target,
                         item,
                         PasteGuard::replay(sequence),
-                        Host::CAPABILITIES.paste_mode(mode),
+                        Host::capabilities().paste_mode(mode),
                         || Ok(()),
                     )?;
                 } else if action != Action::Inspect {

@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+use clip_linux::Linux as Host;
+#[cfg(not(any(windows, target_os = "linux")))]
 use clip_platform::{Platform as _, unsupported::Unsupported as Host};
 #[cfg(target_os = "windows")]
 use clip_win32::Windows as Host;
@@ -36,14 +38,14 @@ enum Command {
     Backup { archive: PathBuf },
     /// Verify and restore a trusted .tar into a new or empty data directory.
     Restore { archive: PathBuf },
-    /// Check SQLite, blob integrity and Windows registrations and permissions.
+    /// Check SQLite, blob integrity and desktop services.
     Doctor {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         #[command(flatten)]
         settings: host::Options,
     },
     /// Watch new clipboard updates. Only metadata is printed, nothing is persisted.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     WatchStdout {
         #[command(flatten)]
         settings: host::Options,
@@ -169,7 +171,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?)?,
         Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?)?,
         Command::Doctor {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             settings,
         } => {
             writeln!(
@@ -182,9 +184,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             if let Err(e) = &health {
                 let _ = writeln!(io::stderr(), "storage_error={e}");
             }
-            #[cfg(windows)]
-            host::doctor(settings.load(&dir)?)?;
-            #[cfg(not(windows))]
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let config = settings.load(&dir)?;
+                #[cfg(target_os = "linux")]
+                host::profile(&dir)?;
+                host::doctor(config)?;
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             if !Host::CAPABILITIES.clipboard_monitoring {
                 writeln!(
                     io::stdout(),
@@ -194,7 +201,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             health?;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         Command::WatchStdout {
             settings,
             on_hotkey,
