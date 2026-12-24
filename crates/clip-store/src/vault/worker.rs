@@ -3,7 +3,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
@@ -11,10 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Vault, VaultError};
+use super::{
+    Vault, VaultError,
+    ipc::{Client, Process, Spawn},
+};
+
 use crate::i18n;
 use clip_core::privacy::{Secret, SensitivePolicy};
 use zeroize::Zeroizing;
+
+clip_core::messages! {
+    degraded => "Vault protection is reduced. The operating system denied process or key memory protection.", "保险库防护已降级，操作系统拒绝了进程或密钥内存保护。";
+}
 
 pub enum Update {
     State(State),
@@ -40,11 +48,16 @@ pub struct Permit {
     pub generation: u64,
     revoked: Arc<AtomicBool>,
     deadline: Option<Instant>,
+    process: Option<Weak<Process>>,
 }
 
 impl Permit {
     pub fn valid(&self) -> bool {
-        !self.revoked.load(Ordering::Acquire) && self.deadline.is_none_or(|at| Instant::now() < at)
+        self.process
+            .as_ref()
+            .is_none_or(|weak| weak.upgrade().is_some_and(|process| process.running()))
+            && self.deadline.is_none_or(|at| Instant::now() < at)
+            && !self.revoked.load(Ordering::Acquire)
     }
 
     pub fn revoke(&self) {
@@ -65,6 +78,8 @@ struct Worker<F> {
     dir: PathBuf,
     emit: F,
     vault: Option<Vault>,
+    spawn: Option<Spawn>,
+    client: Option<Client>,
     generation: u64,
     revoked: Arc<AtomicBool>,
     temporary: BTreeMap<i64, Secret>,
@@ -85,6 +100,28 @@ pub fn start(
     ttl: Duration,
     timeout: Duration,
 ) -> io::Result<mpsc::Sender<Command>> {
+    start_with(dir, emit, ttl, timeout, None)
+}
+
+/// In the desktop app only the broker can create or unlock an encrypted vault.
+/// The worker retains a locked connection for listing and public-key capture.
+pub fn start_isolated(
+    dir: &Path,
+    emit: impl Fn(Update) + Send + 'static,
+    ttl: Duration,
+    timeout: Duration,
+    spawn: Spawn,
+) -> io::Result<mpsc::Sender<Command>> {
+    start_with(dir, emit, ttl, timeout, Some(spawn))
+}
+
+fn start_with(
+    dir: &Path,
+    emit: impl Fn(Update) + Send + 'static,
+    ttl: Duration,
+    timeout: Duration,
+    spawn: Option<Spawn>,
+) -> io::Result<mpsc::Sender<Command>> {
     let (tx, rx) = mpsc::channel();
     let dir = dir.to_owned();
     thread::Builder::new()
@@ -104,6 +141,8 @@ pub fn start(
                 dir,
                 emit,
                 vault,
+                spawn,
+                client: None,
                 generation: 0,
                 revoked: Arc::default(),
                 temporary: BTreeMap::new(),
@@ -117,10 +156,15 @@ pub fn start(
 }
 
 impl<F: Fn(Update)> Worker<F> {
-    fn remaining(&self) -> Option<Duration> {
-        self.vault
+    fn deadline(&self) -> Option<Instant> {
+        self.client
             .as_ref()
-            .and_then(Vault::deadline)
+            .map(|client| client.deadline)
+            .or_else(|| self.vault.as_ref().and_then(Vault::deadline))
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.deadline()
             .map(|at| at.saturating_duration_since(Instant::now()))
     }
 
@@ -136,6 +180,7 @@ impl<F: Fn(Update)> Worker<F> {
         self.revoked.store(true, Ordering::Release);
         self.revoked = Arc::default();
         self.generation += 1;
+        self.client = None;
         if let Some(vault) = &mut self.vault {
             vault.lock();
         }
@@ -149,12 +194,13 @@ impl<F: Fn(Update)> Worker<F> {
                     .and_then(|s| s.captured_at.checked_add(self.ttl))
                     .unwrap_or_else(Instant::now),
             ),
-            _ => self.vault.as_ref().and_then(Vault::deadline),
+            _ => self.deadline(),
         };
         Permit {
             generation: self.generation,
             revoked: self.revoked.clone(),
             deadline,
+            process: self.client.as_ref().map(|c| Arc::downgrade(&c.process)),
         }
     }
 
@@ -187,7 +233,11 @@ impl<F: Fn(Update)> Worker<F> {
             let count = self.temporary.len();
             self.temporary
                 .retain(|_, s| s.captured_at.elapsed() < self.ttl);
-            let expired = self.remaining() == Some(Duration::ZERO);
+            let expired = self.remaining() == Some(Duration::ZERO)
+                || self
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| !client.process.running());
             if expired {
                 self.lock();
             }
@@ -215,6 +265,20 @@ impl<F: Fn(Update)> Worker<F> {
         }
     }
 
+    fn touch(&mut self) -> Result<(), VaultError> {
+        if let Some(client) = &mut self.client {
+            let result = client.touch(self.timeout);
+            if result.is_err() {
+                self.lock();
+            }
+            return result;
+        }
+        self.vault
+            .as_mut()
+            .ok_or(VaultError::Locked)?
+            .touch(self.timeout)
+    }
+
     fn access(&mut self, id: i64) -> Result<Zeroizing<String>, VaultError> {
         if id < 0 {
             return self
@@ -224,8 +288,15 @@ impl<F: Fn(Update)> Worker<F> {
                 .map(|s| s.text.clone())
                 .ok_or(VaultError::Locked);
         }
-        let vault = self.vault.as_mut().ok_or(VaultError::Locked)?;
-        vault.touch(self.timeout)?;
+        self.touch()?;
+        if let Some(client) = &mut self.client {
+            let result = client.read(id);
+            if result.is_err() {
+                self.lock();
+            }
+            return result;
+        }
+        let vault = self.vault.as_ref().ok_or(VaultError::Locked)?;
         vault.with_entry(id, |data| {
             std::str::from_utf8(data)
                 .map(|text| Zeroizing::new(text.to_owned()))
@@ -289,7 +360,22 @@ impl<F: Fn(Update)> Worker<F> {
                 if self.remaining().is_some() || self.revoked.load(Ordering::Acquire) {
                     self.lock();
                 }
-                if let Some(vault) = &mut self.vault {
+                if let Some(spawn) = self.spawn {
+                    let (client, warn) = Client::unlock(
+                        spawn,
+                        &self.dir,
+                        self.vault.is_none() && !self.dir.join("vault.db").try_exists()?,
+                        password,
+                        self.timeout,
+                    )?;
+                    if self.vault.is_none() {
+                        self.vault = Some(Vault::open(&self.dir)?);
+                    }
+                    self.client = Some(client);
+                    if warn {
+                        (self.emit)(Update::Error(degraded().into()));
+                    }
+                } else if let Some(vault) = &mut self.vault {
                     vault.unlock(password.as_bytes(), self.timeout)?;
                 } else {
                     self.vault = Some(Vault::create(&self.dir, password.as_bytes(), self.timeout)?);
@@ -297,10 +383,8 @@ impl<F: Fn(Update)> Worker<F> {
             }
             Command::Lock => self.lock(),
             Command::Touch => {
-                if self.remaining().is_some_and(|left| !left.is_zero())
-                    && let Some(vault) = &mut self.vault
-                {
-                    vault.touch(self.timeout)?;
+                if self.remaining().is_some_and(|left| !left.is_zero()) {
+                    self.touch()?;
                 } else {
                     return Ok(());
                 }
@@ -329,6 +413,80 @@ mod tests {
             panic!("expected a masked state")
         };
         state
+    }
+
+    #[test]
+    fn failed_broker_start_never_creates_a_local_session() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let ttl = Duration::from_secs(30);
+        let tx = start_isolated(
+            dir.path(),
+            move |event| {
+                let _ = ui.send(event);
+            },
+            ttl,
+            ttl,
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+        )?;
+        let initial = state(&events);
+        tx.send(Command::Unlock(
+            initial.permit.generation,
+            Zeroizing::new("test".into()),
+        ))
+        .unwrap();
+        let failed = state(&events);
+        assert!(!failed.unlocked && !failed.initialized);
+        assert!(matches!(next(&events), Update::Error(_)));
+        assert!(!dir.path().join("vault.db").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_reauthentication_and_touch_cannot_undo_lock() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = mpsc::channel();
+        let ttl = Duration::from_secs(30);
+        let tx = start(
+            dir.path(),
+            move |event| {
+                let _ = ui.send(event);
+            },
+            ttl,
+            ttl,
+        )?;
+        let generation = state(&events).permit.generation;
+        let unlock = || Command::Unlock(generation, Zeroizing::new("test".into()));
+        tx.send(unlock()).unwrap();
+        let active = state(&events);
+        assert!(active.unlocked);
+        let gate = std::sync::Barrier::new(3);
+        thread::scope(|scope| {
+            for command in [Command::Touch, unlock(), Command::Lock] {
+                let tx = &tx;
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    tx.send(command).unwrap();
+                });
+            }
+        });
+        // This marker must follow all three commands in the actor's FIFO.
+        tx.send(Command::Capture(Secret::new(
+            "marker".into(),
+            SensitivePolicy::Ephemeral,
+        )))
+        .unwrap();
+        loop {
+            if let Update::State(after) = next(&events)
+                && after.ids == [-1]
+            {
+                assert!(!active.permit.valid());
+                assert!(!after.unlocked && after.permit.generation > generation);
+                break;
+            }
+        }
+        Ok(())
     }
 
     #[test]

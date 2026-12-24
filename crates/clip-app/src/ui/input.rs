@@ -7,6 +7,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::ActiveTheme;
 
+/// Use the same font IDs as the window, without its SharedString layout cache.
+pub(crate) struct PrivateText(pub std::sync::Arc<dyn PlatformTextSystem>);
+impl Global for PrivateText {}
+
 pub type InputState = Field;
 pub type TextareaState = Field;
 pub type Input = FieldView<false>;
@@ -143,6 +147,12 @@ impl Document {
             masked: self.masked,
             ..Self::default()
         };
+    }
+
+    fn take_secret(&mut self) -> Zeroizing<String> {
+        let secret = std::mem::take(&mut self.text);
+        self.reset(String::new());
+        secret
     }
 
     fn move_to(&mut self, pos: usize, extend: bool) {
@@ -449,7 +459,16 @@ impl Field {
         self.doc.reset(v.into());
         self.changed(false, w, cx);
     }
-    fn clear_secret(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn take_secret(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Zeroizing<String> {
+        let secret = self.doc.take_secret();
+        self.changed(false, w, cx);
+        secret
+    }
+    pub(crate) fn clear_secret(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.doc.text.zeroize();
         self.set_value(String::new(), w, cx);
     }
@@ -1173,6 +1192,22 @@ mod tests {
         assert!(doc.text.is_empty() && doc.masked);
         assert_eq!(doc.cursor, Cursor::at(0));
         assert_eq!(doc.marked, None);
+    }
+
+    #[test]
+    fn masked_submit_moves_the_only_buffer_and_resets_preedit() {
+        let mut doc = Document {
+            masked: true,
+            ..Default::default()
+        };
+        doc.edit(None, "口令🔒", true, None);
+        let allocation = doc.text.as_ptr();
+        let secret = doc.take_secret();
+        assert_eq!(secret.as_ptr(), allocation);
+        assert_eq!(secret.as_str(), "口令🔒");
+        assert!(doc.text.is_empty() && doc.masked);
+        assert_eq!(doc.cursor, Cursor::default());
+        assert!(doc.marked.is_none() && !doc.history(false));
     }
 
     #[test]

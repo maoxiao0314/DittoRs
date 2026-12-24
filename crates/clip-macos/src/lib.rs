@@ -1,5 +1,6 @@
 #![cfg(target_os = "macos")]
 
+pub mod broker;
 mod daemon;
 mod desktop;
 mod hotkeys;

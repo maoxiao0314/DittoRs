@@ -22,7 +22,7 @@ futures-lite.workspace = true
 image.workspace = true
 jiff.workspace = true
 raw-window-handle.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["mm", "net"] }
 url.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true

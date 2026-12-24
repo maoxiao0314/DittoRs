@@ -1,6 +1,7 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod broker;
 mod clipboard;
 mod drag;
 mod drop_files;

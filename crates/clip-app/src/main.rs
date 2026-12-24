@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod broker_transport;
 mod config;
 mod design;
 mod history;
@@ -18,6 +19,7 @@ mod quick_paste;
 mod settings;
 mod startup;
 mod ui;
+mod vault_broker;
 
 use std::{
     path::PathBuf,
@@ -315,11 +317,25 @@ fn native_popup(window: &mut Window) -> Result<Popup> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vault-broker")) {
+        if let Err(error) = vault_broker::run() {
+            eprintln!("Vault broker stopped: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     startup::begin();
     set_language(Host::resolve_language(Locale::Auto));
     if let Err(err) = launch() {
         Host::show_error(&t::fatal(err));
     }
+}
+
+// Keep a handle to the same native shaper without the window's retained text cache.
+fn application_with_private_text() -> (Application, ui::input::PrivateText) {
+    let platform = gpui_kit::platform::current_platform(false);
+    let text = ui::input::PrivateText(platform.text_system());
+    (Application::with_platform(platform), text)
 }
 
 fn launch() -> Result<()> {
@@ -335,19 +351,22 @@ fn launch() -> Result<()> {
     startup::mark("mutex");
     #[cfg(target_os = "linux")]
     Host::check_display()?;
-    #[cfg(any(windows, target_os = "macos"))]
-    let app = gpui_kit::application();
+    let (app, private_text) = application_with_private_text();
     #[cfg(target_os = "macos")]
     let app = app
         .with_windowing(WindowingRequest::Headless)
         .with_quit_mode(QuitMode::Explicit);
     #[cfg(target_os = "linux")]
-    let app = gpui_kit::platform::linux(if Host::wayland() {
-        WindowingModes::WAYLAND
-    } else {
-        WindowingModes::X11
-    })
-    .with_quit_mode(QuitMode::Explicit);
+    let app = {
+        let mut environment = GraphicalEnvironment::detect();
+        if Host::wayland() {
+            environment.x11_display = None;
+        } else {
+            environment.wayland_display = None;
+        }
+        app.with_windowing(WindowingRequest::Windowed(environment))
+            .with_quit_mode(QuitMode::Explicit)
+    };
     startup::mark("platform");
     let app = app.with_assets(design::AppAssets);
     startup::mark("assets");
@@ -358,6 +377,7 @@ fn launch() -> Result<()> {
         .spawn(async move { start_backend(paths, instance) });
     app.run(move |cx| {
         startup::mark("graphics");
+        cx.set_global(private_text);
         design::init(cx);
         startup::mark("kit");
         cx.spawn(async move |cx| {
@@ -405,7 +425,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let config = settings.active.clone();
     set_language(Host::resolve_language(config.language));
     let updates = ui.clone();
-    let secrets = secrets::start(
+    let secrets = vault_broker::start(
         &dir,
         move |update| {
             let _ = updates.try_send(Message::Private(update));

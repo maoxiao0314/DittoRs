@@ -1,5 +1,6 @@
 //! An independent encrypted store. Only ciphertext and public metadata reach SQLite.
 
+pub mod ipc;
 pub mod worker;
 
 use std::{
@@ -148,8 +149,11 @@ fn install_recipient(db: &Connection, master: &Cipher) -> Result<()> {
     Ok(())
 }
 
+/// Opaque, address-stable allocation for the broker's page-lock operation.
+pub struct KeySlot(Cipher);
+
 struct SessionState {
-    cipher: Option<Cipher>,
+    cipher: Option<KeySlot>,
     deadline: Instant,
 }
 
@@ -162,7 +166,7 @@ impl Session {
     fn start(cipher: Cipher, ttl: Duration) -> Result<Self> {
         let mut deadline = Self::expiry(ttl)?;
         let state = Arc::new(Mutex::new(SessionState {
-            cipher: Some(cipher),
+            cipher: Some(KeySlot(cipher)),
             deadline,
         }));
         let weak = Arc::downgrade(&state);
@@ -235,12 +239,33 @@ impl Session {
         if Instant::now() >= guard.deadline {
             guard.cipher = None;
         }
-        action(guard.cipher.as_ref().ok_or(VaultError::Locked)?)
+        action(&guard.cipher.as_ref().ok_or(VaultError::Locked)?.0)
     }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Do not wait for the expiry thread to observe a disconnected channel.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cipher = None;
+    }
+}
+
+const V2: u32 = 2;
+fn aad_v2(profile_id: &[u8; 16], entry_id: i64, expires_at_ms: i64) -> [u8; 36] {
+    let mut aad = [0; 36];
+    aad[..16].copy_from_slice(profile_id);
+    aad[16..24].copy_from_slice(&entry_id.to_le_bytes());
+    aad[24..28].copy_from_slice(&V2.to_le_bytes());
+    aad[28..].copy_from_slice(&expires_at_ms.to_le_bytes());
+    aad
 }
 
 pub struct Vault {
     db: Connection,
+    profile_id: [u8; 16],
     session: Option<Session>,
 }
 
@@ -288,14 +313,49 @@ impl Vault {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        let db =
+        let mut db =
             Connection::open_with_flags(dir.join("vault.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;",
         )?;
-        Ok(Self { db, session: None })
+        // Assign an identity once per vault. An intact backup keeps its identity on restore.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('header') WHERE name='profile_id')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "ALTER TABLE header ADD COLUMN profile_id BLOB;
+                ALTER TABLE entries ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1;
+                ALTER TABLE entries ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.execute(
+                "UPDATE header SET profile_id=? WHERE id=1",
+                [random::<16>()?],
+            )?;
+        }
+        let profile_id =
+            tx.query_row("SELECT profile_id FROM header WHERE id=1", [], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(Self {
+            db,
+            profile_id,
+            session: None,
+        })
+    }
+
+    /// Called inside the isolated broker, immediately after a successful unlock.
+    pub fn protect_session(
+        &self,
+        protect: impl FnOnce(&KeySlot) -> std::io::Result<()>,
+    ) -> Result<()> {
+        let session = self.session.as_ref().ok_or(VaultError::Locked)?;
+        let state = session.state.lock().map_err(|_| VaultError::Locked)?;
+        protect(state.cipher.as_ref().ok_or(VaultError::Locked)?)?;
+        Ok(())
     }
 
     pub fn unlock(&mut self, password: &[u8], ttl: Duration) -> Result<()> {
@@ -335,16 +395,20 @@ impl Vault {
     }
 
     pub fn ids(&self) -> Result<Vec<i64>> {
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT id FROM entries ORDER BY id DESC")?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id FROM entries WHERE expires_at_ms=0 OR expires_at_ms>? ORDER BY id DESC",
+        )?;
         Ok(stmt
-            .query_map([], |r| r.get(0))?
+            .query_map([jiff::Timestamp::now().as_millisecond()], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Seal a newly captured entry without loading the session or retaining a decryption key.
     pub fn seal(&mut self, text: &[u8]) -> Result<i64> {
+        self.seal_expiring(text, 0)
+    }
+
+    pub fn seal_expiring(&mut self, text: &[u8], expires_at_ms: i64) -> Result<i64> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -365,18 +429,22 @@ impl Vault {
             (&nonce).into(),
             Payload {
                 msg: text,
-                aad: &id.to_le_bytes(),
+                aad: &aad_v2(&self.profile_id, id, expires_at_ms),
             },
         )?;
         tx.execute(
-            "INSERT INTO entries(id, nonce, ciphertext, sender) VALUES(?,?,?,?)",
-            params![id, nonce, ciphertext, sender],
+            "INSERT INTO entries(id, nonce, ciphertext, sender, format_version, expires_at_ms) VALUES(?,?,?,?,?,?)",
+            params![id, nonce, ciphertext, sender, V2, expires_at_ms],
         )?;
         tx.commit()?;
         Ok(id)
     }
 
     pub fn put(&self, id: i64, plaintext: &[u8]) -> Result<()> {
+        self.put_expiring(id, plaintext, 0)
+    }
+
+    pub fn put_expiring(&self, id: i64, plaintext: &[u8], expires_at_ms: i64) -> Result<()> {
         let session = self.session.as_ref().ok_or(VaultError::Locked)?;
         let nonce = random::<24>()?;
         let ciphertext = session.access(|cipher| {
@@ -384,14 +452,15 @@ impl Vault {
                 (&nonce).into(),
                 Payload {
                     msg: plaintext,
-                    aad: &id.to_le_bytes(),
+                    aad: &aad_v2(&self.profile_id, id, expires_at_ms),
                 },
             )?)
         })?;
         self.db.execute(
-            "INSERT INTO entries(id, nonce, ciphertext) VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-             nonce = excluded.nonce, ciphertext = excluded.ciphertext, sender=NULL",
-            params![id, nonce, ciphertext],
+            "INSERT INTO entries(id, nonce, ciphertext, format_version, expires_at_ms) VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+             nonce = excluded.nonce, ciphertext = excluded.ciphertext, sender=NULL,
+             format_version=excluded.format_version, expires_at_ms=excluded.expires_at_ms",
+            params![id, nonce, ciphertext, V2, expires_at_ms],
         )?;
         Ok(())
     }
@@ -400,14 +469,16 @@ impl Vault {
     pub fn with_entry<T>(&self, id: i64, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let session = self.session.as_ref().ok_or(VaultError::Locked)?;
         let plaintext = session.access(|master| {
-            let (nonce, ciphertext, sender) = self.db.query_row(
-                "SELECT nonce, ciphertext, sender FROM entries WHERE id = ?",
+            let (nonce, ciphertext, sender, version, expiry) = self.db.query_row(
+                "SELECT nonce, ciphertext, sender, format_version, expires_at_ms FROM entries WHERE id = ?",
                 [id],
                 |r| {
                     Ok((
                         r.get::<_, [u8; 24]>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, Option<[u8; 32]>>(2)?,
+                        r.get::<_, u32>(3)?,
+                        r.get::<_, i64>(4)?,
                     ))
                 },
             )?;
@@ -419,13 +490,21 @@ impl Vault {
             } else {
                 master
             };
-            Ok(Zeroizing::new(cipher.decrypt(
+            let legacy = id.to_le_bytes();
+            let bound = aad_v2(&self.profile_id, id, expiry);
+            let aad: &[u8] = match (version, expiry) {
+                (1, 0) => &legacy,
+                (V2, _) => &bound,
+                _ => return Err(VaultError::Authentication(chacha20poly1305::Error)),
+            };
+            let bytes = Zeroizing::new(cipher.decrypt(
                 (&nonce).into(),
-                Payload {
-                    msg: &ciphertext,
-                    aad: &id.to_le_bytes(),
-                },
-            )?))
+                Payload { msg: &ciphertext, aad },
+            )?);
+            if expiry != 0 && expiry <= jiff::Timestamp::now().as_millisecond() {
+                return Err(VaultError::Locked);
+            }
+            Ok(bytes)
         })?;
         Ok(read(&plaintext))
     }
@@ -437,6 +516,128 @@ mod tests {
 
     const TTL: Duration = Duration::from_secs(60);
     const SECRET: &[u8] = b"synthetic private text";
+
+    #[test]
+    fn legacy_direct_and_envelope_ciphertexts_survive_additive_upgrade() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::create(dir.path(), b"legacy", TTL)?;
+        let recipient = vault
+            .db
+            .query_row("SELECT public FROM recipient", [], |r| r.get(0))?;
+        let private = Zeroizing::new(random::<32>()?);
+        let sender = public_key(&private);
+        let sealed = envelope_cipher(&private, &sender, &recipient, &recipient)?;
+        // Produce the exact old schema and authenticate only the little-endian id.
+        vault.db.execute_batch(
+            "ALTER TABLE entries DROP COLUMN format_version;
+             ALTER TABLE entries DROP COLUMN expires_at_ms;
+             ALTER TABLE header DROP COLUMN profile_id;",
+        )?;
+        for id in [4i64, 5] {
+            let nonce = random::<24>()?;
+            let ciphertext =
+                vault
+                    .session
+                    .as_ref()
+                    .ok_or(VaultError::Locked)?
+                    .access(|master| {
+                        let cipher = if id == 4 { master } else { &sealed };
+                        Ok(cipher.encrypt(
+                            (&nonce).into(),
+                            Payload {
+                                msg: SECRET,
+                                aad: &id.to_le_bytes(),
+                            },
+                        )?)
+                    })?;
+            vault.db.execute(
+                "INSERT INTO entries(id,nonce,ciphertext,sender) VALUES(?,?,?,?)",
+                params![id, nonce, ciphertext, (id == 5).then_some(sender)],
+            )?;
+        }
+        drop(vault);
+        let mut vault = Vault::open(dir.path())?;
+        let profile = vault.profile_id;
+        vault.unlock(b"legacy", TTL)?;
+        for id in [4, 5] {
+            vault.with_entry(id, |bytes| assert_eq!(bytes, SECRET))?;
+        }
+        vault.put(4, b"updated")?;
+        let versions: (i32, i32) = vault.db.query_row(
+            "SELECT max(format_version),min(format_version) FROM entries",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(versions, (2, 1));
+        drop(vault);
+        let mut updated = Vault::open(dir.path())?;
+        assert_eq!(updated.profile_id, profile);
+        updated.unlock(b"legacy", TTL)?;
+        updated.with_entry(4, |bytes| assert_eq!(bytes, b"updated"))?;
+        updated.with_entry(5, |bytes| assert_eq!(bytes, SECRET))?;
+        Ok(())
+    }
+
+    #[test]
+    fn authenticated_expiry_rejects_extension_removal_and_version_downgrade() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut vault = Vault::create(dir.path(), b"expiry", TTL)?;
+        vault.put_expiring(1, SECRET, 1)?;
+        let sealed = vault.seal_expiring(SECRET, 1)?;
+        assert!(vault.ids()?.is_empty());
+        for id in [1, sealed] {
+            assert!(matches!(
+                vault.with_entry(id, |_| ()),
+                Err(VaultError::Locked)
+            ));
+            for (version, expiry) in [(2, i64::MAX), (2, 0), (1, 0), (3, 0)] {
+                vault.db.execute(
+                    "UPDATE entries SET expires_at_ms=?,format_version=? WHERE id=?",
+                    params![expiry, version, id],
+                )?;
+                assert!(matches!(
+                    vault.with_entry(id, |_| ()),
+                    Err(VaultError::Authentication(_))
+                ));
+            }
+        }
+        vault.put_expiring(3, SECRET, i64::MAX)?;
+        vault.with_entry(3, |data| assert_eq!(data, SECRET))?;
+        vault
+            .db
+            .execute("UPDATE header SET profile_id=zeroblob(16)", [])?;
+        drop(vault);
+        let mut vault = Vault::open(dir.path())?;
+        vault.unlock(b"expiry", TTL)?;
+        assert!(matches!(
+            vault.with_entry(3, |_| ()),
+            Err(VaultError::Authentication(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_lock_synchronously_removes_the_protected_slot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut vault = Vault::create(dir.path(), b"lock", TTL)?;
+        let session = vault
+            .session
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .state
+            .clone();
+        vault.protect_session(|slot| {
+            assert!(size_of_val(slot) >= 32);
+            Ok(())
+        })?;
+        vault.lock();
+        assert!(session.lock().unwrap().cipher.is_none());
+        assert!(matches!(
+            vault.protect_session(|_| Ok(())),
+            Err(VaultError::Locked)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn locked_capture_requires_password_to_read_and_authenticates_envelopes() -> Result<()> {

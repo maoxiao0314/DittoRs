@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
+pub mod broker;
 mod daemon;
 mod desktop;
 use clip_platform::unix as instance;

@@ -2,20 +2,19 @@ use super::{ButtonStyle, QuickPasteWindow, action_button};
 use crate::i18n::private as t;
 use crate::ui::{
     ActiveTheme,
-    input::{Input, InputState},
+    input::{Input, InputState, PrivateText},
 };
 use crate::{
     Message, design,
     secrets::{Command, Permit, State},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(super) struct Private {
     pub(super) open: bool,
     state: State,
-    revealed_text: Option<SharedString>,
+    extent: Size<Pixels>,
     pub(super) password: Option<Entity<InputState>>,
     focus: Option<FocusHandle>,
     cursor: usize,
@@ -25,10 +24,25 @@ pub(super) struct Private {
 impl Private {
     fn clear_revealed(&mut self) {
         self.state.revealed = None;
-        self.revealed_text = None;
+        self.extent = Size::default();
+    }
+
+    fn visible(&self, generation: u64, id: i64) -> Option<&str> {
+        let (current, text) = self.state.revealed.as_ref()?;
+        (self.open
+            && (self.state.unlocked || id < 0)
+            && self.state.permit.generation == generation
+            && self.state.permit.valid()
+            && id == *current
+            && self.state.ids.get(self.cursor) == Some(&id))
+        .then_some(text.as_str())
     }
 
     fn receive(&mut self, mut state: State) {
+        if !self.state.permit.valid() {
+            self.clear_revealed();
+            self.state.unlocked = false;
+        }
         if !state.permit.valid() || state.permit.generation < self.state.permit.generation {
             return;
         }
@@ -44,13 +58,101 @@ impl Private {
         {
             state.revealed = None;
         }
-        self.revealed_text = state
+        self.extent = state
             .revealed
             .as_ref()
-            .filter(|_| state.permit.valid())
-            .map(|(_, text)| SharedString::new(text.as_str()));
+            .map_or_else(Size::default, |(_, text)| extent(text));
         self.state = state;
     }
+}
+
+const LINE_HEIGHT: f32 = 20.;
+
+// Keep platform shaping bounded for unbroken tokens. Each slice borrows the
+// single Zeroizing<String> owned by State, including blank lines in a PEM key.
+fn rows(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n').flat_map(|line| {
+        let mut rest = Some(line.strip_suffix('\r').unwrap_or(line));
+        std::iter::from_fn(move || {
+            let line = rest.take()?;
+            let (row, tail) = line.split_at(line.floor_char_boundary(4096));
+            rest = (!tail.is_empty()).then_some(tail);
+            Some(row)
+        })
+    })
+}
+
+// The scroll container needs dimensions before paint. Reserve space for wide
+// fallback glyphs and tab stops without shaping or caching offscreen content.
+fn extent(text: &str) -> Size<Pixels> {
+    let mut width = 0usize;
+    let mut height = 0usize;
+    for row in rows(text) {
+        let columns: usize = row
+            .chars()
+            .map(|ch| match ch {
+                '\t' => 4,
+                ch if ch.is_ascii() => 1,
+                _ => 2,
+            })
+            .sum();
+        width = width.max(columns);
+        height += 1;
+    }
+    size(px(9. * width as f32 + 2.), px(LINE_HEIGHT * height as f32))
+}
+
+fn paint_secret(
+    text: &str,
+    permit: &Permit,
+    bounds: Bounds<Pixels>,
+    platform: &PrivateText,
+    window: &mut Window,
+    color: Hsla,
+) {
+    let clip = window.content_mask().bounds;
+    let height = px(LINE_HEIGHT);
+    let first = ((clip.top() - bounds.top()) / height).floor() as usize;
+    let count = (clip.size.height / height).ceil() as usize + 1;
+    let font_id = window.text_system().resolve_font(&design::mono());
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for (row, line) in rows(text).enumerate().skip(first).take(count) {
+            if !permit.valid() {
+                break;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            // WindowTextSystem::layout_line copies even borrowed strings into
+            // its frame cache. The platform API returns glyphs and metrics only.
+            let layout = platform.0.layout_line(
+                line,
+                px(13.),
+                &[FontRun {
+                    font_id,
+                    len: line.len(),
+                }],
+            );
+            if !permit.valid() {
+                break;
+            }
+            let baseline =
+                bounds.top() + height * row as f32 + (height + layout.ascent - layout.descent) / 2.;
+            for run in layout.runs {
+                for glyph in run.glyphs.iter() {
+                    let origin = point(bounds.left(), baseline) + glyph.position;
+                    if origin.x + height < clip.left() || origin.x > clip.right() {
+                        continue;
+                    }
+                    let _ = if glyph.is_emoji {
+                        window.paint_emoji(origin, run.font_id, glyph.id, layout.font_size)
+                    } else {
+                        window.paint_glyph(origin, run.font_id, glyph.id, layout.font_size, color)
+                    };
+                }
+            }
+        }
+    });
 }
 
 impl QuickPasteWindow {
@@ -60,7 +162,7 @@ impl QuickPasteWindow {
 
     fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(password) = self.private.password.take() {
-            password.update(cx, |p, cx| p.set_value("", window, cx));
+            password.update(cx, |p, cx| p.clear_secret(window, cx));
         }
     }
 
@@ -150,11 +252,7 @@ impl QuickPasteWindow {
         let Some(field) = self.private.password.take() else {
             return;
         };
-        let password = field.update(cx, |input, cx| {
-            let password = Zeroizing::new(input.text().to_string());
-            input.set_value("", window, cx);
-            password
-        });
+        let password = field.update(cx, |input, cx| input.take_secret(window, cx));
         if password.is_empty() {
             self.password_field(window, cx);
             self.warn(t::enter_password().into(), cx);
@@ -198,11 +296,10 @@ impl QuickPasteWindow {
         }
         if copy {
             self.secret_command(Command::Copy(self.private.state.permit.generation, id));
-        } else if self.private.state.revealed.take().is_none() {
-            self.private.revealed_text = None;
+        } else if self.private.state.revealed.is_none() {
             self.secret_command(Command::Reveal(self.private.state.permit.generation, id));
         } else {
-            self.private.revealed_text = None;
+            self.private.clear_revealed();
         }
         cx.notify();
     }
@@ -388,6 +485,8 @@ impl QuickPasteWindow {
                         .child(div().flex_1().min_w_0().child(Input::new(field)))
                         .child(
                             action_button(unlock, ButtonStyle::Primary, cx)
+                                // Keep the field focused until the click can move its buffer.
+                                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                                 .on_click(cx.listener(|this, _, w, cx| this.unlock(w, cx))),
                         ),
                 ),
@@ -454,13 +553,47 @@ impl QuickPasteWindow {
                 .into_any_element();
         }
         let temporary = state.ids.get(private.cursor).is_some_and(|id| *id < 0);
-        let detail = match (&state.revealed, &private.revealed_text) {
-            (Some(_), Some(cached)) if state.permit.valid() => cached.clone(),
-            (Some((_, text)), None) if state.permit.valid() => SharedString::new(text.as_str()),
-            (Some(_), _) => t::expired().into(),
-            (None, _) if temporary => t::memory().into(),
-            (None, _) if !state.unlocked => t::prompt().into(),
-            (None, _) => t::select().into(),
+        let detail = match &state.revealed {
+            Some((id, _)) if state.permit.valid() => {
+                let owner = cx.weak_entity();
+                let generation = state.permit.generation;
+                let id = *id;
+                // A frame owns no secret. Re-read the current state only during paint.
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        let _ = owner.read_with(cx, |view, cx| {
+                            if let Some(text) = view.private.visible(generation, id)
+                                && let Some(platform) = cx.try_global::<PrivateText>()
+                            {
+                                paint_secret(
+                                    text,
+                                    &view.private.state.permit,
+                                    bounds,
+                                    platform,
+                                    window,
+                                    cx.theme().foreground,
+                                );
+                            }
+                        });
+                    },
+                )
+                .flex_none()
+                .w(private.extent.width)
+                .h(private.extent.height)
+                .into_any_element()
+            }
+            _ => div()
+                .child(if state.revealed.is_some() {
+                    t::expired()
+                } else if temporary {
+                    t::memory()
+                } else if !state.unlocked {
+                    t::prompt()
+                } else {
+                    t::select()
+                })
+                .into_any_element(),
         };
         let show = if state.revealed.is_some() {
             t::hide()
@@ -494,7 +627,7 @@ impl QuickPasteWindow {
             .p(px(16.))
             .map(|el| {
                 if state.revealed.is_some() {
-                    el.font(design::mono()).child(detail)
+                    el.child(detail)
                 } else {
                     el.flex()
                         .flex_col()
@@ -547,7 +680,49 @@ impl QuickPasteWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Private, State, Zeroizing};
+    use super::{LINE_HEIGHT, Private, Size, State, extent, px, rows};
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn secret_rows_preserve_blank_lines_and_split_large_scalars_safely() {
+        assert_eq!(
+            rows("中\r\n\r\n😀\n").collect::<Vec<_>>(),
+            ["中", "", "😀", ""]
+        );
+        let long = format!("{}😀e\u{301}", "x".repeat(4095));
+        let parts = rows(&long).collect::<Vec<_>>();
+        assert_eq!(parts[0].len(), 4095);
+        assert_eq!(parts[1], "😀e\u{301}");
+        assert_eq!(parts.concat(), long);
+        assert_eq!(extent("a\tb\n中文").height, px(2. * LINE_HEIGHT));
+    }
+
+    #[test]
+    fn queued_paint_rechecks_revocation_selection_and_generation() {
+        let mut private = Private {
+            open: true,
+            ..Default::default()
+        };
+        private.receive(State {
+            unlocked: true,
+            ids: vec![1, 2],
+            revealed: Some((1, Zeroizing::new("synthetic".into()))),
+            ..Default::default()
+        });
+        assert_eq!(private.visible(0, 1), Some("synthetic"));
+        assert_eq!(private.visible(1, 1), None);
+        private.cursor = 1;
+        assert_eq!(private.visible(0, 1), None);
+        private.cursor = 0;
+        private.state.permit.revoke();
+        assert_eq!(private.visible(0, 1), None);
+        let stale = State::default();
+        stale.permit.revoke();
+        private.receive(stale);
+        assert!(!private.state.unlocked);
+        assert!(private.state.revealed.is_none());
+        assert_eq!(private.extent, Size::default());
+    }
 
     #[test]
     fn stale_reveal_cannot_restore_plaintext_after_lock_or_close() {

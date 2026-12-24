@@ -40,41 +40,41 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         ..
     } = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
     let (done, outcome) = mpsc::channel();
-    gpui_kit::application()
-        .with_assets(crate::design::AppAssets)
-        .run(move |cx| {
-            crate::design::init(cx);
-            let mut config = clip_platform::Config::default();
-            for (mode, dark) in [
-                (clip_platform::ThemeMode::Dark, true),
-                (clip_platform::ThemeMode::Light, false),
-            ] {
-                config.theme = mode;
-                crate::design::apply(&config, cx.window_appearance(), cx);
-                let theme = crate::ui::AppTheme::global(cx);
-                assert_eq!(theme.is_dark(), dark);
-                assert_eq!(theme.highlight_theme.dark, dark);
-                assert_eq!(theme.mono_font_family, crate::design::mono().family);
-            }
-            let options = crate::overlay::popup_options(640., 480.);
-            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
-                    QuickPasteWindow::new(
-                        search,
-                        groups,
-                        ui,
-                        clip_platform::Config::default(),
-                        window,
-                        cx,
-                    )
-                })
-            });
-            cx.spawn(async move |cx| {
-                let _ = done.send(exercise(opening, events, group, ids, cx).await);
-                cx.update(|cx| cx.quit());
+    let (app, private_text) = crate::application_with_private_text();
+    app.with_assets(crate::design::AppAssets).run(move |cx| {
+        cx.set_global(private_text);
+        crate::design::init(cx);
+        let mut config = clip_platform::Config::default();
+        for (mode, dark) in [
+            (clip_platform::ThemeMode::Dark, true),
+            (clip_platform::ThemeMode::Light, false),
+        ] {
+            config.theme = mode;
+            crate::design::apply(&config, cx.window_appearance(), cx);
+            let theme = crate::ui::AppTheme::global(cx);
+            assert_eq!(theme.is_dark(), dark);
+            assert_eq!(theme.highlight_theme.dark, dark);
+            assert_eq!(theme.mono_font_family, crate::design::mono().family);
+        }
+        let options = crate::overlay::popup_options(640., 480.);
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                QuickPasteWindow::new(
+                    search,
+                    groups,
+                    ui,
+                    clip_platform::Config::default(),
+                    window,
+                    cx,
+                )
             })
-            .detach();
         });
+        cx.spawn(async move |cx| {
+            let _ = done.send(exercise(opening, events, group, ids, cx).await);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
     drop(jobs);
     assert!(writer.join().is_ok());
     outcome.recv()?
@@ -835,6 +835,25 @@ async fn exercise(
         });
     })?;
     check_grip(true, cx)?;
+    handle.update(cx, |_, window, cx| {
+        let password = view.read(cx).private.password.clone().unwrap();
+        view.update(cx, |v, cx| {
+            v.secrets(
+                crate::secrets::State {
+                    initialized: true,
+                    unlocked: true,
+                    ids: vec![1],
+                    revealed: Some((1, zeroize::Zeroizing::new("合成样本🔒\nsecond".into()))),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+        assert!(password.read(cx).text().is_empty());
+        assert!(view.read(cx).private.password.is_none());
+    })?;
     press("ctrl-l", cx)?;
     press("escape", cx)?;
     for _ in 0..2 {
@@ -1113,10 +1132,12 @@ fn hidden_resource_probe() -> Result<()> {
     let (search, groups) = (state.search, state.groups);
     let history_us = start.elapsed().as_micros();
     let idle_jobs = jobs.clone();
-    gpui_kit::application()
+    let (app, private_text) = crate::application_with_private_text();
+    app
         .with_assets(crate::design::AppAssets)
         .run(move |cx| {
         let callback_us = start.elapsed().as_micros();
+        cx.set_global(private_text);
         crate::design::init(cx);
         let config = clip_platform::Config::default();
         crate::design::apply(&config, cx.window_appearance(), cx);
