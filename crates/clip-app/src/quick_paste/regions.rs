@@ -115,9 +115,10 @@ impl Regions {
         } else {
             self.history(v, root, cx)
         };
-        shell.when(v.panel.is_none() && !v.queue_panel, |el| {
-            el.child(v.resize_handle(cx))
-        })
+        shell.when(
+            super::resize::supported() && v.panel.is_none() && !v.queue_panel,
+            |el| el.child(v.resize_handle(cx)),
+        )
     }
 
     fn history(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {

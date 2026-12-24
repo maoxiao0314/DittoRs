@@ -18,6 +18,12 @@ pub fn transition() -> Animation {
 }
 
 const UI: &[&str] = &[
+    #[cfg(target_os = "linux")]
+    "Noto Sans",
+    #[cfg(target_os = "linux")]
+    "DejaVu Sans",
+    #[cfg(target_os = "linux")]
+    "Noto Sans CJK SC",
     "Segoe UI Variable",
     "Segoe UI Variable Text",
     "Microsoft YaHei UI",
@@ -25,6 +31,10 @@ const UI: &[&str] = &[
 ];
 const MONO: &[&str] = &[
     "JetBrains Mono",
+    #[cfg(target_os = "linux")]
+    "DejaVu Sans Mono",
+    #[cfg(target_os = "linux")]
+    "Noto Sans Mono CJK SC",
     "Cascadia Mono",
     "Consolas",
     "Microsoft YaHei UI",
@@ -95,7 +105,12 @@ fn accent_label(accent: Hsla) -> Hsla {
 /// for bootstrap, then install our verified stacks before the first window.
 pub fn init(cx: &mut App) {
     let mut theme = Theme::default();
-    theme.font_family = "Segoe UI".into();
+    theme.font_family = if cfg!(windows) {
+        "Segoe UI"
+    } else {
+        "sans-serif"
+    }
+    .into();
     theme.mono_font_family = theme.font_family.clone();
     cx.set_global(theme);
     gpui_kit::init(cx);
@@ -210,7 +225,7 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn check_contrast(cx: &App) {
     use gpui_kit::component::ActiveTheme;
     let c = cx.theme();

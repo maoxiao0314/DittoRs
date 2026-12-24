@@ -6,9 +6,20 @@ use gpui_kit::{component::ActiveTheme, *};
 
 const GRIP: f32 = 16.;
 
+pub(super) fn supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !crate::Host::wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 pub(super) fn in_grip(event: &MouseDownEvent, window: &Window) -> bool {
     let bounds = window.viewport_size();
-    event.position.x >= bounds.width - px(GRIP) && event.position.y >= bounds.height - px(GRIP)
+    supported()
+        && event.position.x >= bounds.width - px(GRIP)
+        && event.position.y >= bounds.height - px(GRIP)
 }
 
 pub(super) struct Drag {

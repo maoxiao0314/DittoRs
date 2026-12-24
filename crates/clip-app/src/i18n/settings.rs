@@ -25,7 +25,6 @@ clip_core::messages! {
     last => "Last position", "上次位置";
     hide => "Hide when focus leaves the window", "失去焦点时隐藏";
     preview => "Show preview by default", "默认展开预览";
-    startup => "Start when I sign in to Windows", "登录 Windows 时启动";
     interaction => "Mouse and keyboard", "鼠标与键盘";
     single_click => "Paste with one click", "单击直接粘贴";
     clicks => "When off, click to select and double-click to paste.", "关闭时单击选中、双击粘贴。";
@@ -43,13 +42,14 @@ clip_core::messages! {
     local_keys => "In Quick Paste", "弹窗内快捷键";
     reset_keys => "Restore default shortcuts", "恢复默认快捷键";
     type_key => "Type instead", "手动输入";
-    type_help => "If Windows intercepts the combination, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若系统截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
     record => "Press keys…", "请按组合键…";
     record_help => "Click a shortcut and press the new keys. Esc cancels. Backspace clears an optional shortcut.", "点击快捷键后直接按下新组合。Esc 取消，Backspace 清空可选热键。";
     not_bound => "Unbound", "未绑定";
     required => "This shortcut must stay bound.", "此快捷键不可清空";
     item_uses_key(id:i64) => "This shortcut belongs to clip #{id}.", "快捷键已绑定到条目 {id}";
     conflict(action: &str) => "Shortcut already assigned to {action}.", "此快捷键已用于「{action}」";
+    compositor_shortcut => "On Wayland, bind dittors --toggle to a shortcut in your desktop or compositor settings.", "Wayland 下，请在桌面或合成器设置中为 dittors --toggle 绑定快捷键。";
+    no_data_control => "Clipboard access is unavailable. On Wayland, enable data-control in the compositor.", "剪贴板不可用。若使用 Wayland，请在合成器中启用 data-control。";
     hotkeys => "Global shortcuts", "全局快捷键";
     paste_default => "Default paste", "默认粘贴";
     plain => "Paste as plain text by default", "默认使用纯文本";
@@ -109,7 +109,6 @@ clip_core::messages! {
     process => "Process name", "进程名";
     keys => "Paste shortcut", "粘贴按键";
     delay => "Delay before paste", "粘贴前延迟";
-    process_help => "Use the executable name, such as Code.exe. Case is ignored.", "仅填进程文件名，如 Code.exe，忽略大小写。";
     saving => "Saving…", "正在保存…";
     save => "Save  ↵", "保存  ↵";
     duplicate => "This process already has a rule. Select its shortcut to edit it.", "已有该进程的规则，请在列表中点击按键组合编辑。";
@@ -125,8 +124,23 @@ clip_core::messages! {
     invalid_dir => "Invalid restore directory.", "恢复目录无效";
     restore_prompt => "Choose a trusted DittoRs backup and restart", "选择可信的 DittoRs 备份包并重启";
     logs_failed(error: impl Display) => "Could not open the logs folder. {error}", "无法打开日志目录，{error}";
-    startup_error(error: impl Display) => "Could not access Windows startup settings. {error}", "无法访问启动项，{error}";
     memory_help(seconds: u64) => "Keep in memory for {seconds} s, then erase.", "仅在内存保留 {seconds} 秒，到期清除。";
     vault_help(seconds: u64) => "Create a vault before enabling this policy. It locks after {seconds} s of inactivity.", "请先创建保险库。空闲 {seconds} 秒后自动上锁。";
     export_done(count: u64, path: impl Display) => "Backup complete · Blobs: {count} · {path}", "备份完成 · {count} 个 Blob · {path}";
+}
+
+#[cfg(windows)]
+clip_core::messages! {
+    startup => "Start when I sign in to Windows", "登录 Windows 时启动";
+    type_help => "If Windows intercepts the combination, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若系统截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
+    process_help => "Use the executable name, such as Code.exe. Case is ignored.", "仅填进程文件名，如 Code.exe，忽略大小写。";
+    startup_error(error: impl Display) => "Could not access Windows startup settings. {error}", "无法访问启动项，{error}";
+}
+
+#[cfg(target_os = "linux")]
+clip_core::messages! {
+    startup => "Start when I sign in", "登录时启动";
+    startup_error(error: impl Display) => "Could not access startup settings. {error}", "无法访问启动项，{error}";
+    type_help => "If the desktop intercepts a shortcut, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若桌面截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
+    process_help => "Use the process name, such as kitty. Case is ignored.", "填写进程名，如 kitty，忽略大小写。";
 }

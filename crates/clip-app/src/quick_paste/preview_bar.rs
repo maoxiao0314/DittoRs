@@ -44,6 +44,7 @@ impl QuickPasteWindow {
         has_ocr: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let caps = crate::capabilities();
         let button = |label, action: Command| {
             Self::preview_button(id, label, cx, move |v, window, cx| {
                 v.execute(action, window, cx)
@@ -58,15 +59,17 @@ impl QuickPasteWindow {
             .gap(px(design::GRID))
             .line_height(px(20.))
             .ml(px(-8.))
-            .child(
-                Self::preview_button(id, t::popup::copy(), cx, move |v, _, _| {
-                    if let Some(row) = v.get(v.selected) {
-                        v.send_selection(Message::CopySelected(row.replay));
-                    }
-                })
-                .child(t::popup::copy()),
-            )
-            .when(kind.is_text(), |d| {
+            .when(caps.clipboard_monitoring, |d| {
+                d.child(
+                    Self::preview_button(id, t::popup::copy(), cx, move |v, _, _| {
+                        if let Some(row) = v.get(v.selected) {
+                            v.send_selection(Message::CopySelected(row.replay));
+                        }
+                    })
+                    .child(t::popup::copy()),
+                )
+            })
+            .when(kind.is_text() && caps.clipboard_monitoring, |d| {
                 d.child(
                     Self::preview_button(id, t::popup::plain(), cx, move |v, _, _| {
                         if let Some(row) = v.get(v.selected) {
@@ -78,20 +81,22 @@ impl QuickPasteWindow {
                     })
                     .child(t::popup::plain()),
                 )
-                .child(button(t::editor::edit_text(), Command::EditText))
+            })
+            .when(kind.is_text(), |d| {
+                d.child(button(t::editor::edit_text(), Command::EditText))
             })
             .when(kind == FormatKind::Image, |d| {
                 d.child(button(t::editor::save_image(), Command::SaveImage))
-                    .when(crate::CAPABILITIES.desktop_pin_overlay, |d| {
+                    .when(caps.desktop_pin_overlay, |d| {
                         d.child(button(t::popup::overlay(), Command::PinImage))
                     })
-                    .when(crate::CAPABILITIES.offline_ocr, |d| {
+                    .when(caps.offline_ocr, |d| {
                         d.child(button(t::recognize(), Command::Ocr))
                     })
                     .when_some(original, |d, full| {
                         d.child(button(if full { t::fit() } else { "1:1" }, Command::Zoom))
                     })
-                    .when(has_ocr, |d| {
+                    .when(has_ocr && caps.clipboard_monitoring, |d| {
                         d.child(button(t::copy_ocr(), Command::CopyOcr))
                     })
             })
@@ -112,6 +117,9 @@ impl QuickPasteWindow {
                 ]
                 .map(|(format, literal)| {
                     let text = SharedString::from(literal);
+                    if !crate::capabilities().clipboard_monitoring {
+                        return div().child(text).into_any_element();
+                    }
                     let display = text.clone();
                     Self::preview_button(id, format, cx, move |v, _, _| {
                         let _ =
@@ -130,6 +138,7 @@ impl QuickPasteWindow {
                             .with_size(px(14.))
                             .text_color(cx.theme().muted_foreground),
                     )
+                    .into_any_element()
                 }),
             )
     }

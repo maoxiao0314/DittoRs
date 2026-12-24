@@ -16,11 +16,25 @@ pub struct Paths {
     root: PathBuf,
     pub current: PathBuf,
     explicit: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub show: Option<bool>,
 }
 
 impl Paths {
     pub fn open() -> Result<Self> {
         let mut args = env::args_os().skip(1).peekable();
+        #[cfg(target_os = "linux")]
+        let launch = |arg: &std::ffi::OsString| match arg.to_str() {
+            Some("--show") => Some(false),
+            Some("--toggle") => Some(true),
+            _ => None,
+        };
+        #[cfg(target_os = "linux")]
+        let mut show = args.peek().and_then(launch);
+        #[cfg(target_os = "linux")]
+        if show.is_some() {
+            args.next();
+        }
         let explicit = if args.peek().is_some_and(|arg| arg == "--data-dir") {
             args.next();
             Some(PathBuf::from(
@@ -35,6 +49,13 @@ impl Paths {
             Some(root) => root.clone(),
             None => profile::default_root()?,
         };
+        #[cfg(target_os = "linux")]
+        if show.is_none()
+            && let Some(mode) = args.peek().and_then(launch)
+        {
+            args.next();
+            show = Some(mode);
+        }
         if let Some(action) = args.next() {
             let invalid = Error::Invalid(t::invalid_restore());
             if action != "--after-restore" {
@@ -53,6 +74,8 @@ impl Paths {
             root,
             current,
             explicit,
+            #[cfg(target_os = "linux")]
+            show,
         })
     }
 

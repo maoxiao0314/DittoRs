@@ -127,7 +127,7 @@ impl PinOverlayWindow {
             ("c", true, false) => {
                 let _ = self.ui.try_send(Message::CopySelected(self.key));
             }
-            ("o", false, false) | ("c", true, true) => {
+            ("o", false, false) | ("c", true, true) if crate::capabilities().offline_ocr => {
                 let _ = self.ui.try_send(Message::CopyOcr(self.key));
             }
             _ => return,
@@ -190,7 +190,14 @@ impl Render for PinOverlayWindow {
         }
         div()
             .id("pin")
-            .tooltip(|window, cx| Tooltip::new(t::pin_hint()).build(window, cx))
+            .tooltip(|window, cx| {
+                Tooltip::new(if crate::capabilities().offline_ocr {
+                    t::pin_hint()
+                } else {
+                    t::pin_hint_no_ocr()
+                })
+                .build(window, cx)
+            })
             .size_full()
             .bg(cx.theme().background)
             .track_focus(&self.focus)

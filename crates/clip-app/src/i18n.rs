@@ -82,6 +82,8 @@ clip_core::messages! {
     queue_keys => "↑ ↓ Select    Ctrl+↑ ↓ Reorder    Delete Clear", "↑ ↓ 选择    Ctrl+↑ ↓ 调序    Delete 清空";
 
     pin_title => "DittoRs pinned image", "DittoRs 贴图";
+    paste_manually => "Copied. Paste in the destination app.", "已复制，请在目标应用中粘贴。";
+    pin_hint_no_ocr => "Right-click to copy · Esc to close", "右键复制原图 · Esc 关闭";
     pin_hint => "Right-click to copy · O for OCR text · Esc to close", "右键复制原图 · O 复制识别文字 · Esc 关闭";
     offline_ocr => "Recognizing text offline…", "正在离线识别图片…";
     no_text => "OCR found no text.", "OCR 未识别到文字";

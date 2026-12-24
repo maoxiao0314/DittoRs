@@ -188,23 +188,36 @@ impl QuickPasteWindow {
                     }
                 };
                 if let Some(row) = self.get(self.selected) {
-                    if self.selection.ids.len() > 1 {
-                        add(tr::combine_paste, S::Paste);
-                        add(tr::reverse_paste, S::Reverse);
-                    } else {
-                        add(tr::full_paste, S::AllFormats);
+                    let caps = crate::capabilities();
+                    if caps.clipboard_monitoring {
+                        if self.selection.ids.len() > 1 {
+                            add(tr::combine_paste, S::Paste);
+                            add(tr::reverse_paste, S::Reverse);
+                        } else {
+                            add(tr::full_paste, S::AllFormats);
+                        }
+                        add(tr::special_menu, S::Special);
+                        add(tr::add_queue, S::QueueAdd);
                     }
-                    add(tr::special_menu, S::Special);
-                    add(tr::add_queue, S::QueueAdd);
                     if row.kind == super::FormatKind::Image {
                         add(tr::pin_desktop, S::PinImage);
                         add(tr::zoom, S::Zoom);
                         add(tr::rerun_ocr, S::Ocr);
-                        add(tr::copy_ocr, S::CopyOcr);
+                        if caps.clipboard_monitoring
+                            && (caps.offline_ocr
+                                || self
+                                    .preview
+                                    .as_ref()
+                                    .is_some_and(|p| p.id == row.id && p.has_ocr()))
+                        {
+                            add(tr::copy_ocr, S::CopyOcr);
+                        }
                     } else if row.kind.is_text() && self.selection.ids.len() < 2 {
                         add(crate::i18n::editor::edit_text, S::Edit);
                     }
-                    add(tr::copy_only, S::Copy);
+                    if caps.clipboard_monitoring {
+                        add(tr::copy_only, S::Copy);
+                    }
                     add(tr::move_to, S::MoveItems);
                     add(if row.sticky { tr::unpin } else { tr::pin }, S::Pin);
                     if row.sticky {

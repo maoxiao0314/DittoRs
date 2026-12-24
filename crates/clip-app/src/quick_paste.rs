@@ -12,7 +12,7 @@ mod rows;
 mod search;
 mod settings;
 mod wheel;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod window_test;
 
 use std::{
@@ -177,67 +177,7 @@ impl QuickPasteWindow {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
         let editor = cx.new(|cx| InputState::new(window, cx));
-        let change = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.typed(cx);
-            }
-        });
-        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            if this.config.theme == clip_platform::ThemeMode::System {
-                crate::design::apply(&this.config, window.appearance(), cx);
-                this.theme_changed(cx);
-            }
-            // GPUI applies the OS frame color after this callback, even for a fixed theme.
-            if let Ok(popup) = crate::native_popup(window) {
-                cx.spawn(async move |_, cx| {
-                    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
-                })
-                .detach();
-            }
-        });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !this.active {
-                return;
-            }
-            if !window.is_window_active() {
-                this.cancel_selection();
-                this.cancel_actions();
-                if this.next_cursor.is_some() {
-                    this.next_cursor = Some((Cursor::Index(0), false));
-                }
-                this.hover_task = None;
-                this.wheel = None;
-                this.burst = None;
-                this.drag_source = None;
-                this.resizing = None;
-                this.settings.recording = None;
-                if this.private.open {
-                    this.lock_private(window, cx);
-                }
-                if this.should_hide_on_blur(false) {
-                    let _ = this.ui.try_send(Message::Blur);
-                }
-            } else if this.settings.focus.is_none()
-                && this.panel.is_none()
-                && !this.queue_panel
-                && !this.private.open
-            {
-                this.focus(window, cx);
-            }
-        });
-        let close = ui.clone();
-        window.on_window_should_close(cx, move |_, _| {
-            let _ = close.try_send(Message::Escape);
-            false
-        });
-        // Intercept before Input's own movement/confirm actions, only in this window.
-        let id = window.window_handle().window_id();
-        let listener = cx.listener(Self::on_key);
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle().window_id() == id {
-                listener(event, window, cx);
-            }
-        });
+        let subscriptions = Self::observe(&input, &ui, window, cx);
         let mut this = Self {
             preview_open: config.preview,
             regions: regions::Regions::new(cx),
@@ -298,10 +238,92 @@ impl QuickPasteWindow {
             burst: None,
             paused: false,
             error: None,
-            _subscriptions: vec![change, activation, appearance, keys],
+            _subscriptions: subscriptions,
         };
         this.reload(cx);
         this
+    }
+
+    fn observe(
+        input: &Entity<InputState>,
+        ui: &Sender<Message>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let change = cx.subscribe_in(input, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.typed(cx);
+            }
+        });
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.config.theme == clip_platform::ThemeMode::System {
+                crate::design::apply(&this.config, window.appearance(), cx);
+                this.theme_changed(cx);
+            }
+            // GPUI applies the OS frame color after this callback, even for a fixed theme.
+            if let Ok(popup) = crate::native_popup(window) {
+                cx.spawn(async move |_, cx| {
+                    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
+                })
+                .detach();
+            }
+        });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            #[cfg(target_os = "linux")]
+            if crate::Host::wayland() {
+                crate::Host::surface_focus(window.is_window_active());
+            }
+            if !this.active {
+                return;
+            }
+            if !window.is_window_active() {
+                this.cancel_selection();
+                this.cancel_actions();
+                if this.next_cursor.is_some() {
+                    this.next_cursor = Some((Cursor::Index(0), false));
+                }
+                this.hover_task = None;
+                this.wheel = None;
+                this.burst = None;
+                this.drag_source = None;
+                this.resizing = None;
+                this.settings.recording = None;
+                if this.private.open {
+                    this.lock_private(window, cx);
+                }
+                if this.should_hide_on_blur(false) {
+                    let _ = this.ui.try_send(Message::Blur);
+                }
+            } else if this.settings.focus.is_none()
+                && this.panel.is_none()
+                && !this.queue_panel
+                && !this.private.open
+            {
+                this.focus(window, cx);
+            }
+        });
+        let close = ui.clone();
+        window.on_window_should_close(cx, move |_, _| {
+            let _ = close.try_send(Message::Escape);
+            false
+        });
+        // Intercept before Input's own movement/confirm actions, only in this window.
+        let id = window.window_handle().window_id();
+        let listener = cx.listener(Self::on_key);
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() == id {
+                listener(event, window, cx);
+            }
+        });
+        vec![change, activation, appearance, keys]
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn remount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
+        self.editor = cx.new(|cx| InputState::new(window, cx));
+        self._subscriptions = Self::observe(&self.input, &self.ui, window, cx);
+        self.regions.all(cx);
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1025,7 +1047,7 @@ impl Render for QuickPasteWindow {
                 if !event.dragging() {
                     this.cancel_drag();
                     this.drag_source = None;
-                } else if crate::CAPABILITIES.drag_out
+                } else if crate::capabilities().drag_out
                     && let Some((id, from)) = this.drag_source
                     && ((event.position.x - from.x).abs() > px(6.)
                         || (event.position.y - from.y).abs() > px(6.))

@@ -327,6 +327,10 @@ fn zoom_step(scale: f32, delta: f32) -> f32 {
 }
 
 impl Preview {
+    pub fn has_ocr(&self) -> bool {
+        self.kind == FormatKind::Image && !self.body.text.is_empty()
+    }
+
     pub fn caption(&self) -> String {
         if let Some((width, height)) = self.dimensions {
             return format!("{width} × {height} px");
@@ -387,7 +391,7 @@ impl Preview {
                     id,
                     self.kind,
                     self.image.as_ref().map(|_| self.original),
-                    !self.body.text.is_empty(),
+                    self.has_ocr(),
                     cx,
                 ))
             })

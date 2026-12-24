@@ -398,7 +398,9 @@ pub fn open(
         bind,
         active: HashMap::new(),
     };
-    service.restore(&store)?;
+    if crate::capabilities().global_hotkeys {
+        service.restore(&store)?;
+    }
     let stopping = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
     let stop = stopping.clone();
     let writer = thread::Builder::new()

@@ -283,7 +283,7 @@ impl QuickPasteWindow {
         self.thumbs.retain_rows([], &self.ui, window, cx, false);
         self.settings.focus = Some(cx.focus_handle());
         self.show_tab(self.settings.tab, window, cx);
-        if crate::CAPABILITIES.login_startup {
+        if crate::capabilities().login_startup {
             self.startup(None, cx);
         }
     }
@@ -357,7 +357,9 @@ impl QuickPasteWindow {
                 });
                 Some(Draft::Limits(inputs))
             }
-            Tab::Privacy => Some(Draft::Block(cx.new(|cx| InputState::new(window, cx)))),
+            Tab::Privacy if crate::capabilities().foreground_app_detection => {
+                Some(Draft::Block(cx.new(|cx| InputState::new(window, cx))))
+            }
             _ => None,
         };
         self.settings.recording = None;
@@ -484,7 +486,7 @@ impl QuickPasteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.saving.is_some() {
+        if self.settings.saving.is_some() || !crate::capabilities().supports_shortcut(action) {
             return;
         }
         if let Some(focus) = &self.settings.focus {
@@ -502,7 +504,7 @@ impl QuickPasteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.saving.is_some() {
+        if self.settings.saving.is_some() || !crate::capabilities().supports_shortcut(action) {
             return;
         }
         let value = self.key_label(action);
@@ -663,20 +665,29 @@ impl QuickPasteWindow {
                         ],
                         cx,
                     )))
-                    .child(row().child(t::anchor()).child(self.options(
-                        fields::anchor(),
-                        c.anchor,
-                        &[
-                            (Anchor::Caret, "caret", t::caret()),
-                            (Anchor::Mouse, "mouse", t::mouse()),
-                            (Anchor::Center, "center", t::center()),
-                            (Anchor::Last, "last", t::last()),
-                        ],
-                        cx,
-                    )))
+                    .when(super::resize::supported(), |section| {
+                        section.child(row().child(t::anchor()).child(self.options(
+                            fields::anchor(),
+                            c.anchor,
+                            &[
+                                (Anchor::Caret, "caret", t::caret()),
+                                (Anchor::Mouse, "mouse", t::mouse()),
+                                (Anchor::Center, "center", t::center()),
+                                (Anchor::Last, "last", t::last()),
+                            ],
+                            cx,
+                        )))
+                    })
                     .child(self.toggle(t::hide(), fields::hide_on_blur(), c.hide_on_blur, cx))
                     .child(self.toggle(t::preview(), fields::preview(), c.preview, cx))
-                    .child(self.toggle(t::remember(), fields::remember_size(), c.remember_size, cx))
+                    .when(super::resize::supported(), |section| {
+                        section.child(self.toggle(
+                            t::remember(),
+                            fields::remember_size(),
+                            c.remember_size,
+                            cx,
+                        ))
+                    })
                     .child(row().child(t::density()).child(self.options(
                         fields::density(),
                         c.density,
@@ -687,7 +698,7 @@ impl QuickPasteWindow {
                         cx,
                     )))
                     .child(self.toggle(t::badges(), fields::show_numbers(), c.show_numbers, cx))
-                    .when(crate::CAPABILITIES.login_startup, |group| {
+                    .when(crate::capabilities().login_startup, |group| {
                         group.child(
                             row().child(t::startup()).child(
                                 Switch::new("startup")
@@ -738,14 +749,13 @@ impl QuickPasteWindow {
     }
 
     fn shortcuts(&self, cx: &Context<Self>) -> Div {
+        let caps = crate::capabilities();
         let bindings = |global: bool, title| {
             group(IconName::SquareTerminal, title, cx).children(
                 Shortcut::ALL
                     .iter()
                     .copied()
-                    .filter(|&action| {
-                        action.global() == global && crate::CAPABILITIES.supports_shortcut(action)
-                    })
+                    .filter(|&action| action.global() == global && caps.supports_shortcut(action))
                     .map(|action| {
                         if let Some(edit @ Draft::Shortcut(current, _)) = &self.settings.edit
                             && *current == action
@@ -794,6 +804,9 @@ impl QuickPasteWindow {
         };
         let numbers = self.config.keymap.numbers;
         sections()
+            .when(!caps.global_hotkeys, |d| {
+                d.child(hint(t::compositor_shortcut(), cx))
+            })
             .child(hint(t::record_help(), cx))
             .child(
                 row()
@@ -818,7 +831,7 @@ impl QuickPasteWindow {
                     )
                     .child(self.change_button(t::reset_keys(), Change::ResetKeys, cx)),
             )
-            .when(crate::CAPABILITIES.global_hotkeys, |d| {
+            .when(caps.global_hotkeys, |d| {
                 d.child(bindings(true, t::hotkeys()))
             })
             .child(bindings(false, t::local_keys()))
@@ -838,7 +851,7 @@ impl QuickPasteWindow {
                         cx,
                     )),
             )
-            .when(crate::CAPABILITIES.per_app_paste_rules, |p| {
+            .when(crate::capabilities().per_app_paste_rules, |p| {
                 p.child(self.paste_rules(cx))
             })
     }
@@ -945,38 +958,43 @@ impl QuickPasteWindow {
                     .child(hint(help, cx))
                     .child(hint(t::privacy_help(), cx)),
             )
-            .child(
-                group(IconName::EyeOff, t::blocked(), cx)
-                    .child(self.toggle(
-                        t::unknown_source(),
-                        fields::ignore_unknown_source(),
-                        c.policy.ignore_unknown_source,
-                        cx,
-                    ))
-                    .child(hint(t::unknown_help(), cx))
-                    .when_some(self.settings.edit.as_ref(), |group, edit| {
-                        group.child(self.preference_editor(edit, cx))
-                    })
-                    .children(c.policy.blocked_apps.iter().map(|app| {
-                        let name = SharedString::from(app.clone());
-                        row()
-                            .id(name.clone())
-                            .child(
-                                div()
-                                    .font(design::mono())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(name),
-                            )
-                            .child(self.change_button(
-                                t::remove(),
-                                Change::Block(app.clone(), false),
-                                cx,
-                            ))
-                    })),
-            )
-            .when(crate::CAPABILITIES.offline_ocr, |panel| {
+            .when(!crate::capabilities().clipboard_monitoring, |panel| {
+                panel.child(hint(t::no_data_control(), cx))
+            })
+            .when(crate::capabilities().foreground_app_detection, |panel| {
+                panel.child(
+                    group(IconName::EyeOff, t::blocked(), cx)
+                        .child(self.toggle(
+                            t::unknown_source(),
+                            fields::ignore_unknown_source(),
+                            c.policy.ignore_unknown_source,
+                            cx,
+                        ))
+                        .child(hint(t::unknown_help(), cx))
+                        .when_some(self.settings.edit.as_ref(), |group, edit| {
+                            group.child(self.preference_editor(edit, cx))
+                        })
+                        .children(c.policy.blocked_apps.iter().map(|app| {
+                            let name = SharedString::from(app.clone());
+                            row()
+                                .id(name.clone())
+                                .child(
+                                    div()
+                                        .font(design::mono())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(self.change_button(
+                                    t::remove(),
+                                    Change::Block(app.clone(), false),
+                                    cx,
+                                ))
+                        })),
+                )
+            })
+            .when(crate::capabilities().offline_ocr, |panel| {
                 panel.child(
                     group(IconName::Frame, t::ocr(), cx)
                         .child(self.toggle(t::ocr_auto(), fields::ocr_enabled(), c.ocr_enabled, cx))
@@ -1296,7 +1314,7 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn exercise_inline_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tab(Tab::Paste, window, cx);
         for app in [None, Some("cmd.exe".to_owned())] {

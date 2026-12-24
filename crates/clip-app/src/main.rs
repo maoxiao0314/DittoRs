@@ -1,5 +1,5 @@
-#![cfg(windows)]
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg(any(windows, target_os = "linux"))]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 mod config;
@@ -31,6 +31,8 @@ use clip_core::{
     i18n::{Locale, language, set_language},
     model::{ClipItem, ClipLabel},
 };
+#[cfg(target_os = "linux")]
+use clip_linux::Linux as Host;
 use clip_migrate::{ImportError, ImportKind, Progress};
 use clip_platform::{
     Clipboard as _, ClipboardCopy, Config, Controls as _, Desktop, Error, Foreground as _,
@@ -48,7 +50,9 @@ use raw_window_handle::HasWindowHandle;
 
 use settings::{Archive, Completed, Paths};
 
-const CAPABILITIES: clip_platform::PlatformCapabilities = Host::CAPABILITIES;
+fn capabilities() -> clip_platform::PlatformCapabilities {
+    Host::capabilities()
+}
 
 type Instance = <Host as Platform>::Instance;
 type Daemon = <Host as Platform>::Daemon;
@@ -280,7 +284,10 @@ fn popup_action(result: clip_platform::Result<()>, ui: &Sender<Message>) -> bool
 fn native_popup(window: &mut Window) -> Result<Popup> {
     let handle =
         HasWindowHandle::window_handle(window).map_err(|_| Error::Invalid(t::no_window()))?;
-    Ok(Popup::from_handle(handle.as_raw())?)
+    let popup = Popup::from_handle(handle.as_raw())?;
+    #[cfg(target_os = "linux")]
+    let popup = popup.with_scale(window.scale_factor());
+    Ok(popup)
 }
 
 fn main() {
@@ -294,11 +301,25 @@ fn main() {
 fn launch() -> Result<()> {
     Host::enable_dpi()?;
     let paths = Paths::open()?;
-    let InstanceResult::Primary(instance) = Host::acquire(&paths.current)? else {
+    #[cfg(windows)]
+    let ownership = Host::acquire(&paths.current)?;
+    #[cfg(target_os = "linux")]
+    let ownership = Host::acquire_with(&paths.current, paths.show == Some(true))?;
+    let InstanceResult::Primary(instance) = ownership else {
         return Ok(());
     };
     startup::mark("mutex");
+    #[cfg(target_os = "linux")]
+    Host::check_display()?;
+    #[cfg(windows)]
     let app = gpui_kit::application();
+    #[cfg(target_os = "linux")]
+    let app = gpui_kit::platform::linux(if Host::wayland() {
+        WindowingModes::WAYLAND
+    } else {
+        WindowingModes::X11
+    })
+    .with_quit_mode(QuitMode::Explicit);
     startup::mark("platform");
     let app = app.with_assets(Assets);
     startup::mark("assets");
@@ -338,6 +359,11 @@ struct Backend {
 
 fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let (ui, messages) = async_channel::unbounded();
+    // Queue the initial launch before IPC can deliver a second --toggle during warmup.
+    #[cfg(target_os = "linux")]
+    if paths.show.is_some() || Host::wayland() {
+        let _ = ui.try_send(Message::System(Event::Wake(Target::snapshot())));
+    }
     let (jobs, work) = async_channel::bounded(8);
     let dir = paths.current.clone();
     let (stage, preparer) = replay::stager(dir.clone(), jobs.clone())?;
@@ -437,12 +463,23 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
         .update(|cx| {
             // Kit places the content entity under its base::Root.
             gpui_kit::open_window(options, cx, move |window, cx| {
+                // GPUI maps the X11 window even when show is false. Hide it before building the view.
+                #[cfg(target_os = "linux")]
+                if !Host::wayland()
+                    && let Ok(popup) = native_popup(window)
+                {
+                    let _ = popup.hide();
+                }
                 window.set_window_title(t::popup_title());
                 startup::mark("window");
                 cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
             })
         })
         .await?;
+    #[cfg(target_os = "linux")]
+    let mut handle = handle;
+    #[cfg(target_os = "linux")]
+    let mut unmounted = false;
     startup::mark("view");
     let popup = handle.update(cx, |_, window, _| native_popup(window))??;
     // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
@@ -558,6 +595,14 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             continue;
         }
         match message {
+            Message::Copy(_)
+            | Message::CopyOcr(_)
+            | Message::CopySelected(_)
+            | Message::Choose(..)
+                if !capabilities().clipboard_monitoring =>
+            {
+                let _ = ui.try_send(Message::Error(t::settings::no_data_control().into()));
+            }
             Message::System(Event::Stopped) => {
                 operation.cancel(None);
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
@@ -667,6 +712,19 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     }
                 }
                 config = *next;
+                #[cfg(target_os = "linux")]
+                if unmounted {
+                    set_language(next_language);
+                    cx.update(|cx| {
+                        gpui_kit::component::set_locale(next_language.tag());
+                        design::apply(&config, cx.window_appearance(), cx);
+                    });
+                    view.update(cx, |v, cx| {
+                        v.config = config.clone();
+                        v.preferences_changed(cx);
+                    });
+                    continue;
+                }
                 handle.update(cx, |_, window, cx| {
                     if palette_changed {
                         design::apply(&config, window.appearance(), cx);
@@ -768,6 +826,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 secrets.send(command).map_err(|_| Error::Stopped)?;
             }
             Message::Private(secrets::Update::State(state)) => {
+                #[cfg(target_os = "linux")]
+                if unmounted {
+                    view.update(cx, |v, _| v.hidden_secrets(state));
+                    continue;
+                }
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| v.secrets(state, window, cx));
                 })?
@@ -930,6 +993,25 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     _ => continue,
                 };
                 idle.take();
+                // Wayland has no portable unminimize request. Recreate only the surface,
+                // keeping the history, active search and in-memory editor in the same entity.
+                #[cfg(target_os = "linux")]
+                if unmounted {
+                    let (width, height) = logical_size(config.popup_size(), preview);
+                    let options = overlay::popup_options(width as f32, height as f32);
+                    let current = view.clone();
+                    handle = cx
+                        .update(|cx| {
+                            gpui_kit::open_window(options, cx, move |window, cx| {
+                                window.set_window_title(t::popup_title());
+                                current.update(cx, |v, cx| v.remount(window, cx));
+                                current
+                            })
+                        })
+                        .await?
+                        .0;
+                    unmounted = false;
+                }
                 if !active {
                     trace.open(session + 1, snapshot.captured_at());
                 }
@@ -956,6 +1038,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         view.update(cx, |view, cx| view.reset(window, cx));
                     })?;
                     continue;
+                }
+                #[cfg(target_os = "linux")]
+                if Host::wayland() {
+                    handle.update(cx, |_, window, _| {
+                        window.activate_window();
+                        Host::surface_focus(window.is_window_active());
+                    })?;
                 }
                 session += 1;
                 trace.mark("visible");
@@ -996,6 +1085,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.reset(window, cx));
+                    #[cfg(target_os = "linux")]
+                    if Host::wayland() {
+                        window.remove_window();
+                        unmounted = true;
+                    }
                 })?;
             }
 
@@ -1161,23 +1255,17 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 let cancel = guard.cancellation();
                 let actions = urgent.clone();
-                daemon.paste(
-                    previous,
-                    item,
-                    guard,
-                    CAPABILITIES.paste_mode(mode),
-                    move || {
-                        if direct {
-                            return Ok(());
-                        }
-                        let (done, ack) = mpsc::channel();
-                        actions
-                            .try_send(Message::HideAfterWrite(finished, done))
-                            .map_err(|_| Error::Stopped)?;
-                        ack.recv_timeout(Duration::from_secs(2))
-                            .map_err(|_| Error::Stopped)?
-                    },
-                )?;
+                daemon.paste(previous, item, guard, mode, move || {
+                    if direct {
+                        return Ok(());
+                    }
+                    let (done, ack) = mpsc::channel();
+                    actions
+                        .try_send(Message::HideAfterWrite(finished, done))
+                        .map_err(|_| Error::Stopped)?;
+                    ack.recv_timeout(Duration::from_secs(2))
+                        .map_err(|_| Error::Stopped)?
+                })?;
                 operation = Operation::Writing {
                     ids,
                     queued,
@@ -1208,6 +1296,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 let _ = done.send(Ok(()));
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| view.reset(window, cx));
+                    #[cfg(target_os = "linux")]
+                    if Host::wayland() {
+                        window.remove_window();
+                        unmounted = true;
+                    }
                 })?;
             }
             Message::System(Event::Pasted { item, outcome, .. }) => {
@@ -1223,7 +1316,12 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     };
                     let _ = ui.try_send(Message::Error(text));
                 } else if outcome == PasteOutcome::Copied {
-                    let _ = ui.try_send(Message::Notice(t::copied().into()));
+                    let message = if capabilities().auto_paste {
+                        t::copied()
+                    } else {
+                        t::paste_manually()
+                    };
+                    let _ = ui.try_send(Message::Notice(message.into()));
                 }
                 if let Some((ids, queued)) = operation.finish() {
                     if queued {
@@ -1278,7 +1376,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         view.update(cx, |v, cx| v.queue_finished(false, cx));
                     }
                     view.update(cx, |v, cx| v.invalidate_clip(id, cx));
-                    if CAPABILITIES.offline_ocr && image && config.ocr_enabled {
+                    if capabilities().offline_ocr && image && config.ocr_enabled {
                         media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
                     }
                 }
@@ -1325,7 +1423,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                             v.warn(text, cx)
                         }
                     });
-                } else if hud.show(text.clone(), !notice, cx).await.is_err() {
+                } else if !capabilities().auto_paste
+                    || hud.show(text.clone(), !notice, cx).await.is_err()
+                {
                     controls.notify(&text);
                 }
             }

@@ -166,24 +166,30 @@ impl QuickPasteWindow {
                 Icon::new(IconName::Folder),
                 self.group.is_some(),
             ))
-            .child(
-                tool(
-                    Shortcut::QueuePanel,
-                    Icon::empty().data(include_bytes!("../../../../assets/icons/queue.svg")),
-                    self.queue_panel,
-                )
-                .relative()
-                .when(queued > 0, |d| {
+            .when(
+                crate::capabilities().supports_shortcut(Shortcut::QueuePanel),
+                |d| {
                     d.child(
-                        div()
-                            .absolute()
-                            .right(px(3.))
-                            .top(px(3.))
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(t.primary),
+                        tool(
+                            Shortcut::QueuePanel,
+                            Icon::empty()
+                                .data(include_bytes!("../../../../assets/icons/queue.svg")),
+                            self.queue_panel,
+                        )
+                        .relative()
+                        .when(queued > 0, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right(px(3.))
+                                    .top(px(3.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(t.primary),
+                            )
+                        }),
                     )
-                }),
+                },
             )
             .child(tool(
                 Shortcut::Vault,
@@ -491,7 +497,7 @@ impl QuickPasteWindow {
                         let key: SharedString = match key {
                             HintKey::Fixed(s) => (*s).into(),
                             HintKey::Binding(action)
-                                if !crate::CAPABILITIES.supports_shortcut(*action) =>
+                                if !crate::capabilities().supports_shortcut(*action) =>
                             {
                                 return None;
                             }

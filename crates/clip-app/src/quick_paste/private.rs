@@ -112,6 +112,11 @@ impl QuickPasteWindow {
             && permit.valid()
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn hidden_secrets(&mut self, state: State) {
+        self.private.receive(state);
+    }
+
     pub fn secrets(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.private.state.permit.generation;
         self.private.receive(state);
@@ -180,6 +185,9 @@ impl QuickPasteWindow {
             return;
         }
         self.error = None;
+        if copy && !crate::capabilities().clipboard_monitoring {
+            return self.warn(crate::i18n::settings::no_data_control().into(), cx);
+        }
         if copy {
             self.secret_command(Command::Copy(self.private.state.permit.generation, id));
         } else if self.private.state.revealed.take().is_none() {
@@ -456,10 +464,12 @@ impl QuickPasteWindow {
             .child(
                 button(show).on_click(cx.listener(|this, _, _, cx| this.access_private(false, cx))),
             )
-            .child(
-                button(t::copy())
-                    .on_click(cx.listener(|this, _, _, cx| this.access_private(true, cx))),
-            );
+            .when(crate::capabilities().clipboard_monitoring, |el| {
+                el.child(
+                    button(t::copy())
+                        .on_click(cx.listener(|this, _, _, cx| this.access_private(true, cx))),
+                )
+            });
         let preview = div()
             .id("secret-detail")
             .flex_1()

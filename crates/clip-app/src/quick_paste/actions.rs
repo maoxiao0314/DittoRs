@@ -92,7 +92,7 @@ pub(super) fn shortcut(config: &Config, key: &str, m: Modifiers) -> Option<Comma
 pub(super) fn command(action: Shortcut, plain_default: bool) -> Option<Command> {
     use Command::*;
     use Shortcut as S;
-    if !crate::CAPABILITIES.supports_shortcut(action) {
+    if !crate::capabilities().supports_shortcut(action) {
         return None;
     }
     Some(match action {
@@ -322,11 +322,18 @@ mod tests {
         }
         assert_eq!(shortcut("0", ctrl), Some(Zoom));
         assert_eq!(shortcut("f3", Modifiers::default()), Some(Preview));
-        assert_eq!(shortcut("q", ctrl), Some(QueueAdd));
-        assert_eq!(shortcut("q", both), Some(QueuePanel));
+        let caps = crate::capabilities();
+        assert_eq!(shortcut("q", ctrl), caps.global_hotkeys.then_some(QueueAdd));
+        assert_eq!(
+            shortcut("q", both),
+            caps.global_hotkeys.then_some(QueuePanel)
+        );
         assert_eq!(shortcut("l", both), Some(Vault));
-        assert_eq!(shortcut("i", ctrl), Some(PinImage));
-        assert_eq!(shortcut("r", ctrl), Some(Ocr));
+        assert_eq!(
+            shortcut("i", ctrl),
+            caps.desktop_pin_overlay.then_some(PinImage)
+        );
+        assert_eq!(shortcut("r", ctrl), caps.offline_ocr.then_some(Ocr));
         assert_eq!(shortcut("c", both), Some(CopyOcr));
         assert_eq!(shortcut("c", ctrl), None);
         assert_eq!(shortcut("v", both), Some(Special));
@@ -338,6 +345,23 @@ mod tests {
         assert_eq!(shortcut("q", alt), Some(AliasSearch));
         assert_eq!(shortcut("d", ctrl), Some(Keep));
         assert_eq!(shortcut("up", both), Some(ShiftPin(Sticky::Up)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keeps_saved_ocr_text_but_hides_unsupported_actions() {
+        assert_eq!(command(Shortcut::CopyOcr, false), Some(CopyOcr));
+        assert_eq!(command(Shortcut::Ocr, false), None);
+        if crate::Host::wayland() {
+            for action in [
+                Shortcut::Hotkey,
+                Shortcut::PinImage,
+                Shortcut::QueueAdd,
+                Shortcut::QueuePanel,
+            ] {
+                assert_eq!(command(action, false), None);
+            }
+        }
     }
 
     #[test]

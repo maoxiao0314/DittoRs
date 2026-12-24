@@ -144,7 +144,9 @@ impl QuickPasteWindow {
                 if row.sticky { tr::unpin() } else { tr::pin() },
                 Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
             ))
-            .child(tool(Copy, tr::copy(), Icon::new(IconName::Copy)))
+            .when(crate::capabilities().clipboard_monitoring, |d| {
+                d.child(tool(Copy, tr::copy(), Icon::new(IconName::Copy)))
+            })
             .when(row.kind.is_text(), |d| {
                 d.child(tool(
                     Edit,
@@ -153,7 +155,7 @@ impl QuickPasteWindow {
                 ))
             })
             .when(
-                crate::CAPABILITIES.desktop_pin_overlay && row.kind == FormatKind::Image,
+                crate::capabilities().desktop_pin_overlay && row.kind == FormatKind::Image,
                 |d| {
                     d.child(tool(
                         Float,
@@ -450,9 +452,11 @@ impl QuickPasteWindow {
                                 )
                             })
                             .when_some(
-                                row.custom_hotkey
-                                    .as_ref()
-                                    .filter(|key| !compact && key.contains('+')),
+                                row.custom_hotkey.as_ref().filter(|key| {
+                                    !compact
+                                        && crate::capabilities().global_hotkeys
+                                        && key.contains('+')
+                                }),
                                 |el, key| {
                                     el.child(
                                         div()
