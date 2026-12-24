@@ -19,6 +19,14 @@ bool dt_prefer_chinese(void) {
 
 bool dt_trusted(void) { return AXIsProcessTrusted(); }
 
+bool dt_drain_main_once(void) {
+    if (!NSThread.isMainThread) return false;
+    @autoreleasepool {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+    }
+    return true;
+}
+
 // NSWorkspace and NSRunningApplication support queries from the clipboard worker.
 void *dt_front(char *name, size_t capacity, uint32_t *pid) {
     @autoreleasepool {
@@ -48,15 +56,17 @@ bool dt_foreground(uint32_t pid, const void *identity) {
 }
 
 bool dt_activate(uint32_t pid, const void *identity) {
-    @autoreleasepool {
-        if (!identity) return false;
+    __block bool ok = false;
+    onMain(^{
+        if (!identity) return;
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
-        if (!matches(app, pid, identity)) return false;
+        if (!matches(app, pid, identity)) return;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (matches(front, pid, identity)) return true;
-        if (front && front.processIdentifier != getpid()) return false;
-        return [app activateWithOptions:0];
-    }
+        if (matches(front, pid, identity)) { ok = true; return; }
+        if (front && front.processIdentifier != getpid()) return;
+        ok = [app activateWithOptions:0];
+    });
+    return ok;
 }
 
 bool dt_modifiers_held(void) {
@@ -70,8 +80,9 @@ bool dt_paste(uint32_t pid, const void *identity, uint32_t sequence, bool shift,
         CGKeyCode key = insert ? kVK_Help : kVK_ANSI_V;
         CGEventFlags flags = insert ? 0 : kCGEventFlagMaskCommand;
         if (shift) flags |= kCGEventFlagMaskShift;
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
+        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        CGEventRef down = CGEventCreateKeyboardEvent(source, key, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(source, key, false);
         bool sent = down && up && dt_trusted() && !dt_modifiers_held() &&
             (uint32_t)NSPasteboard.generalPasteboard.changeCount == sequence &&
             dt_foreground(pid, identity);
@@ -83,6 +94,7 @@ bool dt_paste(uint32_t pid, const void *identity, uint32_t sequence, bool shift,
         }
         if (down) CFRelease(down);
         if (up) CFRelease(up);
+        if (source) CFRelease(source);
         return sent;
     }
 }
@@ -182,6 +194,9 @@ bool dt_window_action(uintptr_t token, DTAction action, DTFrame bounds, uint8_t 
         w.level = NSFloatingWindowLevel;
         if (action == DTHud) {
             w.ignoresMouseEvents = YES;
+            [w orderFrontRegardless];
+        } else if (action == DTPin) {
+            w.ignoresMouseEvents = NO;
             [w orderFrontRegardless];
         } else {
             if (![NSRunningApplication.currentApplication activateWithOptions:0])

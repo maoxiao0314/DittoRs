@@ -169,7 +169,9 @@ impl Bindings {
                 }
             }
             for (id, key) in removed {
-                register(hwnd, id, key)?;
+                if register(hwnd, id, key).is_err() {
+                    self.entries.remove(&id);
+                }
             }
             return Err(error);
         }

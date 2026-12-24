@@ -4,8 +4,8 @@
 
 // Carbon registrations, AppKit objects and their callbacks belong to the main queue.
 static void onMain(dispatch_block_t block) {
-    if (NSThread.isMainThread) block();
-    else dispatch_sync(dispatch_get_main_queue(), block);
+    if (NSThread.isMainThread) { @autoreleasepool { block(); } }
+    else dispatch_sync(dispatch_get_main_queue(), ^{ @autoreleasepool { block(); } });
 }
 
 typedef struct { uint32_t code, modifiers; int64_t action; } DTKey;
@@ -57,9 +57,11 @@ static OSStatus grab(DTKey key, DTRegistration *registration) {
 }
 
 int32_t dt_probe(DTKey key) {
-    @autoreleasepool {
-        return grab(key, [DTRegistration new]);
-    }
+    __block OSStatus status = eventNotHandledErr;
+    onMain(^{
+        status = grab(key, [DTRegistration new]);
+    });
+    return status;
 }
 
 // Zero denotes the complete global keymap. Positive scopes edit only one history item.
@@ -114,7 +116,8 @@ int32_t dt_replace(int64_t scope, const DTKey *keys, size_t count, size_t *faile
     }
 }
 - (void)performItem:(NSMenuItem *)sender { emit(sender.tag); }
-- (void)lock:(NSNotification *)notification { emit(-17); }
+- (void)lock:(NSNotification *)notification { (void)notification; emit(-17); }
+- (void)unlock:(NSNotification *)notification { (void)notification; emit(-18); }
 @end
 
 static DTMenu *status;
@@ -127,8 +130,17 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
         if (error != noErr) return;
         emit = dispatch;
         bindings = [NSMutableDictionary new];
-        if (!tray) return;
         status = [DTMenu new];
+        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+        for (NSString *name in @[NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification])
+            [center addObserver:status selector:@selector(lock:) name:name object:nil];
+        [center addObserver:status selector:@selector(unlock:)
+            name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+        [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(lock:)
+            name:@"com.apple.screenIsLocked" object:nil];
+        [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(unlock:)
+            name:@"com.apple.screenIsUnlocked" object:nil];
+        if (!tray) return;
         status.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         NSStatusBarButton *button = status.item.button;
         button.target = status;
@@ -137,11 +149,6 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
         button.toolTip = @"DittoRs";
         button.image = [NSImage imageWithSystemSymbolName:@"doc.on.clipboard" accessibilityDescription:@"DittoRs"];
         if (!button.image) button.title = @"DittoRs";
-        NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
-        for (NSString *name in @[NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification])
-            [center addObserver:status selector:@selector(lock:) name:name object:nil];
-        [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(lock:)
-            name:@"com.apple.screenIsLocked" object:nil];
     });
     return error;
 }
@@ -166,7 +173,7 @@ void dt_stop(void) {
         if (status) {
             [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:status];
             [NSDistributedNotificationCenter.defaultCenter removeObserver:status];
-            [NSStatusBar.systemStatusBar removeStatusItem:status.item];
+            if (status.item) [NSStatusBar.systemStatusBar removeStatusItem:status.item];
             status = nil;
         }
         bindings = nil;

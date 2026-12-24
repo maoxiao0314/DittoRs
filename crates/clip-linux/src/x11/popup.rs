@@ -90,13 +90,6 @@ impl Display {
     }
 }
 
-fn center(rect: Rect) -> Point {
-    Point {
-        x: rect.left.midpoint(rect.right),
-        y: rect.top.midpoint(rect.bottom),
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Popup {
     window: Window,
@@ -164,13 +157,15 @@ impl PopupWindow for Popup {
                 (p, Some(p))
             }
             Anchor::Center => (
-                d.bounds(target.window).map(center).unwrap_or(target.anchor),
+                d.bounds(target.window)
+                    .map(Rect::center)
+                    .unwrap_or(target.anchor),
                 None,
             ),
             Anchor::Last => {
                 let r = d.bounds(self.window).map_err(native)?;
                 (
-                    center(r),
+                    r.center(),
                     Some(Point {
                         x: r.left,
                         y: r.top,
@@ -228,13 +223,16 @@ impl PopupWindow for Popup {
         let r = d.bounds(self.window).map_err(native)?;
         Ok(ResizeFrame::new(
             r,
-            d.work(center(r)).map_err(native)?,
+            d.work(r.center()).map_err(native)?,
             self.dpi,
             preview,
             preferred,
         ))
     }
     fn apply_drag(&self, resize: NativeResize) -> Result<()> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
         self.apply(resize.outer, false)
     }
     fn resize(&self, size: (u32, u32)) -> Result<()> {
@@ -243,7 +241,7 @@ impl PopupWindow for Popup {
         }
         let d = display()?;
         let r = d.bounds(self.window).map_err(native)?;
-        let work = d.work(center(r)).map_err(native)?;
+        let work = d.work(r.center()).map_err(native)?;
         self.apply(
             geometry::placement(
                 work,
@@ -258,6 +256,9 @@ impl PopupWindow for Popup {
         )
     }
     fn show_pin(&self, width: u32, height: u32) -> Result<()> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
         let d = display()?;
         let p = d.pointer().map_err(native)?;
         self.apply(
@@ -266,19 +267,28 @@ impl PopupWindow for Popup {
         )
     }
     fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
         let d = display()?;
-        let p = center(d.bounds(self.window).map_err(native)?);
+        let p = d.bounds(self.window).map_err(native)?.center();
         geometry::pin_scale_limit(d.work(p).map_err(native)?, width, height)
     }
     fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
         let d = display()?;
-        let p = center(d.bounds(self.window).map_err(native)?);
+        let p = d.bounds(self.window).map_err(native)?.center();
         self.apply(
             geometry::pin_bounds(p, d.work(p).map_err(native)?, width, height)?,
             false,
         )
     }
     fn set_opacity(&self, alpha: u8) -> Result<()> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
         let d = display()?;
         d.conn
             .change_property32(

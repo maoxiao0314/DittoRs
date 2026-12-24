@@ -1,11 +1,4 @@
 clip_core::messages! {
-    open => "Open", "打开";
-    settings => "Settings", "设置";
-    open_logs => "Open logs folder", "打开日志目录";
-    resume => "Resume monitoring", "恢复监听";
-    pause => "Pause monitoring", "暂停监听";
-    import => "Import Ditto.db…", "导入 Ditto.db…";
-    quit => "Quit", "退出";
     paste_size => "Clipboard write exceeds 512 MiB or memory is unavailable.", "剪贴板写入超过 512 MiB 或内存不足";
     privacy_markers => "Cannot check clipboard privacy markers", "无法检查剪贴板隐私标记";
     format_id => "Clipboard format ID mismatch", "剪贴板格式 ID 不匹配";

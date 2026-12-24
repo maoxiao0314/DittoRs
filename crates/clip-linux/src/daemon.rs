@@ -112,12 +112,18 @@ impl Sink {
     pub(super) fn finish(&self) {
         self.gate.reading.store(false, Ordering::Release);
     }
-    pub(super) fn receive(&self, seq: u32, data: Offer) {
+    pub(super) fn receive(&self, seq: u32, mut data: Offer) {
         let source = self
             .incoming
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let wipe_offer = |offer: &mut Offer| {
+            use zeroize::Zeroize;
+            for bytes in offer.values_mut() {
+                bytes.zeroize();
+            }
+        };
         if let Some(source) = source
             && source.permit.is_current()
         {
@@ -136,10 +142,16 @@ impl Sink {
                 })
                 .is_err()
             {
+                wipe_offer(&mut data);
                 self.ignored("capture_backpressure");
-            } else if self.work.send(Job::Capture(seq, data, source)).is_err() {
+            } else if let Err(mpsc::SendError(Job::Capture(_, mut data, _))) =
+                self.work.send(Job::Capture(seq, data, source))
+            {
+                wipe_offer(&mut data);
                 self.gate.queued.fetch_sub(1, Ordering::Release);
             }
+        } else {
+            wipe_offer(&mut data);
         }
         self.finish();
     }
@@ -220,9 +232,13 @@ impl Worker {
             }
         }
     }
-    fn capture(&self, sequence: u32, offer: Offer, source: Source) -> bool {
+    fn capture(&self, sequence: u32, mut offer: Offer, source: Source) -> bool {
         let Source { app, permit } = source;
         if !permit.is_current() {
+            use zeroize::Zeroize;
+            for bytes in offer.values_mut() {
+                bytes.zeroize();
+            }
             return true;
         }
         let (item, policy, limit) = {
@@ -250,7 +266,10 @@ impl Worker {
                     })
                     .is_ok(),
             },
-            Ok(_) => true,
+            Ok(mut item) => {
+                privacy::wipe(&mut item);
+                true
+            }
             Err(Some(secret)) if permit.is_current() && self.capture.is_some() => self
                 .capture
                 .as_ref()
@@ -289,6 +308,14 @@ impl Controls {
 
 impl clip_platform::Controls for Controls {
     fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
+        if let Some(key) = key {
+            self.gate
+                .config
+                .read()
+                .map_err(|_| Error::Stopped)?
+                .keymap
+                .check(key)?;
+        }
         self.keys
             .as_ref()
             .ok_or(Error::Unsupported)?
@@ -317,8 +344,12 @@ impl clip_platform::Controls for Controls {
     }
     fn notify(&self, text: &str) {
         let text = text.to_owned();
-        let _ = self.submit(move |_| {
-            tray::notify(&text);
+        let _ = self.submit(move |w| {
+            if let Some(tray) = &w.tray {
+                tray.notify(&text);
+            } else {
+                tray::notify(&text);
+            }
             Ok(())
         });
     }
@@ -476,15 +507,21 @@ impl Clipboard<Linux> for Daemon {
                 return Err(Error::ClipboardChanged);
             }
             let data = match content {
-                ClipboardCopy::Guarded(_, check) | ClipboardCopy::Secret(_, check)
-                    if !check() || generation != w.gate.generation.load(Ordering::Acquire) =>
-                {
-                    return Err(Error::ClipboardChanged);
+                ClipboardCopy::Guarded(mut item, check) => {
+                    let valid = check() && generation == w.gate.generation.load(Ordering::Acquire);
+                    let encoded = valid
+                        .then(|| mime::encode(&item, PasteMode::AllFormats))
+                        .transpose();
+                    privacy::wipe(&mut item);
+                    encoded?.ok_or(Error::ClipboardChanged)?
                 }
-                ClipboardCopy::Item(item) | ClipboardCopy::Guarded(item, _) => {
-                    mime::encode(&item, PasteMode::AllFormats)?
+                ClipboardCopy::Secret(text, check) => {
+                    if !check() || generation != w.gate.generation.load(Ordering::Acquire) {
+                        return Err(Error::ClipboardChanged);
+                    }
+                    mime::text(text.as_bytes(), true)
                 }
-                ClipboardCopy::Secret(text, _) => mime::text(text.as_bytes(), true),
+                ClipboardCopy::Item(item) => mime::encode(&item, PasteMode::AllFormats)?,
             };
             w.transport.publish(data, sequence)?;
             let _ = w.events.send(Event::Copied);

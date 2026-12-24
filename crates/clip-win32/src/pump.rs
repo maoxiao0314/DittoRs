@@ -43,6 +43,10 @@ use crate::{
 };
 
 const CONTROL: u32 = WM_APP + 3;
+const SESSION_POSTED: u32 = WM_APP + 4;
+const POWER_POSTED: u32 = WM_APP + 5;
+const TASKBAR_POSTED: u32 = WM_APP + 6;
+const CLOSE_POSTED: u32 = WM_APP + 7;
 const RETRY: usize = 1;
 const TRAY: u32 = WM_APP + 1;
 const TRAY_POSTED: u32 = WM_APP + 2;
@@ -264,8 +268,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         return LRESULT(0);
     }
-    if matches!(msg, WM_HOTKEY | CONTROL) {
-        // SAFETY: A control or hotkey dispatched inside TrackPopupMenu must return to the outer pump.
+    if matches!(
+        msg,
+        WM_HOTKEY | CONTROL | SESSION_POSTED | POWER_POSTED | TASKBAR_POSTED | CLOSE_POSTED
+    ) {
+        // SAFETY: Messages dispatched inside TrackPopupMenu must return to the outer pump.
         unsafe {
             if EndMenu().is_ok() {
                 let _ = PostMessageW(Some(hwnd), msg, wp, lp);
@@ -273,12 +280,22 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         return LRESULT(0);
     }
-    if matches!(msg, WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_CLOSE)
-        || msg == taskbar_created()
-    {
-        // SAFETY: The receiving window and the recipient queue belong to this thread.
-        post(unsafe { GetCurrentThreadId() }, msg, wp);
-        return LRESULT(1);
+    // Re-post session/power/taskbar/close notifications to this window (never via
+    // PostThreadMessageW, which TrackPopupMenu silently discards) and end any open menu.
+    let forwarded = match msg {
+        WM_WTSSESSION_CHANGE => Some(SESSION_POSTED),
+        WM_POWERBROADCAST => Some(POWER_POSTED),
+        WM_CLOSE => Some(CLOSE_POSTED),
+        _ if msg == taskbar_created() => Some(TASKBAR_POSTED),
+        _ => None,
+    };
+    if let Some(posted) = forwarded {
+        // SAFETY: hwnd belongs to this thread; EndMenu closes any modal tray menu cleanly.
+        unsafe {
+            let _ = EndMenu();
+            let _ = PostMessageW(Some(hwnd), posted, wp, lp);
+        }
+        return LRESULT(0);
     }
     // SAFETY: Unhandled messages retain the original arguments from Windows.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -373,19 +390,20 @@ const SETTINGS: i32 = 5;
 const LOGS: i32 = 6;
 
 fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
+    use clip_platform::i18n::tray;
     [
-        (OPEN, i18n::open()),
+        (OPEN, tray::open_label()),
         (
             TOGGLE,
             if paused {
-                i18n::resume()
+                tray::resume_label()
             } else {
-                i18n::pause()
+                tray::pause_label()
             },
         ),
-        (SETTINGS, i18n::settings()),
-        (IMPORT, i18n::import()),
-        (LOGS, i18n::open_logs()),
+        (SETTINGS, tray::settings_label()),
+        (IMPORT, tray::import_label()),
+        (LOGS, tray::open_logs_label()),
     ]
 }
 
@@ -402,7 +420,7 @@ fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
             append(id, label).map_err(crate::native)?;
         }
         AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null()).map_err(crate::native)?;
-        append(QUIT, i18n::quit()).map_err(crate::native)?;
+        append(QUIT, clip_platform::i18n::tray::quit_label()).map_err(crate::native)?;
         let _ = SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
             *menu,
@@ -638,126 +656,147 @@ impl Windows {
             if mode.wait_for_wake(INFINITE)? {
                 let _ = events.send(Event::Wake(snapshot()));
             }
-            // SAFETY: A sent message can wake the wait without leaving a queued message.
-            if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                continue;
-            }
-            let message = msg.message;
-            if message == WM_QUIT {
-                return Ok(());
-            }
-            if message == WM_WTSSESSION_CHANGE
-                && let Mode::App(gate, ..) = &mode
-            {
-                match msg.wParam.0 as u32 {
-                    WTS_SESSION_LOCK => {
-                        gate.set_locked(true);
-                        let _ = events.send(Event::SessionLocked);
+            // Drain all queued messages before returning to MsgWaitForMultipleObjectsEx.
+            // SAFETY: PeekMessageW reads from this thread's message queue.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                let message = match msg.message {
+                    SESSION_POSTED => WM_WTSSESSION_CHANGE,
+                    POWER_POSTED => WM_POWERBROADCAST,
+                    TASKBAR_POSTED => self.taskbar,
+                    CLOSE_POSTED => WM_CLOSE,
+                    other => other,
+                };
+                if message == WM_QUIT {
+                    return Ok(());
+                }
+                if message == WM_WTSSESSION_CHANGE
+                    && let Mode::App(gate, ..) = &mode
+                {
+                    match msg.wParam.0 as u32 {
+                        WTS_SESSION_LOCK => {
+                            gate.set_locked(true);
+                            let _ = events.send(Event::SessionLocked);
+                        }
+                        WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => gate.set_locked(false),
+                        _ => {}
                     }
-                    WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => gate.set_locked(false),
+                }
+                if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
+                    self.repair(true)?;
+                    if self.listening && self.tray && self.session {
+                        let _ = events.send(Event::Recovered(reason));
+                    }
+                    continue;
+                }
+                match message {
+                    WM_CLIPBOARDUPDATE if msg.hwnd == self.listener => {
+                        if let Some(generation) = mode.generation() {
+                            let _ = commands.send(Work::Changed {
+                                sequence: clipboard::sequence(),
+                                generation,
+                            });
+                        }
+                    }
+                    TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
+                        let Mode::App(gate, ..) = &mode else { continue };
+                        if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
+                            let _ = events.send(event);
+                        }
+                    }
+                    CONTROL if msg.hwnd == self.shell => {
+                        // Drain every queued request so back-to-back commands arriving during
+                        // TrackPopupMenu teardown cannot strand a waiting Controls caller.
+                        loop {
+                            let request = self
+                                .requests
+                                .lock()
+                                .map_err(|_| Error::Stopped)?
+                                .pop_front();
+                            let Some((op, reply)) = request else { break };
+                            let result = match op {
+                                Operation::Bind(id, key) => {
+                                    self.bindings.replace(self.listener, Binding::Item(id), key)
+                                }
+                                Operation::Reload(config) => (if self.interactive {
+                                    self.bindings.reload(self.listener, &config)
+                                } else {
+                                    self.bindings.replace(
+                                        self.listener,
+                                        Binding::Main,
+                                        Some(config.hotkey),
+                                    )
+                                })
+                                .and_then(|()| {
+                                    if let Mode::App(gate, ..) = &mode {
+                                        gate.configure(&config);
+                                    }
+                                    commands
+                                        .send(Work::Reload(config))
+                                        .map_err(|_| Error::Stopped)
+                                }),
+                                Operation::TogglePause => {
+                                    if let Mode::App(gate, ..) = &mode {
+                                        let _ = events.send(Event::Paused(gate.toggle()));
+                                    }
+                                    Ok(())
+                                }
+                                Operation::Notify(text) => {
+                                    notify(self.shell, &text);
+                                    Ok(())
+                                }
+                            };
+                            let _ = reply.send(result);
+                        }
+                    }
+                    WM_HOTKEY if !matches!(mode, Mode::Probe) && msg.hwnd == self.listener => {
+                        if let Some(binding) = self.bindings.lookup(msg.wParam.0, msg.lParam.0) {
+                            let sequence = clipboard::sequence();
+                            let event = match binding {
+                                Binding::Pause => Event::PauseHotkey,
+                                Binding::Main => {
+                                    snapshot().map_or_else(Event::Warning, Event::Hotkey)
+                                }
+                                Binding::Queue => {
+                                    snapshot().map_or_else(Event::Warning, |target| {
+                                        Event::QueueHotkey { target, sequence }
+                                    })
+                                }
+                                Binding::Plain => {
+                                    snapshot().map_or_else(Event::Warning, |target| {
+                                        Event::PlainHotkey { target, sequence }
+                                    })
+                                }
+                                Binding::Item(id) => {
+                                    snapshot().map_or_else(Event::Warning, |target| {
+                                        Event::ItemHotkey {
+                                            id,
+                                            target,
+                                            sequence,
+                                        }
+                                    })
+                                }
+                            };
+                            let _ = events.send(event);
+                        }
+                    }
+                    WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
+                        let degraded = !(self.listening && self.tray && self.session);
+                        self.repair(false)?;
+                        if degraded && self.listening && self.tray && self.session {
+                            let _ = events.send(Event::Recovered("retry"));
+                        }
+                    }
+                    WM_CLOSE => {
+                        let _ = events.send(Event::Stopped);
+                    }
+                    _ if !msg.hwnd.is_invalid() => {
+                        // SAFETY: The message came directly from PeekMessageW on this thread.
+                        unsafe {
+                            DispatchMessageW(&msg);
+                        }
+                    }
                     _ => {}
                 }
-            }
-            if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
-                self.repair(true)?;
-                if self.listening && self.tray && self.session {
-                    let _ = events.send(Event::Recovered(reason));
-                }
-                continue;
-            }
-            match message {
-                WM_CLIPBOARDUPDATE if msg.hwnd == self.listener => {
-                    if let Some(generation) = mode.generation() {
-                        let _ = commands.send(Work::Changed {
-                            sequence: clipboard::sequence(),
-                            generation,
-                        });
-                    }
-                }
-                TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
-                    let Mode::App(gate, ..) = &mode else { continue };
-                    if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
-                        let _ = events.send(event);
-                    }
-                }
-                CONTROL if msg.hwnd == self.shell => {
-                    let request = self
-                        .requests
-                        .lock()
-                        .map_err(|_| Error::Stopped)?
-                        .pop_front();
-                    if let Some((op, reply)) = request {
-                        let result = match op {
-                            Operation::Bind(id, key) => {
-                                self.bindings.replace(self.listener, Binding::Item(id), key)
-                            }
-                            Operation::Reload(config) => (if self.interactive {
-                                self.bindings.reload(self.listener, &config)
-                            } else {
-                                self.bindings.replace(
-                                    self.listener,
-                                    Binding::Main,
-                                    Some(config.hotkey),
-                                )
-                            })
-                            .and_then(|()| {
-                                if let Mode::App(gate, ..) = &mode {
-                                    gate.configure(&config);
-                                }
-                                commands
-                                    .send(Work::Reload(config))
-                                    .map_err(|_| Error::Stopped)
-                            }),
-                            Operation::TogglePause => {
-                                if let Mode::App(gate, ..) = &mode {
-                                    let _ = events.send(Event::Paused(gate.toggle()));
-                                }
-                                Ok(())
-                            }
-                            Operation::Notify(text) => {
-                                notify(self.shell, &text);
-                                Ok(())
-                            }
-                        };
-                        let _ = reply.send(result);
-                    }
-                }
-                WM_HOTKEY if !matches!(mode, Mode::Probe) && msg.hwnd == self.listener => {
-                    if let Some(binding) = self.bindings.lookup(msg.wParam.0, msg.lParam.0) {
-                        let sequence = clipboard::sequence();
-                        let event = match binding {
-                            Binding::Pause => Event::PauseHotkey,
-                            Binding::Main => snapshot().map_or_else(Event::Warning, Event::Hotkey),
-                            Binding::Queue => snapshot().map_or_else(Event::Warning, |target| {
-                                Event::QueueHotkey { target, sequence }
-                            }),
-                            Binding::Plain => snapshot().map_or_else(Event::Warning, |target| {
-                                Event::PlainHotkey { target, sequence }
-                            }),
-                            Binding::Item(id) => {
-                                snapshot().map_or_else(Event::Warning, |target| Event::ItemHotkey {
-                                    id,
-                                    target,
-                                    sequence,
-                                })
-                            }
-                        };
-                        let _ = events.send(event);
-                    }
-                }
-                WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
-                    self.repair(false)?
-                }
-                WM_CLOSE => {
-                    let _ = events.send(Event::Stopped);
-                }
-                _ if !msg.hwnd.is_invalid() => {
-                    // SAFETY: The message came directly from PeekMessageW on this thread.
-                    unsafe {
-                        DispatchMessageW(&msg);
-                    }
-                }
-                _ => {}
             }
         }
     }
@@ -796,8 +835,8 @@ mod tests {
     fn tray_settings_and_logs_are_available_even_when_paused() {
         for paused in [true, false] {
             let items = tray_items(paused);
-            assert!(items.contains(&(SETTINGS, i18n::settings())));
-            assert!(items.contains(&(LOGS, i18n::open_logs())));
+            assert!(items.contains(&(SETTINGS, clip_platform::i18n::tray::settings_label())));
+            assert!(items.contains(&(LOGS, clip_platform::i18n::tray::open_logs_label())));
         }
     }
 

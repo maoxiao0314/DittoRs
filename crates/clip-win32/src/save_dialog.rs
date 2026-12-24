@@ -17,6 +17,22 @@ use windows::{
 
 use crate::Result;
 
+struct ComGuard;
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        // SAFETY: Balances the successful CoInitializeEx on this thread.
+        unsafe { CoUninitialize() };
+    }
+}
+
+struct TaskMem(*mut std::ffi::c_void);
+impl Drop for TaskMem {
+    fn drop(&mut self) {
+        // SAFETY: The pointer was allocated by the shell task allocator.
+        unsafe { CoTaskMemFree(Some(self.0)) };
+    }
+}
+
 /// Run on a dedicated worker so the native modal loop never occupies GPUI.
 pub(super) fn choose(owner: HWND) -> Result<Option<PathBuf>> {
     // SAFETY: This thread owns the STA and drops every COM object before uninitializing.
@@ -25,10 +41,8 @@ pub(super) fn choose(owner: HWND) -> Result<Option<PathBuf>> {
             .ok()
             .map_err(crate::native)?
     };
-    let result = choose_image(owner);
-    // SAFETY: Balances the successful CoInitializeEx on this thread.
-    unsafe { CoUninitialize() };
-    result
+    let _com = ComGuard;
+    choose_image(owner)
 }
 
 fn choose_image(owner: HWND) -> Result<Option<PathBuf>> {
@@ -73,9 +87,9 @@ fn choose_image(owner: HWND) -> Result<Option<PathBuf>> {
             .map_err(crate::native)?
             .GetDisplayName(SIGDN_FILESYSPATH)
             .map_err(crate::native)?;
+        let _mem = TaskMem(path.0.cast());
         // The shell returns a task-allocated, NUL-terminated UTF-16 string.
         let owned = OsString::from_wide(path.as_wide());
-        CoTaskMemFree(Some(path.0.cast()));
         Ok(Some(owned.into()))
     }
 }

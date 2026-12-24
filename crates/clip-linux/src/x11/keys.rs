@@ -384,7 +384,6 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
         .iter()
         .map(|&sym| keys.code(sym))
         .collect::<Result<Vec<_>>>()?;
-    thread::sleep(Duration::from_millis(rule.delay_ms));
     let waiting = Instant::now();
     loop {
         let state = conn
@@ -405,6 +404,9 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
             return Ok(PasteOutcome::ModifiersHeld);
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    if rule.delay_ms > 0 {
+        thread::sleep(Duration::from_millis(rule.delay_ms));
     }
     if !target.is_foreground() {
         return Ok(PasteOutcome::FocusLost);

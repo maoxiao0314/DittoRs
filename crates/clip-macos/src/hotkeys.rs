@@ -6,18 +6,12 @@ use std::{
 
 use clip_platform::{
     Config, Diagnostics, Error, Foreground, Hotkey, Key, Modifier, Result, Shortcut, Status,
+    i18n::tray,
 };
 
 use crate::{Event, MacOS, Target, pasteboard};
 
 clip_core::messages! {
-    open => "Open", "打开";
-    settings => "Settings", "设置";
-    open_logs => "Open logs folder", "打开日志目录";
-    resume => "Resume monitoring", "恢复监听";
-    pause => "Pause monitoring", "暂停监听";
-    import => "Import Ditto.db…", "导入 Ditto.db…";
-    quit => "Quit", "退出";
     unsupported => "This key has no macOS virtual key code.", "macOS 不支持此按键。";
     conflict(key: Hotkey, code: i32) => "Could not register {key} (Carbon {code}). Choose a different shortcut.", "无法注册 {key}（Carbon {code}），请更换快捷键。";
 }
@@ -98,10 +92,15 @@ fn binding(key: Hotkey, action: i64) -> Result<Binding> {
 
 pub(crate) fn probe(config: &Config) -> Result<Diagnostics> {
     let mut conflicts = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (shortcut, id) in GLOBALS {
         if let Some(key) = config.shortcut(shortcut) {
+            if !seen.insert(key) {
+                conflicts.insert(shortcut, conflict(key, -9878));
+                continue;
+            }
             let entry = binding(key, id)?;
-            // SAFETY: The probe owns and releases its temporary registration on the CLI main thread.
+            // SAFETY: The probe runs on the main queue and releases its temporary registration.
             let code = unsafe { dt_probe(entry) };
             if code != 0 {
                 conflicts.insert(shortcut, conflict(key, code));
@@ -118,12 +117,24 @@ pub(crate) fn probe(config: &Config) -> Result<Diagnostics> {
     })
 }
 
-static EVENTS: Mutex<Option<Sender<Event>>> = Mutex::new(None);
+type LockHandler = Box<dyn Fn(bool) + Send + Sync>;
+static EVENTS: Mutex<Option<(Sender<Event>, LockHandler)>> = Mutex::new(None);
 
 extern "C" fn dispatch(action: i64) {
-    let Some(tx) = EVENTS.lock().ok().and_then(|slot| slot.clone()) else {
-        return;
+    let (tx, on_lock) = {
+        let Ok(slot) = EVENTS.lock() else { return };
+        let Some((tx, handler)) = slot.as_ref() else {
+            return;
+        };
+        if action == -17 {
+            handler(true);
+        } else if action == -18 {
+            handler(false);
+            return;
+        }
+        (tx.clone(), ())
     };
+    let _ = on_lock;
     let event = match action {
         -10 => Event::TrayToggle {
             target: Target::snapshot(),
@@ -197,12 +208,16 @@ pub(crate) fn reload(config: &Config) -> Result<()> {
 
 pub(crate) fn refresh(paused: bool) {
     let labels = [
-        open(),
-        if paused { resume() } else { pause() },
-        settings(),
-        open_logs(),
-        import(),
-        quit(),
+        tray::open_label(),
+        if paused {
+            tray::resume_label()
+        } else {
+            tray::pause_label()
+        },
+        tray::settings_label(),
+        tray::open_logs_label(),
+        tray::import_label(),
+        tray::quit_label(),
     ]
     .map(|s| CString::new(s).unwrap_or_default());
     let titles = labels.each_ref().map(|s| s.as_ptr());
@@ -213,13 +228,18 @@ pub(crate) fn refresh(paused: bool) {
 pub(crate) struct Registration;
 
 impl Registration {
-    pub fn start(config: &Config, tx: Sender<Event>, tray: bool) -> Result<(Self, Status)> {
+    pub fn start(
+        config: &Config,
+        tx: Sender<Event>,
+        tray: bool,
+        on_lock: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Result<(Self, Status)> {
         {
             let mut events = EVENTS.lock().map_err(|_| Error::Stopped)?;
             if events.is_some() {
                 return Err(Error::Busy);
             }
-            *events = Some(tx);
+            *events = Some((tx, Box::new(on_lock)));
         }
         let owner = Self;
         // SAFETY: dispatch is a process-lifetime function. Drop removes all event sources.

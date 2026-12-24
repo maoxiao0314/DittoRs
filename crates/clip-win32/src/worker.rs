@@ -515,7 +515,14 @@ impl Worker<'_> {
                     }
                     continue;
                 }
-                _ if stopping.load(Ordering::Acquire) => {
+                other if stopping.load(Ordering::Acquire) => {
+                    if let Work::Copy {
+                        content: ClipboardCopy::Guarded(mut item, _),
+                        ..
+                    } = other
+                    {
+                        clip_core::privacy::wipe(&mut item);
+                    }
                     if self.announce_paste {
                         break;
                     }

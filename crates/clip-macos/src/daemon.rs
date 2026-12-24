@@ -28,6 +28,8 @@ type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
 #[derive(Default)]
 struct Gate {
     paused: AtomicBool,
+    locked: AtomicBool,
+    stopping: AtomicBool,
     epoch: AtomicU64,
     sequence: AtomicU32,
     config: RwLock<Arc<Config>>,
@@ -42,6 +44,7 @@ impl clip_platform::Permit for Permit {
     fn is_current(&self) -> bool {
         self.epoch == self.gate.epoch.load(Ordering::Acquire)
             && !self.gate.paused.load(Ordering::Acquire)
+            && !self.gate.locked.load(Ordering::Acquire)
     }
 }
 
@@ -55,6 +58,12 @@ impl Gate {
     fn invalidate(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
+    pub(crate) fn set_locked(&self, locked: bool) {
+        self.sequence
+            .store(pasteboard::sequence(), Ordering::Release);
+        self.locked.store(locked, Ordering::Release);
+        self.invalidate();
+    }
     fn config(&self) -> Result<Arc<Config>> {
         self.config
             .read()
@@ -64,6 +73,7 @@ impl Gate {
     fn changed(&self, sequence: u32) -> bool {
         self.sequence.swap(sequence, Ordering::AcqRel) != sequence
             && !self.paused.load(Ordering::Acquire)
+            && !self.locked.load(Ordering::Acquire)
     }
 }
 
@@ -99,6 +109,9 @@ impl Worker {
     }
 
     fn poll(&self) -> Result<()> {
+        if self.gate.paused.load(Ordering::Acquire) || self.gate.locked.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let sequence = pasteboard::sequence();
         if !self.gate.changed(sequence) {
             return Ok(());
@@ -128,6 +141,9 @@ impl Worker {
     ) -> Result<()> {
         let classified = privacy::classify(Box::new(item), config.sensitive_policy);
         if !permit.is_current() {
+            if let Ok(mut item) = classified {
+                privacy::wipe(&mut item);
+            }
             return Ok(());
         }
         let saved = match (&self.capture, classified) {
@@ -180,6 +196,9 @@ impl Controls {
 
 impl clip_platform::Controls for Controls {
     fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
+        if let Some(key) = key {
+            self.gate.config()?.keymap.check(key)?;
+        }
         hotkeys::bind(id, key)
     }
     fn reload(&self, config: Config) -> Result<()> {
@@ -225,16 +244,19 @@ impl Daemon {
         let (tx, events) = mpsc::channel();
         let (work, rx) = mpsc::channel();
         let initial = pasteboard::sequence();
+        let gate = Arc::new(Gate {
+            sequence: AtomicU32::new(initial),
+            config: RwLock::new(Arc::new(config.clone())),
+            ..Gate::default()
+        });
+        let lock_gate = gate.clone();
         let (registration, status) =
-            hotkeys::Registration::start(&config, tx.clone(), instance.is_some())?;
+            hotkeys::Registration::start(&config, tx.clone(), instance.is_some(), move |locked| {
+                lock_gate.set_locked(locked)
+            })?;
         if let Some(owner) = &mut instance {
             owner.listen(tx.clone())?;
         }
-        let gate = Arc::new(Gate {
-            sequence: AtomicU32::new(initial),
-            config: RwLock::new(Arc::new(config)),
-            ..Gate::default()
-        });
         let state = Worker {
             gate: gate.clone(),
             events: tx.clone(),
@@ -307,14 +329,14 @@ impl Clipboard<MacOS> for Daemon {
         })
     }
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
-        let expected = (!matches!(content, ClipboardCopy::Item(_))).then(pasteboard::sequence);
+        let expected = pasteboard::sequence();
         let epoch = self.controls.gate.epoch.load(Ordering::Acquire);
         self.controls.submit(move |w| {
-            let authorize = |current: u32, check: &dyn Fn() -> bool| {
+            let authorize = |current: u32, check: Option<&dyn Fn() -> bool>| {
                 if current == 0
-                    || Some(current) != expected
-                    || epoch != w.gate.epoch.load(Ordering::Acquire)
-                    || !check()
+                    || current != expected
+                    || (check.is_some() && epoch != w.gate.epoch.load(Ordering::Acquire))
+                    || check.is_some_and(|c| !c())
                 {
                     return Err(Error::ClipboardChanged);
                 }
@@ -323,13 +345,20 @@ impl Clipboard<MacOS> for Daemon {
             match content {
                 ClipboardCopy::Secret(text, check) => w
                     .write(Content::Secret(&text), |current| {
-                        authorize(current, &*check)
+                        authorize(current, Some(&*check))
                     })?,
-                ClipboardCopy::Guarded(item, check) => w
-                    .write(Content::Clip(&item, false), |current| {
-                        authorize(current, &*check)
-                    })?,
-                ClipboardCopy::Item(item) => w.write(Content::Clip(&item, false), |_| Ok(()))?,
+                ClipboardCopy::Guarded(mut item, check) => {
+                    let res = w.write(Content::Clip(&item, false), |current| {
+                        authorize(current, Some(&*check))
+                    });
+                    privacy::wipe(&mut item);
+                    res?;
+                }
+                ClipboardCopy::Item(item) => {
+                    w.write(Content::Clip(&item, false), |current| {
+                        authorize(current, None)
+                    })?;
+                }
             };
             w.send(Event::Copied)
         })
@@ -344,6 +373,9 @@ impl Clipboard<MacOS> for Daemon {
     ) -> Result<()> {
         self.controls.submit(move |w| {
             let write = || {
+                if w.gate.stopping.load(Ordering::Acquire) {
+                    return Err(Error::Stopped);
+                }
                 let config = w.gate.config()?;
                 let mode = mode.resolve(config.plain_text);
                 let sequence = w.write(
@@ -394,9 +426,13 @@ impl Clipboard<MacOS> for Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        self.controls.gate.stopping.store(true, Ordering::Release);
         self.signals.take();
         let _ = self.controls.work.send(None);
         if let Some(worker) = self.worker.take() {
+            // Pump the main runloop if dropping on the main thread so an in-flight
+            // worker dispatch_sync(main_queue) completes instead of deadlocking join().
+            while !worker.is_finished() && desktop::drain_main_once() {}
             let _ = worker.join();
         }
     }

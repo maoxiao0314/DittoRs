@@ -30,6 +30,7 @@ clip_core::messages! {
 unsafe extern "C" {
     fn dt_prefer_chinese() -> bool;
     fn dt_trusted() -> bool;
+    fn dt_drain_main_once() -> bool;
     fn dt_front(app: *mut u8, capacity: usize, pid: *mut u32) -> *mut c_void;
     fn dt_foreground(pid: u32, identity: *const c_void) -> bool;
     fn dt_activate(pid: u32, identity: *const c_void) -> bool;
@@ -41,6 +42,11 @@ unsafe extern "C" {
         shift: bool,
         insert: bool,
     ) -> bool;
+}
+
+pub(crate) fn drain_main_once() -> bool {
+    // SAFETY: Safely pumps the main runloop one step when called on the main thread.
+    unsafe { dt_drain_main_once() }
 }
 
 pub fn trusted() -> bool {
@@ -116,7 +122,6 @@ pub fn send_paste(target: &Target, config: &Config, sequence: u32) -> PasteOutco
         return PasteOutcome::FocusLost;
     }
     let rule = config.rule(target.app());
-    thread::sleep(Duration::from_millis(rule.delay_ms));
     let deadline = Instant::now() + Duration::from_millis(400);
     loop {
         if sequence == 0 || pasteboard::sequence() != sequence {
@@ -135,6 +140,9 @@ pub fn send_paste(target: &Target, config: &Config, sequence: u32) -> PasteOutco
             };
         }
         thread::sleep(Duration::from_millis(10));
+    }
+    if rule.delay_ms > 0 {
+        thread::sleep(Duration::from_millis(rule.delay_ms));
     }
     let shift = rule.keys != PasteKeys::CtrlV;
     let insert = rule.keys == PasteKeys::ShiftInsert;
@@ -278,6 +286,9 @@ impl Desktop for MacOS {
         write_startup(&startup_path()?, value, dir)
     }
     fn wait_for_exit(pid: u32) -> Result<()> {
+        if pid == 0 || pid == std::process::id() {
+            return Ok(());
+        }
         let pid = Pid::from_raw(i32::try_from(pid).map_err(native)?).ok_or(Error::Unsupported)?;
         let start = Instant::now();
         loop {

@@ -1,5 +1,8 @@
 //! OLE drag-out owns its own STA and never opens the clipboard.
-use std::thread;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+};
 
 use clip_core::model::ClipItem;
 use windows::{
@@ -11,12 +14,15 @@ use windows::{
             Ole::{DROPEFFECT_COPY, OleInitialize, OleUninitialize},
         },
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{SHCreateDataObject, SHDoDragDrop},
+            WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
         },
     },
     core::Owned,
 };
+
+static DRAGGING: AtomicBool = AtomicBool::new(false);
 
 use crate::{Error, Result, clipboard, i18n};
 
@@ -76,22 +82,46 @@ fn run(item: Box<ClipItem>) -> Result<()> {
     let _apartment = Apartment::enter()?;
     let data = data_object(&item)?;
     drop(item);
-    // SAFETY: Do not start a late drag after the initiating mouse button was released.
-    if unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0 {
+    // Respect left-handed swapped primary mouse buttons.
+    // SAFETY: GetSystemMetrics and GetAsyncKeyState are read-only input queries.
+    let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    if unsafe { GetAsyncKeyState(primary.0.into()) } < 0 {
         // SAFETY: Shell supplies the drop source. IDataObject stays in this STA for the modal loop.
         unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT_COPY).map_err(crate::native)? };
     }
     Ok(())
 }
 
+struct DragGuard;
+impl Drop for DragGuard {
+    fn drop(&mut self) {
+        DRAGGING.store(false, Ordering::Release);
+    }
+}
+
 pub fn start(item: Box<ClipItem>, on_error: impl FnOnce(Error) + Send + 'static) -> Result<()> {
-    thread::Builder::new()
+    if DRAGGING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(Error::Busy);
+    }
+    let spawned = thread::Builder::new()
         .name("ole-drag".into())
         .spawn(move || {
+            let _guard = DragGuard;
             if let Err(error) = run(item) {
                 on_error(error);
             }
-        })?;
+        });
+    if let Err(err) = spawned {
+        DRAGGING.store(false, Ordering::Release);
+        return Err(err.into());
+    }
     Ok(())
 }
 

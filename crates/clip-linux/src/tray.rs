@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use clip_platform::{Event, Foreground};
+use clip_platform::{Event, Foreground, i18n::tray};
 use zbus::{
     blocking::{Connection, connection::Builder, fdo::DBusProxy},
     zvariant::{ObjectPath, Value},
@@ -21,16 +21,6 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const ITEM: &str = "/StatusNotifierItem";
 const MENU: &str = "/MenuBar";
 const BUS_MENU: &str = "com.canonical.dbusmenu";
-
-clip_core::messages! {
-    open => "Open", "打开";
-    settings => "Settings", "设置";
-    open_logs => "Open logs folder", "打开日志目录";
-    resume => "Resume monitoring", "恢复监听";
-    pause => "Pause monitoring", "暂停监听";
-    import => "Import Ditto.db…", "导入 Ditto.db…";
-    quit => "Quit", "退出";
-}
 
 type Events = Sender<Event<Linux>>;
 
@@ -87,13 +77,13 @@ impl Menu {
     fn props(&self, id: i32) -> Props {
         let label = match id {
             0 => return Props::from([("children-display".into(), Value::from("submenu"))]),
-            1 => open(),
-            2 if self.paused.load(Ordering::Acquire) => resume(),
-            2 => pause(),
-            3 => settings(),
-            4 => open_logs(),
-            5 => import(),
-            6 => quit(),
+            1 => tray::open_label(),
+            2 if self.paused.load(Ordering::Acquire) => tray::resume_label(),
+            2 => tray::pause_label(),
+            3 => tray::settings_label(),
+            4 => tray::open_logs_label(),
+            5 => tray::import_label(),
+            6 => tray::quit_label(),
             _ => return Props::new(),
         };
         Props::from([("label".into(), Value::from(label))])
@@ -251,27 +241,35 @@ impl Tray {
             .bus
             .emit_signal(None::<&str>, MENU, BUS_MENU, "LayoutUpdated", &(rev, 0_i32));
     }
+
+    pub(crate) fn notify(&self, text: &str) {
+        send_notification(&self.bus, text);
+    }
+}
+
+fn send_notification(bus: &Connection, text: &str) {
+    const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+    let _ = bus.call_method(
+        Some(NOTIFICATIONS),
+        "/org/freedesktop/Notifications",
+        Some(NOTIFICATIONS),
+        "Notify",
+        &(
+            "DittoRs",
+            0u32,
+            "edit-paste",
+            text,
+            "",
+            Vec::<String>::new(),
+            Props::new(),
+            2500i32,
+        ),
+    );
 }
 
 pub(crate) fn notify(text: &str) {
-    const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
     if let Ok(bus) = session().and_then(Builder::build) {
-        let _ = bus.call_method(
-            Some(NOTIFICATIONS),
-            "/org/freedesktop/Notifications",
-            Some(NOTIFICATIONS),
-            "Notify",
-            &(
-                "DittoRs",
-                0u32,
-                "edit-paste",
-                text,
-                "",
-                Vec::<String>::new(),
-                Props::new(),
-                2500i32,
-            ),
-        );
+        send_notification(&bus, text);
     }
 }
 
@@ -347,7 +345,10 @@ mod tests {
         assert!(layout()?.0 > rev);
         let properties: Vec<(i32, HashMap<String, OwnedValue>)> =
             menu.call("GetGroupProperties", &(vec![2i32], Vec::<String>::new()))?;
-        assert_eq!(<&str>::try_from(&properties[0].1["label"])?, resume());
+        assert_eq!(
+            <&str>::try_from(&properties[0].1["label"])?,
+            tray::resume_label()
+        );
         Ok(())
     }
 }

@@ -35,17 +35,6 @@ fn paths(data: &[u8]) -> Option<Vec<String>> {
     (1..=65_536).contains(&paths.len()).then_some(paths)
 }
 
-fn file_list(names: &[String]) -> Vec<u8> {
-    let mut data = vec![0; 20];
-    data[0] = 20;
-    data[16] = 1;
-    for name in names {
-        data.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    }
-    data.extend([0, 0]);
-    data
-}
-
 pub fn decode(mut offer: Offer, app: String, policy: &CapturePolicy) -> Option<Box<ClipItem>> {
     let now = jiff::Timestamp::now().as_millisecond();
     let mut item = Box::new(ClipItem {
@@ -76,7 +65,11 @@ pub fn decode(mut offer: Offer, app: String, policy: &CapturePolicy) -> Option<B
                 let Some(paths) = paths(&data) else {
                     continue;
                 };
-                (15, "CF_HDROP", Zeroizing::new(file_list(&paths)))
+                (
+                    15,
+                    "CF_HDROP",
+                    Zeroizing::new(formats::encode_dropfiles(&paths)),
+                )
             }
             "image/png" => (0, "PNG", data),
             "text/html" => (0, "HTML Format", data),

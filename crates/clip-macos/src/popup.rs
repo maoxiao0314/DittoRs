@@ -191,25 +191,25 @@ impl PopupWindow for Popup {
     }
     fn show_pin(&self, width: u32, height: u32) -> Result<()> {
         let g = self.geometry(true)?;
-        self.position(
-            Action::Pin,
-            geometry::pin_bounds(g.mouse(), g.work.rect(1.), width, height)?,
-        )
+        let scale = g.scale.max(1.);
+        let mouse = Point {
+            x: (g.mouse_x * scale).round() as i32,
+            y: (g.mouse_y * scale).round() as i32,
+        };
+        let bounds = geometry::pin_bounds(mouse, g.work.rect(scale), width, height)?;
+        self.apply(Action::Pin, Frame::from_pixels(bounds, scale), 0)
     }
     fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64> {
-        geometry::pin_scale_limit(self.geometry(false)?.work.rect(1.), width, height)
+        let g = self.geometry(false)?;
+        let scale = g.scale.max(1.);
+        geometry::pin_scale_limit(g.work.rect(scale), width, height)
     }
     fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
         let g = self.geometry(false)?;
-        let r = g.frame.rect(1.);
-        let center = Point {
-            x: r.left.midpoint(r.right),
-            y: r.top.midpoint(r.bottom),
-        };
-        self.position(
-            Action::Resize,
-            geometry::pin_bounds(center, g.work.rect(1.), width, height)?,
-        )
+        let scale = g.scale.max(1.);
+        let center = g.frame.rect(scale).center();
+        let bounds = geometry::pin_bounds(center, g.work.rect(scale), width, height)?;
+        self.apply(Action::Resize, Frame::from_pixels(bounds, scale), 0)
     }
     fn set_opacity(&self, alpha: u8) -> Result<()> {
         self.apply(Action::Opacity, Frame::default(), alpha)

@@ -163,22 +163,10 @@ impl Desktop for Linux {
         Ok(())
     }
     fn resolve_language(locale: Locale) -> Language {
-        let locale_name = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        let tag = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
-            .find_map(|key| env::var(key).ok().filter(|s| !s.is_empty()))
-            .unwrap_or_default();
-        match locale {
-            Locale::Auto
-                if locale_name
-                    .split(['_', '-', '.'])
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("zh")) =>
-            {
-                Language::ZhCn
-            }
-            Locale::ZhCn => Language::ZhCn,
-            _ => Language::En,
-        }
+            .find_map(|key| env::var(key).ok().filter(|s| !s.is_empty()));
+        locale.resolve_tag(tag.as_deref())
     }
     fn show_error(message: &str) {
         let _ = writeln!(io::stderr(), "DittoRs: {message}");
@@ -222,6 +210,9 @@ impl Desktop for Linux {
         write_startup(&path, value, dir)
     }
     fn wait_for_exit(pid: u32) -> Result<()> {
+        if pid == 0 || pid == std::process::id() {
+            return Ok(());
+        }
         let start = Instant::now();
         let path = PathBuf::from(format!("/proc/{pid}"));
         while path.try_exists()? {

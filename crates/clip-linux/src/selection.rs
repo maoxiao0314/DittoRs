@@ -368,6 +368,9 @@ impl Server {
         });
         ended.dedup();
         for window in ended {
+            if window == self.window {
+                continue;
+            }
             if !self.uploads.keys().any(|&(w, _)| w == window) {
                 self.conn.change_window_attributes(
                     window,

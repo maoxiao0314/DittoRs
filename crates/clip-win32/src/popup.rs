@@ -149,7 +149,7 @@ impl clip_platform::PopupWindow for Popup {
             Anchor::Last => {
                 let previous = bounds(hwnd)?;
                 (
-                    target.center(),
+                    center(previous),
                     Some(POINT {
                         x: previous.left,
                         y: previous.top,

@@ -86,19 +86,41 @@ fn process(pid: u32) -> Result<Owned<HANDLE>> {
 
 fn app_name(pid: u32) -> Result<String> {
     let process = process(pid)?;
-    let mut path = vec![0u16; 32768];
-    let mut len = path.len() as u32;
+    // Stack fast path avoids a 64 KiB heap allocation on every clipboard event / hotkey snapshot.
+    let mut stack = [0u16; 512];
+    let mut len = stack.len() as u32;
     // SAFETY: The handle remains open and len is the writable UTF-16 buffer capacity.
-    unsafe {
+    let res = unsafe {
         QueryFullProcessImageNameW(
             *process,
             PROCESS_NAME_WIN32,
-            PWSTR(path.as_mut_ptr()),
+            PWSTR(stack.as_mut_ptr()),
             &mut len,
         )
-        .map_err(crate::native)?
     };
-    let name = path[..len as usize]
+    let mut heap = Vec::new();
+    let slice: &[u16] = match res {
+        Ok(()) => &stack[..len as usize],
+        Err(err)
+            if err.code() == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult() =>
+        {
+            heap.resize(32768, 0u16);
+            len = heap.len() as u32;
+            // SAFETY: The handle remains open and len is the writable heap capacity.
+            unsafe {
+                QueryFullProcessImageNameW(
+                    *process,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(heap.as_mut_ptr()),
+                    &mut len,
+                )
+                .map_err(crate::native)?
+            };
+            &heap[..len as usize]
+        }
+        Err(err) => return Err(crate::native(err)),
+    };
+    let name = slice
         .rsplit(|&c| c == b'\\' as u16)
         .next()
         .unwrap_or_default();
@@ -374,11 +396,23 @@ pub fn process_permissions() -> Result<(bool, u32)> {
             &mut len,
         )
         .map_err(crate::native)?;
-        Ok((elevation.TokenIsElevated != 0, integrity(current)?))
+        Ok((
+            elevation.TokenIsElevated != 0,
+            integrity_from_token(*token)?,
+        ))
     }
 }
 
 fn integrity(process: HANDLE) -> Result<u32> {
+    let mut token = Owned::<HANDLE>::default();
+    // SAFETY: process handle is valid for TOKEN_QUERY; Owned closes token on drop.
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut *token).map_err(crate::native)?;
+    }
+    integrity_from_token(*token)
+}
+
+fn integrity_from_token(token: HANDLE) -> Result<u32> {
     #[repr(C)]
     struct Level {
         label: TOKEN_MANDATORY_LABEL,
@@ -388,13 +422,11 @@ fn integrity(process: HANDLE) -> Result<u32> {
         label: TOKEN_MANDATORY_LABEL::default(),
         sid: [0; SECURITY_MAX_SID_SIZE as usize],
     };
-    let mut token = Owned::<HANDLE>::default();
     let mut len = 0;
-    // SAFETY: Both handles and the aligned label + maximum SID buffer live through the RID read.
+    // SAFETY: token handle and the aligned label + maximum SID buffer live through the RID read.
     unsafe {
-        OpenProcessToken(process, TOKEN_QUERY, &mut *token).map_err(crate::native)?;
         GetTokenInformation(
-            *token,
+            token,
             TokenIntegrityLevel,
             Some((&raw mut level).cast()),
             size_of::<Level>() as u32,

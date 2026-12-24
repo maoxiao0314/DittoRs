@@ -20,8 +20,26 @@ void *dittors_vision_languages(void) {
     }
 }
 
+static NSArray<NSString *> *preferred_languages(void) {
+    static NSArray<NSString *> *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
+        request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        NSArray<NSString *> *supported = languages(request);
+        NSMutableArray<NSString *> *picked = [NSMutableArray array];
+        for (NSString *locale in @[@"en-US", @"zh-Hans", @"zh-Hant"]) {
+            if ([supported containsObject:locale]) [picked addObject:locale];
+        }
+        cached = [picked copy];
+    });
+    return cached;
+}
+
 void *dittors_vision_read(const uint8_t *pixels, uint32_t width, uint32_t height) {
     @autoreleasepool {
+        NSArray<NSString *> *preferred = preferred_languages();
+        if (!preferred.count) return NULL;
         // Vision may retain the provider beyond performRequests:. Never expose
         // borrowed Rust storage to a retained CGImage.
         CFDataRef data = CFDataCreate(NULL, pixels, (CFIndex)width * height * 4);
@@ -38,13 +56,6 @@ void *dittors_vision_read(const uint8_t *pixels, uint32_t width, uint32_t height
         @try {
             VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
             request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-            request.usesCPUOnly = YES;
-            NSArray *supported = languages(request);
-            NSMutableArray *preferred = [NSMutableArray array];
-            for (NSString *locale in @[@"en-US", @"zh-Hans", @"zh-Hant"]) {
-                if ([supported containsObject:locale]) [preferred addObject:locale];
-            }
-            if (!preferred.count) return NULL;
             request.recognitionLanguages = preferred;
             if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)])
                 request.automaticallyDetectsLanguage = YES;

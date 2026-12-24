@@ -1,7 +1,7 @@
 //! Both data-control protocols have the same selection lifecycle. Keep the
 //! generated proxy types at the edge and share one bounded transfer loop.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fs::File,
     io::{self, Read, Write},
     net::Shutdown,
@@ -9,7 +9,7 @@ use std::{
         fd::{AsFd, AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -22,7 +22,7 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
 };
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{wl_registry, wl_seat::WlSeat},
 };
@@ -107,10 +107,9 @@ impl Session {
         };
         let mut state = State {
             sink,
-            marker: None,
+            markers: VecDeque::new(),
             initial: true,
             finished: false,
-            names: BTreeSet::new(),
             reading: None,
             writing: Vec::new(),
         };
@@ -212,13 +211,13 @@ impl Remote {
 }
 
 type Names = BTreeSet<String>;
+type OfferNames = Arc<Mutex<Names>>;
 
 struct State {
     sink: Sink,
-    marker: Option<String>,
+    markers: VecDeque<String>,
     initial: bool,
     finished: bool,
-    names: Names,
     reading: Option<Reader>,
     writing: Vec<Writer>,
 }
@@ -242,7 +241,7 @@ macro_rules! dispatch {
     ($kind:ident, $device:ident, $d:ident, $offer:ident, $o:ident, $source:ident, $s:ident) => {
         impl Dispatch<$device::$d, ()> for State {
             event_created_child!(State, $device::$d, [
-                $device::EVT_DATA_OFFER_OPCODE => ($offer::$o, ())
+                $device::EVT_DATA_OFFER_OPCODE => ($offer::$o, OfferNames::default())
             ]);
 
             fn event(
@@ -250,9 +249,22 @@ macro_rules! dispatch {
                 _: &(), _: &Connection, _: &QueueHandle<Self>,
             ) {
                 match event {
-                    $device::Event::DataOffer { .. } => state.names.clear(),
+                    $device::Event::DataOffer { .. } => {}
                     $device::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
-                    $device::Event::Selection { id } => state.selection(id.map(Remote::$kind)),
+                    $device::Event::Selection { id } => {
+                        let pair = id.map(|offer| {
+                            let names = offer
+                                .data::<OfferNames>()
+                                .map(|n| {
+                                    std::mem::take(
+                                        &mut *n.lock().unwrap_or_else(|e| e.into_inner()),
+                                    )
+                                })
+                                .unwrap_or_default();
+                            (Remote::$kind(offer), names)
+                        });
+                        state.selection(pair);
+                    }
                     $device::Event::Finished => {
                         proxy.destroy();
                         state.finished = true;
@@ -262,16 +274,20 @@ macro_rules! dispatch {
             }
         }
 
-        impl Dispatch<$offer::$o, ()> for State {
+        impl Dispatch<$offer::$o, OfferNames> for State {
             fn event(
                 state: &mut Self, _: &$offer::$o, event: $offer::Event,
-                _: &(), _: &Connection, _: &QueueHandle<Self>,
+                names: &OfferNames, _: &Connection, _: &QueueHandle<Self>,
             ) {
                 if let $offer::Event::Offer { mime_type } = event
-                    && (mime_type == SECRET || state.marker.as_ref() == Some(&mime_type)
+                    && (mime_type == SECRET
+                        || state.markers.iter().any(|m| m == &mime_type)
                         || MIMES.contains(&mime_type.as_str()))
                 {
-                    state.names.insert(mime_type);
+                    names
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(mime_type);
                 }
             }
         }
@@ -377,51 +393,54 @@ impl Reader {
         }))
     }
 
-    // Return true while a transfer is still pending.
+    // Drain until WouldBlock or EOF so multi-MiB transfers do not bounce through
+    // poll() every 16 KiB. Return true while a transfer is still pending.
     fn advance(&mut self, sink: &Sink) -> Result<bool> {
-        if !sink.enabled() {
-            return Ok(false);
-        }
-        if Instant::now() >= self.deadline {
-            return Err(Error::Invalid("Wayland selection transfer timed out"));
-        }
-        let mut buf = [0; 16384];
-        let n = match self.file.read(&mut buf) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
-            result => result?,
-        };
-        if n != 0 {
-            let limit = if self.mime == SECRET {
-                64
-            } else {
-                self.per.min(self.remaining)
+        let mut buf = [0; 64 * 1024];
+        loop {
+            if !sink.enabled() {
+                return Ok(false);
+            }
+            if Instant::now() >= self.deadline {
+                return Err(Error::Invalid("Wayland selection transfer timed out"));
+            }
+            let n = match self.file.read(&mut buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
             };
-            if self.bytes.len() + n > limit {
-                sink.ignored("size_limit");
-                return Ok(false);
+            if n != 0 {
+                let limit = if self.mime == SECRET {
+                    64
+                } else {
+                    self.per.min(self.remaining)
+                };
+                if self.bytes.len() + n > limit {
+                    sink.ignored("size_limit");
+                    return Ok(false);
+                }
+                self.bytes.extend_from_slice(&buf[..n]);
+                continue;
             }
-            self.bytes.extend_from_slice(&buf[..n]);
-            return Ok(true);
-        }
-        let bytes = std::mem::take(&mut self.bytes);
-        if self.mime == SECRET {
-            if !public_hint(&bytes) {
-                sink.ignored("privacy_marker");
-                return Ok(false);
+            let bytes = std::mem::take(&mut self.bytes);
+            if self.mime == SECRET {
+                if !public_hint(&bytes) {
+                    sink.ignored("privacy_marker");
+                    return Ok(false);
+                }
+            } else if !bytes.is_empty() {
+                self.remaining -= bytes.len();
+                self.data.insert(self.mime.into(), bytes);
             }
-        } else if !bytes.is_empty() {
-            self.remaining -= bytes.len();
-            self.data.insert(self.mime.into(), bytes);
-        }
-        if let Some(mime) = self.pending.next() {
-            self.mime = mime;
-            self.file = self.offer.request(mime)?;
-            Ok(true)
-        } else {
+            if let Some(mime) = self.pending.next() {
+                self.mime = mime;
+                self.file = self.offer.request(mime)?;
+                return Ok(true);
+            }
             if !self.data.is_empty() {
                 sink.receive(self.seq, std::mem::take(&mut self.data));
             }
-            Ok(false)
+            return Ok(false);
         }
     }
 }
@@ -438,34 +457,42 @@ impl Writer {
         let Some(bytes) = self.data.0.get(&self.mime) else {
             return false;
         };
-        if Instant::now() >= self.deadline {
-            return false;
-        }
-        match self.file.write(&bytes[self.offset..]) {
-            Ok(n) => {
-                self.offset += n;
-                n != 0 && self.offset < bytes.len()
+        loop {
+            if Instant::now() >= self.deadline {
+                return false;
             }
-            Err(err) => err.kind() == io::ErrorKind::WouldBlock,
+            match self.file.write(&bytes[self.offset..]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.offset += n;
+                    if self.offset >= bytes.len() {
+                        return false;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return err.kind() == io::ErrorKind::WouldBlock,
+            }
         }
     }
 }
 
 impl State {
-    fn selection(&mut self, offer: Option<Remote>) {
+    fn selection(&mut self, offer: Option<(Remote, Names)>) {
         if self.reading.take().is_some() {
             self.sink.finish();
         }
-        let names = std::mem::take(&mut self.names);
-        // A clipboard saver can re-advertise our MIME names later. Only the
-        // immediate acknowledgement of our publication is a self-write.
-        if self.initial || self.marker.take().is_some_and(|m| names.contains(&m)) {
+        let Some((offer, names)) = offer else {
+            return;
+        };
+        if self.initial {
+            return;
+        }
+        if let Some(pos) = self.markers.iter().position(|m| names.contains(m)) {
+            self.markers.drain(..=pos);
             return;
         }
         let seq = self.sink.changed();
-        if let Some(offer) = offer
-            && self.sink.begin(String::new())
-        {
+        if self.sink.begin(String::new()) {
             self.update_reader(Reader::start(offer, seq, &names, self.sink.limits()));
         }
     }
@@ -561,7 +588,10 @@ impl State {
                     conn.as_fd().as_raw_fd()
                 );
                 device.publish(&queue.handle(), formats, &marker);
-                self.marker = Some(marker);
+                if self.markers.len() >= 8 {
+                    self.markers.pop_front();
+                }
+                self.markers.push_back(marker);
                 conn.flush().map_err(native)?;
                 let _ = reply.send(Ok(self.sink.changed()));
             }

@@ -46,12 +46,13 @@ fn read(
     let Some(items) = board.pasteboardItems() else {
         return Ok(None);
     };
+    let private_markers = PRIVATE.map(NSString::from_str);
     if items.len() > 65_536
         || items.iter().any(|item| {
             let types = item.types();
-            PRIVATE
+            private_markers
                 .iter()
-                .any(|marker| types.containsObject(&NSString::from_str(marker)))
+                .any(|marker| types.containsObject(marker))
         })
     {
         return Ok(None);
