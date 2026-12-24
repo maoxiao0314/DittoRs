@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: DittoRs version and installation method
-      placeholder: 0.8.0, MSI / ZIP / Scoop / .deb / .tar.gz / DMG / Homebrew / source
+      placeholder: 0.9.0, MSI / ZIP / Scoop / .deb / .tar.gz / DMG / Homebrew / source
     validations:
       required: true
   - type: input
@@ -44,7 +44,8 @@ body:
     attributes:
       label: Redacted diagnostics
       description: |
-        Exit DittoRs first to free its hotkeys. In the program folder run
+        Use **Settings → About → Copy diagnostics** for a short summary.
+        For a full report, exit DittoRs to free its hotkeys. In the program folder run
         `.\dittors-cli.exe doctor` in PowerShell or `./dittors-cli doctor` on Linux.
         For Debian or Homebrew, use `dittors-cli doctor` in your desktop session.
         For a Mac installed from a DMG, run `/Applications/DittoRs.app/Contents/MacOS/dittors-cli doctor`.

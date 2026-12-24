@@ -2,6 +2,20 @@
 
 See the [startup, storage and installation breakdown](FOOTPRINT.md), the [paired efficiency review](EFFICIENCY.md) and the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验) for results and limitations.
 
+## Native CLI baseline
+
+For Linux x86_64 or macOS 13+ on Apple Silicon or Intel, build from the same commit on each machine. Use a new directory for each run.
+
+```sh
+cargo build --release --locked -p clip-cli
+trial=$(mktemp -d)
+./target/release/dittors-cli --data-dir "$trial" bench --count 10000
+./target/release/dittors-cli --data-dir "$trial" stats
+du -sk "$trial"
+```
+
+Record the OS version, architecture, filesystem and storage device. Compare the same workload on the same host. CLI timings do not measure popup latency. Record the Linux display protocol or macOS display scale when testing the desktop.
+
 ## Compare two Windows builds
 
 Use a local disk and synthetic data. Build the baseline and candidate in separate checkouts with the same Rust toolchain. Save the two release CLIs under distinct paths. In PowerShell, run the following from the candidate checkout with Python 3.11 or newer.

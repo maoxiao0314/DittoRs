@@ -1,5 +1,7 @@
 # Windows clipboard benchmarks
 
+These historical measurements cover Windows builds only. Use the [native CLI procedure](PERFORMANCE.md#native-cli-baseline) for a local baseline on Linux or macOS. Keep results from different operating systems and machines separate.
+
 For a single-product comparison, use the [paired startup, storage and memory procedure](FOOTPRINT.md#startup-method) with the published ZIP and a local build.
 
 ## v0.6.1 measurements

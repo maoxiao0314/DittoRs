@@ -2,6 +2,8 @@
 
 Use **Settings → Data → Migrate history**, or run one of the commands below in PowerShell. Close the source application first. Preserve its directory layout, including external payloads. Work from a trusted offline copy and try a new destination first. Imported hotkeys, paths and custom clipboard formats may become active in the destination.
 
+The examples use Windows PowerShell. On Linux or macOS, run `dittors-cli` with native paths and the same flags. The macOS disk image includes the CLI at `/Applications/DittoRs.app/Contents/MacOS/dittors-cli` after installation. Paths inside a clip still refer to the original filesystem.
+
 ```powershell
 .\dittors-cli.exe import-ditto .\Ditto.db --out .\trial --limit 100
 .\dittors-cli.exe import-copyq .\tabs.cpq --out .\trial

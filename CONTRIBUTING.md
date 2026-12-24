@@ -8,9 +8,9 @@ Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, inclu
 
 ## Run from source on Windows
 
-1. Install [Git for Windows](https://git-scm.com/download/win) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/). Select **Desktop development with C++** with the MSVC x64/x86 build tools and a Windows 11 SDK.
+1. Install [Git for Windows](https://git-scm.com/download/win) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/). Select **Desktop development with C++** with the MSVC build tools for x64 or ARM64 and a Windows 11 SDK.
 2. Install [rustup](https://rustup.rs/) with the default x64 MSVC toolchain. Use stable Rust 1.100.1 or newer. The repository requests rustfmt and Clippy.
-3. Open PowerShell on Windows 11 x64. Clone your fork, or use the commands below to try the upstream project.
+3. Open PowerShell on Windows 10 22H2 or 11. Clone your fork, or use the commands below to try the upstream project.
 
 ```powershell
 git clone https://github.com/maoxiao0314/DittoRs.git
@@ -42,7 +42,7 @@ Install Xcode with Metal support and set `MACOSX_DEPLOYMENT_TARGET=13.0`. Run `c
 | Windows clipboard, hotkey registration, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
 | X11, Wayland, the Linux tray or startup | [clip-linux](crates/clip-linux/src) | `cargo test -p clip-linux` |
 | Pasteboard, Carbon shortcuts, the menu bar or Vision | [clip-macos](crates/clip-macos/src) | `cargo test -p clip-macos` |
-| Windows, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
+| Popup, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
 | Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |
 
 See the [architecture](docs/ARCHITECTURE.md) for the boundaries between these crates. For a larger feature, please open an issue first so others can discuss the behavior and avoid duplicate work.
@@ -54,8 +54,11 @@ Create a topic branch from `main`. Keep each pull request focused on one change 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
 cargo test --locked --workspace
 ```
+
+Run these checks on the target desktop. Use an isolated profile and synthetic clips for [platform checks](docs/TESTING.md). Cover both languages and themes for UI changes. For privacy changes, verify both protected and ordinary samples and keep test inputs out of logs.
 
 CI also runs `cargo deny --locked check` in a separate job. For dependency changes, use the [version pinned in CI](.github/workflows/ci.yml) and review the resulting `Cargo.lock` diff. The [dependency policy](deny.toml) covers RustSec advisories, licenses, sources and workspace declarations. Each temporary exception for an unmaintained crate names its immediate dependents and expires. Remove the exception when the dependency path disappears.
 
