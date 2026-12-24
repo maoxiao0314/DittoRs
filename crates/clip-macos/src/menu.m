@@ -149,16 +149,19 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
     return error;
 }
 
-void dt_titles(const char *const *titles, size_t count) {
+void dt_titles(const char *const *titles, size_t count, bool paused) {
     onMain(^{
         if (!status) return;
+        NSStatusBarButton *button = status.item.button;
+        button.image = [NSImage imageWithSystemSymbolName:(paused ? @"pause.circle.fill" : @"doc.on.clipboard") accessibilityDescription:@"DittoRs"];
+        button.title = button.image ? @"" : (paused ? @"DittoRs Ⅱ" : @"DittoRs");
         NSMenu *menu = [NSMenu new];
         for (size_t i = 0; i < count; ++i) {
-            if (i == 2 || i == 5) [menu addItem:NSMenuItem.separatorItem];
+            if (i == 2 || i == 6) [menu addItem:NSMenuItem.separatorItem];
             NSString *title = [NSString stringWithUTF8String:titles[i]];
             NSMenuItem *item = [menu addItemWithTitle:title action:@selector(performItem:) keyEquivalent:@""];
             item.target = status;
-            item.tag = -11 - (NSInteger)i;
+            item.tag = i == 6 ? -19 : -11 - (NSInteger)i; // -17 and -18 are session lock and unlock.
         }
         status.menu = menu;
     });

@@ -111,6 +111,30 @@ pub enum Job {
     Import(ImportKind, PathBuf),
 }
 
+// Never block the IPC reader on a full job queue. The writer can itself be
+// waiting for a hotkey reply from that reader. Read the latest accepted rules
+// when processing a job, including jobs drained during a streaming import.
+#[derive(Clone, Default)]
+pub struct WriterPrivacy(std::sync::Arc<std::sync::Mutex<clip_core::policy::PrivacyRules>>);
+
+impl WriterPrivacy {
+    pub fn install(&self, rules: clip_core::policy::PrivacyRules) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = rules;
+    }
+
+    fn apply(&self, db: &mut Store) {
+        db.set_privacy_rules(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        );
+    }
+}
+
 pub struct History {
     pub recheck: WorkerReader,
     pub search: Search,
@@ -342,8 +366,15 @@ impl Writer {
         committed
     }
 
-    fn run(mut self, mut db: Store, jobs: Receiver<Job>, stopping: &std::sync::atomic::AtomicBool) {
+    fn run(
+        mut self,
+        mut db: Store,
+        jobs: Receiver<Job>,
+        stopping: &std::sync::atomic::AtomicBool,
+        privacy: WriterPrivacy,
+    ) {
         while let Ok(job) = jobs.recv_blocking() {
+            privacy.apply(&mut db);
             if let Job::Import(kind, path) = job {
                 let result = clip_migrate::import_into_scheduled(
                     kind,
@@ -356,6 +387,7 @@ impl Writer {
                         }
                         for _ in 0..jobs.len().min(8) {
                             if let Ok(job) = jobs.try_recv() {
+                                privacy.apply(db);
                                 self.process(db, job);
                             }
                         }
@@ -424,6 +456,7 @@ pub fn open(
     dir: &Path,
     ui: Sender<Message>,
     jobs: Receiver<Job>,
+    privacy: WriterPrivacy,
     bind: Box<Bind>,
 ) -> Result<History> {
     let store = Store::open(dir)?;
@@ -447,7 +480,7 @@ pub fn open(
     let stop = stopping.clone();
     let writer = thread::Builder::new()
         .name("history-store".into())
-        .spawn(move || service.run(store, jobs, &stop))?;
+        .spawn(move || service.run(store, jobs, &stop, privacy))?;
     Ok(History {
         recheck,
         stopping,

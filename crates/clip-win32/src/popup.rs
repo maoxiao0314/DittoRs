@@ -1,3 +1,5 @@
+mod frame;
+
 use clip_platform::geometry::{Rect, hud_bounds, pin_bounds, pin_scale_limit, placement};
 #[cfg(feature = "test-support")]
 use clip_platform::{
@@ -83,6 +85,45 @@ impl clip_platform::DesktopTest for crate::Windows {
         String::from_utf8(output.stdout).map_err(std::io::Error::other)
     }
 
+    fn check_frame_and_close(popup: Self::Popup) -> Result<()> {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::*,
+        };
+        let hwnd = popup.hwnd()?;
+        let r = bounds(hwnd)?;
+        let mut client = RECT::default();
+        // SAFETY: A hidden test HWND owned by this process fills this stack RECT synchronously.
+        unsafe {
+            GetClientRect(hwnd, &mut client).map_err(crate::native)?;
+        }
+        assert_eq!(
+            (client.right, client.bottom),
+            (r.right - r.left, r.bottom - r.top)
+        );
+        let (x, y) = (r.left.midpoint(r.right), r.top.midpoint(r.bottom));
+        for (x, y, expected) in [
+            (r.left + 2, r.top + 2, HTTOPLEFT),
+            (x, r.top + 2, HTTOP),
+            (r.right - 3, r.top + 2, HTTOPRIGHT),
+            (r.left + 2, y, HTLEFT),
+            (r.right - 3, y, HTRIGHT),
+            (r.left + 2, r.bottom - 3, HTBOTTOMLEFT),
+            (x, r.bottom - 3, HTBOTTOM),
+            (r.right - 3, r.bottom - 3, HTBOTTOMRIGHT),
+        ] {
+            let point = LPARAM((x as u16 as isize) | ((y as isize) << 16));
+            // SAFETY: Scalar hit tests target only this process's hidden, borrowed GPUI window.
+            let result = unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(point)) };
+            assert_eq!(result.0 as u32, expected);
+        }
+        // SAFETY: The test owns this popup. GPUI must defer destruction to its normal exit path.
+        unsafe {
+            SendMessageW(hwnd, WM_CLOSE, Some(WPARAM(0)), None);
+        }
+        Ok(())
+    }
+
     /// Exercise the real DPI handler on a hidden test popup without changing desktop settings.
     fn simulate_dpi(popup: Self::Popup, dpi: u16, preview: bool) -> Result<(i32, i32)> {
         use windows::Win32::{
@@ -134,6 +175,7 @@ impl clip_platform::PopupWindow for Popup {
     /// native size and visibility changes synchronously re-enter GPUI's callbacks.
     fn prepare(&self, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
+        frame::install(hwnd)?;
         position(hwnd, POINT::default(), None, size)
     }
 
@@ -178,7 +220,7 @@ impl clip_platform::PopupWindow for Popup {
         Ok(())
     }
 
-    /// Keep the top-left corner fixed while the user drags the bottom-right grip.
+    /// Sample the physical outer frame and work area once at the start of the gesture.
     fn resize_frame(&self, preview: bool, preferred: Option<(u32, u32)>) -> Result<ResizeFrame> {
         let rect = bounds(self.hwnd()?)?;
         let (work, dpi) = work_dpi(center(rect))?;

@@ -1,7 +1,9 @@
 # Reporting a security issue
 
-If a bug can disclose clipboard contents, bypass a privacy rule or damage a profile, please report it privately. Use **Security → Report a vulnerability** in the repository if available. If private reporting is unavailable, open a public issue asking for a private contact channel and leave out the details until one is arranged.
+Please report bugs that disclose clipboard contents, bypass a privacy rule, damage a profile or trigger an unsolicited update request privately. Use **Security → Report a vulnerability** in the repository if available. Otherwise open a public issue requesting a private contact channel and omit the details until one is arranged.
 
-Include the release or commit, Windows build, affected feature and steps using invented data. Describe what should have stayed private or unchanged and what happened instead. Remove identifying information from logs and images. Keep databases, backups, vaults, credentials and real clipboard contents off issue trackers and pull requests.
+Include the release or commit, OS version, architecture, affected feature and reproduction steps using invented data. On Linux specify X11 or Wayland. For a privacy rule, identify the category, expected action and which synthetic format reached the wrong destination. For an update check, mention whether automatic checks were enabled and whether a manual check was requested.
 
-See the [privacy and recovery guide](README.md#privacy-and-recovery) for what ordinary history, backups and the vault contain.
+Review any diagnostic summary, log excerpt or screenshot before sharing it. Keep databases, backups, credentials, vaults, actual rule values and real clipboard contents out of issues and pull requests.
+
+See the [privacy policy](PRIVACY.md) for local storage, text exceptions, system flags and optional GitHub requests.

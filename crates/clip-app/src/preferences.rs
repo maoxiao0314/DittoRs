@@ -17,6 +17,8 @@ use crate::i18n::settings as t;
 pub enum Change {
     Text(&'static str, String),
     Toggle(&'static str, bool),
+    PrivacyToggle(&'static str, bool),
+    PrivacyRule(&'static str, String, bool),
     Binding(Shortcut, Option<Hotkey>),
     NumberKeys(clip_platform::NumberKeys),
     ResetKeys,
@@ -134,6 +136,27 @@ impl Change {
         match self {
             Self::Text(key, value) => set(doc.as_table_mut(), key, value),
             Self::Toggle(key, value) => set(doc.as_table_mut(), key, value),
+            Self::PrivacyToggle(key, value) => {
+                set(section(&mut doc, fields::privacy())?, key, value)
+            }
+            Self::PrivacyRule(key, pattern, add) => {
+                let array = section(&mut doc, fields::privacy())?
+                    .entry(key)
+                    .or_insert(Item::Value(Value::Array(Default::default())))
+                    .as_array_mut()
+                    .ok_or(Error::Invalid(t::malformed_config()))?;
+                let found = array.iter().position(|v| v.as_str() == Some(&pattern));
+                match (add, found) {
+                    (true, None) => array.push(pattern),
+                    (false, Some(index)) => {
+                        array.remove(index);
+                    }
+                    (true, Some(_)) => {
+                        return Err(Error::Invalid(crate::i18n::privacy_rules::duplicate()).into());
+                    }
+                    (false, None) => return Err(Error::Invalid(t::external_edit()).into()),
+                }
+            }
             Self::Binding(action, key) => bind(&mut doc, action, key)?,
             Self::NumberKeys(keys) => set(
                 section(&mut doc, fields::keymap())?,
@@ -222,6 +245,34 @@ pub(crate) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privacy_rules_save_remove_and_invalid_regex_rollback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let source = Change::PrivacyToggle("tokens", false).edit("preview=true # keep\n")?;
+        let text = Change::PrivacyRule("allow_keywords", "sample".into(), true).edit(&source)?;
+        let cfg = Config::parse(&text)?;
+        assert!(text.contains("# keep") && !cfg.policy.privacy.options().tokens);
+        assert!(cfg.policy.privacy.detect("password=sample").is_none());
+        std::fs::write(&path, &text)?;
+        let invalid = Change::PrivacyRule("regex", "(malformed".into(), true);
+        assert!(
+            invalid
+                .save(&path, &text, &cfg, &|_| panic!("invalid config installed"))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path)?, text);
+        let removed = Change::PrivacyRule("allow_keywords", "sample".into(), false).edit(&text)?;
+        assert!(
+            Config::parse(&removed)?
+                .policy
+                .privacy
+                .detect("password=sample")
+                .is_some()
+        );
+        Ok(())
+    }
 
     #[test]
     fn editing_legacy_keys_then_resetting_preserves_unrelated_settings() -> Result<()> {

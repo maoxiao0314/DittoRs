@@ -108,7 +108,7 @@ pub(super) fn exercise(
                     );
                     crate::design::check_contrast(cx);
                 })?;
-                for tab in 0..5 {
+                for tab in 0..6 {
                     press("right", cx)?;
                     check_grip(true, cx)?;
                     if tab == 0 {

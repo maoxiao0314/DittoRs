@@ -24,6 +24,15 @@ impl Controller {
         }
     }
 
+    pub(super) fn copy_guard(&mut self, sequence: u32) -> Box<dyn Fn() -> bool + Send> {
+        self.copy_valid.store(false, Ordering::Release);
+        self.copy_valid = Arc::new(AtomicBool::new(true));
+        let valid = self.copy_valid.clone();
+        Box::new(move || {
+            valid.load(Ordering::Acquire) && sequence != 0 && sequence == Host::clipboard_sequence()
+        })
+    }
+
     pub(super) fn copy(&self, content: ClipboardCopy) {
         self.report(self.daemon.copy(content));
     }
@@ -170,17 +179,8 @@ impl Controller {
             queued,
         } = match action {
             Action::Copy(sequence) => {
-                self.copy_valid.store(false, Ordering::Release);
-                self.copy_valid = Arc::new(AtomicBool::new(true));
-                let valid = self.copy_valid.clone();
-                return self.copy(ClipboardCopy::Guarded(
-                    item,
-                    Box::new(move || {
-                        valid.load(Ordering::Acquire)
-                            && sequence != 0
-                            && sequence == Host::clipboard_sequence()
-                    }),
-                ));
+                let guard = self.copy_guard(sequence);
+                return self.copy(ClipboardCopy::Guarded(item, guard));
             }
             Action::Drag => {
                 if self.popup.is_visible() && self.popup.is_foreground() {
@@ -224,6 +224,7 @@ impl Controller {
             queued,
             cancel,
             selection: !direct && !queued,
+            plain: mode == PasteMode::PlainText,
         };
     }
 
@@ -231,6 +232,14 @@ impl Controller {
         if self.operation.selection() {
             self.trace.mark("completed");
         }
+        let plain = matches!(
+            self.operation,
+            Operation::Writing {
+                plain: true,
+                queued: false,
+                ..
+            }
+        );
         let written = self.operation.finish();
         if let Some(reason) = outcome.notice() {
             self.post(Message::Error(if matches!(written, Some((_, true))) {
@@ -238,6 +247,8 @@ impl Controller {
             } else {
                 reason.into()
             }));
+        } else if plain && outcome == PasteOutcome::Sent {
+            self.post(Message::Notice(t::about::pasted_plain().into()));
         } else if outcome == PasteOutcome::Copied {
             let text = if capabilities().auto_paste {
                 t::copied()

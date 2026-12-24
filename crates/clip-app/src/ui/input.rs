@@ -396,8 +396,10 @@ impl Field {
         let blur = cx.on_blur(&focus, window, |this, w, cx| {
             this.view.dragging = false;
             this.doc.marked = None;
-            if this.doc.masked {
+            if this.doc.masked && !this.doc.text.is_empty() {
                 this.clear_secret(w, cx);
+                // The privacy tester must also discard any in-flight result on blur.
+                cx.emit(InputEvent::Change);
             }
             cx.notify();
         });

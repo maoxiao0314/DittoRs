@@ -2,7 +2,6 @@ use std::{fs, io};
 
 use clip_core::{
     model::ClipItem,
-    policy::detect_sensitive,
     privacy::{self, SensitivePolicy},
     transform,
 };
@@ -41,9 +40,13 @@ impl Store {
             .optional()?)
     }
 
-    fn edit_source(&self, id: i64) -> Result<(Option<i64>, String)> {
-        if !self
-            .db
+    fn edit_source(
+        db: &rusqlite::Connection,
+        root: &std::path::Path,
+        id: i64,
+        rules: &clip_core::policy::PrivacyRules,
+    ) -> Result<(Option<i64>, String)> {
+        if !db
             .prepare_cached(
                 "SELECT 1 FROM clips WHERE id=? AND primary_kind IN ('text','html','rtf')",
             )?
@@ -51,16 +54,26 @@ impl Store {
         {
             return Err(StoreError::Edit(i18n::no_text()));
         }
-        let item = privacy::classify(Box::new(self.load(id)?), SensitivePolicy::Skip)
-            .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
+        let item = privacy::classify_with(
+            Box::new(crate::replay::load_in(
+                db,
+                root,
+                id,
+                crate::ReplayMode::Original,
+            )?),
+            SensitivePolicy::Skip,
+            rules,
+        )
+        .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
         let text = transform::plain_text(&item).map_err(|_| StoreError::Edit(i18n::no_text()))?;
         Ok((item.group_id, text))
     }
 
     pub fn editable_text(&self, id: i64) -> Result<String> {
-        let _lease = blob::snapshot(&self.dir.join("blobs"))?;
+        let root = self.dir.join("blobs");
+        let _lease = blob::snapshot(&root)?;
         let tx = self.db.unchecked_transaction()?;
-        let (_, text) = self.edit_source(id)?;
+        let (_, text) = Self::edit_source(&tx, &root, id, &self.privacy)?;
         tx.commit()?;
         Ok(text)
     }
@@ -69,7 +82,7 @@ impl Store {
         if text.is_empty() || text.contains('\0') {
             return Err(StoreError::Edit(i18n::empty_text()));
         }
-        if detect_sensitive(text).is_some() {
+        if self.privacy.detect(text).is_some() {
             return Err(StoreError::Edit(i18n::sensitive_edit()));
         }
         let root = self.dir.join("blobs");
@@ -78,27 +91,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (group, _) = {
             let _lease = blob::snapshot(&root)?;
-            if !tx
-                .prepare_cached(
-                    "SELECT 1 FROM clips WHERE id=? AND primary_kind IN ('text','html','rtf')",
-                )?
-                .exists([id])?
-            {
-                return Err(StoreError::Edit(i18n::no_text()));
-            }
-            let item = crate::replay::load_in(&tx, &root, id, crate::ReplayMode::Original)?;
-            let item = privacy::classify(Box::new(item), SensitivePolicy::Skip)
-                .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
-            let existing =
-                transform::plain_text(&item).map_err(|_| StoreError::Edit(i18n::no_text()))?;
-            (item.group_id, existing)
+            Self::edit_source(&tx, &root, id, &self.privacy)?
         };
         let mut item = ClipItem::text(text);
         item.group_id = group;
         let pending = stage_formats(&root, &item)?;
         let mut packs = crate::pack::Writer::default();
         let saved = if as_new {
-            insert(&tx, &root, &item, pending, &mut packs)?
+            insert(&tx, &root, &item, pending, &self.privacy, &mut packs)?
         } else {
             tx.execute(
                 "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
@@ -107,7 +107,7 @@ impl Store {
                 params![
                     blob::content_hash(&pending).to_hex().as_str(),
                     item.preview_text,
-                    super::index_text(&item),
+                    super::index_text(&item,&self.privacy),
                     pending.iter().map(|f| f.raw_size as i64).sum::<i64>(),
                     id
                 ],

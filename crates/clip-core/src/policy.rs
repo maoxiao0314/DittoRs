@@ -7,6 +7,9 @@ use crate::{
     model::{ClipFormat, ClipItem, FormatKind},
 };
 
+mod rules;
+pub use rules::{PrivacyRules, PrivacySettings, RuleResult};
+
 pub const HISTORY_FORMAT: &str = "CanIncludeInClipboardHistory";
 
 const MAX_BYTES: usize = 25 * 1024 * 1024;
@@ -24,6 +27,7 @@ const STANDARD_FORMATS: &[(&str, FormatKind)] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturePolicy {
+    pub privacy: PrivacyRules,
     pub custom_formats: Vec<String>,
     pub blocked_formats: Vec<String>,
     pub ignore_unknown_source: bool,
@@ -37,6 +41,7 @@ pub struct CapturePolicy {
 impl Default for CapturePolicy {
     fn default() -> Self {
         Self {
+            privacy: PrivacyRules::default(),
             custom_formats: vec![],
             blocked_formats: vec![],
             ignore_unknown_source: false,
@@ -73,10 +78,11 @@ impl CapturePolicy {
                 .blocked_apps
                 .iter()
                 .any(|name| process_matches(name, app))
-            || markers.iter().any(|&(name, value)| {
-                excludes_capture(name)
-                    || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value != Some(1))
-            })
+            || self.privacy.options().system_markers
+                && markers.iter().any(|&(name, value)| {
+                    excludes_capture(name)
+                        || (name.eq_ignore_ascii_case(HISTORY_FORMAT) && value != Some(1))
+                })
         {
             return None;
         }
@@ -147,6 +153,8 @@ impl CapturePolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensitiveKind {
+    Keyword(usize),
+    Regex(usize),
     DetectorUnavailable,
     PrivateKey,
     Aws,
@@ -172,7 +180,7 @@ macro_rules! credential {
 const RULES: &[(SensitiveKind, &str)] = &[
     (
         SensitiveKind::PrivateKey,
-        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
+        r"-----BEGIN (?:[A-Z0-9]+ )*(?:PRIVATE KEY(?: BLOCK)?|CERTIFICATE)-----",
     ),
     (
         SensitiveKind::Aws,
@@ -208,6 +216,10 @@ const RULES: &[(SensitiveKind, &str)] = &[
 ];
 
 pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
+    PrivacyRules::standard().detect(text)
+}
+
+fn builtin(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
     if text.len() < MIN_SENSITIVE_UNITS {
         return None;
     }
@@ -216,8 +228,15 @@ pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
     let Ok(patterns) = &*PATTERNS else {
         return Some(SensitiveKind::DetectorUnavailable);
     };
-    if let Some(index) = patterns.matches(text).iter().next() {
+    if let Some(index) = patterns
+        .matches(text)
+        .iter()
+        .find(|&i| options.enabled(RULES[i].0))
+    {
         return Some(RULES[index].0);
+    }
+    if !options.high_entropy {
+        return None;
     }
     let separator = |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+' | '/');
     let mut variable = false;

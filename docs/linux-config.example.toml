@@ -1,0 +1,34 @@
+# Linux · X11 and Wayland. Unspecified fields use the built-in defaults.
+# Linux · X11 与 Wayland。省略的字段使用内置默认值。
+language = "auto"
+# No network checks by default. Opt in for one automatic check per 24 hours.
+# 默认不联网检查更新。开启后，每 24 小时最多自动检查一次。
+check_for_updates = false
+sensitive_policy = "skip"
+blocked_apps = []
+ignore_unknown_source = false
+
+# X11 only. On Wayland bind dittors --toggle in your compositor.
+# 全局快捷键仅用于 X11。在 Wayland 合成器中绑定 dittors --toggle。
+[hotkeys]
+history = "Ctrl+`"
+queue = "Ctrl+Shift+G"
+
+[privacy]
+# Disabling system markers can save copies from password managers.
+# 关闭系统隐私标记保护可能把密码管理器复制的内容写入历史。
+system_markers = true
+private_keys = true
+api_keys = true
+passwords = true
+tokens = true
+high_entropy = true
+notify_skips = false
+# Case-sensitive. Max 32 rules per side (keyword + regex), 256 bytes per rule.
+# Exceptions allow the entire matching text, never another format or system flag.
+# 区分大小写，保护和白名单各限 32 条（关键词加正则），每条最多 256 字节。
+# 白名单放行整段命中文本，不覆盖其他格式或系统标记。
+keywords = []       # ["internal use only"]
+regex = []          # ['project-[0-9]+']
+allow_keywords = [] # ["synthetic demo"]
+allow_regex = []    # ['^project-0$']

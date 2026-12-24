@@ -7,6 +7,7 @@ fn tray_settings_and_logs_are_available_even_when_paused() {
         let items = tray_items(paused);
         assert!(items.contains(&(SETTINGS, clip_platform::i18n::tray::settings_label())));
         assert!(items.contains(&(LOGS, clip_platform::i18n::tray::open_logs_label())));
+        assert!(items.contains(&(UPDATES, clip_platform::i18n::tray::check_updates_label())));
     }
 }
 
@@ -182,6 +183,41 @@ fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<(
             matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::Recovered(actual)) if actual == expected)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn only_confirmed_session_end_requests_graceful_exit() -> Result<()> {
+    use std::time::Duration;
+    let (commands, _) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let (pump, _) = Thread::start("Ctrl+Shift+F23".parse()?, Mode::Probe, commands, tx)?;
+    let send = |msg, flag| {
+        let mut response = 0;
+        // SAFETY: Only our own hidden probe receives the scalar message. The
+        // result slot remains valid until the bounded synchronous call returns.
+        let result = unsafe {
+            SendMessageTimeoutW(
+                HWND(pump.owner as _),
+                msg,
+                WPARAM(flag),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&mut response),
+            )
+        };
+        assert_ne!(result.0, 0);
+        response
+    };
+    assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+    send(WM_ENDSESSION, 0);
+    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    send(WM_ENDSESSION, 1);
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(3)),
+        Ok(Event::Stopped)
+    ));
     Ok(())
 }
 

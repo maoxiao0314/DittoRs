@@ -37,15 +37,15 @@ Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `de
 
 ```sh
 python3 -m unittest discover -s scripts
-python3 scripts/package_linux.py --tag v0.8.0 --bin-dir target/release --out target/dist
+python3 scripts/package_linux.py --tag v0.9.0 --bin-dir target/release --out target/dist
 desktop-file-validate assets/dittors.desktop
 for file in target/release/dittors target/release/dittors-cli; do
     ldd "$file"
     readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 done
-dpkg-deb --info target/dist/dittors_0.8.0_amd64.deb
-dpkg-deb --contents target/dist/dittors_0.8.0_amd64.deb
-tar -tzvf target/dist/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
+dpkg-deb --info target/dist/dittors_0.9.0_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.9.0_amd64.deb
+tar -tzvf target/dist/dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
@@ -60,7 +60,7 @@ rustup target add x86_64-apple-darwin
 cargo test --locked --workspace
 cargo build --locked --release --workspace
 cargo build --locked --release --workspace --target x86_64-apple-darwin
-python3 scripts/package_macos.py --tag v0.8.0 --dist target/mac-dist
+python3 scripts/package_macos.py --tag v0.9.0 --dist target/mac-dist
 python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
 ruby -c target/tap/Casks/dittors.rb
 brew style target/tap/Casks/dittors.rb
@@ -79,6 +79,14 @@ The Scoop job on Windows installs the bucket's published ZIP over an existing pe
 On a disposable Windows runner, [CI](../.github/workflows/ci.yml) verifies the published v0.2.0 MSI against its pinned SHA-256, installs it and seeds a test profile. The [upgrade test](../scripts/Test-MsiUpgrade.ps1) installs the current binaries, checks for a single replacement entry in Installed Apps and verifies the original files and default history. It then uninstalls the app and checks that the profile remains.
 
 The test MSI uses the workspace version. Packaging checks that version against the app's Windows file version and writes the test package to the runner's temporary directory.
+
+For the interactive wizard, use PowerShell 7 on a Windows host with the Windows Sandbox CLI. Download the two installers and run the [isolated test](../scripts/Test-MsiSandbox.ps1) with a fresh report path.
+
+```powershell
+pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.8.0-windows-x64.msi -Candidate .\target\dist\DittoRs-0.9.0-windows-x64.msi -Report .\target\msi-report
+```
+
+Check the log for a live upgrade, a custom path containing spaces, repair while running, desktop and Start menu shortcuts, login startup and a clean uninstall. Compare the synthetic profile after each removal. Never use your everyday account for installer tests.
 
 ## Optional paste test
 
@@ -103,11 +111,11 @@ cargo build --locked -p clip-store --example screenshot
 pwsh -NoProfile -STA -File .\scripts\Test-BrowserCapture.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Test-SingleInstance.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -NarrowData
-pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag -CheckCorners
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste
 ```
 
-The instance test races two launches, wakes a paused owner through a mixed-case relative path and a junction, and checks that a different profile can run concurrently. On a 150% display the narrow capture checks a 780 × 540 physical frame (520 × 360 logical). Review all four Data captures for fully visible Undo and Save buttons above the resize grip.
+The instance test races two launches, wakes a paused owner through a mixed-case relative path and a junction, and checks that a different profile can run concurrently. On a 150% display the narrow capture checks a 780 × 540 physical frame (520 × 360 logical). Review all four Data captures for fully visible Undo and Save buttons above the footer. Drag all four edges and corners on history, settings, the text editor and vault. Verify the opposite edge stays put and the saved size survives reopening.
 
 The last command needs FFmpeg on PATH. If Windows prevents activation, click inside the new blank test field when prompted. Review the six sample frames and the looping GIF in the printed output directory. The recorder captures only the test popup and its temporary paste target. The still-image command leaves the clipboard alone.
 
@@ -206,6 +214,9 @@ Save the first run's aggregate counts and timings. The repeat should only report
 | Drag and drop | Drag text into an editor. Set `hide_on_blur = false` temporarily and drag two files from Explorer into history. Verify `file:` search and restore the setting. |
 | OCR | Capture a unique phrase in a supported language. Search it normally and with `ocr:`. Time from copying to the first matching result. Disable `ocr_enabled`, capture a new phrase and use Ctrl+R. Without a language pack, verify that the image remains usable. |
 | Queue | Select clips C, A, E, B, D, then press Ctrl+Q. Open Ctrl+Shift+Q, reorder with Ctrl+↑ or ↓ and restore the order. In a blank editor press Ctrl+Shift+G five times. Check `CAEBD`, progress and retained focus. Delete in the queue clears it. |
+| First use | Open a new empty profile, skip the introductory card and reopen. Check that an existing profile never shows the card. Pause and resume from the tray and check the icon both times. |
+| Privacy rules | Try a synthetic keyword, an invalid expression, a zero-width exception and a matching exception. Compare the tester with a real synthetic copy. The skip notice must show only the category. Check that the tester input is absent from history, logs and configuration. |
+| Updates | Keep automatic checks off and verify idle operation needs no network. Check manually from About and the tray. Test offline feedback, opt-in and the daily limit. In the copied diagnostics, check for paths, personal names and clipboard content. |
 | Private text | Use invented data such as `pwd=synthetic-demo;` and vary the suffix. Check `skip`, then `ephemeral` with a five-second TTL. Initialize the vault with Ctrl+Shift+L, enable `vault` and repeat while locked. Check wrong passwords, manual lock, idle timeout and restart. No test secret should appear in ordinary search. |
 | Settings | Switch between light, dark and system themes, then set a custom accent. Invalid configuration should leave the last valid theme in place. In a disposable Windows account, enable then disable sign-in startup, checking that only the DittoRs entry changes. |
 
@@ -213,7 +224,7 @@ For privacy markers and sample formats, run [the sample script](../scripts/Send-
 
 ## Bilingual screenshots
 
-Run the following on an unlocked Windows desktop with PowerShell 7. Keep the pointer outside the popup. The script creates a capture-disabled synthetic profile, targets only its own window, prints the output directory and removes the temporary profile. The default run produces four PNGs. Add `-IncludePanels` to include F2 and the five settings tabs. Review the pinned JSON selection, thumbnail, swatch, shortcuts and metadata before replacing the files in `assets/screenshots/`.
+Run the following on an unlocked Windows desktop with PowerShell 7. Keep the pointer outside the popup. The script creates a capture-disabled synthetic profile, targets only its own window, prints the output directory and removes the temporary profile. The default run produces four PNGs. Add `-IncludePanels` to include F2 and the six settings tabs. At 150% scale add `-CheckCorners -CheckDrag` to capture each composited corner over light and dark backdrops and check native hit tests. Magnify pixels without interpolation. Compare against the [reference crops](../assets/screenshots/corners-150.png). Review the pinned JSON selection, thumbnail, swatch, shortcuts and metadata before replacing the files in `assets/screenshots/`.
 
 ```powershell
 cargo build --locked --release --workspace

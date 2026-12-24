@@ -2,6 +2,8 @@
 
 Export the tabs you want from CopyQ to an **unencrypted** file. Omit settings and commands. The file can contain private content, so keep it in a local folder you control. Import into a separate profile first.
 
+The examples use Windows PowerShell. On Linux or macOS, run `dittors-cli` with native paths and the same flags. The macOS disk image includes the CLI at `/Applications/DittoRs.app/Contents/MacOS/dittors-cli` after installation. Paths inside a clip still refer to the original filesystem.
+
 ```powershell
 dittors-cli.exe import-copyq .\tabs.cpq --out .\preview --limit 100
 dittors-cli.exe import-copyq .\tabs.cpq --out .\preview

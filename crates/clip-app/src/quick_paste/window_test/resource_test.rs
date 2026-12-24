@@ -24,7 +24,13 @@ fn hidden_resource_probe() -> Result<()> {
     let (jobs, work) = async_channel::bounded(4);
     let (done, outcome) = mpsc::channel();
     let start = Instant::now();
-    let state = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
+    let state = history::open(
+        dir.path(),
+        ui.clone(),
+        work,
+        Default::default(),
+        Box::new(|_, _| Ok(())),
+    )?;
     let (search, groups) = (state.search, state.groups);
     let history_us = start.elapsed().as_micros();
     let idle_jobs = jobs.clone();

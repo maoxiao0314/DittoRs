@@ -132,7 +132,7 @@ fn isolated_worker_revokes_an_outstanding_copy_before_reporting_lock() -> Result
     let dir = tempfile::tempdir()?;
     let (tx, rx) = mpsc::channel();
     let ttl = Duration::from_secs(30);
-    let commands = worker::start_isolated(
+    let (commands, worker) = worker::start_supervised(
         dir.path(),
         move |m| {
             let _ = tx.send(m);
@@ -176,6 +176,18 @@ fn isolated_worker_revokes_an_outstanding_copy_before_reporting_lock() -> Result
     let locked = state();
     assert!(!locked.unlocked && !permit.valid() && !unlocked.permit.valid());
     assert!(locked.permit.generation > generation);
+    // Shutting down an unlocked owner must also reap the broker, without
+    // relying on an explicit lock or on its idle timeout.
+    commands.send(Command::Unlock(
+        locked.permit.generation,
+        Zeroizing::new("synthetic".into()),
+    ))?;
+    let last = state();
+    assert!(last.unlocked && last.permit.valid());
     drop(commands);
+    worker
+        .join()
+        .map_err(|_| io::Error::other("vault worker failed"))?;
+    assert!(!last.permit.valid());
     Ok(())
 }

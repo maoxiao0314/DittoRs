@@ -48,7 +48,7 @@ impl BackendDaemon {
         match self {
             Self::Local(daemon) => {
                 if let Some(reason) = daemon.status().hotkey_error.take() {
-                    let _ = ui.try_send(Message::Error(reason));
+                    let _ = ui.try_send(Message::HotkeyConflict(reason));
                 }
                 crate::bridge(daemon, ui, control, log)
             }
@@ -58,6 +58,12 @@ impl BackendDaemon {
                 Ok(())
             }
         }
+    }
+    pub fn check_updates(&self) -> Result<()> {
+        if let Self::Remote(r) = self {
+            send(&r.peer.tx, frame(CHECK_UPDATES))?;
+        }
+        Ok(())
     }
     pub fn is_worker(&self) -> bool {
         matches!(self, Self::Remote(_))
@@ -250,6 +256,7 @@ fn status(mut body: &[u8]) -> Result<()> {
 
 struct Incoming {
     mirror: Arc<Mutex<String>>,
+    privacy: history::WriterPrivacy,
     peer: Peer,
     state: Shared,
     ui: Sender<Message>,
@@ -272,7 +279,9 @@ impl Incoming {
             CONFIG => {
                 let id = take(&mut body)?;
                 let source = string(&mut body)?;
+                end(body)?;
                 let cfg = clip_platform::Config::parse(&source)?;
+                self.privacy.install(cfg.policy.privacy.clone());
                 *self.mirror.lock().map_err(|_| Error::Stopped)? = source;
                 Event::Configured((id != 0).then_some(id), Box::new(cfg))
             }
@@ -336,7 +345,26 @@ impl Incoming {
                 state.copies.clear();
                 Event::SessionLocked
             }
-            STOP => Event::Stopped,
+            STOP => {
+                end(body)?;
+                return state
+                    .urgent
+                    .as_ref()
+                    .unwrap_or(&self.ui)
+                    .try_send(Message::WorkerStopped)
+                    .map_err(|_| Error::Stopped);
+            }
+            NOTICE | HOTKEY_CONFLICT | AVAILABLE => {
+                let text = string(&mut body)?;
+                end(body)?;
+                let message = match op {
+                    NOTICE => Message::Notice(text),
+                    HOTKEY_CONFLICT => Message::HotkeyConflict(text),
+                    _ if crate::updates::version(&text).is_some() => Message::Available(text),
+                    _ => return Err(invalid().into()),
+                };
+                return self.ui.try_send(message).map_err(|_| Error::Stopped);
+            }
             COPIED => Event::Copied,
             PASTED => {
                 state.paste = None;
@@ -430,6 +458,7 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
         return Err(invalid().into());
     }
     let source = string(&mut body)?;
+    let fresh = byte(&mut body)? != 0;
     end(body)?;
     let config = clip_platform::Config::parse(&source)?;
     let watcher = config::SettingsWatcher::remote(source, tx.clone());
@@ -437,7 +466,10 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
     let (ui, messages) = async_channel::unbounded();
     let peer = Peer::new(tx.clone());
     let state = Shared::default();
+    let privacy = history::WriterPrivacy::default();
+    privacy.install(config.policy.privacy.clone());
     let mut input = Incoming {
+        privacy: privacy.clone(),
         mirror: watcher.mirror(),
         peer: peer.clone(),
         state: state.clone(),
@@ -453,7 +485,7 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
                 }
             }
             input.private.revoke();
-            let _ = input.ui.try_send(Message::System(Event::Stopped));
+            let _ = input.ui.try_send(Message::WorkerStopped);
         })?;
     let (jobs, work) = async_channel::bounded(8);
     let (stage, preparer) = replay::stager(paths.current.clone(), jobs.clone())?;
@@ -462,6 +494,7 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
         &paths.current,
         ui.clone(),
         work,
+        privacy,
         Box::new(move |id, key| {
             let mut f = frame(BIND);
             number(&mut f, id as u64);
@@ -474,6 +507,8 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
     let secrets = private::commands(tx)?;
     let daemon = BackendDaemon::Remote(Remote { peer, state });
     Ok(Backend {
+        fresh,
+        vault_thread: None,
         paths,
         config,
         daemon,

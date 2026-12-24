@@ -124,7 +124,16 @@ wait_for unloaded
 wake
 second=$(worker)
 [[ $first != "$second" ]]
-kill "$owner"
+kill -TERM "$owner"
+wait "$owner"
+[[ ! -e /proc/$second/exe ]]
+# Keep the separate lifetime-pipe check for sudden owner death.
+"$TEST_BINARY" --daemon --data-dir "$TEST_PROFILE" &
+owner=$!
+sleep 1
+wake
+second=$(worker)
+kill -KILL "$owner"
 wait "$owner" || true
 trap - EXIT
 for _ in {1..100}; do
@@ -156,6 +165,10 @@ public static class DaemonTest {
         while ((h = FindWindowEx(parent, h, null, listener ? "DittoRs" : "DittoRs QuickPaste")) != IntPtr.Zero)
             if (GetWindowThreadProcessId(h, out int owner) != 0 && owner == id) return h;
         return IntPtr.Zero;
+    }
+    public static bool EndSession(int id, bool confirmed) {
+        var h = Find(id, false);
+        return h != IntPtr.Zero && PostMessage(h, 0x16, new IntPtr(confirmed ? 1 : 0), IntPtr.Zero);
     }
     public static bool Escape(int id) {
         var h = Find(id, false);
@@ -216,8 +229,18 @@ try {
     if ($first.ExitCode -ne 0) { throw "Idle unload failed with exit code $($first.ExitCode)" }
     $second = Wake
     if ($second.Id -eq $first.Id) { throw 'Worker was not replaced' }
+    # Target only the synthetic worker, never broadcast to the desktop.
+    if (![DaemonTest]::EndSession($second.Id, $false)) { throw 'Missing worker popup' }
+    Start-Sleep -Milliseconds 300
+    if ($owner.HasExited -or $second.HasExited) { throw 'Cancelled shutdown closed the app' }
+    if (![DaemonTest]::EndSession($second.Id, $true)) { throw 'Missing worker popup' }
+    if (!$owner.WaitForExit(15000) -or $owner.ExitCode -ne 0) { throw 'Native shutdown did not stop the owner' }
+    if (!$second.WaitForExit(1000) -or $second.ExitCode -ne 0) { throw 'Native shutdown did not reap the UI' }
+    $owner = Start-App
+    Wait-For { [DaemonTest]::Find($owner.Id, $true) -ne [IntPtr]::Zero }
+    $third = Wake
     $owner.Kill()
-    if (!$second.WaitForExit(10000)) { $second.Kill(); throw 'UI worker outlived the owner' }
+    if (!$third.WaitForExit(10000)) { $third.Kill(); throw 'UI worker outlived the owner' }
     Write-Host 'daemon_lifecycle=ok'
 } finally {
     if (!$owner.HasExited) { $owner.Kill() }

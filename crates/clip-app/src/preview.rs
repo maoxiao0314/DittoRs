@@ -377,7 +377,7 @@ impl Preview {
             .size_full()
             .gap(px(12.))
             .px(px(16.))
-            .pb(px(4.))
+            .pb(px(16.))
             .text_size(px(12.))
             .text_color(theme.foreground)
             .when_some(self.image_error.as_ref(), |d, error| {
@@ -462,7 +462,7 @@ impl Preview {
                 })
                 .child(
                     card()
-                        .p(px(12.))
+                        .p(px(16.))
                         .child(self.body.render(id, self.kind == FormatKind::Files)),
                 )
             })

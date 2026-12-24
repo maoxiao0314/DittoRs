@@ -4,7 +4,8 @@
 
 The original Principal review follows. Its references to current behavior and future designs describe `9916ce9`.
 
-> **Branch**: `perf/principal-polish` (branched from `main` at `d09364b`, `v0.8.0`)  
+> **Branch**: `perf/principal-polish` (branched from `main` at `d09364b`, `v0.8.0`)
+>
 > **Scope**: All 9 workspace crates (`clip-core`, `clip-store`, `clip-migrate`, `clip-platform`, `clip-win32`, `clip-linux`, `clip-macos`, `clip-cli`, `clip-app`) + workspace build configuration.
 
 ---

@@ -120,7 +120,7 @@ pub fn start(
     ttl: Duration,
     timeout: Duration,
 ) -> io::Result<mpsc::Sender<Command>> {
-    start_with(dir, emit, ttl, timeout, None)
+    start_with(dir, emit, ttl, timeout, None).map(|(sender, _)| sender)
 }
 
 /// In the desktop app only the broker can create or unlock an encrypted vault.
@@ -132,6 +132,18 @@ pub fn start_isolated(
     timeout: Duration,
     spawn: Spawn,
 ) -> io::Result<mpsc::Sender<Command>> {
+    start_supervised(dir, emit, ttl, timeout, spawn).map(|(sender, _)| sender)
+}
+
+/// After the last sender closes, joining this thread also waits for the
+/// authenticated broker child to exit and be reaped.
+pub fn start_supervised(
+    dir: &Path,
+    emit: impl Fn(Update) + Send + 'static,
+    ttl: Duration,
+    timeout: Duration,
+    spawn: Spawn,
+) -> io::Result<(mpsc::Sender<Command>, thread::JoinHandle<()>)> {
     start_with(dir, emit, ttl, timeout, Some(spawn))
 }
 
@@ -141,10 +153,10 @@ fn start_with(
     ttl: Duration,
     timeout: Duration,
     spawn: Option<Spawn>,
-) -> io::Result<mpsc::Sender<Command>> {
+) -> io::Result<(mpsc::Sender<Command>, thread::JoinHandle<()>)> {
     let (tx, rx) = mpsc::channel();
     let dir = dir.to_owned();
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("private-history".into())
         .spawn(move || {
             let vault = match dir.join("vault.db").try_exists() {
@@ -172,7 +184,7 @@ fn start_with(
             }
             .run(rx);
         })?;
-    Ok(tx)
+    Ok((tx, thread))
 }
 
 impl<F: Fn(Update)> Worker<F> {

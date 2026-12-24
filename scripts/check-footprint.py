@@ -19,7 +19,9 @@ from contextlib import closing
 from pathlib import Path
 from statistics import median
 
-LIMITS_MIB = {"linux": (19.5, 5.25), "windows": (10.5, 4.5)}
+# The v0.9.0 Unicode rule tables affect the standalone Linux CLI. The Windows
+# GUI also ships the paused tray resources. See PRINCIPAL_REVIEW §9 for deltas.
+LIMITS_MIB = {"linux": (19.5, 5.35), "windows": (10.6, 4.5)}
 LIMIT_MS = 1.5
 
 

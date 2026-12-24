@@ -16,6 +16,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def license_rtf(text: str) -> str:
+    escaped = re.sub(r"[\\{}]", r"\\\g<0>", text)
+    return r"{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 " + escaped.replace("\n", "\\par\n") + "}"
+
+
 def write_checksum(artifact: Path) -> bytes:
     with artifact.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -100,7 +105,10 @@ def main() -> None:
         if args.arm64_bin_dir:
             builds.append(("aarch64", "arm64", 0xAA64, args.arm64_bin_dir))
         if not args.zip_only:
-            shutil.copyfile(ROOT / "scripts/dittors.wxs", stage / "dittors.wxs")
+            for name in ("dittors.wxs", "dittors.wxl"):
+                shutil.copyfile(ROOT / "scripts" / name, stage / name)
+            license_text = (stage / "LICENSE").read_text(encoding="ascii")
+            (stage / "License.rtf").write_text(license_rtf(license_text), encoding="ascii")
             (stage / "assets").mkdir()
             shutil.copyfile(ROOT / "assets/dittors.ico", stage / "assets/dittors.ico")
             wix = Path(os.environ["WIX"]) / "bin" if os.environ.get("WIX") else Path()
@@ -125,7 +133,8 @@ def main() -> None:
                 check=True,
             )
             subprocess.run(
-                [wix / "light.exe", "-out", msi.name, "dittors.wixobj"],
+                [wix / "light.exe", "-ext", "WixUIExtension", "-ext", "WixUtilExtension",
+                 "-loc", "dittors.wxl", "-out", msi.name, "dittors.wixobj"],
                 cwd=stage,
                 check=True,
             )

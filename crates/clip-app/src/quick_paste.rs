@@ -137,6 +137,9 @@ pub struct QuickPasteWindow {
     thumbs: crate::media::Thumbnails,
     hovered: Option<i64>,
     pub migration: crate::onboarding::Migration,
+    pub welcome: bool,
+    pub update_available: Option<String>,
+    pub hotkey_conflict: Option<String>,
     modal: FocusHandle,
     refresh_pending: bool,
     toast_timeout: Option<Task<()>>,
@@ -171,6 +174,8 @@ pub struct QuickPasteWindow {
     preview: Option<Box<crate::preview::Preview>>,
     original: bool,
     resizing: Option<resize::Drag>,
+    #[cfg(target_os = "linux")]
+    configure: Option<Subscription>,
     drag_source: Option<(ReplayKey, Point<Pixels>)>,
     notice: Option<String>,
     version: u64,
@@ -215,6 +220,9 @@ impl QuickPasteWindow {
             migration: Default::default(),
             modal: cx.focus_handle(),
             refresh_pending: false,
+            welcome: false,
+            update_available: None,
+            hotkey_conflict: None,
             toast_timeout: None,
             search_error: None,
             input,
@@ -246,6 +254,8 @@ impl QuickPasteWindow {
             preview: None,
             original: false,
             resizing: None,
+            #[cfg(target_os = "linux")]
+            configure: None,
             drag_source: None,
             notice: None,
             version: 0,
@@ -331,6 +341,9 @@ impl QuickPasteWindow {
         });
         let close = ui.clone();
         window.on_window_should_close(cx, move |_, _| {
+            #[cfg(windows)]
+            let _ = close.try_send(Message::System(clip_platform::Event::Stopped));
+            #[cfg(not(windows))]
             let _ = close.try_send(Message::Escape);
             false
         });
@@ -393,6 +406,7 @@ impl QuickPasteWindow {
         self.burst = None;
         self.close_private(window, cx);
         self.settings.close();
+        self.welcome = false;
         self.clear_toast();
         self.queue_panel = false;
         self.cancel_actions();

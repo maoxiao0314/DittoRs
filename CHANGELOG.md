@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.9.0 · Desktop controls, privacy rules and Windows setup
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.9.0/README.md) · [中文说明](https://github.com/maoxiao0314/DittoRs/blob/v0.9.0/README_zh.md)
+
+### Desktop
+
+- Resize any popup view from all four edges and corners. Windows uses native hit testing and one DWM outline. Wayland delegates resizing to the compositor.
+- A focused search field, quieter dividers, clearer selection and more space around previews improve both themes. The tray or menu bar now shows when monitoring is paused.
+- On a new profile, review the history shortcut or import from Ditto, CopyQ, EcoPaste or ClipboardX. Shortcut conflicts link to the editor. Short notices confirm settings, copies and plain-text pastes.
+
+### Privacy and updates
+
+- Review and toggle individual detectors, add keywords, regular expressions and exceptions, and test samples in memory. Optional skip notices show only a category. Existing profiles keep their default protections.
+- Open **Settings → About** to copy a redacted diagnostic summary or check GitHub for a release. Automatic checks are opt-in, at most once a day. No automatic downloads or installs.
+
+### Windows installer
+
+- Choose an installation directory, desktop shortcut and sign-in startup. Launch from the finish page, repair from Windows, or use silent installation.
+- Restart Manager can close the installed instance for maintenance. Uninstall removes the installed files, shortcuts and startup entry while preserving the profile, including the vault.
+
 ## v0.8.0 · macOS desktop support
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/README_zh.md)

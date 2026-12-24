@@ -386,7 +386,7 @@ impl Reader {
             }
             let bytes = std::mem::take(&mut self.bytes);
             if self.mime == SECRET {
-                if !public_hint(&bytes) {
+                if sink.respect_markers() && !public_hint(&bytes) {
                     sink.ignored("privacy_marker");
                     return Ok(false);
                 }

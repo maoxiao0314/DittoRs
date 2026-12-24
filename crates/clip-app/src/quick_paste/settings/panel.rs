@@ -10,7 +10,7 @@ use clip_platform::{Anchor, Density, MiddleClick, NumberKeys, ThemeMode, config_
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     h_flex()
         .justify_between()
         .flex_wrap()
@@ -20,19 +20,17 @@ fn row() -> Div {
         .flex_none()
 }
 
-fn sections() -> Div {
-    v_flex().flex_none().gap(px(12.))
+pub(super) fn sections() -> Div {
+    v_flex().flex_none().gap(px(16.))
 }
 
-fn group(icon: IconName, title: &'static str, cx: &App) -> Div {
+pub(super) fn group(icon: IconName, title: &'static str, cx: &App) -> Div {
     let t = cx.theme();
     v_flex()
         .flex_none()
-        .gap(px(design::GRID))
+        .gap(px(8.))
         .bg(t.popover)
-        .border_1()
-        .border_color(t.border)
-        .rounded(px(design::CORNER))
+        .rounded(px(design::CORNER + design::GRID))
         .px(px(16.))
         .py(px(12.))
         .child(
@@ -46,7 +44,7 @@ fn group(icon: IconName, title: &'static str, cx: &App) -> Div {
         )
 }
 
-fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+pub(super) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(12.))
         .text_color(cx.theme().muted_foreground)
@@ -68,14 +66,14 @@ fn control_base(id: &'static str) -> Stateful<Div> {
 fn control(id: &'static str, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
     control_base(id)
-        .px(px(10.))
-        .bg(t.muted)
+        .px(px(12.))
+        .bg(t.foreground.opacity(0.065))
         .text_color(t.foreground)
         .hover(|s| s.bg(t.list_active).text_color(t.primary))
         .active(|s| s.bg(t.border))
 }
 
-fn track(cx: &App) -> Div {
+pub(super) fn track(cx: &App) -> Div {
     choices()
         .gap(px(2.))
         .p(px(4.))
@@ -83,7 +81,7 @@ fn track(cx: &App) -> Div {
         .bg(cx.theme().muted)
 }
 
-fn segment(id: &'static str, selected: bool, cx: &App) -> Stateful<Div> {
+pub(super) fn segment(id: &'static str, selected: bool, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
     control_base(id)
         .px(px(8.))
@@ -98,11 +96,11 @@ fn segment(id: &'static str, selected: bool, cx: &App) -> Stateful<Div> {
         .active(|s| s.bg(t.list_active).shadow_none())
 }
 
-fn button(text: &'static str, cx: &App) -> Stateful<Div> {
+pub(super) fn button(text: &'static str, cx: &App) -> Stateful<Div> {
     control(text, cx).child(text)
 }
 
-fn choices() -> Div {
+pub(super) fn choices() -> Div {
     h_flex().flex_wrap().min_w_0().gap(px(design::GRID))
 }
 
@@ -138,7 +136,7 @@ fn selection<T: Copy + PartialEq>(
     row().child(name).child(track(cx).children(buttons))
 }
 
-fn toggle(cx: &Cx, name: &'static str, key: &'static str, enabled: bool) -> Div {
+pub(super) fn toggle(cx: &Cx, name: &'static str, key: &'static str, enabled: bool) -> Div {
     row().child(name).child(
         Switch::new(key)
             .accessibility_label(name)
@@ -152,7 +150,6 @@ fn toggle(cx: &Cx, name: &'static str, key: &'static str, enabled: bool) -> Div 
 impl QuickPasteWindow {
     pub(super) fn general(&self, cx: &Cx) -> Div {
         let c = &self.config;
-        let resize = super::super::resize::supported();
         let appearance = [
             Some(setting!(cx, c, language, language, Locale;
                 Auto => (Locale::Auto.as_str(), auto),
@@ -160,14 +157,14 @@ impl QuickPasteWindow {
                 ZhCn => (Locale::ZhCn.as_str(), chinese))),
             Some(setting!(cx, c, theme, theme, ThemeMode;
                 System => ("system", system), Light => ("light", light), Dark => ("dark", dark))),
-            resize.then(|| {
+            super::super::resize::can_position().then(|| {
                 setting!(cx, c, anchor, anchor, Anchor;
                 Caret => ("caret", caret), Mouse => ("mouse", mouse),
                 Center => ("center", center), Last => ("last", last))
             }),
             Some(setting!(cx, c, hide, hide_on_blur)),
             Some(setting!(cx, c, preview, preview)),
-            resize.then(|| setting!(cx, c, remember, remember_size)),
+            Some(setting!(cx, c, remember, remember_size)),
             Some(setting!(cx, c, density, density, Density;
                 Standard => ("standard", standard), Compact => ("compact", compact))),
             Some(setting!(cx, c, badges, show_numbers)),
@@ -194,7 +191,12 @@ impl QuickPasteWindow {
         ])
     }
 
-    fn change_button(&self, label: &'static str, change: Change, cx: &Cx) -> Stateful<Div> {
+    pub(super) fn change_button(
+        &self,
+        label: &'static str,
+        change: Change,
+        cx: &Cx,
+    ) -> Stateful<Div> {
         button(label, cx).on_click(cx.listener(move |this, _, _, cx| {
             if this.settings.recording.take().is_some() {
                 cx.notify();
@@ -417,6 +419,9 @@ impl QuickPasteWindow {
                     .child(hint(help, cx))
                     .child(hint(t::privacy_help(), cx)),
             )
+            .when_some(self.settings.privacy.as_ref(), |panel, editor| {
+                panel.child(self.privacy_rules(editor, cx))
+            })
             .when(!crate::capabilities().clipboard_monitoring, |panel| {
                 panel.child(hint(t::no_data_control(), cx))
             })
@@ -631,6 +636,8 @@ impl QuickPasteWindow {
         let tabs = TABS.map(|(tab, label, _)| {
             let label = label();
             segment(label, p.tab == tab, cx)
+                .px(px(6.))
+                .text_size(px(12.))
                 .child(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.show_tab(tab, w, cx)))
         });
@@ -645,13 +652,15 @@ impl QuickPasteWindow {
             }));
         let title = div()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(17.))
+            .text_size(px(15.))
             .child(t::settings());
         let bar = || row().px(px(16.)).border_color(t.border);
         let header = bar()
             .window_control_area(WindowControlArea::Drag)
-            .min_h(px(56.))
+            .min_h(px(design::HEADER))
+            .gap_x(px(4.))
             .py(px(8.))
+            .px(px(12.))
             .border_b_1()
             .child(title)
             .child(track(cx).occlude().children(tabs))

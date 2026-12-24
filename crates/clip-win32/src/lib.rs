@@ -47,6 +47,16 @@ use worker::Work;
 
 pub struct Windows;
 
+impl Windows {
+    pub fn system_curl() -> Option<std::process::Command> {
+        use std::os::windows::process::CommandExt as _;
+        let root = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+        let mut cmd = std::process::Command::new(root.join("System32/curl.exe"));
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        Some(cmd)
+    }
+}
+
 type Event = clip_platform::Event<Windows>;
 type Captured = clip_platform::Captured<Windows>;
 type PasteGuard = clip_platform::PasteGuard<Windows>;

@@ -128,8 +128,9 @@ pub fn primary_modifier(m: Modifiers) -> bool {
 }
 
 pub const GRID: f32 = 4.;
-pub const ROW: f32 = 50.;
-pub const FOOTER: f32 = 34.;
+pub const ROW: f32 = 52.;
+pub const HEADER: f32 = 56.;
+pub const FOOTER: f32 = 32.;
 pub const CORNER: f32 = 8.;
 pub const SMALL: f32 = 6.;
 
@@ -279,29 +280,29 @@ fn palette(colors: Colors, dark: bool) -> AppTheme {
     let tone = |light, night| -> Hsla { rgb(if dark { night } else { light }).into() };
     let accent = colors
         .accent
-        .map_or(tone(0x215cb3, 0x94bdff), |v| rgb(v.0).into());
+        .map_or(tone(0x205bb0, 0x9ac5ff), |v| rgb(v.0).into());
     c.background = colors
         .background
-        .map_or(tone(0xfcfcfd, 0x1c1e22), |v| rgb(v.0).into());
+        .map_or(tone(0xfdfdfe, 0x212225), |v| rgb(v.0).into());
     c.foreground = colors
         .foreground
-        .map_or(tone(0x1b1e26, 0xf1f2f6), |v| rgb(v.0).into());
+        .map_or(tone(0x19212d, 0xf2f2f3), |v| rgb(v.0).into());
     c.muted = colors
         .muted
-        .map_or(tone(0xf3f5f8, 0x16181b), |v| rgb(v.0).into());
+        .map_or(tone(0xf4f6f9, 0x1a1b1e), |v| rgb(v.0).into());
     c.muted_foreground = colors
         .muted_foreground
-        .map_or(tone(0x565f6f, 0xafb5c0), |v| rgb(v.0).into());
+        .map_or(tone(0x556171, 0xb1b6bf), |v| rgb(v.0).into());
     c.popover = if colors.background.is_some() {
         c.background
             .blend(c.foreground.opacity(if dark { 0.085 } else { 0.035 }))
     } else {
-        tone(0xffffff, 0x292c31)
+        tone(0xffffff, 0x2b2d31)
     };
     c.popover_foreground = c.foreground;
     c.border = colors
         .border
-        .map_or(tone(0xe2e5eb, 0x33373e), |v| rgb(v.0).into());
+        .map_or(c.foreground.opacity(0.09), |v| rgb(v.0).into());
     c.cyan = tone(0x087288, 0x71cee3);
     c.magenta = tone(0x854893, 0xd3a4eb);
     c.green = tone(0x12734e, 0x70d6ac);
@@ -328,7 +329,7 @@ fn palette(colors: Colors, dark: bool) -> AppTheme {
     c.list_active = colors.selection.map_or_else(
         || {
             c.background
-                .blend(accent.opacity(if dark { 0.145 } else { 0.092 }))
+                .blend(accent.opacity(if dark { 0.17 } else { 0.115 }))
         },
         |v| rgb(v.0).into(),
     );

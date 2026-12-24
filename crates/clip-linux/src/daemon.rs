@@ -118,6 +118,11 @@ impl Sink {
             .as_ref()
             .is_some_and(|s| s.permit.is_current())
     }
+    pub(super) fn respect_markers(&self) -> bool {
+        self.incoming
+            .as_ref()
+            .is_none_or(|s| s.config.policy.privacy.options().system_markers)
+    }
     pub(super) fn limits(&self) -> (usize, usize) {
         self.incoming
             .as_ref()
@@ -491,7 +496,9 @@ impl Clipboard<Linux> for Daemon {
         instance: Instance,
         capture: impl Fn(Captured<Linux>) -> bool + Send + 'static,
     ) -> Result<Self> {
-        Self::launch(config, Some(instance), Some(Box::new(capture)))
+        let mut daemon = Self::launch(config, Some(instance), Some(Box::new(capture)))?;
+        daemon.stop_on_ctrl_c()?;
+        Ok(daemon)
     }
     fn controls(&self) -> Controls {
         self.controls.clone()
@@ -629,6 +636,43 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn termination_signal_reaches_the_owner_once()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use rustix::process::{Signal, getpid, kill_process};
+
+        // Signal only a fresh test process, never the shared test harness or a desktop.
+        const CHILD: &str = "DITTORS_TEST_SIGNAL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "daemon::tests::termination_signal_reaches_the_owner_once",
+                ])
+                .env(CHILD, "1")
+                .output()?;
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return Ok(());
+        }
+        let (events, rx) = mpsc::channel();
+        let mut owner = WorkerThread::<Linux>::spawn("test-worker", rx, || {})?;
+        owner.stop_on_ctrl_c(events.clone())?;
+        owner.stop_on_ctrl_c(events)?;
+        let rx = owner.take_events()?;
+        kill_process(getpid(), Signal::TERM)?;
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(3))?,
+            Event::Stopped
+        ));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        owner.stop(|| {}, || false);
+        Ok(())
+    }
+
+    #[test]
     fn in_flight_offer_keeps_limits_and_is_revoked_by_config_or_pause() {
         let (mut sink, delivered) = test_sink();
         assert!(sink.begin(2, "editor".into()));
@@ -651,6 +695,33 @@ mod tests {
         sink.receive(4, mime::text(b"current", false));
         assert_eq!(delivered.try_recv().unwrap()["UTF8_STRING"], b"current");
         assert!(!sink.begin(4, "editor".into()));
+    }
+
+    #[test]
+    fn privacy_reload_revokes_inflight_offers_and_classifies_new_captures() -> Result<()> {
+        let (mut sink, _) = test_sink();
+        assert!(sink.begin(1, "editor".into()));
+        let config = Config::parse(
+            "[privacy]\nsystem_markers=false\nnotify_skips=true\nkeywords=['internal']",
+        )?;
+        sink.gate.capture.configure(&config);
+        assert!(!sink.enabled());
+        assert!(sink.respect_markers());
+        assert!(sink.begin(2, "editor".into()));
+        assert!(!sink.respect_markers());
+        let (events, notices) = mpsc::channel();
+        let worker = Worker {
+            events,
+            gate: sink.gate.clone(),
+            transport: None,
+            capture: None,
+            tray: None,
+        };
+        let source = sink.incoming.take().unwrap();
+        assert!(worker.capture(2, Payload(mime::text(b"internal", false)), source));
+        assert!(matches!(notices.try_recv(), Ok(Event::Ignored("keywords"))));
+        assert!(notices.try_recv().is_err());
+        Ok(())
     }
 
     #[test]

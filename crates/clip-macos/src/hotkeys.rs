@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn dt_start(emit: extern "C" fn(i64), tray: bool) -> i32;
     fn dt_probe(key: Binding) -> i32;
     fn dt_replace(keys: *const Binding, count: usize, failed: *mut usize) -> i32;
-    fn dt_titles(labels: *const *const c_char, count: usize);
+    fn dt_titles(labels: *const *const c_char, count: usize, paused: bool);
     fn dt_pump();
     fn dt_stop();
 }
@@ -145,7 +145,8 @@ extern "C" fn dispatch(action: i64) {
         -13 => Event::Settings(Target::snapshot()),
         -14 => Event::OpenLogs,
         -15 => Event::ImportDitto,
-        -16 => Event::Stopped,
+        -16 => Event::CheckUpdates,
+        -19 => Event::Stopped,
         -17 => Event::SessionLocked,
         id => {
             let action = if id > 0 {
@@ -234,12 +235,13 @@ pub(crate) fn refresh(paused: bool) {
         tray::settings_label(),
         tray::open_logs_label(),
         tray::import_label(),
+        tray::check_updates_label(),
         tray::quit_label(),
     ]
     .map(|s| CString::new(s).unwrap_or_default());
     let titles = labels.each_ref().map(|s| s.as_ptr());
-    // SAFETY: The synchronous menu rebuild copies all six NUL-terminated UTF-8 strings.
-    unsafe { dt_titles(titles.as_ptr(), titles.len()) };
+    // SAFETY: The synchronous menu rebuild copies all seven NUL-terminated UTF-8 strings.
+    unsafe { dt_titles(titles.as_ptr(), titles.len(), paused) };
 }
 
 pub(crate) struct Registration;
@@ -300,7 +302,7 @@ impl Drop for Registration {
 
 impl MacOS {
     pub fn dispatch_cli_events() {
-        // SAFETY: Only watch-stdout calls this, on its main thread outside a GPUI run loop.
+        // SAFETY: The CLI and headless owner call this on the main thread outside a GPUI run loop.
         unsafe { dt_pump() };
     }
 }

@@ -42,11 +42,6 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-pub(crate) fn drain_main_once() -> bool {
-    // SAFETY: Safely pumps the main runloop one step when called on the main thread.
-    unsafe { dt_drain_main_once() }
-}
-
 pub fn trusted() -> bool {
     // SAFETY: AXIsProcessTrusted is a read-only check with no prompt or pointers.
     unsafe { dt_trusted() }
@@ -226,6 +221,12 @@ fn write_startup(file: &Path, enabled: bool, dir: Option<&Path>) -> Result<()> {
 }
 
 impl MacOS {
+    /// Service pending main-queue work during shutdown. Returns false off the main thread.
+    pub fn drain_main_once() -> bool {
+        // SAFETY: The bridge checks for the main thread before pumping the run loop.
+        unsafe { dt_drain_main_once() }
+    }
+
     pub fn accessibility_trusted() -> bool {
         trusted()
     }

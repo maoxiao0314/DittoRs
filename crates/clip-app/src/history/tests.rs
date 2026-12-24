@@ -16,7 +16,13 @@ fn shutdown_drains_staged_captures_and_latest_observes_the_barrier() -> Result<(
     let dir = tempfile::tempdir()?;
     let (ui, events) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(1);
-    let History { loader, writer, .. } = open(dir.path(), ui, work, Box::new(|_, _| Ok(())))?;
+    let History { loader, writer, .. } = open(
+        dir.path(),
+        ui,
+        work,
+        Default::default(),
+        Box::new(|_, _| Ok(())),
+    )?;
     let (stage, preparer) = replay::stager(dir.path().to_owned(), jobs.clone())?;
     for n in 0..12 {
         let item = ClipItem::text(&format!("entry {n}"));
@@ -338,7 +344,13 @@ fn range_cannot_silently_shift_to_unseen_captures() -> Result<()> {
     db.insert_batch(&["A", "B", "C"].map(ClipItem::text))?;
     let (tx, rx) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(4);
-    let History { search, writer, .. } = open(dir.path(), tx, work, Box::new(|_, _| Ok(())))?;
+    let History { search, writer, .. } = open(
+        dir.path(),
+        tx,
+        work,
+        Default::default(),
+        Box::new(|_, _| Ok(())),
+    )?;
     let version = search.reset();
     let filter = Arc::new(Filter::default());
     assert!(search.request(version, &filter, Read::Page(0)));
@@ -387,7 +399,13 @@ fn paged_results_ignore_superseded_searches_and_load_full_formats() -> Result<()
         writer,
         loader,
         ..
-    } = open(dir.path(), tx.clone(), work, Box::new(|_, _| Ok(())))?;
+    } = open(
+        dir.path(),
+        tx.clone(),
+        work,
+        Default::default(),
+        Box::new(|_, _| Ok(())),
+    )?;
     let stale = search.reset();
     let version = search.reset();
     let filter = Arc::new(Filter::parse("中文 type:text pin:false", None)?);
@@ -480,6 +498,7 @@ fn copyq_folder_reaches_the_history_writer_and_refreshes_search() -> Result<()> 
         &dir.path().join("profile"),
         tx,
         work,
+        Default::default(),
         Box::new(|_, _| Ok(())),
     )?;
     assert!(
@@ -514,7 +533,8 @@ fn background_import_reports_groups_aliases_and_lossless_originals() -> Result<(
     let out = dir.path().join("history");
     let (tx, rx) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(4);
-    let History { search, writer, .. } = open(&out, tx, work, Box::new(|_, _| Ok(())))?;
+    let History { search, writer, .. } =
+        open(&out, tx, work, Default::default(), Box::new(|_, _| Ok(())))?;
     assert!(
         jobs.send_blocking(Job::Import(ImportKind::Ditto, source.clone()))
             .is_ok()
@@ -599,5 +619,50 @@ fn alias_search_merge_and_binding_rollback_use_the_same_records() -> Result<()> 
         "|",
     )?;
     assert_eq!(merged.preview_text, "BB| AA ");
+    Ok(())
+}
+
+#[test]
+fn reloaded_rules_protect_both_sides_of_an_open_editor() -> Result<()> {
+    use clip_core::policy::{PrivacyRules, PrivacySettings};
+    let dir = tempfile::tempdir()?;
+    let id = Store::open(dir.path())?.insert_batch(&[ClipItem::text("opened draft")])?[0];
+    let (ui, _events) = async_channel::unbounded();
+    let (jobs, work) = async_channel::bounded(1);
+    let privacy = WriterPrivacy::default();
+    let History { writer, .. } = open(
+        dir.path(),
+        ui,
+        work,
+        privacy.clone(),
+        Box::new(|_, _| Ok(())),
+    )?;
+    let save = |value: &str| -> Result<_> {
+        let (tx, rx) = async_channel::bounded(1);
+        jobs.send_blocking(Job::Edit(Edit::SaveText(
+            id,
+            zeroize::Zeroizing::new(value.to_owned()),
+            false,
+            tx,
+        )))?;
+        Ok(rx.recv_blocking()?)
+    };
+    for word in ["new text", "opened draft"] {
+        privacy.install(
+            PrivacyRules::compile(PrivacySettings {
+                keywords: vec![word.into()],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        assert!(matches!(
+            save("new text")?,
+            Err(clip_store::StoreError::Edit(_))
+        ));
+    }
+    privacy.install(PrivacyRules::default());
+    assert_eq!(save("new text")??, id);
+    jobs.close();
+    assert!(writer.join().is_ok());
     Ok(())
 }

@@ -1,4 +1,5 @@
 clip_core::messages! {
+    paused_tip => "DittoRs · Paused", "DittoRs · 已暂停";
     paste_size => "Clipboard write exceeds 512 MiB or memory is unavailable.", "剪贴板写入超过 512 MiB 或内存不足";
     privacy_markers => "Cannot check clipboard privacy markers", "无法检查剪贴板隐私标记";
     format_id => "Clipboard format ID mismatch", "剪贴板格式 ID 不匹配";

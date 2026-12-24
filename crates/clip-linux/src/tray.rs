@@ -24,7 +24,7 @@ const BUS_MENU: &str = "com.canonical.dbusmenu";
 
 type Events = Sender<Event<Linux>>;
 
-struct Item(Events);
+struct Item(Events, CaptureGate);
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl Item {
@@ -46,7 +46,11 @@ impl Item {
     }
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        "edit-paste"
+        if self.1.paused() {
+            "media-playback-pause"
+        } else {
+            "edit-paste"
+        }
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -83,7 +87,8 @@ impl Menu {
             3 => tray::settings_label(),
             4 => tray::open_logs_label(),
             5 => tray::import_label(),
-            6 => tray::quit_label(),
+            6 => tray::check_updates_label(),
+            7 => tray::quit_label(),
             _ => return Props::new(),
         };
         Props::from([("label".into(), Value::from(label))])
@@ -113,7 +118,7 @@ impl Menu {
     fn get_layout(&self, id: i32, depth: i32, _names: Vec<String>) -> (u32, Node) {
         let mut children = Vec::new();
         if id == 0 && depth != 0 {
-            for n in 1..=6 {
+            for n in 1..=7 {
                 let node: Node = (n, self.props(n), Vec::new());
                 children.push(Value::new(node));
             }
@@ -126,7 +131,7 @@ impl Menu {
 
     fn get_group_properties(&self, ids: Vec<i32>, _names: Vec<String>) -> Vec<(i32, Props)> {
         let ids = if ids.is_empty() {
-            (0..=6).collect()
+            (0..=7).collect()
         } else {
             ids
         };
@@ -146,7 +151,7 @@ impl Menu {
     fn event_group(&self, events: Vec<(i32, String, Value<'_>, u32)>) -> Vec<i32> {
         let mut invalid = Vec::new();
         for (id, action, data, time) in events {
-            if (0..=6).contains(&id) {
+            if (0..=7).contains(&id) {
                 self.event(id, &action, data, time);
             } else {
                 invalid.push(id);
@@ -169,7 +174,8 @@ impl Menu {
             3 => Event::Settings(Target::snapshot()),
             4 => Event::OpenLogs,
             5 => Event::ImportDitto,
-            6 => Event::Stopped,
+            6 => Event::CheckUpdates,
+            7 => Event::Stopped,
             _ => return,
         };
         let _ = self.events.send(event);
@@ -206,12 +212,12 @@ impl Tray {
         let revision = Arc::new(AtomicU32::new(1));
         let menu = Menu {
             events: events.clone(),
-            gate,
+            gate: gate.clone(),
             revision: revision.clone(),
         };
         let bus = session()
             .ok()?
-            .serve_at(ITEM, Item(events.clone()))
+            .serve_at(ITEM, Item(events.clone(), gate))
             .ok()?
             .serve_at(MENU, menu)
             .ok()?
@@ -236,6 +242,13 @@ impl Tray {
     }
 
     pub(crate) fn refresh(&self) {
+        let _ = self.bus.emit_signal(
+            None::<&str>,
+            ITEM,
+            "org.kde.StatusNotifierItem",
+            "NewIcon",
+            &(),
+        );
         let rev = self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let _ = self
             .bus
@@ -326,8 +339,8 @@ mod tests {
             menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
         };
         let (rev, (_, _, items)) = layout()?;
-        assert_eq!(items.len(), 6);
-        for id in 1..=6 {
+        assert_eq!(items.len(), 7);
+        for id in 1..=7 {
             menu.call::<_, _, ()>("Event", &(id, "clicked", Value::from(0i32), 1u32))?;
             let event = rx.recv_timeout(Duration::from_secs(1))?;
             assert!(matches!(
@@ -337,12 +350,18 @@ mod tests {
                     | (3, Event::Settings(_))
                     | (4, Event::OpenLogs)
                     | (5, Event::ImportDitto)
-                    | (6, Event::Stopped)
+                    | (6, Event::CheckUpdates)
+                    | (7, Event::Stopped)
             ));
         }
         assert!(gate.toggle());
         tray.refresh();
         assert!(layout()?.0 > rev);
+        let item = Proxy::new(&watcher, name, ITEM, "org.kde.StatusNotifierItem")?;
+        assert_eq!(
+            item.get_property::<String>("IconName")?,
+            "media-playback-pause"
+        );
         let properties: Vec<(i32, HashMap<String, OwnedValue>)> =
             menu.call("GetGroupProperties", &(vec![2i32], Vec::<String>::new()))?;
         assert_eq!(

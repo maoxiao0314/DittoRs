@@ -21,8 +21,8 @@ pub fn start(
     emit: impl Fn(Update) + Send + 'static,
     ttl: Duration,
     timeout: Duration,
-) -> io::Result<Sender<Command>> {
-    worker::start_isolated(dir, emit, ttl, timeout, broker_transport::spawn)
+) -> io::Result<(Sender<Command>, thread::JoinHandle<()>)> {
+    worker::start_supervised(dir, emit, ttl, timeout, broker_transport::spawn)
 }
 
 fn status(error: VaultError) -> u8 {

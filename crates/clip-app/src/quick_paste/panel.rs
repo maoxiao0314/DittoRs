@@ -437,7 +437,7 @@ impl QuickPasteWindow {
             .w_full()
             .h(px(40.))
             .flex_none()
-            .px(px(8.))
+            .px(px(12.))
             .gap(px(4.))
             .text_size(px(12.))
             .text_color(theme.muted_foreground)

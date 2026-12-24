@@ -7,12 +7,6 @@ unused-ignored-advisory = "deny"
 # Only these unmaintained transitive paths lack an upstream replacement.
 # Revisit on the next GPUI upgrade. Other advisories on the same crates still fail.
 [[advisories.ignore]]
-id = "RUSTSEC-2024-0436"
-allow = ["gpui-component"]
-expiry = "2027-06-30"
-reason = "GPUI components require the paste procedural macro"
-
-[[advisories.ignore]]
 id = "RUSTSEC-2026-0192"
 allow = ["gpui", "gpui_renderer_wgpu", "fontdb"]
 expiry = "2027-06-30"

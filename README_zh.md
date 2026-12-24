@@ -15,13 +15,13 @@ DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors_0.8.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors_0.9.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
 
-**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -55,7 +55,9 @@ DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-从托盘退出后再升级。安装版运行新版 MSI，便携版请保留 `dittors.exe` 同级的 `data` 目录。
+**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.9.0-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
+
+在“已安装的应用”或开始菜单的 **Uninstall DittoRs** 中卸载。程序文件、快捷方式和自启项会移除，历史、配置和保险库仍在上表的数据目录中。升级便携版时先退出程序，再替换可执行文件，保留 `data` 目录。
 
 x64 和 ARM64 版均静态链接 Visual C++ 运行库，支持 Windows 10 22H2（19045）及以上版本。已在 Windows 11 x64 实测，Windows 10 完成了[兼容性审查与模拟测试](docs/WINDOWS_PITFALLS.md)，ARM64 已交叉编译并检查 PE 和安装包。尚未在 Windows 10 或 ARM64 设备上实测。
 
@@ -79,7 +81,7 @@ scoop install dittors/dittors
 **Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
 
 ```sh
-sudo apt install ./dittors_0.8.0_amd64.deb
+sudo apt install ./dittors_0.9.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -87,7 +89,7 @@ dittors --show
 **便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
 
 ```sh
-tar -xzf dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -125,6 +127,12 @@ brew install --cask maoxiao0314/dittors/dittors
 数据默认保存在 `~/Library/Application Support/DittoRs`。Homebrew 卸载时加上 `--zap` 还会移除默认配置文件和登录自启项，请先备份设置。
 
 CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.md#macos-backend)。欢迎 Mac 用户通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈菜单栏、多屏和跨应用粘贴体验，请注明 macOS 版本和芯片型号，示例仅使用合成内容。
+
+### 首次使用与更新
+
+新建的空库会显示呼出快捷键，并提供 Ditto、CopyQ、EcoPaste 和 ClipboardX 的导入入口。点击**跳过**即可从空库开始。暂停监听时，托盘或菜单栏图标会显示暂停符号。
+
+在 **设置 → 关于** 中查看版本和后端，点击**复制诊断信息**可获取不含路径和历史的简短摘要。可在该页或托盘菜单里**检查更新**。程序用系统 `curl` 查询 GitHub 最新版本，默认不自动联网。开启 `check_for_updates = true` 后每天最多自动检查一次。更新提示条可打开发布页，Windows 和 macOS 还可复制升级命令自行执行。
 
 ## 搜索与粘贴
 
@@ -168,7 +176,7 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 拖动顶栏标题或空白处可移动窗口。切换应用时，设置、编辑器、表单和菜单保持打开，保险库会自动上锁。
 
-默认单击选中、双击粘贴。可在设置中启用单击粘贴，指定中键动作和列表密度。拖动右下角即可调整弹窗大小。纯文本模式仍保留图片和文件的原始格式。
+默认单击选中、双击粘贴。可在设置中启用单击粘贴，指定中键动作和列表密度。在历史、设置、文本编辑和保险库视图中均可拖动四边或四角调整窗口大小。在常规设置中开启尺寸记忆可保留调整结果。纯文本模式仍保留图片和文件的原始格式。
 
 在 **设置 → 快捷键** 中点击按键组合，再按下新组合。Esc 取消录制，Backspace 解除可选的全局绑定。纯文本粘贴最近一条、暂停或恢复监听默认未绑定。编号粘贴可选 Ctrl、Alt 或 Command（仅 macOS），也可关闭。[配置示例](docs/windows-config.example.toml)
 
@@ -207,6 +215,8 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 **普通历史、截图和备份中的普通内容均未加密。** 默认策略跳过实时文本中识别出的凭据。可切换到 `ephemeral` 在内存中限时暂存，或先创建保险库，再选择 `vault`。检测可能漏判。已有历史和导入记录仍保存在普通历史中。
 
+在 **设置 → 隐私** 中可查看并切换各类检测规则，添加区分大小写的关键词、Rust 正则表达式或白名单，用内存测试器查看命中原因。白名单会放行整段命中的文本，建议精确限定范围。请保留系统隐私标记保护，避免误存密码管理器中的内容。可选的跳过提示只显示规则类别。配置示例见 [Windows](docs/windows-config.example.toml)、[Linux](docs/linux-config.example.toml) 和 [macOS](docs/macos-config.example.toml)。
+
 在 **设置 → 数据** 卡片中直接填写限制，按 Enter 保存或点击撤销。保留条数和天数默认不限，启用后也会清理超限的导入记录。置顶和永不清理条目不占额度。载荷体积上限只影响新捕获。**隐私** 页可以忽略指定进程或无法识别的来源。若某次复制没有出现，可查看数据目录中的 `capture.log`。日志只记录跳过原因，不含剪贴板正文。
 
 在设置页可以导出快照，或从可信归档恢复到新目录。恢复后程序重启并保留原目录。备份包含配置、一致的数据库快照、引用的载荷以及已有保险库的密文。请妥善保存主口令，备份无法找回遗失的口令。
@@ -236,7 +246,7 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 Windows 版可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
 
-Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
+在引入[持久化短词索引](docs/ARCHITECTURE.md#storage-and-search)之前，Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
 
 [Windows 11 快滚测试](docs/PERFORMANCE.md#rapid-scrolling)使用 10,000 条合成记录，连续发送 300 次滚动事件。按行和按像素滚动时，列表位置与请求位置的偏差 P95 均为 **0 px**。测试不含设备输入和屏幕显示延迟。
 
@@ -262,11 +272,22 @@ Windows 11 x64，Core i7-14700HX，32 GiB 内存。每款工具载入相同的 9
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev
-cargo build --locked --release --workspace
+bash scripts/build-linux-release.sh
 ./target/release/dittors --show
 ```
 
 两个程序均在 `target/release/`。参阅 [Xvfb 与 Sway 隔离测试](docs/TESTING.md#isolated-linux-desktop-tests)。
+
+## 在 macOS 上构建
+
+安装含 Metal 工具链的 Xcode 及稳定版 Rust。自动化测试使用独立粘贴板，桌面实测请使用测试账户。
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=13.0
+cargo test --locked --workspace
+cargo build --locked --release --workspace
+./target/release/dittors --data-dir target/mac-profile --show
+```
 
 ## 在 Windows 上构建
 

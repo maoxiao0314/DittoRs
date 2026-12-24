@@ -285,6 +285,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     let forwarded = match msg {
         WM_WTSSESSION_CHANGE => Some(SESSION_POSTED),
         WM_POWERBROADCAST => Some(POWER_POSTED),
+        WM_QUERYENDSESSION => return LRESULT(1),
+        WM_ENDSESSION if wp.0 != 0 => Some(CLOSE_POSTED),
         WM_CLOSE => Some(CLOSE_POSTED),
         _ if msg == taskbar_created() => Some(TASKBAR_POSTED),
         _ => None,
@@ -346,19 +348,30 @@ fn set_text(buf: &mut [u16], text: &str) {
     }
 }
 
-fn show_icon(hwnd: HWND, interactive: bool) -> bool {
+fn show_icon(hwnd: HWND, interactive: bool, paused: bool) -> bool {
     let mut data = icon(hwnd);
     data.uFlags = NIF_ICON | NIF_TIP;
     if interactive {
         data.uFlags |= NIF_MESSAGE;
         data.uCallbackMessage = TRAY;
     }
-    set_text(&mut data.szTip, "DittoRs");
-    // SAFETY: Resource 1 belongs to the running EXE. LoadIconW returns shared handles.
+    let resource = if paused { 2 } else { 1 };
+    set_text(
+        &mut data.szTip,
+        if paused {
+            i18n::paused_tip()
+        } else {
+            "DittoRs"
+        },
+    );
+    // SAFETY: Both icons are shared resources of the running EXE, owned by the module.
     unsafe {
         let icon = GetModuleHandleW(None)
             .and_then(|module| {
-                LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)))
+                LoadIconW(
+                    Some(module.into()),
+                    PCWSTR(std::ptr::without_provenance(resource)),
+                )
             })
             .or_else(|_| LoadIconW(None, IDI_APPLICATION));
         let Ok(handle) = icon else {
@@ -388,8 +401,9 @@ const QUIT: i32 = 3;
 const IMPORT: i32 = 4;
 const SETTINGS: i32 = 5;
 const LOGS: i32 = 6;
+const UPDATES: i32 = 7;
 
-fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
+fn tray_items(paused: bool) -> [(i32, &'static str); 6] {
     use clip_platform::i18n::tray;
     [
         (OPEN, tray::open_label()),
@@ -404,6 +418,7 @@ fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
         (SETTINGS, tray::settings_label()),
         (IMPORT, tray::import_label()),
         (LOGS, tray::open_logs_label()),
+        (UPDATES, tray::check_updates_label()),
     ]
 }
 
@@ -557,7 +572,7 @@ impl Windows {
             Binding::Global(Shortcut::History),
             Some(hotkey),
         );
-        this.repair(false)?;
+        this.repair(false, mode)?;
         if let Err(error) = registration {
             let message = error.to_string();
             if matches!(mode, Mode::Watch) {
@@ -583,7 +598,7 @@ impl Windows {
         Ok(this)
     }
 
-    fn repair(&mut self, reattach: bool) -> Result<()> {
+    fn repair(&mut self, reattach: bool, mode: &Mode) -> Result<()> {
         // SAFETY: All registrations and the bounded retry timer belong to the pump's live windows.
         unsafe {
             if reattach && self.listening {
@@ -597,7 +612,11 @@ impl Windows {
                 self.session =
                     WTSRegisterSessionNotification(self.shell, NOTIFY_FOR_THIS_SESSION).is_ok();
             }
-            self.tray = show_icon(self.shell, self.interactive);
+            self.tray = show_icon(
+                self.shell,
+                self.interactive,
+                matches!(mode, Mode::App(gate, ..) if gate.paused()),
+            );
             if self.listening && self.session && self.tray {
                 let _ = KillTimer(Some(self.shell), RETRY);
             } else if SetTimer(Some(self.shell), RETRY, 2000, None) == 0 {
@@ -605,6 +624,12 @@ impl Windows {
             }
         }
         Ok(())
+    }
+
+    fn toggle_pause(&mut self, gate: &CaptureGate) -> Event {
+        let paused = gate.toggle();
+        self.tray = show_icon(self.shell, self.interactive, paused);
+        Event::Paused(paused)
     }
 
     fn tray_event(
@@ -623,7 +648,7 @@ impl Windows {
         }
         let target = snapshot();
         let before = clipboard::sequence();
-        let choice = tray_menu(self.shell, gate.generation().is_none());
+        let choice = tray_menu(self.shell, gate.paused());
         // The nested menu loop can consume clipboard updates. Recheck just the latest.
         if let Some(generation) = gate.generation() {
             let sequence = clipboard::sequence();
@@ -638,9 +663,10 @@ impl Windows {
             Ok(OPEN) => return Some(Event::Wake(target)),
             Ok(SETTINGS) => return Some(Event::Settings(target)),
             Ok(LOGS) => Some(Event::OpenLogs),
+            Ok(UPDATES) => Some(Event::CheckUpdates),
             Ok(QUIT) => return Some(Event::Stopped),
             Ok(IMPORT) => Some(Event::ImportDitto),
-            Ok(TOGGLE) => Some(Event::Paused(gate.toggle())),
+            Ok(TOGGLE) => Some(self.toggle_pause(gate)),
             Err(err) => Some(Event::Warning(err)),
             _ => None,
         };
@@ -679,7 +705,7 @@ impl Windows {
             }
             Operation::TogglePause => {
                 if let Mode::App(gate, ..) = mode {
-                    let _ = events.send(Event::Paused(gate.toggle()));
+                    let _ = events.send(self.toggle_pause(gate));
                 }
             }
             Operation::Notify(text) => notify(self.shell, &text),
@@ -719,7 +745,7 @@ impl Windows {
                     }
                 }
                 if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
-                    self.repair(true)?;
+                    self.repair(true, &mode)?;
                     if self.listening && self.tray && self.session {
                         let _ = events.send(Event::Recovered(reason));
                     }
@@ -769,7 +795,7 @@ impl Windows {
                     }
                     WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
                         let degraded = !(self.listening && self.tray && self.session);
-                        self.repair(false)?;
+                        self.repair(false, &mode)?;
                         if degraded && self.listening && self.tray && self.session {
                             let _ = events.send(Event::Recovered("retry"));
                         }

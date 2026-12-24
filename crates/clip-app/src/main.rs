@@ -21,6 +21,7 @@ mod quick_paste;
 mod settings;
 mod startup;
 mod ui;
+mod updates;
 mod vault_broker;
 
 use std::{
@@ -78,6 +79,12 @@ type Captured = clip_platform::Captured<Host>;
 type PasteGuard = clip_platform::PasteGuard<Host>;
 
 enum Message {
+    AutomaticCheck,
+    Checked(updates::Check),
+    Available(String),
+    Diagnostics(u32),
+    DiagnosticsReady(ClipboardCopy),
+    HotkeyConflict(String),
     Startup(Option<bool>),
     StartupStatus(clip_platform::Result<bool>),
     RevealConfig,
@@ -108,6 +115,7 @@ enum Message {
     SecretCommand(secrets::Command),
     Private(secrets::Update),
     PrivateCopy(secrets::Permit, i64, u64),
+    WorkerStopped,
     WorkerIdle,
     WorkerTicket(u64),
     Enqueue(Vec<ReplayKey>),
@@ -233,6 +241,14 @@ async fn next_message(
     .await
 }
 
+fn pause_label(paused: bool) -> &'static str {
+    if paused {
+        t::about::paused()
+    } else {
+        t::about::resumed()
+    }
+}
+
 fn bridge(
     daemon: &mut Daemon,
     ui: Sender<Message>,
@@ -248,6 +264,10 @@ fn bridge(
             for event in events {
                 if let Event::Ignored(reason) = event {
                     skips.record("capture", reason);
+                    if t::privacy_rules::category(reason).is_some() {
+                        let _ = ui.try_send(Message::System(event));
+                        continue;
+                    }
                     let (slot, text) = match reason {
                         "capture_backpressure" => (0, t::capture_gap()),
                         "secret_backpressure" => (1, t::secret_gap()),
@@ -417,11 +437,13 @@ fn run_ui(backend: impl FnOnce() -> Result<Backend> + Send + 'static) -> Result<
 }
 
 struct Backend {
+    fresh: bool,
     paths: Paths,
     config: Config,
     daemon: daemon_mode::proxy::BackendDaemon,
     watcher: config::SettingsWatcher,
     secrets: mpsc::Sender<secrets::Command>,
+    vault_thread: Option<thread::JoinHandle<()>>,
     history: History,
     ui: Sender<Message>,
     messages: async_channel::Receiver<Message>,
@@ -444,13 +466,16 @@ fn start_backend(paths: Paths, instance: Instance, settings: config::Settings) -
     }
     let (jobs, work) = async_channel::bounded(8);
     let dir = paths.current.clone();
+    let fresh = !dir.join("history.db").try_exists()?;
     let (stage, preparer) = replay::stager(dir.clone(), jobs.clone())?;
     let capture = stage.clone();
     startup::mark("config");
     let config = settings.active.clone();
+    let privacy = history::WriterPrivacy::default();
+    privacy.install(config.policy.privacy.clone());
     set_language(Host::resolve_language(config.language));
     let updates = ui.clone();
-    let secrets = vault_broker::start(
+    let (secrets, vault_thread) = vault_broker::start(
         &dir,
         move |update| {
             let _ = updates.try_send(Message::Private(update));
@@ -478,22 +503,30 @@ fn start_backend(paths: Paths, instance: Instance, settings: config::Settings) -
         &dir,
         ui.clone(),
         work,
+        privacy.clone(),
         Box::new(move |id, key| controls.bind(id, key)),
     )?;
     startup::mark("history");
     let watcher = config::watch(
         &dir,
         settings,
-        move |config| reload.reload(config),
+        move |config| {
+            let rules = config.policy.privacy.clone();
+            reload.reload(config)?;
+            privacy.install(rules);
+            Ok(())
+        },
         ui.clone(),
     )?;
     startup::mark("watcher");
     Ok(Backend {
+        fresh,
         paths,
         config,
         daemon: daemon_mode::proxy::BackendDaemon::Local(daemon),
         watcher,
         secrets,
+        vault_thread: Some(vault_thread),
         history,
         ui,
         messages,

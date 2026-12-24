@@ -32,6 +32,10 @@ impl Frame {
         }
     }
 
+    fn from_drag(resize: NativeResize) -> Self {
+        Self::from_pixels(resize.outer, f64::from(resize.dpi) / 96.)
+    }
+
     fn from_pixels(p: Placement, scale: f64) -> Self {
         Self {
             x: f64::from(p.x) / scale,
@@ -175,8 +179,7 @@ impl PopupWindow for Popup {
         ))
     }
     fn apply_drag(&self, resize: NativeResize) -> Result<()> {
-        let scale = self.geometry(false)?.scale;
-        self.apply(Action::Resize, Frame::from_pixels(resize.outer, scale), 0)
+        self.apply(Action::Resize, Frame::from_drag(resize), 0)
     }
     fn resize(&self, size: (u32, u32)) -> Result<()> {
         let g = self.geometry(false)?;
@@ -250,10 +253,13 @@ mod tests {
             height: 540.,
         };
         let drag = ResizeFrame::new(original.rect(2.), work.rect(2.), 192, false, None);
-        let next = Frame::from_pixels(drag.drag(20, 16).outer, 2.);
+        let next = Frame::from_drag(drag.drag(geometry::Edge::BottomRight, 20, 16, false));
         assert_eq!((next.x, next.y), (original.x, original.y));
         assert_eq!((next.width, next.height), (670., 548.));
-        let edge = Frame::from_pixels(drag.drag(2000, 2000).outer, 2.);
+        let opposite = Frame::from_drag(drag.drag(geometry::Edge::TopLeft, -20, -16, true));
+        assert_eq!((opposite.x, opposite.y), (-910., -788.));
+        assert_eq!((opposite.width, opposite.height), (670., 548.));
+        let edge = Frame::from_drag(drag.drag(geometry::Edge::BottomRight, 2000, 2000, false));
         assert_eq!((edge.x + edge.width, edge.y + edge.height), (0., -40.));
     }
 }

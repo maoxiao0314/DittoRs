@@ -147,10 +147,12 @@ impl Worker {
         let source = Target::snapshot()?;
         if config.policy.capture_delay(source.app(), &[]).is_none() {
             self.send(Event::Ignored("source_policy"))
-        } else if let Some(item) = pasteboard::capture(&config, source.app(), sequence, &permit)? {
-            self.deliver(item, sequence, permit, &config)
         } else {
-            self.send(Event::Ignored("private_or_unsupported"))
+            match pasteboard::capture(&config, source.app(), sequence, &permit)? {
+                (Some(item), _) => self.deliver(item, sequence, permit, &config),
+                (None, true) => self.send(Event::Ignored("privacy_marker")),
+                (None, false) => self.send(Event::Ignored("unsupported_format")),
+            }
         }
     }
 
@@ -299,7 +301,9 @@ impl Clipboard<MacOS> for Daemon {
         instance: Instance,
         capture: impl Fn(Captured<MacOS>) -> bool + Send + 'static,
     ) -> Result<Self> {
-        Self::launch(config, Some(instance), Some(Box::new(capture)))
+        let mut daemon = Self::launch(config, Some(instance), Some(Box::new(capture)))?;
+        daemon.stop_on_ctrl_c()?;
+        Ok(daemon)
     }
     fn controls(&self) -> Controls {
         self.controls.clone()
@@ -429,7 +433,7 @@ impl Drop for Daemon {
             || {
                 let _ = self.controls.work.send(None);
             },
-            desktop::drain_main_once,
+            MacOS::drain_main_once,
         );
     }
 }

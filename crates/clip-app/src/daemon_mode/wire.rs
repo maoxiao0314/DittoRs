@@ -48,6 +48,9 @@ pub const RELEASE: u8 = 23;
 pub const CONFIG: u8 = 24;
 pub const PREF_FAILED: u8 = 25;
 pub const PROTECTED: u8 = 26;
+pub const NOTICE: u8 = 27;
+pub const AVAILABLE: u8 = 28;
+pub const HOTKEY_CONFLICT: u8 = 29;
 // GUI -> native owner.
 pub const TOGGLE_PAUSE: u8 = 32;
 pub const NOTIFY: u8 = 33;
@@ -66,6 +69,7 @@ pub const MENU: u8 = 45;
 pub const OCR: u8 = 46;
 pub const MEDIA_INVALIDATE: u8 = 47;
 pub const ACTIVATED: u8 = 48;
+pub const CHECK_UPDATES: u8 = 49;
 
 use crate::media::Recognition;
 pub const RECOGNITION: [Recognition; 3] = [

@@ -27,6 +27,9 @@ struct Controller {
     cleanup: Option<Task<()>>,
     trace: startup::Interaction,
     copy_valid: Arc<AtomicBool>,
+    diagnosing: bool,
+    schedule: Option<Task<()>>,
+    checks: updates::Checks,
 
     #[cfg(target_os = "linux")]
     unmounted: bool,
@@ -44,10 +47,13 @@ struct Controller {
     pending_open: Option<(bool, clip_platform::Result<Target>)>,
     activation: u64,
     ack_pending: bool,
+    stop_pending: bool,
 }
 
 pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     let Backend {
+        fresh,
+        vault_thread,
         paths,
         config,
         mut daemon,
@@ -76,7 +82,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     let preview = config.preview;
     let base_size = config.popup_size();
     let (width, height) = logical_size(base_size, preview);
-    let options = overlay::popup_options(width as f32, height as f32);
+    let options = overlay::history_options(base_size, preview);
     let actions = ui.clone();
     let initial = config.clone();
     let (handle, view) = cx
@@ -92,7 +98,12 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
                 }
                 window.set_window_title(t::popup_title());
                 startup::mark("window");
-                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
+                cx.new(|cx| {
+                    let mut view =
+                        QuickPasteWindow::new(search, groups, actions, initial, window, cx);
+                    view.welcome = fresh;
+                    view
+                })
             })
         })
         .await?;
@@ -141,6 +152,13 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     startup::finish();
 
     let mut app = Controller {
+        diagnosing: false,
+        checks: updates::Checks::default(),
+        schedule: updates::schedule(
+            !daemon.is_worker() && config.check_for_updates,
+            ui.clone(),
+            cx,
+        ),
         hidden_since: None,
         idle: Some(trim_after_idle(popup, &jobs, cx)),
         preview,
@@ -178,24 +196,33 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
         pending_open: None,
         activation: 0,
         ack_pending: false,
+        stop_pending: false,
     };
-    while let Some(message) = app.receive(&control, &messages).await {
-        if !app.dispatch(message, cx).await? {
-            break;
+    let result = loop {
+        let Some(message) = app.receive(&control, &messages).await else {
+            break Ok(());
+        };
+        match app.dispatch(message, cx).await {
+            Ok(true) => {}
+            Ok(false) => break Ok(()),
+            Err(error) => break Err(error),
         }
-    }
+    };
+    drop(app.schedule);
     cx.background_spawn(async move {
         drop(app.watcher);
         stopping.store(true, Ordering::Release);
         drop(app.daemon);
+        drop(app.secrets);
         drop(app.stage);
         let staged = preparer.join();
         app.jobs.close();
         let stored = writer.join();
-        staged.and(stored).map_err(|_| Error::Stopped)
+        let private = vault_thread.map(thread::JoinHandle::join).transpose();
+        staged.and(stored).and(private).map_err(|_| Error::Stopped)
     })
     .await?;
-    Ok(())
+    result
 }
 
 impl Controller {
@@ -295,6 +322,9 @@ impl Controller {
                 self.ack_pending = self.daemon.activated(serial).is_err();
                 self.hidden_since = None;
             }
+            WorkerIdle if self.stop_pending => {
+                return Ok(self.stop_owner());
+            }
             WorkerIdle => {
                 if self.ack_pending {
                     self.ack_pending = self.daemon.activated(self.activation).is_err();
@@ -328,7 +358,14 @@ impl Controller {
                 let accepted = view.read_with(cx, |v, _| v.accepts_selected(&permit, id));
                 self.report(self.daemon.confirm(ticket, accepted));
             }
-            System(Event::Stopped) => {
+            // A native close on the worker must also reach the owner. A STOP
+            // from the owner, including an idle retirement, never echoes back.
+            System(Event::Stopped) if self.daemon.is_worker() => {
+                self.operation.cancel(None);
+                self.revoke();
+                return Ok(self.stop_owner());
+            }
+            WorkerStopped | System(Event::Stopped) => {
                 self.operation.cancel(None);
                 self.revoke();
                 return Ok(false);
@@ -349,6 +386,65 @@ impl Controller {
             }
             Startup(change) => self.paths.startup(change, self.ui.clone(), cx),
             StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
+            Diagnostics(dpi) if !self.diagnosing => {
+                self.diagnosing = true;
+                let dir = self.paths.current.clone();
+                let ui = self.ui.clone();
+                let guard = self.copy_guard(Host::clipboard_sequence());
+                cx.background_spawn(async move {
+                    let text = updates::diagnostics(&dir, dpi);
+                    let copy = ClipboardCopy::Guarded(Box::new(ClipItem::text(&text)), guard);
+                    let _ = ui.try_send(DiagnosticsReady(copy));
+                })
+                .detach();
+            }
+            Diagnostics(_) => {}
+            DiagnosticsReady(copy) => {
+                self.diagnosing = false;
+                self.copy(copy);
+            }
+            System(Event::CheckUpdates) if self.daemon.is_worker() => {
+                self.report(self.daemon.check_updates());
+            }
+            AutomaticCheck | System(Event::CheckUpdates) => {
+                let manual = matches!(message, System(_));
+                self.checks.request(
+                    manual,
+                    self.config.check_for_updates,
+                    &self.paths.current,
+                    &self.ui,
+                    Some(cx),
+                );
+            }
+            Checked(result) => {
+                self.checks.complete(
+                    result,
+                    self.config.check_for_updates,
+                    &self.paths.current,
+                    &self.ui,
+                    Some(cx),
+                );
+            }
+            Available(version) => {
+                view.update(cx, |v, cx| {
+                    v.update_available = Some(version);
+                    cx.notify();
+                });
+            }
+            HotkeyConflict(text) => {
+                view.update(cx, |v, cx| {
+                    v.hotkey_conflict = Some(text.clone());
+                    cx.notify();
+                });
+                if !self.popup.is_visible() {
+                    self.post(Error(text));
+                }
+            }
+            System(Event::Ignored(reason)) if self.config.policy.privacy.options().notify_skips => {
+                if let Some(category) = t::privacy_rules::category(reason) {
+                    self.post(Notice(t::privacy_rules::skipped(category)));
+                }
+            }
             System(Event::OpenLogs) => {
                 let path = self.paths.current.clone();
                 let ui = self.ui.clone();
@@ -379,7 +475,7 @@ impl Controller {
                         if !self.daemon.is_worker() {
                             return Ok(false);
                         }
-                        self.report(self.daemon.exit(true, self.activation));
+                        return Ok(self.stop_owner());
                     }
                     Ok(Completed::Cancelled) => {}
                     Ok(Completed::Exported(text)) => self.post(Notice(text)),
@@ -579,7 +675,10 @@ impl Controller {
             }
             System(Event::Warning(error)) => self.error(error),
             System(Event::PauseHotkey) => self.daemon.toggle_pause(),
-            System(Event::Paused(paused)) => view.update(cx, |v, cx| v.pause(paused, cx)),
+            System(Event::Paused(paused)) => {
+                view.update(cx, |v, cx| v.pause(paused, cx));
+                self.post(Notice(pause_label(paused).into()));
+            }
             System(_) => {}
             Prune => {
                 self.cleanup = None;
@@ -619,6 +718,9 @@ impl Controller {
             Page(version, result) => {
                 let empty = view.update(cx, |v, cx| {
                     v.receive(version, result, cx);
+                    if v.has_selection() {
+                        v.welcome = false;
+                    }
                     v.empty_history()
                 });
                 if self.trace.enabled() && self.target.is_some() {
@@ -651,6 +753,14 @@ impl Controller {
             }
         }
         Ok(true)
+    }
+
+    // Owner replies with STOP. If its queue is full keep the worker alive
+    // until the next idle poll rather than mistaking a close for a crash.
+    fn stop_owner(&mut self) -> bool {
+        let result = self.daemon.exit(true, self.activation);
+        self.stop_pending = matches!(result, Err(Error::Busy));
+        self.stop_pending || result.is_ok()
     }
 
     fn report(&self, result: clip_platform::Result<()>) -> bool {

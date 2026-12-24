@@ -108,6 +108,7 @@ pub struct CaptureSnapshot {
     pub sequence: u32,
     pub item: Box<ClipItem>,
     pub policy: clip_core::privacy::SensitivePolicy,
+    pub rules: clip_core::policy::PrivacyRules,
     pub max_total_bytes: usize,
 }
 
@@ -120,6 +121,7 @@ impl CaptureSnapshot {
             sequence,
             item,
             policy: config.sensitive_policy,
+            rules: config.policy.privacy.clone(),
             max_total_bytes: config.policy.max_total_bytes,
         }
     }
@@ -136,15 +138,19 @@ impl CaptureSnapshot {
             privacy::wipe(&mut self.item);
             return true;
         }
-        let capture = match privacy::classify(self.item, self.policy) {
+        let capture = match privacy::classify_with(self.item, self.policy, &self.rules) {
             Ok(item) => Captured::Regular(item, self.max_total_bytes, self.permit),
-            Err(Some(secret)) if sink.is_some() => {
+            Err((_, Some(secret))) if sink.is_some() => {
                 let Some(permit) = self.permit.into_secret(secret.text.capacity()) else {
                     return events.send(Event::Ignored("secret_backpressure")).is_ok();
                 };
                 Captured::Sensitive(secret, permit)
             }
-            Err(_) => return events.send(Event::Ignored(ignored)).is_ok(),
+            Err((kind, _)) => {
+                return events
+                    .send(Event::Ignored(self.rules.skip_reason(kind, ignored)))
+                    .is_ok();
+            }
         };
         let Some(capture) = capture.current(abort()) else {
             return true;
@@ -204,6 +210,7 @@ pub enum Event<H: Desktop> {
     Wake(Result<H::Target>),
     Settings(Result<H::Target>),
     OpenLogs,
+    CheckUpdates,
     Hotkey(H::Target),
     PauseHotkey,
     PlainHotkey {

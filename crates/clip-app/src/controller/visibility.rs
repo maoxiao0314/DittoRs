@@ -52,6 +52,9 @@ impl Controller {
                 );
             }
         }
+        if !self.daemon.is_worker() && old.check_for_updates != next.check_for_updates {
+            self.schedule = updates::schedule(next.check_for_updates, self.ui.clone(), cx);
+        }
         self.config = next;
         let apply = |v: &mut QuickPasteWindow, cx: &mut Context<QuickPasteWindow>| {
             v.config = self.config.clone();
@@ -142,7 +145,7 @@ impl Controller {
         // keeping the history, active search and in-memory editor in the same entity.
         #[cfg(target_os = "linux")]
         if self.unmounted {
-            let options = overlay::popup_options(size.0 as f32, size.1 as f32);
+            let options = overlay::history_options(self.config.popup_size(), self.preview);
             let current = self.view.clone();
             self.handle = cx
                 .update(|cx| {

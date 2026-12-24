@@ -41,8 +41,14 @@ impl<H: Desktop> WorkerThread<H> {
     where
         H: 'static,
     {
+        use async_signal::Signal;
         use futures_lite::{StreamExt, future};
-        let mut signals = async_signal::Signals::new([async_signal::Signal::Int])?;
+        // Both desktop modes share this owner. The headless entry point can
+        // request the same subscription after start_app has installed it.
+        if self.signals.is_some() {
+            return Ok(());
+        }
+        let mut signals = async_signal::Signals::new([Signal::Int, Signal::Term, Signal::Hup])?;
         let (tx, rx) = async_channel::bounded(1);
         thread::Builder::new()
             .name("clipboard-stop".into())

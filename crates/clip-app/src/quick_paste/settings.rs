@@ -1,4 +1,8 @@
+#[path = "about.rs"]
+mod about;
 mod panel;
+#[path = "privacy_rules.rs"]
+mod privacy_rules;
 
 use super::{Cx, QuickPasteWindow};
 use crate::ui::input::{InputEvent, InputState};
@@ -14,11 +18,12 @@ enum Tab {
     Paste,
     Privacy,
     Data,
+    About,
 }
 
 type Label = fn() -> &'static str;
 type RenderTab = fn(&QuickPasteWindow, &Cx) -> Div;
-const TABS: [(Tab, Label, RenderTab); 5] = [
+const TABS: [(Tab, Label, RenderTab); 6] = [
     (Tab::General, t::general, QuickPasteWindow::general),
     (Tab::Shortcuts, t::shortcuts, QuickPasteWindow::shortcuts),
     (Tab::Paste, t::paste, QuickPasteWindow::paste_preferences),
@@ -28,6 +33,7 @@ const TABS: [(Tab, Label, RenderTab); 5] = [
         QuickPasteWindow::privacy_preferences,
     ),
     (Tab::Data, t::data, QuickPasteWindow::data_preferences),
+    (Tab::About, crate::i18n::about::tab, QuickPasteWindow::about),
 ];
 
 enum Draft {
@@ -122,6 +128,7 @@ pub(super) struct Preferences {
     pub(super) focus: Option<FocusHandle>,
     tab: Tab,
     edit: Option<Draft>,
+    privacy: Option<privacy_rules::Editor>,
     limit_changes: Vec<Subscription>,
     limits_modified: bool,
     pub(super) recording: Option<Shortcut>,
@@ -140,6 +147,7 @@ impl Preferences {
 
     pub(super) fn close(&mut self) {
         self.focus = None;
+        self.privacy = None;
         self.confirming = false;
         self.edit = None;
         self.limit_changes.clear();
@@ -227,6 +235,8 @@ impl QuickPasteWindow {
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Cx) {
         self.clear_toast();
         self.settings.tab = tab;
+        self.settings.privacy =
+            (tab == Tab::Privacy).then(|| privacy_rules::Editor::new(window, cx));
         self.settings.confirming = false;
         self.settings.limit_changes.clear();
         self.settings.limits_modified = false;
@@ -288,6 +298,7 @@ impl QuickPasteWindow {
     }
 
     pub fn external_change(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.retest_privacy(cx);
         self.settings.recording = None;
         let stale = match &self.settings.edit {
             Some(Draft::Limits(_)) if !self.settings.limits_modified => {
@@ -313,6 +324,10 @@ impl QuickPasteWindow {
     }
 
     pub fn preference_saved(&mut self, id: u64, window: &mut Window, cx: &mut Cx) {
+        self.privacy_saved(id, window, cx);
+        if self.settings.focus.is_some() {
+            self.status(crate::i18n::about::saved().into(), cx);
+        }
         if self.settings.saving == Some(id) {
             self.show_tab(self.settings.tab, window, cx);
         } else {
@@ -321,6 +336,7 @@ impl QuickPasteWindow {
     }
 
     pub fn preference_failed(&mut self, id: u64, cx: &mut Cx) {
+        self.privacy_failed(id);
         if self.settings.saving == Some(id) {
             self.settings.saving = None;
             cx.notify();
@@ -425,6 +441,11 @@ impl QuickPasteWindow {
             self.record_key(action, key, cx);
         } else if self.settings.confirming && k == "escape" {
             self.cancel_restore(cx);
+        } else if self.privacy_input_focused(window, cx) {
+            if k != "escape" {
+                return;
+            }
+            self.close_settings(window, cx);
         } else if let Some(fields) = self.settings.edit.as_ref().map(Draft::inputs)
             && let Some(i) = fields
                 .iter()
@@ -470,6 +491,7 @@ impl QuickPasteWindow {
 
     #[cfg(all(test, windows))]
     pub(super) fn exercise_inline_limits(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.exercise_privacy_tester(window, cx);
         self.show_tab(Tab::Paste, window, cx);
         for app in [None, Some("cmd.exe".to_owned())] {
             let expected = if app.is_some() { 2 } else { 3 };

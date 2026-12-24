@@ -15,13 +15,13 @@ DittoRs is a native clipboard manager built with Rust and GPUI. Import your [Dit
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors_0.8.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors_0.9.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -55,7 +55,9 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-Exit the tray app before upgrading. Run the new MSI or keep the existing `data` folder beside `dittors.exe` when updating the portable ZIP.
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.9.0-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+
+Use **Installed apps** or **Uninstall DittoRs** in Start to remove the program, shortcuts and its startup entry. The history, settings and vault stay in the profile above. For a portable upgrade exit the app and keep the existing `data` folder beside the new executables.
 
 Both x64 and ARM64 builds link the Visual C++ runtime statically. The minimum target is Windows 10 22H2 (build 19045). Desktop tests run on Windows 11 x64. Windows 10 has [compatibility and simulated fallback tests](docs/WINDOWS_PITFALLS.md). ARM64 has cross-build, PE and installer checks. Device testing on Windows 10 and ARM64 is still pending.
 
@@ -79,7 +81,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.8.0_amd64.deb
+sudo apt install ./dittors_0.9.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -87,7 +89,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -125,6 +127,12 @@ Click the menu bar icon or press **Control + backtick** to open history. Right-c
 The default profile is `~/Library/Application Support/DittoRs`. Homebrew’s `--zap` also removes the default configuration file and login LaunchAgent. Back up settings before using it.
 
 CI runs [native tests on Apple Silicon and cross-compiles for Intel](docs/ARCHITECTURE.md#macos-backend). We welcome [reports from Mac users](https://github.com/maoxiao0314/DittoRs/issues) about the menu bar, multiple displays and pasting between apps. Include your macOS version and chip, and use synthetic examples.
+
+### First run and updates
+
+A fresh, empty profile shows the history shortcut and offers imports from Ditto, CopyQ, EcoPaste and ClipboardX. Choose **Skip** to start empty. When monitoring is paused the tray or menu bar shows a pause symbol.
+
+**Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
 ## Find and paste
 
@@ -168,7 +176,7 @@ The queue remembers the version you selected. If that version changes or disappe
 
 Drag the title or empty space in the header to move the window. Settings, the editor, forms and menus stay open when you switch apps. The vault locks on focus loss.
 
-Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag the lower-right corner to resize. Plain-text mode leaves images and files intact.
+Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag any edge or corner to resize history, settings, the editor or the vault. Enable size memory in General to keep the dimensions. Plain-text mode leaves images and files intact.
 
 Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or Command (macOS only), or you can turn it off. [Example configuration](docs/windows-config.example.toml)
 
@@ -207,6 +215,8 @@ Use `dittors-cli.exe export-jsonl history.jsonl` to exchange ordinary history. K
 
 **Ordinary history, screenshots and their backups are unencrypted.** The default policy skips detected credentials in live text. You can switch to `ephemeral` for temporary memory storage or initialize the vault and select `vault`. Detection can miss secrets. Existing clips and imports stay in ordinary history.
 
+**Settings → Privacy** explains each detector. Test a sample in memory, add a case-sensitive keyword or a Rust regular expression, or add a narrow exception. An exception allows the entire matching text. Keep system privacy markers on to protect password manager copies. Optional skip notifications name the category only. See the example for [Windows](docs/windows-config.example.toml), [Linux](docs/linux-config.example.toml) or [macOS](docs/macos-config.example.toml).
+
 Edit limits directly in **Settings → Data**. Press Enter to save or click Undo. Count and age limits apply to ordinary history, including imports. Both default to unlimited. Pinned clips and clips marked Keep are exempt. Capture size limits apply to new copies. **Privacy** lets you ignore specific executables and, optionally, unknown sources. If a copy is missing, check `capture.log` in the profile directory. It records skip reasons without clipboard contents.
 
 Settings can export a snapshot or restore a trusted archive into a new profile. Restoring restarts the app and retains the previous profile. Backups include configuration, a consistent database snapshot, referenced blobs and the encrypted vault if present. Keep your vault passphrase safe. A backup cannot recover it.
@@ -236,7 +246,7 @@ These examples cover workflows documented by each project. Follow the links for 
 
 On Windows, DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
 
-In one Linux release run of `dittors-cli bench --count 10000` with synthetic data, the first 20 results took **0.558 ms** for `剪贴板` (FTS5) and **0.156 ms** for `中文` (LIKE). These are query times only.
+Before the [persistent short-term index](docs/ARCHITECTURE.md#storage-and-search) was introduced, a Linux release run of `dittors-cli bench --count 10000` with synthetic data returned the first 20 results in **0.558 ms** for `剪贴板` (FTS5) and **0.156 ms** for `中文` (LIKE). These are query times only.
 
 In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,000 synthetic clips and 300 events, the P95 difference between requested and actual list position was **0 px** for both line and pixel input. This excludes device and display latency.
 
@@ -262,11 +272,22 @@ Install [rustup](https://rustup.rs/) and run the following at the repository roo
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev
-cargo build --locked --release --workspace
+bash scripts/build-linux-release.sh
 ./target/release/dittors --show
 ```
 
 Both binaries are in `target/release/`. See the [isolated Xvfb and Sway tests](docs/TESTING.md#isolated-linux-desktop-tests).
+
+## Build on macOS
+
+Use Xcode with the Metal toolchain and stable Rust. Native tests use a private pasteboard. For desktop checks, use a test account.
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=13.0
+cargo test --locked --workspace
+cargo build --locked --release --workspace
+./target/release/dittors --data-dir target/mac-profile --show
+```
 
 ## Build on Windows
 

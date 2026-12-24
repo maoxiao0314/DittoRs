@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -73,6 +73,7 @@ zeroize = "1.9"
 getrandom = "0.4"
 thiserror = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+regex-syntax = "0.8"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

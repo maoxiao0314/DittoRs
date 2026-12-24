@@ -307,10 +307,13 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
         )
     };
     if !dir.join(CONFIG).try_exists()? {
-        fs::write(
-            tmp.path().join(CONFIG),
-            include_bytes!("../../../docs/windows-config.example.toml"),
-        )?;
+        #[cfg(target_os = "macos")]
+        let defaults = include_bytes!("../../../docs/macos-config.example.toml");
+        #[cfg(target_os = "linux")]
+        let defaults = include_bytes!("../../../docs/linux-config.example.toml");
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let defaults = include_bytes!("../../../docs/windows-config.example.toml");
+        fs::write(tmp.path().join(CONFIG), defaults)?;
         add(tmp.path(), Path::new(CONFIG), None)?;
     } else {
         add(dir, Path::new(CONFIG), None)?;

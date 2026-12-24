@@ -3,7 +3,7 @@
 use super::{Link, private, proxy::BackendDaemon, supervisor, wire::*};
 use crate::{
     Backend, ClipboardCopy, Daemon, Event, Host, Job, Message, PasteGuard, Stage, Target, media,
-    secrets,
+    secrets, updates,
 };
 use clip_core::i18n::set_language;
 use clip_platform::{Clipboard as _, Controls as _, Desktop, Error, Foreground, Result};
@@ -78,7 +78,9 @@ impl Worker {
             last_sequence: Host::clipboard_sequence(),
         };
         worker.send(status())?;
-        worker.send(configuration(backend, None))?;
+        let mut initial = configuration(backend, None);
+        initial.push(backend.fresh.into());
+        worker.send(initial)?;
         if paused {
             worker.send(Frame::new(vec![PAUSED, 1]))?;
         }
@@ -244,7 +246,14 @@ impl Worker {
         let op = byte(&mut body)?;
         let tx = &self.peer.tx;
         match op {
-            READY => self.starting = None,
+            READY => {
+                backend.fresh = false;
+                self.starting = None;
+            }
+            CHECK_UPDATES => {
+                end(body)?;
+                let _ = backend.ui.try_send(Message::System(Event::CheckUpdates));
+            }
             ACTIVATED => {
                 if take(&mut body)? == self.serial {
                     self.pending = None;
@@ -416,25 +425,35 @@ enum Flow {
 #[derive(Default)]
 struct Session {
     protected: BTreeSet<i64>,
+    rebind: BTreeSet<i64>,
     worker: Option<Worker>,
     paused: bool,
     prune: Option<Instant>,
+    checks: updates::Checks,
+    next_check: Option<Instant>,
+    available: Option<String>,
+    conflict: Option<String>,
 }
 impl Session {
     fn disconnect(&mut self, backend: &Backend) {
         if let Some(mut worker) = self.worker.take() {
-            let bindings = std::mem::take(&mut worker.bindings);
+            // Reconcile after a crash between native registration and commit.
+            // Keep a full writer queue from blocking the AppKit event loop.
+            self.rebind.append(&mut worker.bindings);
             drop(worker);
             backend.history.media.retire_ui();
             let _ = backend.secrets.send(secrets::Command::Lock);
-            if !bindings.is_empty() {
-                // Settle OS registrations against committed SQLite state even
-                // if the UI died between native registration and the write.
-                let _ = backend.jobs.send_blocking(Job::SyncBindings(bindings));
-            }
         }
     }
-    fn activate(&mut self, backend: &Backend, event: Event) -> Result<()> {
+    fn reconcile(&mut self, jobs: &async_channel::Sender<Job>) {
+        if !self.rebind.is_empty()
+            && let Err(async_channel::TrySendError::Full(Job::SyncBindings(pending))) =
+                jobs.try_send(Job::SyncBindings(std::mem::take(&mut self.rebind)))
+        {
+            self.rebind = pending;
+        }
+    }
+    fn ensure_worker(&mut self, backend: &Backend) -> Result<bool> {
         if self
             .worker
             .as_mut()
@@ -452,8 +471,18 @@ impl Session {
                 }
                 worker.send(f)?;
             }
+            if let Some(reason) = self.conflict.take() {
+                worker.warning(HOTKEY_CONFLICT, &reason)?;
+            }
+            if let Some(version) = self.available.take() {
+                worker.warning(AVAILABLE, &version)?;
+            }
             self.worker = Some(worker);
         }
+        Ok(reused)
+    }
+    fn activate(&mut self, backend: &Backend, event: Event) -> Result<()> {
+        let reused = self.ensure_worker(backend)?;
         let worker = self.worker.as_mut().ok_or(Error::Stopped)?;
         if let Err(e) = worker.open(event, reused) {
             if matches!(e, Error::Busy) {
@@ -508,7 +537,58 @@ impl Session {
                 let _ = backend.secrets.send(secrets::Command::Lock);
                 self.forward(frame(LOCK))?;
             }
+            Message::System(Event::Ignored(reason))
+                if backend.config.policy.privacy.options().notify_skips =>
+            {
+                if let Some(category) = crate::t::privacy_rules::category(reason) {
+                    let _ = backend
+                        .ui
+                        .try_send(Message::Notice(crate::t::privacy_rules::skipped(category)));
+                }
+            }
+            Message::Notice(text) => {
+                if let Some(w) = &self.worker {
+                    w.warning(NOTICE, &text)?;
+                } else {
+                    d.controls().notify(&text);
+                }
+            }
+            Message::AutomaticCheck | Message::System(Event::CheckUpdates) => {
+                let manual = matches!(message, Message::System(_));
+                // The macOS menu has no notification surface when the UI is
+                // unloaded. Show manual feedback in the HUD, keeping history hidden.
+                #[cfg(target_os = "macos")]
+                if manual {
+                    self.ensure_worker(backend)?;
+                }
+                self.checks.request(
+                    manual,
+                    backend.config.check_for_updates,
+                    &backend.paths.current,
+                    &backend.ui,
+                    None,
+                );
+            }
+            Message::Checked(result) => {
+                self.checks.complete(
+                    result,
+                    backend.config.check_for_updates,
+                    &backend.paths.current,
+                    &backend.ui,
+                    None,
+                );
+            }
+            Message::Available(version) => {
+                if let Some(w) = &self.worker {
+                    w.warning(AVAILABLE, &version)?;
+                } else {
+                    self.available = Some(version);
+                }
+            }
             Message::System(Event::Paused(paused)) => {
+                if self.worker.is_none() {
+                    d.controls().notify(crate::pause_label(paused));
+                }
                 self.paused = paused;
                 self.forward(Frame::new(vec![PAUSED, paused.into()]))?;
             }
@@ -523,10 +603,19 @@ impl Session {
             Message::System(Event::Configured(revision, cfg)) => {
                 backend.history.media.invalidate();
                 set_language(Host::resolve_language(cfg.language));
+                #[cfg(target_os = "macos")]
+                if cfg.language != backend.config.language {
+                    d.controls().refresh_menu();
+                }
                 let _ = backend.secrets.send(secrets::Command::Configure(
                     cfg.ephemeral_ttl,
                     cfg.vault_timeout,
                 ));
+                if cfg.check_for_updates != backend.config.check_for_updates {
+                    self.next_check = cfg
+                        .check_for_updates
+                        .then(|| Instant::now() + updates::FIRST_CHECK);
+                }
                 backend.config = *cfg;
                 self.forward(configuration(backend, revision))?;
                 self.prune = Some(Instant::now());
@@ -604,6 +693,14 @@ impl Session {
     }
 }
 
+fn join_worker(worker: thread::JoinHandle<()>) -> thread::Result<()> {
+    // A queued history job can be waiting for a synchronous Carbon callback.
+    // The headless owner has no GPUI run loop to make progress for it.
+    #[cfg(target_os = "macos")]
+    while !worker.is_finished() && Host::drain_main_once() {}
+    worker.join()
+}
+
 pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
     let BackendDaemon::Local(d) = &mut backend.daemon else {
         return Err(Error::Stopped.into());
@@ -615,10 +712,16 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
         backend.ui.clone(),
         backend.paths.current.join("capture.log"),
     )?;
-    if let Some(reason) = d.status().hotkey_error.take() {
-        d.controls().notify(&reason);
+    let conflict = d.status().hotkey_error.take();
+    if let Some(reason) = &conflict {
+        d.controls().notify(reason);
     }
     let mut session = Session {
+        conflict,
+        next_check: backend
+            .config
+            .check_for_updates
+            .then(|| Instant::now() + updates::FIRST_CHECK),
         prune: Some(Instant::now() + Duration::from_secs(2)),
         ..Default::default()
     };
@@ -637,9 +740,11 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
     loop {
         #[cfg(target_os = "macos")]
         Host::dispatch_cli_events();
+        session.reconcile(&backend.jobs);
         if let Some(w) = &mut session.worker {
             match w.pump(&mut backend) {
                 Ok(Flow::Stop) => break,
+                Ok(Flow::Retire) if session.checks.manual_pending() => {}
                 Ok(Flow::Retire) => {
                     w.close();
                     session.disconnect(&backend);
@@ -657,6 +762,10 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
                     }
                 }
             }
+        }
+        if session.next_check.is_some_and(|at| Instant::now() >= at) {
+            session.next_check = Some(Instant::now() + updates::DAY);
+            let _ = backend.ui.try_send(Message::AutomaticCheck);
         }
         if age.elapsed() >= Duration::from_secs(900) {
             age = Instant::now();
@@ -691,18 +800,49 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    if let Some(w) = &mut session.worker {
+    // The owner is releasing all native registrations. Do not queue a new
+    // binding reconciliation on the way out.
+    if let Some(mut w) = session.worker.take() {
+        w.private.revoke();
         w.close();
     }
-    session.disconnect(&backend);
+    backend.history.media.invalidate();
+    let _ = backend.secrets.send(secrets::Command::Lock);
     drop(backend.watcher);
     backend.history.stopping.store(true, Ordering::Release);
     drop(backend.daemon);
+    drop(backend.secrets);
     drop(backend.stage);
-    let prepared = backend.preparer.join();
+    let prepared = join_worker(backend.preparer);
     backend.jobs.close();
+    let private = backend
+        .vault_thread
+        .map(thread::JoinHandle::join)
+        .transpose();
     prepared
-        .and(backend.history.writer.join())
+        .and(private)
+        .and(join_worker(backend.history.writer))
         .map_err(|_| Error::Stopped)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_workers_reconcile_bindings_without_blocking_the_event_loop() {
+        let (jobs, work) = async_channel::bounded(1);
+        assert!(jobs.try_send(Job::Prune(10, 0)).is_ok());
+        let mut session = Session::default();
+        session.rebind.insert(11);
+        session.reconcile(&jobs);
+        session.rebind.insert(12);
+        assert!(matches!(work.try_recv(), Ok(Job::Prune(10, 0))));
+        session.reconcile(&jobs);
+        assert!(
+            matches!(work.try_recv(), Ok(Job::SyncBindings(ids)) if ids == BTreeSet::from([11, 12]))
+        );
+        assert!(session.rebind.is_empty());
+    }
 }
