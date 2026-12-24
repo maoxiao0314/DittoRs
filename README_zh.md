@@ -4,16 +4,19 @@
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
+![Linux x86_64](https://img.shields.io/badge/Linux_x86__64-X11_%7C_Wayland-555555)
 
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板管理器，无需 WebView2。保留 [Ditto](https://github.com/sabrogden/Ditto) 的分组、置顶、别名和多选粘贴习惯，支持离线搜索截图文字、桌面贴图和顺序粘贴。界面随 Windows 显示语言选择简体中文或英文，也可手动切换。
+DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器，支持 **Windows 10 22H2 / 11（x64、ARM64）和 Linux（x86_64，X11、Wayland）**。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux 源码预览。** 可自行构建 [X11 或 Wayland 版本](docs/ARCHITECTURE.md#linux-desktop-preview)。在 Wayland 下，可将合成器快捷键绑定到 `dittors --toggle`，并用 `dittors-cli doctor` 检查剪贴板访问能力。上方发布包仅适用于 Windows。
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors_0.7.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -30,6 +33,8 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板�
 </details>
 
 ## 快速上手
+
+### Windows
 
 1. 选择 [Scoop](#scoop) 或在当前用户下安装 MSI，从开始菜单启动 **DittoRs**。如果选择便携版，将整个 ZIP 解压到可写目录，运行 `dittors.exe`。GitHub 的 Source code 压缩包只包含源码。
 2. 复制一段文字，回到编辑器按 **Ctrl + 反引号** 呼出历史，输入关键词，按 **Enter** 粘贴。单击托盘图标也可显示或隐藏窗口，右键打开菜单。
@@ -49,7 +54,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板�
 
 x64 和 ARM64 版均静态链接 Visual C++ 运行库，支持 Windows 10 22H2（19045）及以上版本。已在 Windows 11 x64 实测，Windows 10 完成了[兼容性审查与模拟测试](docs/WINDOWS_PITFALLS.md)，ARM64 已交叉编译并检查 PE 和安装包。尚未在 Windows 10 或 ARM64 设备上实测。
 
-当前发布的安装包和可执行文件未做 Authenticode 签名。请将下载文件的 SHA-256 与 `SHA256SUMS.txt` 比对，并用 `gh attestation verify` [核验构建来源](docs/SIGNING.md)。社区规模达到条件后，我们会再考虑申请开源项目免费代码签名。
+Windows 安装包和可执行文件目前没有 Authenticode 签名。下载后请[核验哈希和构建来源](docs/SIGNING.md)。
 
 ### Scoop
 
@@ -62,6 +67,41 @@ scoop install dittors/dittors
 
 从开始菜单打开 **DittoRs**。更新前先从托盘退出，再运行 `scoop update dittors`。Scoop 保留整个 `data` 目录，包括历史、设置和保险库。安装版和 Scoop 使用独立目录，切换前请先备份。
 
+### Linux
+
+发布包在 Ubuntu 22.04（glibc 2.35）上构建。图形界面需要可用的图形驱动，隔离桌面测试使用 Mesa Lavapipe。下载上方对应文件后，从下载目录运行以下命令。
+
+**Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
+
+```sh
+sudo apt install ./dittors_0.7.0_amd64.deb
+dittors-cli doctor
+dittors --show
+```
+
+**便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
+
+```sh
+tar -xzf dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+./DittoRs/dittors-cli doctor
+./DittoRs/dittors --show
+```
+
+安装版默认保存到 `$XDG_DATA_HOME/dittors`，未设置时使用 `~/.local/share/dittors`。托盘需要桌面提供 StatusNotifierWatcher。没有托盘时，运行 `dittors --show` 也能打开历史。再次唤起不会恢复已暂停的监听。
+
+| [桌面能力](docs/ARCHITECTURE.md#linux-desktop-preview) | 打开与粘贴 |
+| --- | --- |
+| X11 | 按 **Ctrl + 反引号** 呼出，按 **Enter** 返回原窗口并通过 XTest 自动粘贴。缺少 XTest 时需手动粘贴。 |
+| Wayland | 在合成器中绑定 `dittors --toggle`。按 **Enter** 将选中内容写入剪贴板，再到目标应用手动粘贴。后台捕获和写回需要 `ext-data-control-v1` 或 `zwlr-data-control-v1`。两者均不可用时仍可浏览历史。 |
+
+**Wayland 快捷键** 示例使用 Super+V。若已占用，请更换按键。便携版请将命令中的 `dittors` 换为可执行文件的绝对路径。
+
+- [Sway](https://man.archlinux.org/man/sway.5.en) 配置中添加 `bindsym Mod4+v exec dittors --toggle`。
+- [Hyprland](https://wiki.hypr.land/configuring/core/binds/) 的 Lua 配置中添加 `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`。
+- KDE Plasma 在系统设置的快捷键中为 `dittors --toggle` 添加自定义快捷键。
+
+Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景进程定制粘贴。用 `dittors-cli doctor` 查看会话、剪贴板协议和托盘状态。欢迎通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈 GNOME 或 KDE 的显示问题，请注明桌面版本、会话类型和缩放比例，截图仅使用合成内容。
+
 ## 搜索与粘贴
 
 每个数据目录只运行一个实例。再次启动 DittoRs 会打开已有窗口，暂停中的监听会保持暂停。
@@ -73,6 +113,8 @@ scoop install dittors/dittors
 用 `app:code pin:true` 查找指定应用的置顶内容，`type:img ocr:发票` 查找带“发票”字样的截图，`file:.rs` 搜索复制的文件路径。点击搜索框下方的标签可以单独移除一项筛选条件。文件条目引用原文件，移动或删除原文件后可能无法粘贴。
 
 用 `note:"会议 纪要"` 在备注中查找完整短语，`alias:签名` 按别名片段查找，`keep:true` 筛选已设为禁止自动删除的条目。多个条件用空格分隔。要查找字面文本，可把整个表达式加上引号，如 `"keep:true"`。
+
+以下为默认快捷键。全局热键和桌面贴图适用于 Windows 与 X11，OCR 仅限 Windows。
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -123,7 +165,7 @@ scoop install dittors/dittors
 
 ### 从其他工具迁入与 JSONL 交换
 
-使用本分支构建的程序时，可在 **设置 → 数据 → 迁移历史** 选择 CopyQ 导出文件、EcoPaste 或 ClipboardX 离线数据库，也可以导入 JSONL。请保留数据库旁的原始资源目录。[迁移指南](docs/MIGRATION.md) 列出了支持的版本和命令示例。
+在 **设置 → 数据 → 迁移历史** 中选择 CopyQ 导出文件、EcoPaste 或 ClipboardX 离线数据库，也可以导入 JSONL。请保留数据库旁的原始资源目录。[迁移指南](docs/MIGRATION.md) 列出了支持的版本和命令示例。
 
 用 `dittors-cli.exe export-jsonl history.jsonl` 导出普通历史。请将 JSONL 和同名的 `.assets` 文件夹一起保存。两者均未加密，导出内容不包含保险库。
 
@@ -153,14 +195,14 @@ scoop install dittors/dittors
 
 | 工具 | 平台 | 典型用法 |
 | --- | --- | --- |
-| DittoRs | Windows 10 22H2 / 11 · x64, ARM64 | 只读迁入 Ditto，原样回放已保存的各格式，离线 OCR 搜图，顺序粘贴，独立加密保险库 |
+| DittoRs | Windows 10 22H2 / 11、Linux | 只读迁入 Ditto，顺序粘贴，独立加密保险库，Windows 支持离线 OCR |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | 在本地保存文本、图片、HTML 和自定义格式，粘回原窗口 |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows、macOS、Linux | 只读迁入 Ditto，离线 OCR，账号保险库，顺序粘贴与 WebDAV 同步 |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11、macOS 13+ | 分组搜索、富预览、按应用配置规则、备份恢复 |
 | [CopyQ](https://github.com/hluk/CopyQ#readme) | Windows、macOS、Linux | 在标签页中编辑条目，通过[脚本](https://copyq.readthedocs.io/en/stable/scripting-api.html)处理自定义格式 |
 | [Windows Win+V](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) | Windows 内置 | 最多 25 条文本、HTML 或位图，每条上限 4 MB，可固定和同步 |
 
-DittoRs 可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
+Windows 版可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
 
 Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
 
@@ -181,6 +223,18 @@ Windows 11 x64，Core i7-14700HX，32 GiB 内存。每款工具载入相同的 9
 启动计时到 Windows 报告输入空闲。DittoRs 隐藏主窗约在 1.22 秒就绪。工作集受系统回收影响，表中列出私有提交量。
 
 万条历史中，DittoRs 的 FTS5 检索中位数为 **0.539 ms**。另一次 10 万条命令行对照中，三项指定的应用、类型和别名查询比首轮优化快照快约 **4–24 倍**。[测试条件、样本与限制](docs/BENCHMARKS.md)
+
+## 在 Linux 上构建
+
+安装 [rustup](https://rustup.rs/) 后，在仓库根目录执行以下命令。依赖包名称以 Debian / Ubuntu 为例。
+
+```sh
+sudo apt install build-essential pkg-config libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev
+cargo build --locked --release --workspace
+./target/release/dittors --show
+```
+
+两个程序均在 `target/release/`。参阅 [Xvfb 与 Sway 隔离测试](docs/TESTING.md#isolated-linux-desktop-tests)。
 
 ## 在 Windows 上构建
 

@@ -4,16 +4,19 @@
 [![Latest Release](https://img.shields.io/github/v/release/maoxiao0314/DittoRs?label=release)](https://github.com/maoxiao0314/DittoRs/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
+![Linux x86_64](https://img.shields.io/badge/Linux_x86__64-X11_%7C_Wayland-555555)
 
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native **Windows 10 22H2 / 11** clipboard manager built with Rust and GPUI. It runs without WebView2. Keep [Ditto](https://github.com/sabrogden/Ditto) groups, pins, aliases and multi-paste. Search screenshots offline, pin images to the desktop or queue clips for pasting. DittoRs follows your Windows display language and lets you switch between English and Simplified Chinese.
+A native clipboard manager for **Windows 10 22H2 / 11 (x64 and ARM64) and Linux (x86_64, X11 and Wayland)**, built with Rust and GPUI. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux source preview.** Build from source for [X11 or Wayland](docs/ARCHITECTURE.md#linux-desktop-preview). On Wayland, bind `dittors --toggle` in the compositor and run `dittors-cli doctor` to check clipboard access. Release downloads above are for Windows.
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors_0.7.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -30,6 +33,8 @@ A native **Windows 10 22H2 / 11** clipboard manager built with Rust and GPUI. It
 </details>
 
 ## Get started
+
+### Windows
 
 1. Use [Scoop](#scoop) or install the MSI for your account and launch **DittoRs** from Start. For a portable copy, extract the entire ZIP to a writable folder and run `dittors.exe`. The source archives on GitHub contain code only.
 2. Copy a line of text. Return to your editor, press **Ctrl + backtick** to open history, type a few words and press **Enter**. You can also click the tray icon to show or hide history. Right-click for the menu.
@@ -49,7 +54,7 @@ Exit the tray app before upgrading. Run the new MSI or keep the existing `data` 
 
 Both x64 and ARM64 builds link the Visual C++ runtime statically. The minimum target is Windows 10 22H2 (build 19045). Desktop tests run on Windows 11 x64. Windows 10 has [compatibility and simulated fallback tests](docs/WINDOWS_PITFALLS.md). ARM64 has cross-build, PE and installer checks. Device testing on Windows 10 and ARM64 is still pending.
 
-Current releases have no Authenticode signature. Compare the download’s SHA-256 hash with `SHA256SUMS.txt` and use `gh attestation verify` to [verify its build provenance](docs/SIGNING.md). We may revisit free code signing for open source projects as the community grows.
+Windows installers and executables have no Authenticode signature. [Verify checksums and build provenance](docs/SIGNING.md) before running them.
 
 ### Scoop
 
@@ -62,6 +67,41 @@ scoop install dittors/dittors
 
 Open **DittoRs** from Start. Exit the tray app before running `scoop update dittors`. Scoop keeps the entire `data` folder, including history, settings and the vault. The MSI and Scoop editions use separate profiles. Back up before switching.
 
+### Linux
+
+The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a working graphics driver. The isolated desktop tests use Mesa Lavapipe. Download one of the Linux packages above and run the matching commands from your downloads folder.
+
+**Debian / Ubuntu** installs a DittoRs entry in the applications menu.
+
+```sh
+sudo apt install ./dittors_0.7.0_amd64.deb
+dittors-cli doctor
+dittors --show
+```
+
+**Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
+
+```sh
+tar -xzf dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+./DittoRs/dittors-cli doctor
+./DittoRs/dittors --show
+```
+
+The installed build uses `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors` by default. The tray needs a StatusNotifierWatcher. Use `dittors --show` to open history without a tray. Waking an existing window leaves paused capture paused.
+
+| [Desktop](docs/ARCHITECTURE.md#linux-desktop-preview) | Open history and paste |
+| --- | --- |
+| X11 | Press **Ctrl + backtick** to open history. **Enter** restores the target and pastes via XTest. Without XTest, paste manually. |
+| Wayland | Bind `dittors --toggle` in the compositor. **Enter** copies the selection for manual paste. Capture and clipboard writes require `ext-data-control-v1` or `zwlr-data-control-v1`. Without either protocol, you can still browse history. |
+
+**Wayland shortcuts.** Choose a free key combination, for example Super+V. For a portable build, replace `dittors` with the absolute path to the binary.
+
+- Add `bindsym Mod4+v exec dittors --toggle` to your [Sway configuration](https://man.archlinux.org/man/sway.5.en).
+- In [Hyprland’s Lua configuration](https://wiki.hypr.land/configuring/core/binds/), use `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`.
+- In KDE Plasma, add a custom shortcut for `dittors --toggle` in System Settings.
+
+Offline OCR is Windows-only. Wayland also lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
+
 ## Find and paste
 
 Each data directory runs one instance. Starting DittoRs again opens the existing window and leaves paused capture paused.
@@ -73,6 +113,8 @@ Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **
 Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 
 Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
+
+These are the defaults. Global shortcuts and desktop image pins apply to Windows and X11. OCR requires Windows.
 
 | Shortcut | Action |
 | --- | --- |
@@ -123,7 +165,7 @@ The last search skips 20 matching clips and prints the next 20. Add `--count-onl
 
 ### Other history sources and JSONL
 
-In builds from this branch, choose **Settings → Data → Migrate history** to import a CopyQ export, an offline EcoPaste or ClipboardX database, or a JSONL file. The [migration guide](docs/MIGRATION.md) lists supported versions and examples. Keep the original asset folders alongside the database.
+Choose **Settings → Data → Migrate history** to import a CopyQ export, an offline EcoPaste or ClipboardX database, or a JSONL file. The [migration guide](docs/MIGRATION.md) lists supported versions and examples. Keep the original asset folders alongside the database.
 
 Use `dittors-cli.exe export-jsonl history.jsonl` to exchange ordinary history. Keep the JSONL and its `.assets` folder together. Both are unencrypted. The vault is excluded.
 
@@ -153,14 +195,14 @@ These examples cover workflows documented by each project. Follow the links for 
 
 | Tool | Platform | Typical workflow |
 | --- | --- | --- |
-| DittoRs | Windows 10 22H2 / 11 · x64, ARM64 | Read-only Ditto import, replay of all saved formats, offline OCR, a paste queue and a separate encrypted vault |
+| DittoRs | Windows 10 22H2 / 11, Linux | Read-only Ditto import, a paste queue, a separate encrypted vault and offline OCR on Windows |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | Store text, images, HTML and custom formats locally and paste back into the previous window |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows, macOS, Linux | Read-only Ditto import, offline OCR, account vault, sequential paste and WebDAV sync |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11, macOS 13+ | Group search, rich previews, per-app rules, backup and restore |
 | [CopyQ](https://github.com/hluk/CopyQ#readme) | Windows, macOS, Linux | Edit clips in tabs and automate custom formats with [scripts](https://copyq.readthedocs.io/en/stable/scripting-api.html) |
 | [Windows Win+V](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) | Built into Windows | Pin or sync text, HTML and bitmaps, with up to 25 entries and a 4 MB limit per item |
 
-DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
+On Windows, DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
 
 In one Linux release run of `dittors-cli bench --count 10000` with synthetic data, the first 20 results took **0.558 ms** for `剪贴板` (FTS5) and **0.156 ms** for `中文` (LIKE). These are query times only.
 
@@ -181,6 +223,18 @@ Windows 11 x64, Core i7-14700HX, 32 GiB RAM. Each tool loaded the same 9,000 bil
 Startup ends at the Windows input-idle signal. DittoRs finished preparing the hidden window at 1.22 seconds. The table uses private bytes because Windows can reclaim working-set pages.
 
 Median DittoRs FTS5 query time was **0.539 ms** for 10,000 clips. In a separate 100,000-clip CLI test, three selected app, type and alias queries ran **4–24× faster** than the first optimization snapshot. [Methods, samples and limits](docs/BENCHMARKS.md)
+
+## Build on Linux
+
+Install [rustup](https://rustup.rs/) and run the following at the repository root. The package names are for Debian and Ubuntu.
+
+```sh
+sudo apt install build-essential pkg-config libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev
+cargo build --locked --release --workspace
+./target/release/dittors --show
+```
+
+Both binaries are in `target/release/`. See the [isolated Xvfb and Sway tests](docs/TESTING.md#isolated-linux-desktop-tests).
 
 ## Build on Windows
 

@@ -3,9 +3,9 @@
 .SYNOPSIS
 Generate WinGet manifests for one DittoRs release without installing or submitting it.
 .EXAMPLE
-./scripts/New-WinGetManifest.ps1 -Version 0.6.1
+./scripts/New-WinGetManifest.ps1 -Version 0.7.0
 .EXAMPLE
-./scripts/New-WinGetManifest.ps1 -Version 0.6.1 -ReleaseDir target/dist
+./scripts/New-WinGetManifest.ps1 -Version 0.7.0 -ReleaseDir target/dist
 Use a local candidate for testing only. Submit manifests from the published MSI.
 #>
 param(

@@ -1,9 +1,22 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 · Linux desktop support
 
-- Added a Linux source preview for the desktop app and CLI. X11 supports global shortcuts and XTest paste. Wayland uses compositor data control when available and supports manual paste.
-- Added per-profile Linux instance locks, `--show` and `--toggle`, optional D-Bus tray integration, XDG autostart and Linux session diagnostics in `dittors-cli doctor`.
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.7.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.7.0/README_zh.md)
+
+### Linux
+
+- Install the Debian/Ubuntu `.deb` for an applications menu entry, or extract the portable `.tar.gz` to a writable directory. The portable build keeps history in the adjacent `data/` directory.
+- On X11, open history with **Ctrl + backtick**. XFixes tracks clipboard changes and XTest pastes into the previous window. If XTest is unavailable, paste manually.
+- On Wayland, bind `dittors --toggle` in the compositor. Select a clip and paste it manually in the target app. Capture and clipboard writes require `ext-data-control-v1` or `zwlr-data-control-v1`. Run `dittors-cli doctor` to check support.
+- Both backends handle UTF-8 text, HTML, PNG and file URIs. They skip selections marked secret by the KDE password manager hint and mark private writes. Offline OCR remains Windows-only.
+- Each profile has a separate lock and local socket. Use `--show` or `--toggle` to control the running window without resuming paused capture. Linux also supports XDG autostart and a tray on desktops with a StatusNotifierWatcher.
+
+### Build and verification
+
+- The GUI and CLI now use shared configuration, shortcuts and desktop contracts in `clip-platform`. The selected backend, `clip-win32` or `clip-linux`, reports which controls are available.
+- CI runs isolated clipboard and window tests on Xvfb and clipboard tests on headless Sway. The release workflow installs the Debian package, runs diagnostics and purges the package on a disposable runner.
+- [Verify the release](https://github.com/maoxiao0314/DittoRs/blob/v0.7.0/docs/SIGNING.md) with the combined `SHA256SUMS.txt` and GitHub build attestations for all six packages and the checksum list.
 
 ## v0.6.1 · Smaller profiles, faster filtered search and safer paste
 

@@ -2,7 +2,7 @@
 
 Bug reports, documentation fixes, regression tests and code changes are welcome. You can write issues and pull requests in English or Chinese. 欢迎用中文提问、报告问题或提交改动。
 
-For a bug, include your Windows build, source and target apps, keyboard layout, display scaling and a small reproduction. Use sample text. Follow the [private reporting guide](SECURITY.md) for privacy or security issues.
+For a bug, include your Windows build or Linux distribution and display session, source and target apps, keyboard layout, display scaling and a small reproduction. Use sample text. Follow the [private reporting guide](SECURITY.md) for privacy or security issues.
 
 Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, include the workload, machine and [measurements](docs/BENCHMARKS.md). See [release verification](docs/SIGNING.md) for the packaging workflow.
 
@@ -23,6 +23,10 @@ Check that `rustc -Vv` reports `host: x86_64-pc-windows-msvc`. The first build c
 
 The app starts in the tray. Exit any other DittoRs instance first so the default hotkey is free. Press **Ctrl + backtick** to show history. A separate profile keeps test data out of your regular history. The desktop clipboard is shared, so pause capture before copying sensitive material. Exit from the tray before rebuilding.
 
+## Run from source on Linux
+
+Follow the [Linux build instructions](README.md#build-on-linux). Use a separate profile when testing changes. For clipboard, global shortcut and window tests, use the [isolated Xvfb and Sway sessions](docs/TESTING.md#isolated-linux-desktop-tests) so the tests cannot take ownership of your desktop clipboard.
+
 ## Pick a starting point
 
 | If you are changing… | Start in | Focused check |
@@ -32,6 +36,7 @@ The app starts in the tray. Exit any other DittoRs instance first so the default
 | [History import and exchange](docs/MIGRATION.md) | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
 | Configuration, shortcut mappings, geometry or desktop contracts | [clip-platform](crates/clip-platform/src) | `cargo test -p clip-platform` |
 | Windows clipboard, hotkey registration, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
+| X11, Wayland, the Linux tray or startup | [clip-linux](crates/clip-linux/src) | `cargo test -p clip-linux` |
 | Windows, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
 | Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |
 
@@ -56,6 +61,8 @@ CI also runs `cargo deny --locked check` in a separate job. For dependency chang
 
 ## Packaging
 
+For Linux, see [Debian and portable packages](docs/TESTING.md#linux-packages). The following steps cover Windows.
+
 A normal `cargo build --locked --release` creates both executables in `target\release`. Only packaging needs Python 3.11 or newer. The installer also needs WiX Toolset 3.14 with `WIX` set to its installation folder or its `bin` directory on `PATH`.
 
 ```powershell
@@ -69,7 +76,7 @@ Packaging writes the ZIP, per-user MSI and checksums to `target\dist`. Use `--bi
 
 ## Publishing
 
-Push a new `vX.Y.Z` tag matching the workspace version and the heading in [CHANGELOG.md](CHANGELOG.md). The [Windows release workflow](.github/workflows/release.yml) checks installation, removal, backup recovery and package metadata before publishing.
+Push a new `vX.Y.Z` tag matching the workspace version and the heading in [CHANGELOG.md](CHANGELOG.md). The [release workflow](.github/workflows/release.yml) checks Windows and Linux installation, removal and package metadata. It publishes one checksum list and GitHub provenance for both platforms.
 
 ### Scoop
 

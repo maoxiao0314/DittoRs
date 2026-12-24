@@ -6,7 +6,7 @@ Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal 
 
 Build on Linux with the workspace Rust toolchain, a C/C++ toolchain, pkg-config,
 Fontconfig, Wayland, XCB and xkbcommon-x11 development libraries. For the X11
-test install Xvfb, xauth, xdotool, xwininfo, xev, xclip, dbus-run-session and a Vulkan
+test install Xvfb, xauth, xdotool, xwininfo, xprop, xev, xclip, dbus-run-session and a Vulkan
 driver. The script selects Mesa Lavapipe when installed.
 
 ```sh
@@ -30,6 +30,25 @@ transfer, secret exclusion and suppression of self-writes. It checks the protoco
 in `doctor` and sends a sample from `wl-copy` to the metadata-only CLI listener.
 Pass `--wayland target/release` for release binaries. No desktop key
 bindings or system services are installed.
+
+## Linux packages
+
+Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `desktop-file-utils`. Start from the [Linux build instructions](../README.md#build-on-linux), then run the package tests and inspect the actual binaries and archives.
+
+```sh
+python3 -m unittest discover -s scripts
+python3 scripts/package_linux.py --tag v0.7.0 --bin-dir target/release --out target/dist
+desktop-file-validate assets/dittors.desktop
+for file in target/release/dittors target/release/dittors-cli; do
+    ldd "$file"
+    readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+done
+dpkg-deb --info target/dist/dittors_0.7.0_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.7.0_amd64.deb
+tar -tzvf target/dist/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+```
+
+The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
 
 ## Installer upgrades
 

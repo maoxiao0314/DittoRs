@@ -1,5 +1,5 @@
 name: Bug report
-description: Report an unexpected result or a crash on Windows.
+description: Report an unexpected result or a crash on Windows or Linux.
 body:
   - type: markdown
     attributes:
@@ -11,15 +11,17 @@ body:
     id: version
     attributes:
       label: DittoRs version and installation method
-      placeholder: 0.4.0, MSI / portable ZIP / Scoop
+      placeholder: 0.7.0, MSI / ZIP / Scoop / .deb / .tar.gz / source
     validations:
       required: true
   - type: input
     id: system
     attributes:
-      label: Windows version and build
-      description: Press Win+R, run `winver` and include the version and full OS build number.
-      placeholder: Windows 11 24H2, OS build 26100.xxxx
+      label: Operating system and desktop
+      description: |
+        On Windows, press Win+R and run `winver` for the OS build number.
+        On Linux, include your distribution, desktop version and X11 or Wayland session.
+      placeholder: Windows 11 24H2 build 26100.xxxx or Ubuntu 24.04, GNOME 46, Wayland
     validations:
       required: true
   - type: textarea
@@ -41,8 +43,9 @@ body:
     attributes:
       label: Redacted diagnostics
       description: |
-        Exit DittoRs from the tray to free its hotkeys. Open PowerShell in the program folder,
-        run `.\dittors-cli.exe doctor` and paste the output below if available.
+        Exit DittoRs first to free its hotkeys. In the program folder run
+        `.\dittors-cli.exe doctor` in PowerShell or `./dittors-cli doctor` on Linux.
+        For a Debian installation use `dittors-cli doctor` in your desktop session.
         Remove personal paths, account names, private app names and any sensitive information.
       render: text
   - type: textarea

@@ -1072,7 +1072,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clip-app"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "async-channel",
  "clip-core",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "clip-cli"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "clap",
  "clip-core",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "clip-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "jiff 1.1.1",
  "percent-encoding",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "clip-linux"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "ashpd 0.13.13",
  "async-channel",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "clip-migrate"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "clip-core",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "clip-platform"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "clip-core",
  "raw-window-handle",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "clip-store"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "clip-win32"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "clip-core",
