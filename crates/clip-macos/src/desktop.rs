@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::c_void,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
@@ -14,6 +16,8 @@ use clip_core::{
 use clip_platform::{
     Config, Desktop, Error, Foreground, PasteKeys, PasteOutcome, Placement, Result,
 };
+use objc2::rc::Retained;
+use objc2_app_kit::NSRunningApplication;
 use rustix::process::{Pid, test_kill_process};
 
 use crate::{MacOS, daemon::Permit, native, ocr, pasteboard, popup};
@@ -26,11 +30,17 @@ clip_core::messages! {
 unsafe extern "C" {
     fn dt_prefer_chinese() -> bool;
     fn dt_trusted() -> bool;
-    fn dt_front(app: *mut u8, capacity: usize, launch: *mut f64) -> u32;
-    fn dt_foreground(pid: u32, launch: f64) -> bool;
-    fn dt_activate(pid: u32, launch: f64) -> bool;
+    fn dt_front(app: *mut u8, capacity: usize, pid: *mut u32) -> *mut c_void;
+    fn dt_foreground(pid: u32, identity: *const c_void) -> bool;
+    fn dt_activate(pid: u32, identity: *const c_void) -> bool;
     fn dt_modifiers_held() -> bool;
-    fn dt_paste(pid: u32, launch: f64, sequence: u32, shift: bool, insert: bool) -> bool;
+    fn dt_paste(
+        pid: u32,
+        identity: *const c_void,
+        sequence: u32,
+        shift: bool,
+        insert: bool,
+    ) -> bool;
 }
 
 pub fn trusted() -> bool {
@@ -42,16 +52,27 @@ pub fn trusted() -> bool {
 pub struct Target {
     captured: Instant,
     pid: u32,
-    launch: f64,
+    identity: Option<Retained<NSRunningApplication>>,
     app: String,
+}
+
+impl Target {
+    fn identity(&self) -> *const c_void {
+        self.identity
+            .as_ref()
+            .map_or(std::ptr::null(), |app| Retained::as_ptr(app).cast())
+    }
 }
 
 impl Foreground for Target {
     fn snapshot() -> Result<Self> {
         let mut target = Self::detached();
         let mut name = [0; 1024];
-        // SAFETY: Both outputs stay writable for the synchronous query. No native pointers escape.
-        target.pid = unsafe { dt_front(name.as_mut_ptr(), name.len(), &mut target.launch) };
+        // SAFETY: The bridge fills both outputs synchronously, returning either null
+        // or a +1 NSRunningApplication that Retained takes ownership of.
+        target.identity = unsafe {
+            Retained::from_raw(dt_front(name.as_mut_ptr(), name.len(), &mut target.pid).cast())
+        };
         if let Some(end) = name.iter().position(|&ch| ch == 0) {
             target.app = String::from_utf8_lossy(&name[..end]).into_owned();
         }
@@ -61,7 +82,7 @@ impl Foreground for Target {
         Self {
             captured: Instant::now(),
             pid: 0,
-            launch: 0.,
+            identity: None,
             app: String::new(),
         }
     }
@@ -78,12 +99,12 @@ impl Foreground for Target {
         popup::placement(width, height)
     }
     fn is_foreground(&self) -> bool {
-        // SAFETY: The native side validates both parts of the process identity.
-        unsafe { dt_foreground(self.pid, self.launch) }
+        // SAFETY: The retained application stays alive throughout this synchronous comparison.
+        unsafe { dt_foreground(self.pid, self.identity()) }
     }
     fn restore(&self) -> bool {
-        // SAFETY: Activation resolves a live process, with no borrowed Cocoa handles.
-        unsafe { dt_activate(self.pid, self.launch) }
+        // SAFETY: The bridge borrows the retained application only for this call and checks it is live.
+        unsafe { dt_activate(self.pid, self.identity()) }
     }
 }
 
@@ -119,7 +140,7 @@ pub fn send_paste(target: &Target, config: &Config, sequence: u32) -> PasteOutco
     let insert = rule.keys == PasteKeys::ShiftInsert;
     // SAFETY: Native code rechecks process identity, focus, permission and pasteboard generation
     // directly before posting both CGEvents to the requested process only.
-    if unsafe { dt_paste(target.pid, target.launch, sequence, shift, insert) } {
+    if unsafe { dt_paste(target.pid, target.identity(), sequence, shift, insert) } {
         PasteOutcome::Sent
     } else {
         PasteOutcome::InputBlocked
@@ -273,6 +294,14 @@ impl Desktop for MacOS {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_target_cannot_activate_a_process_by_pid_alone() {
+        let mut target = Target::detached();
+        target.pid = std::process::id();
+        assert!(!target.is_foreground());
+        assert!(!target.restore());
+    }
 
     #[test]
     fn launch_agent_escapes_paths_and_removes_idempotently() -> Result<()> {

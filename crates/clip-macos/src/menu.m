@@ -146,6 +146,7 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
 
 void dt_titles(const char *const *titles, size_t count) {
     onMain(^{
+        if (!status) return;
         NSMenu *menu = [NSMenu new];
         for (size_t i = 0; i < count; ++i) {
             if (i == 2 || i == 5) [menu addItem:NSMenuItem.separatorItem];

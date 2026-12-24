@@ -16,7 +16,10 @@ use clip_platform::{
 };
 use futures_lite::{StreamExt, future};
 
-use crate::{Event, MacOS, Target, desktop, hotkeys, pasteboard};
+use crate::{
+    Event, MacOS, Target, desktop, hotkeys,
+    pasteboard::{self, Content},
+};
 
 const POLL: Duration = Duration::from_millis(180);
 type Capture = Box<dyn Fn(Captured<MacOS>) -> bool + Send>;
@@ -146,8 +149,12 @@ impl Worker {
         if saved { Ok(()) } else { Err(Error::Stopped) }
     }
 
-    fn write(&self, item: &ClipItem, plain: bool, secret: bool, expected: u32) -> Result<u32> {
-        let sequence = pasteboard::write(item, plain, secret, expected)?;
+    fn write(
+        &self,
+        content: Content<'_>,
+        authorize: impl FnOnce(u32) -> Result<()>,
+    ) -> Result<u32> {
+        let sequence = pasteboard::write(content, authorize)?;
         self.gate.sequence.store(sequence, Ordering::Release);
         Ok(sequence)
     }
@@ -300,25 +307,30 @@ impl Clipboard<MacOS> for Daemon {
         })
     }
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
-        let expected = pasteboard::sequence();
+        let expected = (!matches!(content, ClipboardCopy::Item(_))).then(pasteboard::sequence);
         let epoch = self.controls.gate.epoch.load(Ordering::Acquire);
         self.controls.submit(move |w| {
-            match content {
-                ClipboardCopy::Guarded(_, check) | ClipboardCopy::Secret(_, check)
-                    if !check() || epoch != w.gate.epoch.load(Ordering::Acquire) =>
+            let authorize = |current: u32, check: &dyn Fn() -> bool| {
+                if current == 0
+                    || Some(current) != expected
+                    || epoch != w.gate.epoch.load(Ordering::Acquire)
+                    || !check()
                 {
                     return Err(Error::ClipboardChanged);
                 }
-                ClipboardCopy::Secret(text, _) => {
-                    let mut item = ClipItem::text(&text);
-                    let result = w.write(&item, true, true, expected);
-                    privacy::wipe(&mut item);
-                    result?;
-                }
-                ClipboardCopy::Item(item) | ClipboardCopy::Guarded(item, _) => {
-                    w.write(&item, false, false, expected)?;
-                }
-            }
+                Ok(())
+            };
+            match content {
+                ClipboardCopy::Secret(text, check) => w
+                    .write(Content::Secret(&text), |current| {
+                        authorize(current, &*check)
+                    })?,
+                ClipboardCopy::Guarded(item, check) => w
+                    .write(Content::Clip(&item, false), |current| {
+                        authorize(current, &*check)
+                    })?,
+                ClipboardCopy::Item(item) => w.write(Content::Clip(&item, false), |_| Ok(()))?,
+            };
             w.send(Event::Copied)
         })
     }
@@ -334,9 +346,10 @@ impl Clipboard<MacOS> for Daemon {
             let write = || {
                 let config = w.gate.config()?;
                 let mode = mode.resolve(config.plain_text);
-                let expected = pasteboard::sequence();
-                guard.begin_write(expected)?;
-                let sequence = w.write(&item, mode == PasteMode::PlainText, false, expected)?;
+                let sequence = w.write(
+                    Content::Clip(&item, mode == PasteMode::PlainText),
+                    |current| guard.begin_write(current),
+                )?;
                 hide()?;
                 let outcome = if mode == PasteMode::CopyOnly || !desktop::trusted() {
                     PasteOutcome::Copied
@@ -412,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_wake_and_toggle_leave_monitoring_paused() -> Result<()> {
+    fn profile_wake_and_toggle_never_emit_a_resume_command() -> Result<()> {
         let root = tempfile::tempdir()?;
         let dir = root.path();
         let InstanceResult::Primary(mut instance) = MacOS::acquire_with(dir, false)? else {
@@ -420,8 +433,6 @@ mod tests {
         };
         let (tx, rx) = mpsc::channel::<Event>();
         instance.listen(tx)?;
-        let gate = Gate::default();
-        gate.paused.store(true, Ordering::Release);
         for toggle in [false, true] {
             assert!(matches!(
                 MacOS::acquire_with(dir, toggle)?,
@@ -434,8 +445,12 @@ mod tests {
                 (toggle, event),
                 (false, Event::Wake(_)) | (true, Event::TrayToggle { .. })
             ));
-            assert!(gate.paused.load(Ordering::Acquire));
         }
+        drop(instance);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
         Ok(())
     }
 }

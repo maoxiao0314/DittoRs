@@ -206,16 +206,16 @@ fn tiff_png(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     (out.get_ref().len() <= limit).then(|| out.into_inner())
 }
 
-pub(crate) fn write(item: &ClipItem, plain: bool, secret: bool, expected: u32) -> Result<u32> {
-    autoreleasepool(|_| {
-        publish(
-            &NSPasteboard::generalPasteboard(),
-            item,
-            plain,
-            secret,
-            expected,
-        )
-    })
+pub(crate) enum Content<'a> {
+    Clip(&'a ClipItem, bool),
+    Secret(&'a Zeroizing<String>),
+}
+
+pub(crate) fn write(
+    content: Content<'_>,
+    authorize: impl FnOnce(u32) -> Result<()>,
+) -> Result<u32> {
+    autoreleasepool(|_| publish(&NSPasteboard::generalPasteboard(), content, authorize))
 }
 
 fn set(item: &NSPasteboardItem, ty: &str, bytes: &[u8]) -> Result<()> {
@@ -225,23 +225,8 @@ fn set(item: &NSPasteboardItem, ty: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn publish(
-    board: &NSPasteboard,
-    clip: &ClipItem,
-    plain: bool,
-    secret: bool,
-    expected: u32,
-) -> Result<u32> {
-    let new_item = || -> Result<_> {
-        let item = NSPasteboardItem::new();
-        if secret {
-            for ty in &PRIVATE[..2] {
-                set(&item, ty, &[])?;
-            }
-        }
-        Ok(item)
-    };
-    let first = new_item()?;
+fn encode(clip: &ClipItem, plain: bool) -> Result<Vec<objc2::rc::Retained<NSPasteboardItem>>> {
+    let first = NSPasteboardItem::new();
     let mut items = vec![first.clone()];
     let text = clip.preferred_text();
     if let Some(format) = text {
@@ -268,23 +253,45 @@ fn publish(
                 _ => {}
             }
         }
-        for (index, path) in clip.file_paths.iter().enumerate() {
+        let paths = formats::replay_paths(clip).ok_or(Error::Unsupported)?;
+        for (index, path) in paths.iter().enumerate() {
             let url = Url::from_file_path(path).map_err(|_| Error::Unsupported)?;
             if index > 0 {
-                items.push(new_item()?);
+                items.push(NSPasteboardItem::new());
             }
             set(&items[index], FILE, url.as_str().as_bytes())?;
         }
     }
-    if first.types().len() <= if secret { 2 } else { 0 } {
+    if first.types().is_empty() {
         return Err(Error::Unsupported);
     }
+    Ok(items)
+}
+
+fn publish(
+    board: &NSPasteboard,
+    content: Content<'_>,
+    authorize: impl FnOnce(u32) -> Result<()>,
+) -> Result<u32> {
+    let items = match content {
+        Content::Clip(clip, plain) => encode(clip, plain)?,
+        Content::Secret(text) => {
+            let item = NSPasteboardItem::new();
+            for ty in &PRIVATE[..2] {
+                set(&item, ty, &[])?;
+            }
+            set(&item, TEXT, text.as_bytes())?;
+            vec![item]
+        }
+    };
     let objects: Vec<_> = items
         .into_iter()
         .map(ProtocolObject::<dyn NSPasteboardWriting>::from_retained)
         .collect();
     let objects = NSArray::from_retained_slice(&objects);
-    if expected != 0 && board.changeCount() as u32 != expected {
+    let current = board.changeCount() as u32;
+    authorize(current)?;
+    if board.changeCount() as u32 != current {
         return Err(Error::ClipboardChanged);
     }
     board.clearContents();
@@ -347,7 +354,7 @@ mod tests {
                     priority: 0,
                 });
             }
-            let seq = publish(board, &input, false, false, 0)?;
+            let seq = publish(board, Content::Clip(&input, false), |_| Ok(()))?;
             assert_eq!(seq, board.changeCount() as u32);
             let item = read(board, &Config::default(), "test", seq)?.unwrap();
             assert_eq!(item.preview_text, "Hello 世界");
@@ -359,11 +366,51 @@ mod tests {
                         .any(|f| f.name == format.name && f.data == format.data)
                 );
             }
-            board.clearContents();
-            assert!(matches!(
-                publish(board, &item, false, false, seq),
-                Err(Error::ClipboardChanged)
-            ));
+            let result = publish(board, Content::Clip(&item, false), |current| {
+                assert_eq!(current, seq);
+                board.clearContents();
+                Ok(())
+            });
+            assert!(matches!(result, Err(Error::ClipboardChanged)));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn nspasteboard_denied_secret_keeps_existing_contents() -> Result<()> {
+        autoreleasepool(|_| {
+            let owned = TestBoard(NSPasteboard::pasteboardWithUniqueName());
+            let board = &owned.0;
+            let original = ClipItem::text("sentinel");
+            let seq = publish(board, Content::Clip(&original, false), |_| Ok(()))?;
+            let secret = Zeroizing::new("synthetic".to_owned());
+            let result = publish(board, Content::Secret(&secret), |current| {
+                assert_eq!(current, seq);
+                Err(Error::Stopped)
+            });
+            assert!(matches!(result, Err(Error::Stopped)));
+            assert_eq!(board.changeCount() as u32, seq);
+            assert_eq!(
+                read(board, &Config::default(), "", seq)?
+                    .unwrap()
+                    .preview_text,
+                "sentinel"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn nspasteboard_replays_dropfiles_without_metadata_in_original_order() -> Result<()> {
+        autoreleasepool(|_| {
+            let owned = TestBoard(NSPasteboard::pasteboardWithUniqueName());
+            let board = &owned.0;
+            let paths = ["/example/z last", "/example/a 中文\nline"];
+            let config = Config::default();
+            let mut clip = dropped(paths.map(PathBuf::from).to_vec(), &config)?;
+            clip.file_paths.clear();
+            let seq = publish(board, Content::Clip(&clip, true), |_| Ok(()))?;
+            assert_eq!(read(board, &config, "", seq)?.unwrap().file_paths, paths);
             Ok(())
         })
     }
@@ -373,8 +420,8 @@ mod tests {
         autoreleasepool(|_| {
             let owned = TestBoard(NSPasteboard::pasteboardWithUniqueName());
             let board = &owned.0;
-            let text = ClipItem::text("synthetic");
-            let seq = publish(board, &text, false, true, 0)?;
+            let text = Zeroizing::new("synthetic".to_owned());
+            let seq = publish(board, Content::Secret(&text), |_| Ok(()))?;
             for ty in &PRIVATE[..2] {
                 assert!(
                     board
@@ -411,7 +458,7 @@ mod tests {
                 primary_kind: FormatKind::Files,
                 ..Default::default()
             };
-            let seq = publish(board, &files, true, false, 0)?;
+            let seq = publish(board, Content::Clip(&files, true), |_| Ok(()))?;
             let item = read(board, &Config::default(), "", seq)?.unwrap();
             assert_eq!(item.file_paths, files.file_paths);
             let tiff = bitmap(ImageFormat::Tiff);

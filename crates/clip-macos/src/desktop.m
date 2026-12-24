@@ -19,34 +19,40 @@ bool dt_prefer_chinese(void) {
 bool dt_trusted(void) { return AXIsProcessTrusted(); }
 
 // NSWorkspace and NSRunningApplication support queries from the clipboard worker.
-uint32_t dt_front(char *name, size_t capacity, double *launch) {
+void *dt_front(char *name, size_t capacity, uint32_t *pid) {
     @autoreleasepool {
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (app.processIdentifier <= 0) return 0;
-        *launch = app.launchDate.timeIntervalSinceReferenceDate;
+        pid_t process = app.processIdentifier;
+        if (process <= 0) return NULL;
+        *pid = (uint32_t)process;
         NSString *source = app.bundleIdentifier ?: app.executableURL.lastPathComponent ?: app.localizedName;
         if (![source getCString:name maxLength:capacity encoding:NSUTF8StringEncoding]) name[0] = 0;
-        return (uint32_t)app.processIdentifier;
+        return (__bridge_retained void *)app;
     }
 }
 
-static bool matches(NSRunningApplication *app, uint32_t pid, double launch) {
-    return pid && pid != (uint32_t)getpid() && (uint32_t)app.processIdentifier == pid &&
-        !app.terminated && launch != 0 && app.launchDate.timeIntervalSinceReferenceDate == launch;
+static bool matches(NSRunningApplication *app, uint32_t pid, const void *identity) {
+    // launchDate is absent for apps started outside LaunchServices. AppKit's
+    // equality test identifies the application instance even when a PID is reused.
+    NSRunningApplication *expected = (__bridge NSRunningApplication *)identity;
+    return expected && pid && pid != (uint32_t)getpid() && (uint32_t)app.processIdentifier == pid &&
+        !app.terminated && [app isEqual:expected];
 }
 
-bool dt_foreground(uint32_t pid, double launch) {
+bool dt_foreground(uint32_t pid, const void *identity) {
     @autoreleasepool {
-        return matches(NSWorkspace.sharedWorkspace.frontmostApplication, pid, launch);
+        if (!identity) return false;
+        return matches(NSWorkspace.sharedWorkspace.frontmostApplication, pid, identity);
     }
 }
 
-bool dt_activate(uint32_t pid, double launch) {
+bool dt_activate(uint32_t pid, const void *identity) {
     @autoreleasepool {
+        if (!identity) return false;
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
-        if (!matches(app, pid, launch)) return false;
+        if (!matches(app, pid, identity)) return false;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (matches(front, pid, launch)) return true;
+        if (matches(front, pid, identity)) return true;
         if (front && front.processIdentifier != getpid()) return false;
         return [app activateWithOptions:0];
     }
@@ -58,7 +64,7 @@ bool dt_modifiers_held(void) {
                      kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand)) != 0;
 }
 
-bool dt_paste(uint32_t pid, double launch, uint32_t sequence, bool shift, bool insert) {
+bool dt_paste(uint32_t pid, const void *identity, uint32_t sequence, bool shift, bool insert) {
     @autoreleasepool {
         CGKeyCode key = insert ? kVK_Help : kVK_ANSI_V;
         CGEventFlags flags = insert ? 0 : kCGEventFlagMaskCommand;
@@ -67,7 +73,7 @@ bool dt_paste(uint32_t pid, double launch, uint32_t sequence, bool shift, bool i
         CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
         bool sent = down && up && dt_trusted() && !dt_modifiers_held() &&
             (uint32_t)NSPasteboard.generalPasteboard.changeCount == sequence &&
-            dt_foreground(pid, launch);
+            dt_foreground(pid, identity);
         if (sent) {
             CGEventSetFlags(down, flags);
             CGEventSetFlags(up, flags);
