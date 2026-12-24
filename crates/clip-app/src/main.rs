@@ -17,6 +17,7 @@ mod preview;
 mod quick_paste;
 mod settings;
 mod startup;
+mod ui;
 
 use std::{
     path::PathBuf,
@@ -45,7 +46,8 @@ use clip_store::{Group, ReplayKey, vault::worker as secrets};
 #[cfg(target_os = "windows")]
 use clip_win32::Windows as Host;
 
-use gpui_kit::{component::ActiveTheme, *};
+use crate::ui::ActiveTheme;
+use gpui_kit::*;
 use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
 use raw_window_handle::HasWindowHandle;
@@ -479,7 +481,6 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
         jobs,
     } = backend.await?;
     cx.update(|cx| {
-        gpui_kit::component::set_locale(language().tag());
         design::apply(&config, cx.window_appearance(), cx);
     });
     startup::mark("theme");
@@ -736,7 +737,6 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 if unmounted {
                     set_language(next_language);
                     cx.update(|cx| {
-                        gpui_kit::component::set_locale(next_language.tag());
                         design::apply(&config, cx.window_appearance(), cx);
                     });
                     view.update(cx, |v, cx| {

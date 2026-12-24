@@ -1,11 +1,12 @@
 use std::{borrow::Cow, sync::OnceLock, time::Duration};
 
-use clip_platform::{Config, ThemeMode};
+use crate::ui::{AppTheme, Icon, theme::SyntaxPalette};
+use clip_platform::{Colors, Config, ThemeMode};
 use gpui_kit::{
     Animation, App, AssetSource, Font, FontFallbacks, FontFeatures, Hsla, Modifiers, SharedString,
     WindowAppearance,
-    component::{Icon, Theme, ThemeMode as Appearance, ThemeRegistry},
-    font, px, rgb,
+    base::{ScrollbarStyles, ScrollbarTheme, Theme, ThemeAppearance},
+    font, rgb,
 };
 
 gpui_kit::assets::icon_assets!(
@@ -227,30 +228,9 @@ fn accent_label(accent: Hsla) -> Hsla {
     }
 }
 
-/// Kit probes a nonexistent face to detect missing default fonts. On Windows
-/// each miss can refresh the system collection. Give Kit an explicit UI face
-/// for bootstrap, then install our verified stacks before the first window.
 pub fn init(cx: &mut App) {
-    let mut theme = Theme::default();
-    theme.font_family = if cfg!(windows) {
-        "Segoe UI"
-    } else if cfg!(target_os = "macos") {
-        "Helvetica Neue"
-    } else {
-        "sans-serif"
-    }
-    .into();
-    theme.mono_font_family = theme.font_family.clone();
-    cx.set_global(theme);
     gpui_kit::init(cx);
-
-    // A supplied theme owns its two presets, including the syntax palettes.
-    let registry = ThemeRegistry::global(cx);
-    let light = registry.default_light_theme().clone();
-    let dark = registry.default_dark_theme().clone();
-    let theme = Theme::global_mut(cx);
-    theme.light_theme = light;
-    theme.dark_theme = dark;
+    cx.set_global(palette(Colors::default(), false));
 }
 
 pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
@@ -264,100 +244,119 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
             mono,
         }
     });
-    let mode = match config.theme {
-        ThemeMode::System => system.into(),
-        ThemeMode::Light => Appearance::Light,
-        ThemeMode::Dark => Appearance::Dark,
+    let dark = match config.theme {
+        ThemeMode::System => matches!(
+            system,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
     };
-    let colors = config.colors;
-    let theme = Theme::global_mut(cx);
-    let preset = if mode.is_dark() {
-        &theme.dark_theme
-    } else {
-        &theme.light_theme
-    };
-    theme.apply_config(&preset.clone());
+    let mut theme = palette(config.colors, dark);
     theme.font_family = fonts.ui.family.clone();
     theme.mono_font_family = fonts.mono.family.clone();
-    Theme::update(cx, |theme| {
-        theme.font_size = px(14.);
-        theme.mono_font_size = px(13.);
-        theme.radius = px(CORNER);
-        theme.radius_lg = px(CORNER + GRID);
-        let dark = mode.is_dark();
-        let tone = |light, night| -> Hsla { rgb(if dark { night } else { light }).into() };
-        let accent = colors
-            .accent
-            .map_or(tone(0x215cb3, 0x94bdff), |v| rgb(v.0).into());
-        let c = &mut theme.colors;
-        c.background = colors
-            .background
-            .map_or(tone(0xfcfcfd, 0x1c1e22), |v| rgb(v.0).into());
-        c.foreground = colors
-            .foreground
-            .map_or(tone(0x1b1e26, 0xf1f2f6), |v| rgb(v.0).into());
-        c.muted = colors
-            .muted
-            .map_or(tone(0xf3f5f8, 0x16181b), |v| rgb(v.0).into());
-        c.muted_foreground = colors
-            .muted_foreground
-            .map_or(tone(0x565f6f, 0xafb5c0), |v| rgb(v.0).into());
-        c.popover = if colors.background.is_some() {
-            c.background
-                .blend(c.foreground.opacity(if dark { 0.085 } else { 0.035 }))
+    let base = Theme::global_mut(cx);
+    base.appearance = if dark {
+        ThemeAppearance::Dark
+    } else {
+        ThemeAppearance::Light
+    };
+    base.tokens.colors.foreground = theme.foreground;
+    base.tokens.colors.background = theme.background;
+    base.scrollbar = ScrollbarTheme::new().with_styles(
+        ScrollbarStyles::default()
+            .thumb(|s| s.bg(theme.scrollbar_thumb))
+            .thumb_hover(|s| s.bg(theme.scrollbar_thumb_hover))
+            .thumb_active(|s| s.bg(theme.primary)),
+    );
+    cx.set_global(theme);
+    cx.refresh_windows();
+}
+
+fn palette(colors: Colors, dark: bool) -> AppTheme {
+    let mut c = AppTheme {
+        highlight_theme: if dark {
+            SyntaxPalette::default_dark()
         } else {
-            tone(0xffffff, 0x292c31)
-        };
-        c.popover_foreground = c.foreground;
-        c.border = colors
-            .border
-            .map_or(tone(0xe2e5eb, 0x33373e), |v| rgb(v.0).into());
-        c.cyan = tone(0x087288, 0x71cee3);
-        c.magenta = tone(0x854893, 0xd3a4eb);
-        c.green = tone(0x12734e, 0x70d6ac);
-        c.warning = tone(0x83530a, 0xf1c079);
-        c.red = tone(0xb83242, 0xff939e);
-        c.success = c.green;
-        c.info = accent;
-        c.danger = c.red;
-        c.danger_foreground = tone(0xffffff, 0x211012);
-        c.blue = accent;
-        c.primary = accent;
-        c.primary_foreground = accent_label(accent);
-        c.primary_hover = accent.blend(c.foreground.opacity(0.08));
-        c.primary_active = accent.blend(c.foreground.opacity(0.16));
-        c.ring = accent;
-        c.caret = accent;
-        c.input = c.border;
-        c.switch = tone(0x7c8492, 0x7b879b);
-        c.switch_thumb = c.primary_foreground;
-        c.list = c.background;
-        c.list_hover = c
-            .background
-            .blend(c.foreground.opacity(if dark { 0.064 } else { 0.044 }));
-        c.list_active = colors.selection.map_or_else(
-            || {
-                c.background
-                    .blend(accent.opacity(if dark { 0.145 } else { 0.092 }))
-            },
-            |v| rgb(v.0).into(),
-        );
-        c.accent = c.list_active;
-        c.accent_foreground = c.foreground;
-        c.secondary = c.muted;
-        c.secondary_foreground = c.foreground;
-        c.list_active_border = accent;
-        c.list_highlight_foreground = accent;
-        c.selection = accent.opacity(0.27);
-        c.scrollbar_thumb = c.muted_foreground.opacity(0.34);
-        c.scrollbar_thumb_hover = c.muted_foreground.opacity(0.62);
-    });
+            SyntaxPalette::default_light()
+        },
+        ..Default::default()
+    };
+    let tone = |light, night| -> Hsla { rgb(if dark { night } else { light }).into() };
+    let accent = colors
+        .accent
+        .map_or(tone(0x215cb3, 0x94bdff), |v| rgb(v.0).into());
+    c.background = colors
+        .background
+        .map_or(tone(0xfcfcfd, 0x1c1e22), |v| rgb(v.0).into());
+    c.foreground = colors
+        .foreground
+        .map_or(tone(0x1b1e26, 0xf1f2f6), |v| rgb(v.0).into());
+    c.muted = colors
+        .muted
+        .map_or(tone(0xf3f5f8, 0x16181b), |v| rgb(v.0).into());
+    c.muted_foreground = colors
+        .muted_foreground
+        .map_or(tone(0x565f6f, 0xafb5c0), |v| rgb(v.0).into());
+    c.popover = if colors.background.is_some() {
+        c.background
+            .blend(c.foreground.opacity(if dark { 0.085 } else { 0.035 }))
+    } else {
+        tone(0xffffff, 0x292c31)
+    };
+    c.popover_foreground = c.foreground;
+    c.border = colors
+        .border
+        .map_or(tone(0xe2e5eb, 0x33373e), |v| rgb(v.0).into());
+    c.cyan = tone(0x087288, 0x71cee3);
+    c.magenta = tone(0x854893, 0xd3a4eb);
+    c.green = tone(0x12734e, 0x70d6ac);
+    c.warning = tone(0x83530a, 0xf1c079);
+    c.red = tone(0xb83242, 0xff939e);
+    c.success = c.green;
+    c.info = accent;
+    c.danger = c.red;
+    c.danger_foreground = tone(0xffffff, 0x211012);
+    c.blue = accent;
+    c.primary = accent;
+    c.primary_foreground = accent_label(accent);
+    c.primary_hover = accent.blend(c.foreground.opacity(0.08));
+    c.primary_active = accent.blend(c.foreground.opacity(0.16));
+    c.ring = accent;
+    c.caret = accent;
+    c.input = c.border;
+    c.switch = tone(0x7c8492, 0x7b879b);
+    c.switch_thumb = c.primary_foreground;
+    c.list = c.background;
+    c.list_hover = c
+        .background
+        .blend(c.foreground.opacity(if dark { 0.064 } else { 0.044 }));
+    c.list_active = colors.selection.map_or_else(
+        || {
+            c.background
+                .blend(accent.opacity(if dark { 0.145 } else { 0.092 }))
+        },
+        |v| rgb(v.0).into(),
+    );
+    c.accent = c.list_active;
+    c.accent_foreground = c.foreground;
+    c.secondary = c.muted;
+    c.secondary_foreground = c.foreground;
+    c.list_active_border = accent;
+    c.list_highlight_foreground = accent;
+    c.selection = accent.opacity(0.27);
+    c.scrollbar_thumb = c.muted_foreground.opacity(0.34);
+    c.scrollbar_thumb_hover = c.muted_foreground.opacity(0.62);
+    c
 }
 
 #[cfg(all(test, windows))]
 pub(super) fn check_contrast(cx: &App) {
-    use gpui_kit::component::ActiveTheme;
-    let c = cx.theme();
+    check_palette(AppTheme::global(cx));
+}
+
+#[cfg(test)]
+fn check_palette(c: &AppTheme) {
     let contrast = |a, b| {
         let a = luminance(a) + 0.05;
         let b = luminance(b) + 0.05;
@@ -390,15 +389,10 @@ mod tests {
 
     #[test]
     fn popup_icons_are_available_without_the_build_directory() -> gpui_kit::Result<()> {
-        use gpui_kit::component::{IconName, IconNamed};
+        use crate::ui::IconName;
 
-        for icon in [
-            IconName::Search,
-            IconName::Folder,
-            IconName::Settings,
-            IconName::Close,
-        ] {
-            let bytes = AppAssets.load(&icon.path())?;
+        for icon in IconName::ALL {
+            let bytes = AppAssets.load(icon.path())?;
             assert!(matches!(bytes, Some(Cow::Borrowed(svg)) if !svg.is_empty()));
         }
         for icon in AppIcon::ALL {
@@ -406,6 +400,22 @@ mod tests {
             assert!(matches!(bytes, Some(Cow::Borrowed(svg)) if !svg.is_empty()));
         }
         Ok(())
+    }
+
+    #[test]
+    fn both_palettes_are_readable_on_each_surface() {
+        for dark in [false, true] {
+            let theme = palette(Colors::default(), dark);
+            assert_eq!(theme.is_dark(), dark);
+            check_palette(&theme);
+            for style in theme.highlight_theme.styles {
+                let foreground = luminance(style.color.unwrap()) + 0.05;
+                for surface in [theme.background, theme.muted, theme.popover] {
+                    let background = luminance(surface) + 0.05;
+                    assert!(foreground.max(background) / foreground.min(background) >= 4.5);
+                }
+            }
+        }
     }
 
     #[test]

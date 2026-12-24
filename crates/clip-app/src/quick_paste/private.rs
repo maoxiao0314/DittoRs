@@ -1,17 +1,14 @@
 use super::{ButtonStyle, QuickPasteWindow, action_button};
 use crate::i18n::private as t;
+use crate::ui::{
+    ActiveTheme,
+    input::{Input, InputState},
+};
 use crate::{
     Message, design,
     secrets::{Command, Permit, State},
 };
-use gpui_kit::{
-    component::{
-        ActiveTheme, Sizable,
-        input::{Input, InputState},
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -233,7 +230,7 @@ impl QuickPasteWindow {
         {
             return;
         }
-        let submit = password.is_some_and(|input| input.text().len() > 0);
+        let submit = password.is_some_and(|input| !input.text().is_empty());
         cx.stop_propagation();
         window.prevent_default();
         match k {

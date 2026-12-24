@@ -50,7 +50,7 @@ x11rb = { version = "0.13.2", features = ["xfixes", "randr", "xtest"] }
 xkeysym = "0.2"
 zbus = "5.19"
 
-gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "assets"] }
 async-channel = "2.5"
 notify = "9.0.1"
 raw-window-handle = "0.6"
@@ -98,21 +98,10 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-# Preserve the query planner, rendering loop and vectorized image kernels on hot paths.
+# Keep query and import hot paths optimized for speed. The GUI and image
+# pipeline use the size profile to limit repeated generic code in the app.
 [profile.release.package.libsqlite3-sys]
 opt-level = 3
 
-[profile.release.package.gpui]
-opt-level = 2
-
-[profile.release.package.clip-app]
-opt-level = "s"
-
 [profile.release.package.clip-migrate]
-opt-level = 2
-
-[profile.release.package.clip-store]
-opt-level = 2
-
-[profile.release.package.image]
 opt-level = 2

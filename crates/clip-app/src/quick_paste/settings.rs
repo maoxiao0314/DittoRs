@@ -1,4 +1,9 @@
 use super::QuickPasteWindow;
+use crate::ui::{
+    ActiveTheme, Icon, IconName, Switch,
+    input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement,
+};
 use crate::{Event, Message, design, i18n::settings as t, preferences::Change, settings::Archive};
 use clip_core::{i18n::Locale, privacy::SensitivePolicy};
 use clip_migrate::ImportKind;
@@ -6,16 +11,7 @@ use clip_platform::{
     Anchor, Config, Density, Hotkey, MiddleClick, NumberKeys, PasteKeys, Shortcut, ThemeMode,
     config_fields as fields, normalize_process,
 };
-use gpui_kit::{
-    component::{
-        ActiveTheme, Disableable, Icon, IconName, Sizable,
-        input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement,
-        switch::Switch,
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -926,8 +922,7 @@ impl QuickPasteWindow {
                             .tooltip({
                                 let name = edit.clone();
                                 move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(name.clone())
-                                        .build(window, cx)
+                                    crate::ui::tooltip::Tooltip::new(name.clone()).build(window, cx)
                                 }
                             })
                             .child(edit.clone()),
@@ -1360,7 +1355,7 @@ impl QuickPasteWindow {
             panic!("undo should reset fields");
         };
         assert_eq!(
-            fields[0].read(cx).value().as_ref(),
+            fields[0].read(cx).value(),
             self.config.max_items.to_string()
         );
         for (field, value) in fields.iter().zip(["250", "30", "25", "5"]) {
@@ -1383,7 +1378,7 @@ impl QuickPasteWindow {
             };
             assert_eq!(fields, *after);
             for (field, value) in after.iter().zip(["250", "30", "25", "5"]) {
-                assert_eq!(field.read(cx).value().as_ref(), value);
+                assert_eq!(field.read(cx).value(), value);
             }
         }
         self.settings_key(&Keystroke::parse("enter").unwrap(), window, cx);

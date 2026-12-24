@@ -1,11 +1,8 @@
 use super::{Command, FormatKind, Message, Paste, PasteMode, QuickPasteWindow};
+use crate::ui::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
 use crate::{design, i18n as t};
 use clip_core::{color, model::ClipItem};
-use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
 impl QuickPasteWindow {
     fn preview_button(

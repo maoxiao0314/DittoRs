@@ -2,15 +2,9 @@ use super::{
     ButtonStyle, Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky, action_button,
     actions::{TRANSFORMS, special},
 };
+use crate::ui::{ActiveTheme, Icon, IconName, input::Input, scroll::Scrollbar, tooltip::Tooltip};
 use crate::{design::AppIcon, i18n::popup as tr};
-use gpui_kit::{
-    component::{
-        ActiveTheme, Icon, IconName, Sizable, input::Input, scroll::ScrollableElement,
-        tooltip::Tooltip,
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
@@ -305,7 +299,7 @@ impl QuickPasteWindow {
         self.focus(window, cx);
         let edit = match panel {
             Panel::Form(field, _) if field.deleting() => field.edit(""),
-            Panel::Form(field, _) => field.edit(&self.editor.read(cx).value()),
+            Panel::Form(field, _) => field.edit(self.editor.read(cx).value()),
             Panel::Menu(menu) => {
                 let Some(choice) = menu.choices.get(index.unwrap_or(menu.cursor)) else {
                     return;
@@ -604,7 +598,7 @@ impl QuickPasteWindow {
                 div()
                     .relative()
                     .child(list)
-                    .vertical_scrollbar(&menu.scroll),
+                    .child(Scrollbar::vertical(&menu.scroll)),
             )
             .into_any_element()
     }

@@ -1,4 +1,4 @@
-use super::{HighlightTheme, Message, Reader, Request, Sender, detect_sensitive, preview};
+use super::{Message, Reader, Request, Sender, SyntaxPalette, detect_sensitive, preview};
 use clip_store::media::Details;
 use gpui_kit::{App, RenderImage, Window};
 use std::{
@@ -273,7 +273,7 @@ impl Thumbnails {
         ticket: u64,
         id: i64,
         original: bool,
-        theme: Arc<HighlightTheme>,
+        theme: Arc<SyntaxPalette>,
         ui: &Sender<Message>,
     ) -> bool {
         let cached = if original {

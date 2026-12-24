@@ -1,16 +1,13 @@
 use super::{ButtonStyle, Command, Message, Panel, QuickPasteWindow, action_button};
 use crate::design::{self, AppIcon, CORNER, FOOTER, GRID, SMALL};
 use crate::i18n::popup as tr;
+use crate::ui::{ActiveTheme, Icon, IconName, input::Input, tooltip::Tooltip};
 use clip_core::{
     model::FormatKind,
     query::{Query, Term},
 };
 use clip_platform::Shortcut;
-use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable, input::Input, tooltip::Tooltip},
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
 enum HintKey {
     Fixed(&'static str),
@@ -248,7 +245,7 @@ impl QuickPasteWindow {
                             return;
                         }
                         let next = if active { "" } else { name };
-                        if let Ok(query) = switch_type(&field.value(), next) {
+                        if let Ok(query) = switch_type(field.value(), next) {
                             this.set_query(query, window, cx);
                         }
                     }))
@@ -330,7 +327,7 @@ impl QuickPasteWindow {
                                 return;
                             }
                             let value = this.input.read(cx).value();
-                            if let Ok(query) = Query::remove_term(&value, index) {
+                            if let Ok(query) = Query::remove_term(value, index) {
                                 this.set_query(query, window, cx);
                             }
                         }))

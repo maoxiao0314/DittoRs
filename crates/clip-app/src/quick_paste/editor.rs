@@ -1,21 +1,19 @@
 use super::{ButtonStyle, Edit, FormatKind, Message, QuickPasteWindow, action_button};
+use crate::ui::{
+    ActiveTheme,
+    input::{Textarea, TextareaState},
+};
 use crate::{
     design,
     i18n::{self as t, editor as tr},
 };
-use gpui_kit::{
-    component::{
-        ActiveTheme,
-        input::{Rope, Textarea, TextareaState},
-    },
-    *,
-};
+use gpui_kit::*;
 use zeroize::Zeroizing;
 
 pub(super) struct TextEdit {
     id: i64,
     pub(super) input: Option<Entity<TextareaState>>,
-    original: Rope,
+    original: String,
     pub(super) confirm: Option<Subscription>,
     // Closing the editor drops the receiver, so a late reply cannot reopen a stale draft.
     pending: Option<Task<()>>,
@@ -73,7 +71,7 @@ impl QuickPasteWindow {
                         return;
                     };
                     let input = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
-                    edit.original = input.read(cx).text().clone();
+                    edit.original = input.read(cx).text().to_owned();
                     edit.input = Some(input);
                     edit.pending = None;
                     if this.active {
@@ -94,7 +92,7 @@ impl QuickPasteWindow {
         self.text_edit = Some(TextEdit {
             id,
             input: None,
-            original: Rope::new(),
+            original: String::new(),
             confirm: None,
             pending: Some(pending),
         });
@@ -165,7 +163,7 @@ impl QuickPasteWindow {
         if action == Action::Cancel {
             if edit.confirm.is_none()
                 && let Some(input) = &edit.input
-                && input.read(cx).text() != &edit.original
+                && input.read(cx).text() != edit.original
             {
                 edit.confirm = Some(cx.subscribe(input, |this, _, event, cx| {
                     if matches!(event, super::InputEvent::Change)

@@ -20,6 +20,11 @@ use std::{
     sync::Arc,
 };
 
+use crate::ui::{
+    ActiveTheme, AppTheme, Icon, IconName,
+    input::{InputEvent, InputState},
+    scroll::{Scrollbar, ScrollbarMode},
+};
 use async_channel::Sender;
 use clip_core::{
     model::FormatKind,
@@ -27,15 +32,7 @@ use clip_core::{
 };
 use clip_platform::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
 use clip_store::{Group, HistoryRow, ReplayKey, Sticky};
-use gpui_kit::{
-    component::{
-        ActiveTheme, Icon, IconName, Sizable, Theme,
-        input::{InputEvent, InputState},
-        scroll::{Scrollbar, ScrollbarMode},
-    },
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use jiff::Timestamp;
 
 use crate::{
@@ -92,7 +89,7 @@ fn close_button(id: &'static str, tooltip: &'static str, cx: &App) -> Stateful<D
         .justify_center()
         .text_color(t.muted_foreground)
         .hover(|s| s.bg(t.list_active).text_color(t.primary))
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(w, cx))
+        .tooltip(move |w, cx| crate::ui::tooltip::Tooltip::new(tooltip).build(w, cx))
         .child(Icon::new(IconName::Close).with_size(px(15.)))
 }
 
@@ -419,7 +416,6 @@ impl QuickPasteWindow {
         cx: &mut Context<Self>,
     ) {
         clip_core::i18n::set_language(language);
-        gpui_kit::component::set_locale(language.tag());
         window.set_window_title(t::popup_title());
         self.input.update(cx, |field, cx| {
             field.set_placeholder(t::search(), window, cx)
@@ -916,7 +912,7 @@ impl QuickPasteWindow {
                 let input = self.input.read(cx);
                 if self.filter.scope.alias.is_none()
                     && !input.is_composing()
-                    && let Ok(query) = Query::toggle_pinned(&input.value())
+                    && let Ok(query) = Query::toggle_pinned(input.value())
                 {
                     self.set_query(query, window, cx);
                 }

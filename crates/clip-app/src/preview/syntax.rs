@@ -33,6 +33,7 @@ pub(super) enum TokenKind {
 
 impl TokenKind {
     pub(super) const COUNT: usize = 10;
+    #[cfg(test)]
     pub(super) const NAMES: [&'static str; Self::COUNT] = [
         "comment", "string", "property", "label", "number", "keyword", "constant", "type",
         "function", "variable",

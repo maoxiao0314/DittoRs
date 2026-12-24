@@ -2,13 +2,10 @@ mod syntax;
 
 use std::{ops::Range, sync::Arc};
 
+use crate::ui::{ActiveTheme, scroll::ScrollableElement, theme::SyntaxPalette};
 use clip_core::{color, model::FormatKind, transform};
 use clip_store::{Reader, media::Details};
-use gpui_kit::{
-    component::{ActiveTheme, highlighter::HighlightTheme, scroll::ScrollableElement},
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{QuickPasteWindow, design, i18n as t};
@@ -105,7 +102,7 @@ pub fn build(
     db: &Reader,
     id: i64,
     original: bool,
-    theme: &HighlightTheme,
+    theme: &SyntaxPalette,
     cached: Option<crate::media::Thumbnail>,
 ) -> Result<Preview> {
     let mut details = db.details(id)?;
@@ -227,31 +224,22 @@ struct Body {
 }
 
 impl Body {
-    fn new(mut text: String, theme: &HighlightTheme) -> Self {
+    fn new(mut text: String, theme: &SyntaxPalette) -> Self {
         // Bound highlighting work for large captures. All source bytes remain available to the list.
         let language = if text.len() <= SYNTAX_BYTES {
             language(&mut text)
         } else {
             None
         };
-        // Precompute the 10-entry syntax palette once per preview instead of per token.
-        let dark = theme.appearance.is_dark();
-        let palette: [Option<HighlightStyle>; syntax::TokenKind::COUNT] =
-            std::array::from_fn(|i| {
-                theme
-                    .style
-                    .syntax
-                    .style(syntax::TokenKind::NAMES[i])
-                    .map(|mut style| {
-                        style.color = style.color.map(|color| syntax_color(color, dark));
-                        style
-                    })
-            });
+        let palette: [HighlightStyle; syntax::TokenKind::COUNT] = theme.styles.map(|mut style| {
+            style.color = style.color.map(|color| syntax_color(color, theme.dark));
+            style
+        });
         let styles: Vec<_> = language
             .into_iter()
             .flat_map(|lang| syntax::tokens(&text, lang))
             .take(32_768)
-            .filter_map(|(range, kind)| palette[kind as usize].map(|style| (range, style)))
+            .map(|(range, kind)| (range, palette[kind as usize]))
             .collect();
         let mut blocks = Vec::new();
         let mut line_count = 0usize;
@@ -421,10 +409,8 @@ impl Preview {
             .when_some(
                 self.image.as_ref().zip(self.dimensions),
                 |d, (image, (w, h))| {
-                    let picture = img(image.clone())
-                        .object_fit(ObjectFit::Contain)
-                        .size_full()
-                        .flex_none();
+                    let picture =
+                        crate::ui::picture(image.clone(), ObjectFit::Contain, px(0.)).flex_none();
                     let picture = if self.original {
                         let factor = self.zoom / window.scale_factor();
                         div()
@@ -449,8 +435,8 @@ impl Preview {
                                     ))
                                     .child(picture),
                             )
-                            .overflow_scrollbar()
                             .id(("original", id as u64))
+                            .overflow_scrollbar()
                             .into_any_element()
                     } else {
                         div()
@@ -539,15 +525,15 @@ impl Preview {
                     })),
             )
             .child(div().flex_none().h(px(4.)))
-            .overflow_y_scrollbar()
             .id(("preview", id as u64))
+            .overflow_y_scrollbar()
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, HighlightTheme, build, render_image};
+    use super::{Body, SyntaxPalette, build, render_image};
     use clip_core::model::ClipItem;
     use clip_store::Store;
     use gpui_kit::{Result, rgb};
@@ -604,8 +590,8 @@ mod tests {
     fn preview_uses_both_theme_palettes_and_bounds_dense_lists() {
         let sql = "SELECT count(名字), '值' FROM 记录 -- 注释";
         for theme in [
-            HighlightTheme::default_dark(),
-            HighlightTheme::default_light(),
+            SyntaxPalette::default_dark(),
+            SyntaxPalette::default_light(),
         ] {
             let body = Body::new(sql.into(), &theme);
             assert_eq!(body.language, Some("sql"));
@@ -620,7 +606,7 @@ mod tests {
             "def check():\n    return [",
         ] {
             let dense = format!("{prefix}{}", "1,".repeat(40_000));
-            let body = Body::new(dense.clone(), &HighlightTheme::default_light());
+            let body = Body::new(dense.clone(), &SyntaxPalette::default_light());
             assert!(!body.styles.is_empty() && body.styles.len() <= 32_768);
             assert_eq!(body.text, dense);
         }
@@ -637,7 +623,7 @@ mod tests {
             ClipItem::text("hsl(120, 100%, 50%)"),
         ])?;
         let reader = db.reader()?;
-        let theme = HighlightTheme::default_light();
+        let theme = SyntaxPalette::default_light();
         let json = build(&reader, ids[0], false, &theme, None)?;
         assert_eq!(json.body.language, Some("json"));
         assert_eq!(json.caption(), "JSON");
@@ -678,7 +664,7 @@ mod tests {
             "a".repeat(37),
             "字".repeat(19)
         );
-        let body = Body::new(text, &HighlightTheme::default_dark());
+        let body = Body::new(text, &SyntaxPalette::default_dark());
         assert_eq!(body.line_count, 132);
         assert_eq!(body.widest, 130);
         assert_eq!(body.blocks.len(), 2);
@@ -702,7 +688,7 @@ mod tests {
 
     #[test]
     fn newline_dense_preview_stores_one_offset_per_block() {
-        let body = Body::new("\n".repeat(1 << 20), &HighlightTheme::default_dark());
+        let body = Body::new("\n".repeat(1 << 20), &SyntaxPalette::default_dark());
         assert_eq!(body.line_count, (1 << 20) + 1);
         assert_eq!(body.blocks.len(), (1 << 13) + 1);
         assert_eq!(body.widest, 0);
@@ -715,7 +701,7 @@ mod tests {
     #[test]
     fn preview_keeps_original_json_when_indentation_exceeds_the_budget() {
         let source = format!("{}{}0{}", "[".repeat(80), "0,".repeat(8000), "]".repeat(80));
-        let body = Body::new(source.clone(), &HighlightTheme::default_light());
+        let body = Body::new(source.clone(), &SyntaxPalette::default_light());
         assert_eq!(body.language, Some("json"));
         assert_eq!(body.text.len(), source.len());
         assert_eq!(body.text, source);
@@ -723,7 +709,7 @@ mod tests {
 
     #[test]
     fn syntax_selection_handles_common_snippets_and_invalid_json() {
-        let theme = HighlightTheme::default_dark();
+        let theme = SyntaxPalette::default_dark();
         for (source, language) in [
             ("fn main() {}", Some("rust")),
             ("def hello():\n    pass", Some("python")),

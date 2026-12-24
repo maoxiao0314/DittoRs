@@ -51,9 +51,9 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
             ] {
                 config.theme = mode;
                 crate::design::apply(&config, cx.window_appearance(), cx);
-                let theme = gpui_kit::component::Theme::global(cx);
+                let theme = crate::ui::AppTheme::global(cx);
                 assert_eq!(theme.is_dark(), dark);
-                assert_eq!(theme.highlight_theme.appearance.is_dark(), dark);
+                assert_eq!(theme.highlight_theme.dark, dark);
                 assert_eq!(theme.mono_font_family, crate::design::mono().family);
             }
             let options = crate::overlay::popup_options(640., 480.);
@@ -437,10 +437,7 @@ async fn exercise(
     let type_query = |value: &str, cx: &mut AsyncApp| -> Result<()> {
         handle.update(cx, |_, window, cx| {
             let input = view.read(cx).input.clone();
-            input.update(cx, |field, cx| {
-                field.set_value(value.to_owned(), window, cx);
-                cx.emit(super::InputEvent::Change);
-            });
+            input.update(cx, |field, cx| field.replace_all(value, window, cx));
         })?;
         Ok(())
     };
@@ -584,7 +581,27 @@ async fn exercise(
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             let input = v.text_edit.as_ref().unwrap().input.clone().unwrap();
-            input.update(cx, |state, cx| state.replace_all("unsaved", window, cx));
+            input.update(cx, |state, cx| {
+                use gpui_kit::EntityInputHandler as _;
+
+                // Drive the native IME callbacks on the mounted editor. The
+                // emoji occupies two UTF-16 units before the replacement.
+                state.set_value("A😀甲", window, cx);
+                state.replace_and_mark_text_in_range(Some(3..4), "zhong", Some(5..5), window, cx);
+                assert!(state.is_composing());
+                assert_eq!(state.marked_text_range(window, cx), Some(3..8));
+                assert_eq!(
+                    state
+                        .selected_text_range(false, window, cx)
+                        .map(|s| s.range),
+                    Some(8..8)
+                );
+                state.replace_text_in_range(None, "中", window, cx);
+                assert_eq!(state.text(), "A😀中");
+                assert!(!state.is_composing());
+                assert_eq!(state.marked_text_range(window, cx), None);
+                state.replace_all("unsaved", window, cx);
+            });
             let distant = || history::Page {
                 offset: history::PAGE,
                 first: false,
@@ -603,7 +620,7 @@ async fn exercise(
             assert!(v.page(history::PAGE).is_none());
             v.focus(window, cx);
             assert_eq!(v.text_edit.as_ref().unwrap().input.as_ref(), Some(&input));
-            assert_eq!(input.read(cx).value().as_ref(), "unsaved");
+            assert_eq!(input.read(cx).value(), "unsaved");
             assert!(input.read(cx).focus_handle(cx).is_focused(window));
         });
         window.draw(cx).clear(cx);
@@ -811,8 +828,8 @@ async fn exercise(
             ] {
                 v.apply_language(language, window, cx);
                 let field = password.read(cx);
-                assert_eq!(field.presentation().placeholder().as_ref(), hint);
-                assert_eq!(field.value().as_ref(), "sample");
+                assert_eq!(field.placeholder_text(), hint);
+                assert_eq!(field.value(), "sample");
                 assert!(field.focus_handle(cx).is_focused(window));
             }
         });
@@ -911,10 +928,7 @@ async fn exercise(
                     view.update(cx, |v, cx| {
                         let before = (v.group, v.selected, v.version);
                         v.apply_language(language, window, cx);
-                        assert_eq!(
-                            v.input.read(cx).presentation().placeholder().as_ref(),
-                            placeholder
-                        );
+                        assert_eq!(v.input.read(cx).placeholder_text(), placeholder);
                         assert_eq!(crate::i18n::label(&ClipLabel::Image(640, 480)), fallback);
                         assert_eq!(crate::i18n::label(&ClipLabel::Text("图片".into())), "图片");
                         assert_eq!((v.group, v.selected, v.version), before);
@@ -1056,7 +1070,7 @@ async fn exercise(
                         let version = v.version;
                         v.apply_language(language, window, cx);
                         assert_eq!(v.version, version);
-                        assert_eq!(v.input.read(cx).value().as_ref(), query);
+                        assert_eq!(v.input.read(cx).value(), query);
                         if query == "pin:bad" {
                             assert_eq!(v.search_error.as_ref().unwrap().message(), error);
                         } else {

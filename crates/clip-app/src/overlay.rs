@@ -2,12 +2,10 @@ use crate::i18n as t;
 use clip_platform::PopupWindow as _;
 use std::{sync::Arc, time::Duration};
 
+use crate::ui::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
 use async_channel::Sender;
 use clip_store::ReplayKey;
-use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
-    *,
-};
+use gpui_kit::*;
 
 use crate::{Message, native_popup};
 
@@ -227,11 +225,11 @@ impl Render for PinOverlayWindow {
                     let _ = this.ui.try_send(Message::CopySelected(this.key));
                 }),
             )
-            .child(
-                img(self.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
+            .child(crate::ui::picture(
+                self.image.clone(),
+                ObjectFit::Contain,
+                px(0.),
+            ))
     }
 }
 

@@ -16,6 +16,7 @@ pub(crate) use thumbnails::preview_image;
 use thumbnails::row_image;
 pub use thumbnails::{RowImage, Thumbnail, Thumbnails};
 
+use crate::ui::theme::SyntaxPalette;
 use async_channel::Sender;
 use clip_core::{
     model::ClipItem,
@@ -24,7 +25,7 @@ use clip_core::{
 };
 use clip_platform::PopupWindow as _;
 use clip_store::{Reader, ReplayKey, Store};
-use gpui_kit::{Result, component::highlighter::HighlightTheme};
+use gpui_kit::Result;
 
 use crate::{
     Message,
@@ -37,7 +38,7 @@ pub enum Request {
         ticket: u64,
         id: i64,
         original: bool,
-        theme: Arc<HighlightTheme>,
+        theme: Arc<SyntaxPalette>,
         cached: Option<Weak<Thumbnail>>,
         active: Weak<()>,
     },
@@ -421,7 +422,7 @@ mod tests {
             active: Weak::new(),
             id: 21,
             original: false,
-            theme: HighlightTheme::default_dark(),
+            theme: SyntaxPalette::default_dark(),
             cached: None,
         });
         assert!(matches!(

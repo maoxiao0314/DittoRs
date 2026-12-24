@@ -80,7 +80,7 @@ fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> 
     let mut db = Store::open(dir.path())?;
     let ids = db.insert_batch(&[clip(800, 20, 10)?, clip(32, 32, 11)?, clip(800, 20, 12)?])?;
     let reader = db.reader()?;
-    let theme = HighlightTheme::default_dark();
+    let theme = SyntaxPalette::default_dark();
     let large = preview::build(&reader, ids[0], false, &theme, None)?;
     let cached = large
         .thumbnail
@@ -112,7 +112,7 @@ fn alternating_preview_reuses_scaled_pixels() -> Result<()> {
     let mut db = Store::open(dir.path())?;
     let ids = db.insert_batch(&[clip(1280, 800, 10)?, clip(1280, 800, 55)?])?;
     let reader = db.reader()?;
-    let theme = HighlightTheme::default_dark();
+    let theme = SyntaxPalette::default_dark();
     let mut cache = Thumbnails::default();
     let start = Instant::now();
     let mut decoded = 0;
@@ -148,7 +148,7 @@ fn thumbnail_queue_does_not_hold_old_pixels_or_retry_failed_visible_rows() -> Re
     };
     let pixels = Arc::downgrade(&thumb.image);
     assert!(cache.insert((7, PREVIEW_EDGE), thumb, |_| {}));
-    assert!(cache.inspect(1, 7, false, HighlightTheme::default_dark(), &ui));
+    assert!(cache.inspect(1, 7, false, SyntaxPalette::default_dark(), &ui));
     let Ok(Message::Inspect(Request::Inspect {
         cached: Some(queued),
         active,

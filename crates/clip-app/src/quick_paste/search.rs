@@ -91,7 +91,7 @@ impl QuickPasteWindow {
         self.cancel_selection();
         self.invalidations = 0;
         let value = self.input.read(cx).value();
-        let delay = self.debounce.delay(Instant::now(), &value);
+        let delay = self.debounce.delay(Instant::now(), value);
         if delay.is_zero() {
             self.reload(cx);
             return;
@@ -128,7 +128,7 @@ impl QuickPasteWindow {
     }
 
     fn submit_search(&mut self, cx: &mut Context<Self>) {
-        match Filter::parse(&self.input.read(cx).value(), self.group) {
+        match Filter::parse(self.input.read(cx).value(), self.group) {
             Ok(filter) => {
                 self.filter = Arc::new(filter);
                 self.request(0);

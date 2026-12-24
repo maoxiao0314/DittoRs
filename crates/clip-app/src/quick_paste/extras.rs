@@ -1,12 +1,9 @@
 use super::{Message, QuickPasteWindow};
 use crate::i18n as t;
+use crate::ui::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
 use crate::{design, preview::Preview};
 use clip_core::{model::ClipLabel, query::Term};
-use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable, tooltip::Tooltip},
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder as _, *};
 
 impl QuickPasteWindow {
     fn can_hover(&self) -> bool {

@@ -1,12 +1,12 @@
 use super::*;
+use crate::ui::tooltip::Tooltip;
 use crate::{
     design::AppIcon,
     history::{RowMeta, TextMark, classify_text},
     i18n::popup as tr,
 };
-use gpui_kit::component::tooltip::Tooltip;
 
-pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &Theme) -> (Icon, Hsla) {
+pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &AppTheme) -> (Icon, Hsla) {
     match kind {
         FormatKind::Text => match mark {
             TextMark::Text => (AppIcon::Text.icon(), t.blue),
@@ -25,7 +25,7 @@ pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &Theme) ->
     }
 }
 
-pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &Theme) -> (Icon, Hsla) {
+pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &AppTheme) -> (Icon, Hsla) {
     let mark = if kind == FormatKind::Text {
         classify_text(summary).0
     } else {
@@ -320,16 +320,17 @@ impl QuickPasteWindow {
                     } else if let Some(rgba) = swatch {
                         crate::preview::swatch(rgba, size, cx).into_any_element()
                     } else if let Some(thumbnail) = thumbnail {
-                        img(thumbnail.image.clone())
-                            .size_full()
-                            .rounded(px(design::CORNER))
-                            .object_fit(ObjectFit::Cover)
-                            .with_animation(
-                                ("thumbnail", id as u64),
-                                design::transition(),
-                                |image, k| image.opacity(0.5 + k * 0.5),
-                            )
-                            .into_any_element()
+                        crate::ui::picture(
+                            thumbnail.image.clone(),
+                            ObjectFit::Cover,
+                            px(design::CORNER),
+                        )
+                        .with_animation(
+                            ("thumbnail", id as u64),
+                            design::transition(),
+                            |image, k| image.opacity(0.5 + k * 0.5),
+                        )
+                        .into_any_element()
                     } else {
                         icon.with_size(px(18.)).text_color(color).into_any_element()
                     }),
