@@ -14,7 +14,9 @@ use clip_core::{
 use clip_store::{Store, import::SourceRow};
 
 use crate::{
-    ImportError, PAGE_BYTES, PAGE_SIZE, Progress, Result, copyq, exchange, foreign, source,
+    HistorySource, ImportError, PAGE_BYTES, PAGE_SIZE, Progress, Result, copyq, exchange, foreign,
+    pipeline::{self, Page, Pending},
+    source,
 };
 
 pub(crate) const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
@@ -79,14 +81,21 @@ pub fn import(
     limit: Option<usize>,
     mut progress: impl FnMut(&Progress),
 ) -> Result<Progress> {
-    if kind == ImportKind::Ditto {
-        return crate::import_ditto(path, output, limit, progress);
-    }
-    let input = Input::open(kind, path, output)?;
-    input.run(&mut Store::open(output)?, limit, |p, _| {
-        progress(p);
-        true
-    })
+    // Check source aliases, journals and schema before creating a destination.
+    let input = Opened::open(kind, path, output)?;
+    pipeline::stream(
+        move |_| Ok(input),
+        &mut Store::open(output)?,
+        limit,
+        |p, _| {
+            if let Some(p) = p
+                && (kind != ImportKind::Ditto || p.batches > 0)
+            {
+                progress(p);
+            }
+            true
+        },
+    )
 }
 
 pub fn import_into(
@@ -102,23 +111,45 @@ pub fn import_into(
 }
 
 /// Called with Some after successful commits and None while preparing a
-/// Ditto batch. The writer can service foreground work at either boundary.
+/// source batch. The writer can service foreground work at either boundary.
 pub fn import_into_scheduled(
     kind: ImportKind,
     path: &Path,
     store: &mut Store,
     limit: Option<usize>,
-    mut checkpoint: impl FnMut(Option<&Progress>, &mut Store) -> bool,
+    checkpoint: impl FnMut(Option<&Progress>, &mut Store) -> bool,
 ) -> Result<Progress> {
-    if kind == ImportKind::Ditto {
-        return crate::stream(
-            |dir| source::Source::open(path, dir),
-            store,
-            limit,
-            checkpoint,
-        );
+    pipeline::stream(
+        |dir| Opened::open(kind, path, dir),
+        store,
+        limit,
+        checkpoint,
+    )
+}
+
+pub(super) enum Opened<'a> {
+    Ditto(Box<source::Source>),
+    Other(Input<'a>),
+}
+
+impl<'a> Opened<'a> {
+    fn open(kind: ImportKind, path: &'a Path, output: &Path) -> Result<Self> {
+        if kind == ImportKind::Ditto {
+            return Ok(Self::Ditto(Box::new(source::Source::open(path, output)?)));
+        }
+        Ok(Self::Other(Input::open(kind, path, output)?))
     }
-    Input::open(kind, path, store.directory())?.run(store, limit, |p, db| checkpoint(Some(p), db))
+
+    pub(super) fn interrupt(&self) -> Option<rusqlite::InterruptHandle> {
+        match self {
+            Self::Ditto(source) => Some(source.db.get_interrupt_handle()),
+            Self::Other(Input {
+                data: SourceData::Sqlite(db),
+                ..
+            }) => Some(db.get_interrupt_handle()),
+            _ => None,
+        }
+    }
 }
 
 pub(super) enum Record {
@@ -133,7 +164,7 @@ enum SourceData {
     Jsonl,
 }
 
-struct Input<'a> {
+pub(super) struct Input<'a> {
     path: &'a Path,
     kind: ImportKind,
     data: SourceData,
@@ -174,72 +205,67 @@ impl<'a> Input<'a> {
             key: format!("{kind:?}:{key}"),
         })
     }
+}
 
-    fn run(
-        self,
-        store: &mut Store,
+impl HistorySource for Input<'_> {
+    type Batch = Option<Page>;
+
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn scan(
+        &mut self,
         limit: Option<usize>,
-        mut checkpoint: impl FnMut(&Progress, &mut Store) -> bool,
-    ) -> Result<Progress> {
-        let mut report = Progress::default();
+        send: &mut dyn FnMut(Self::Batch) -> Result<()>,
+    ) -> Result<()> {
         if limit == Some(0) {
-            return Ok(report);
+            return Ok(());
         }
-        let mut pending = Vec::new();
-        let mut bytes = 0usize;
+        let mut page = Page::default();
         let mut scanned = 0usize;
-        let mut groups = false;
-        let mut flush = |pending: &mut Vec<Record>, final_batch| {
-            if pending.is_empty() && !groups {
-                return Ok(());
-            }
-            save(
-                store,
-                &self.key,
-                pending,
-                &mut report,
-                &mut groups,
-                final_batch,
-            )?;
-            if !checkpoint(&report, store) {
-                return Err(ImportError::Cancelled);
-            }
-            Ok(())
-        };
+        let mut groups_pending = false;
         let mut emit = |record: Record| {
-            let record_bytes = match &record {
-                Record::Group(_, group, _) => {
-                    group.name.len()
-                        + group.color.as_ref().map_or(0, String::len)
-                        + group.hotkey.as_ref().map_or(0, String::len)
+            let pending = match record {
+                Record::Group(id, group, created) => {
+                    Some(Pending::Group(row(-id, group.parent_id), group, created))
                 }
-                Record::Clip(_, item) => {
+                Record::Clip(id, mut item) => {
                     scanned += 1;
-                    metadata(item).map(str::len).sum::<usize>()
-                        + item.preview_text.len()
-                        + item.ocr_text.len()
-                        + item.file_paths.len() * size_of::<String>()
-                        + item
-                            .formats
-                            .iter()
-                            .map(|f| size_of_val(f) + f.name.len() + f.data.len())
-                            .sum::<usize>()
+                    Some(Pending::Clip(
+                        row(id, item.group_id.take()),
+                        item,
+                        vec![],
+                        true,
+                    ))
                 }
                 Record::Skipped => {
                     scanned += 1;
-                    0
+                    None
                 }
             };
-            if bytes.saturating_add(record_bytes) > PAGE_BYTES && !pending.is_empty() {
-                flush(&mut pending, false)?;
-                bytes = 0;
+            let size = pending.as_ref().map_or(0, Pending::pending_bytes);
+            if page.bytes.saturating_add(size) > PAGE_BYTES && !page.is_empty() {
+                send(Some(page.take()))?;
             }
-            bytes = bytes.saturating_add(record_bytes);
+            if let Some(record) = pending {
+                if matches!(record, Pending::Group(..)) {
+                    groups_pending = true;
+                } else if groups_pending {
+                    page.link = true;
+                    groups_pending = false;
+                }
+                page.records.push(record);
+            } else {
+                page.skipped += 1;
+            }
+            page.bytes = page.bytes.saturating_add(size);
             let more = limit.is_none_or(|n| scanned < n);
-            pending.push(record);
-            if !more || pending.len() == PAGE_SIZE || bytes >= PAGE_BYTES {
-                flush(&mut pending, false)?;
-                bytes = 0;
+            if !more
+                || page.records.len() + page.skipped as usize >= PAGE_SIZE
+                || page.bytes >= PAGE_BYTES
+            {
+                send(Some(page.take()))?;
             }
             Ok(more)
         };
@@ -248,18 +274,20 @@ impl<'a> Input<'a> {
             id += 1;
             emit(item.map_or(Record::Skipped, |v| Record::Clip(id, Box::new(v))))
         };
-        match self.data {
+        match &self.data {
             SourceData::Jsonl => exchange::read(self.path, &mut emit)?,
-            SourceData::Sqlite(db) => foreign::read(&db, self.path, self.kind, &mut push)?,
-            SourceData::CopyQ(files) => copyq::read(&files, &mut push)?,
+            SourceData::Sqlite(db) => foreign::read(db, self.path, self.kind, &mut push)?,
+            SourceData::CopyQ(files) => copyq::read(files, &mut push)?,
         }
-        flush(&mut pending, true)?;
-        store.release_memory()?;
-        Ok(report)
+        page.link |= groups_pending;
+        if !page.is_empty() || page.link {
+            send(Some(page))?;
+        }
+        Ok(())
     }
 }
 
-fn metadata(item: &ClipItem) -> impl Iterator<Item = &str> {
+pub(super) fn metadata(item: &ClipItem) -> impl Iterator<Item = &str> {
     [
         Some(item.note.as_str()),
         item.source_title.as_deref(),
@@ -296,54 +324,6 @@ fn row(id: i64, parent: Option<i64>) -> SourceRow {
         metadata: "{}".into(),
         large_fields: vec![],
     }
-}
-
-fn save(
-    store: &mut Store,
-    source: &str,
-    pending: &mut Vec<Record>,
-    report: &mut Progress,
-    groups: &mut bool,
-    final_batch: bool,
-) -> Result<()> {
-    let batch = store.import_batch(source)?;
-    for record in pending.drain(..) {
-        if let Record::Group(id, group, created) = record {
-            *groups = true;
-            if !batch.contains(-id)? {
-                batch.group(row(-id, group.parent_id), &group, created)?;
-            }
-            report.groups += 1;
-            continue;
-        }
-        report.scanned += 1;
-        let Record::Clip(id, item) = record else {
-            report.skipped += 1;
-            continue;
-        };
-        if *groups {
-            batch.link_groups()?;
-            *groups = false;
-        }
-        if batch.contains(id)? {
-            report.existing += 1;
-            continue;
-        }
-        let Some(mut item) = ordinary(item) else {
-            report.skipped += 1;
-            continue;
-        };
-        let count = item.formats.len();
-        let sizes = batch.item(row(id, item.group_id.take()), *item)?;
-        report.record(count, sizes);
-    }
-    if final_batch && *groups {
-        batch.link_groups()?;
-        *groups = false;
-    }
-    batch.commit()?;
-    report.batches += 1;
-    Ok(())
 }
 
 // A byte limit alone allows millions of tiny arrays to expand into a huge Value tree.

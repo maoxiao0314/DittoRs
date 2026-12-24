@@ -27,6 +27,7 @@ pub struct FormatInfo {
     pub stored_bytes: u64,
     pub compression: String,
     hash: String,
+    location: Option<crate::pack::Location>,
 }
 
 impl FormatInfo {
@@ -117,23 +118,25 @@ impl Reader {
     // has no backing blob or invalid Windows replay metadata.
     fn formats(&self, id: i64) -> Result<Vec<FormatInfo>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT f.format_name,f.raw_size,b.stored_size,b.compression,f.blob_hash
+            "SELECT f.format_name,f.raw_size,b.stored_size,b.compression,f.blob_hash,b.pack_id,b.pack_offset,b.stored_size
              FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash
              WHERE f.clip_id=? AND f.raw_size=b.raw_size AND f.raw_size>=0
                 AND typeof(b.stored_size)='integer' AND b.stored_size>=0
              ORDER BY f.priority DESC, f.id",
         )?;
-        Ok(stmt
-            .query_map([id], |row| {
-                Ok(FormatInfo {
-                    name: row.get(0)?,
-                    raw_bytes: row.get::<_, i64>(1)? as u64,
-                    stored_bytes: row.get::<_, i64>(2)? as u64,
-                    compression: row.get(3)?,
-                    hash: row.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt.query([id])?;
+        let mut formats = Vec::new();
+        while let Some(row) = rows.next()? {
+            formats.push(FormatInfo {
+                name: row.get(0)?,
+                raw_bytes: row.get::<_, i64>(1)? as u64,
+                stored_bytes: row.get::<_, i64>(2)? as u64,
+                compression: row.get(3)?,
+                hash: row.get(4)?,
+                location: crate::pack::Location::from_row(row, 5)?,
+            });
+        }
+        Ok(formats)
     }
 
     fn read_format(&self, format: &FormatInfo) -> Result<Vec<u8>> {
@@ -145,6 +148,7 @@ impl Reader {
             &format.hash,
             format.raw_bytes as i64,
             &format.compression,
+            format.location,
         )
     }
 
@@ -185,6 +189,7 @@ impl Reader {
                 stored_bytes: details.text.len() as u64,
                 compression: "utf8".into(),
                 hash: String::new(),
+                location: None,
             });
         } else if details.kind.is_text() {
             for name in [
@@ -201,7 +206,13 @@ impl Reader {
                     .iter()
                     .find(|f| f.name.eq_ignore_ascii_case(name))
                 {
-                    let bytes = self.read_format(format)?;
+                    // A damaged descriptor must not hide the remaining metadata.
+                    // Try the next representation, retaining the SQLite preview if
+                    // none is intact. Replay still requires full integrity checks.
+                    let bytes = match self.read_format(format) {
+                        Err(StoreError::InvalidBlob) => continue,
+                        result => result?,
+                    };
                     let decoded = decode_text(name, &bytes, None);
                     details.text = if matches!(name, "HTML Format" | "text/html") {
                         html_text(&decoded)

@@ -198,7 +198,13 @@ impl Reader {
 
 enum Part {
     Inline(ClipFormat),
-    Blob(ClipFormat, String, i64, String),
+    Blob(
+        ClipFormat,
+        String,
+        i64,
+        String,
+        Option<crate::pack::Location>,
+    ),
 }
 
 #[derive(Default)]
@@ -243,13 +249,21 @@ fn parts(
     }
     // Single SQL fetch per clip; apply preferred-format selection in Rust so
     // malformed metadata on unselected formats is still ignored.
-    let mut stmt = db.prepare_cached(
-        "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
+    const SQL: &str =
+        "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression,
+                b.pack_id,b.pack_offset,b.stored_size
          FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
             AND f.raw_size=b.raw_size AND typeof(b.stored_size)='integer' AND b.stored_size>=0
          WHERE f.clip_id=?1
-         ORDER BY f.priority DESC, f.id",
-    )?;
+         ORDER BY f.priority DESC, f.id";
+    let mut stmt = match db.prepare_cached(SQL) {
+        Ok(stmt) => stmt,
+        // Read-only history exchange may visit a profile that has never been upgraded.
+        Err(_) if !index::current(db)? && !db.prepare(
+            "SELECT 1 FROM pragma_table_info('blobs') WHERE name IN ('pack_id','pack_offset')"
+        )?.exists([])? => db.prepare_cached(&SQL.replace("b.pack_id,b.pack_offset", "NULL,NULL"))?,
+        Err(err) => return Err(err.into()),
+    };
     struct RawPart {
         name: Option<String>,
         win_format_id: rusqlite::Result<Option<u32>>,
@@ -257,6 +271,7 @@ fn parts(
         hash: Option<String>,
         size: rusqlite::Result<i64>,
         codec: Option<String>,
+        location: Result<Option<crate::pack::Location>>,
     }
     let mut rows = stmt.query([id])?;
     let mut raw_rows = Vec::new();
@@ -272,6 +287,7 @@ fn parts(
             hash: str_col(3),
             size: row.get(4),
             codec: str_col(5),
+            location: crate::pack::Location::from_row(row, 6),
         });
     }
     let to_part = |raw: RawPart, budget: &mut Option<&mut Budget>| -> Result<Part> {
@@ -292,7 +308,7 @@ fn parts(
             priority: raw.priority?,
             data: Vec::new(),
         };
-        Ok(Part::Blob(format, hash, size, codec))
+        Ok(Part::Blob(format, hash, size, codec, raw.location?))
     };
     if preferred.is_empty() {
         return raw_rows
@@ -317,8 +333,8 @@ fn materialize(root: &Path, parts: Vec<Part>) -> Result<Vec<ClipFormat>> {
         .into_iter()
         .map(|part| match part {
             Part::Inline(format) => Ok(format),
-            Part::Blob(mut format, hash, size, codec) => {
-                format.data = blob::read(root, &hash, size, &codec)?;
+            Part::Blob(mut format, hash, size, codec, location) => {
+                format.data = blob::read(root, &hash, size, &codec, location)?;
                 Ok(format)
             }
         })

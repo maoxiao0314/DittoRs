@@ -115,6 +115,7 @@ fn backup_skips_deleted_payloads_without_collecting_the_live_store() -> Result<(
     let removed = ClipItem::text("deleted before export");
     let hash = blake3::hash(&removed.formats[0].data);
     let ids = db.insert_batch(&[ClipItem::text("shared"), removed, ClipItem::text("shared")])?;
+    crate::tests::loose_fixture(&db)?;
     db.delete(ids[0])?;
     db.delete(ids[1])?;
     let archive = tmp.path().join("history.tar");
@@ -152,6 +153,7 @@ fn missing_history_and_corrupt_cas_never_create_or_publish() -> Result<()> {
     assert!(export(&dir, &bad).is_err());
     assert!(!bad.exists());
     db.db.execute("UPDATE blobs SET ref_count=1", [])?;
+    crate::tests::loose_fixture(&db)?;
     let path = blob::path(&dir.join("blobs"), &hash, "zstd");
     let mut bytes = fs::read(&path)?;
     bytes[0] ^= 1;

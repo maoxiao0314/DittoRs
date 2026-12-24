@@ -5,10 +5,14 @@ use std::{
 };
 
 use blake3::Hash;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use tempfile::{NamedTempFile, TempPath};
 
-use crate::{Result, StoreError, dib, import::ImportBytes};
+use crate::{
+    Result, StoreError, dib,
+    import::ImportBytes,
+    pack::{Location, Record, Writer},
+};
 
 /// Until all formats of a record are readable, the files remain private and auto-deleting.
 pub struct StagedFormat {
@@ -19,7 +23,25 @@ pub struct StagedFormat {
     pub(crate) raw_size: usize,
     codec: &'static str,
     text_prefix: Option<Vec<u8>>,
-    path: TempPath,
+    payload: Payload,
+}
+
+enum Payload {
+    Memory(Vec<u8>),
+    File(TempPath),
+}
+
+impl Payload {
+    fn open(&self) -> io::Result<(Box<dyn Read + '_>, u64)> {
+        Ok(match self {
+            Self::Memory(bytes) => (Box::new(bytes.as_slice()), bytes.len() as u64),
+            Self::File(path) => {
+                let file = File::open(path)?;
+                let len = file.metadata()?.len();
+                (Box::new(file), len)
+            }
+        })
+    }
 }
 
 pub(crate) fn parse_hash(hex: &str) -> Result<Hash> {
@@ -66,7 +88,10 @@ pub(crate) fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
 const TEXT_PREFIX_BYTES: usize = 4 * clip_core::model::INDEX_CHARS;
 
 pub(crate) fn text_prefix(path: &Path, codec: &str) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    prefix_from(File::open(path)?, codec)
+}
+
+fn prefix_from(file: impl Read, codec: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     match codec {
         "raw" => {
@@ -104,7 +129,95 @@ impl StagedFormat {
         if let Some(bytes) = &self.text_prefix {
             return Ok(std::borrow::Cow::Borrowed(bytes));
         }
-        text_prefix(&self.path, self.codec).map(std::borrow::Cow::Owned)
+        prefix_from(self.payload.open()?.0, self.codec).map(std::borrow::Cow::Owned)
+    }
+
+    /// Scanner-side tails can contain arbitrarily many small formats in one clip.
+    /// Keep just their file paths until a worker can process the complete record.
+    pub(crate) fn spill(mut self, root: &Path) -> Result<Self> {
+        if let Payload::Memory(bytes) = &self.payload {
+            let mut temp = NamedTempFile::new_in(root)?;
+            temp.write_all(bytes)?;
+            self.payload = Payload::File(temp.into_temp_path());
+        }
+        self.text_prefix = None;
+        Ok(self)
+    }
+
+    pub(crate) fn owned(root: &Path, f: clip_core::model::ClipFormat) -> Result<Self> {
+        let size = f.data.len();
+        if Self::buffered(&f.name, f.win_format_id, size) {
+            Self::from_bytes(root, f.name, f.win_format_id, f.priority, f.data)
+        } else {
+            Self::stage(
+                root,
+                f.name,
+                f.win_format_id,
+                f.priority,
+                size,
+                f.data.as_slice(),
+            )
+        }
+    }
+
+    fn buffered(name: &str, win_id: Option<u32>, size: usize) -> bool {
+        size <= 64 * 1024
+            || (matches!(win_id, Some(8 | 17)) && size <= dib::MAX_DIB_BYTES)
+            || (size <= 1024 * 1024 && precompressed_image(name))
+    }
+
+    fn from_bytes(
+        root: &Path,
+        name: String,
+        win_format_id: Option<u32>,
+        priority: i32,
+        raw: Vec<u8>,
+    ) -> Result<Self> {
+        let raw_size = raw.len();
+        let hash = blake3::hash(&raw);
+        let image_raw = precompressed_image(&name);
+        let dib = matches!(win_format_id, Some(8 | 17));
+        let mut codec = "zstd";
+        let text_prefix = clip_core::formats::PLAIN_TEXT
+            .iter()
+            .any(|plain| name.eq_ignore_ascii_case(plain))
+            .then(|| raw[..raw.len().min(TEXT_PREFIX_BYTES)].to_vec());
+        let encoded = if dib && let Some(webp) = dib::encode(&raw) {
+            codec = "webp";
+            webp
+        } else if image_raw
+            && raw.len() > 64 * 1024
+            && zstd::bulk::compress(&raw[..64 * 1024], 3)?.len() >= 64 * 1024
+        {
+            codec = "raw";
+            raw
+        } else {
+            let compressed = zstd::bulk::compress(&raw, 3)?;
+            if image_raw && compressed.len() >= raw.len() {
+                codec = "raw";
+                raw
+            } else {
+                compressed
+            }
+        };
+        // Large bitmaps can exceed the import batch budget even when encoded.
+        let payload = if encoded.len() > 1024 * 1024 {
+            let mut temp = NamedTempFile::new_in(root)?;
+            temp.write_all(&encoded)?;
+            Payload::File(temp.into_temp_path())
+        } else {
+            Payload::Memory(encoded)
+        };
+        Ok(Self {
+            name,
+            win_format_id,
+            priority,
+            hash,
+            raw_size,
+            codec,
+            text_prefix,
+            payload,
+        })
     }
 
     pub(crate) fn stage(
@@ -115,37 +228,22 @@ impl StagedFormat {
         raw_size: usize,
         mut input: impl Read,
     ) -> Result<Self> {
-        let mut temp = NamedTempFile::new_in(root)?;
+        if Self::buffered(&name, win_format_id, raw_size) {
+            let mut raw = vec![0; raw_size];
+            input.read_exact(&mut raw).map_err(StoreError::SourceRead)?;
+            return Self::from_bytes(root, name, win_format_id, priority, raw);
+        }
         let mut hash = blake3::Hasher::new();
         let mut codec = "zstd";
         let image_raw = precompressed_image(&name);
-        let dib = matches!(win_format_id, Some(8 | 17)) && raw_size <= dib::MAX_DIB_BYTES;
         let capture_prefix = clip_core::formats::PLAIN_TEXT
             .iter()
             .any(|plain| name.eq_ignore_ascii_case(plain));
         let mut prefix =
             capture_prefix.then(|| Vec::with_capacity(raw_size.min(TEXT_PREFIX_BYTES)));
 
-        if raw_size <= 64 * 1024 || dib {
-            let mut raw = vec![0; raw_size];
-            input.read_exact(&mut raw).map_err(StoreError::SourceRead)?;
-            hash.update(&raw);
-            if let Some(buf) = &mut prefix {
-                buf.extend_from_slice(&raw[..raw.len().min(TEXT_PREFIX_BYTES)]);
-            }
-            if dib && let Some(webp) = dib::encode(&raw) {
-                temp.write_all(&webp)?;
-                codec = "webp";
-            } else {
-                let compressed = zstd::bulk::compress(&raw, 3)?;
-                if image_raw && compressed.len() >= raw.len() {
-                    codec = "raw";
-                    temp.write_all(&raw)?;
-                } else {
-                    temp.write_all(&compressed)?;
-                }
-            }
-        } else {
+        let payload = {
+            let mut temp = NamedTempFile::new_in(root)?;
             let mut buffer = [0; 64 * 1024];
             let mut remaining = raw_size;
             // Probe compressibility on the first 64 KiB of pre-compressed images so
@@ -202,7 +300,8 @@ impl StagedFormat {
                     codec = "raw";
                 }
             }
-        }
+            Payload::File(temp.into_temp_path())
+        };
         Ok(Self {
             name,
             win_format_id,
@@ -211,7 +310,7 @@ impl StagedFormat {
             raw_size,
             codec,
             text_prefix: prefix,
-            path: temp.into_temp_path(),
+            payload,
         })
     }
 
@@ -221,31 +320,58 @@ impl StagedFormat {
         root: &Path,
         now: i64,
         sizes: &mut ImportBytes,
-    ) -> Result<Option<PathBuf>> {
+        packs: &mut Writer,
+    ) -> Result<()> {
         let hex = self.hash.to_hex();
         sizes.raw_bytes += self.raw_size as u64;
-        let known: Option<(String, i64, i64)> = db
-            .prepare_cached("SELECT compression,raw_size,stored_size FROM blobs WHERE hash=?")?
-            .query_row([hex.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .optional()?;
-        if let Some((codec, raw, stored)) = &known
-            && *raw == self.raw_size as i64
-            && verify(root, &self.hash, codec, self.raw_size, *stored).is_ok()
+        let known = metadata(db, &self.hash)?;
+        if let Some(old) = &known
+            && old.raw == self.raw_size
+            && old.verify(root, &self.hash).is_ok()
         {
-            return Ok(None);
+            return Ok(());
         }
-        let storage = path(root, &self.hash, self.codec);
-        let stored = self.path.metadata()?.len();
-        if let Some(dir) = storage.parent() {
+        let (mut input, stored) = self.payload.open()?;
+        let location = if known
+            .as_ref()
+            .is_some_and(|old| old.location.is_none() && old.codec == self.codec)
+        {
+            // Existing loose snapshots reference this path. An exact repair at the
+            // same codec is safe for those readers even if the new clip is revoked.
+            let dest = path(root, &self.hash, self.codec);
+            let dir = dest.parent().ok_or(StoreError::InvalidBlob)?;
             fs::create_dir_all(dir)?;
-        }
-        self.path.persist(&storage).map_err(|error| error.error)?;
+            let mut temp = NamedTempFile::new_in(dir)?;
+            if io::copy(&mut input, &mut temp)? != stored {
+                return Err(StoreError::InvalidBlob);
+            }
+            temp.as_file().sync_data()?;
+            temp.persist(dest).map_err(|e| e.error)?;
+            None
+        } else {
+            Some(packs.append(
+                db,
+                root,
+                Record {
+                    hash: &self.hash,
+                    codec: self.codec,
+                    raw: self.raw_size,
+                    stored,
+                },
+                |out| match &self.payload {
+                    Payload::Memory(bytes) => {
+                        out.write_all(bytes)?;
+                        Ok(stored)
+                    }
+                    Payload::File(_) => io::copy(&mut input.take(stored), out),
+                },
+            )?)
+        };
         db.prepare_cached(
-            "INSERT INTO blobs(hash,raw_size,stored_size,compression,created_at_ms) VALUES (?,?,?,?,?)
-             ON CONFLICT(hash) DO UPDATE SET raw_size=excluded.raw_size, stored_size=excluded.stored_size, compression=excluded.compression"
-        )?.execute(params![hex.as_str(), self.raw_size as i64, stored as i64, self.codec, now])?;
+            "INSERT INTO blobs(hash,raw_size,stored_size,compression,created_at_ms,pack_id,pack_offset) VALUES (?,?,?,?,?,?,?)
+             ON CONFLICT(hash) DO UPDATE SET raw_size=excluded.raw_size, stored_size=excluded.stored_size, compression=excluded.compression,
+                pack_id=excluded.pack_id,pack_offset=excluded.pack_offset"
+        )?.execute(params![hex.as_str(), self.raw_size as i64, stored as i64, self.codec, now,location.map(|l|l.id as i64),location.map(|l|l.offset as i64)])?;
         if known.is_none() {
             sizes.unique_bytes += self.raw_size as u64;
             sizes.stored_bytes += stored;
@@ -255,29 +381,86 @@ impl StagedFormat {
                 sizes.plain_bytes += stored;
             }
         }
-        // Only a repair at the existing codec's path belongs to an older snapshot.
-        Ok(known
-            .is_none_or(|(codec, _, _)| codec != self.codec)
-            .then_some(storage))
+        Ok(())
     }
 }
 
-fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Write) -> Result<()> {
-    let file = File::open(path(root, hash, codec))?;
+pub(crate) struct Metadata {
+    pub codec: String,
+    pub raw: usize,
+    pub stored: u64,
+    pub location: Option<Location>,
+}
+
+impl Metadata {
+    /// Columns starting at base are (compression,raw_size,pack_id,pack_offset,stored_size).
+    pub(crate) fn from_row(row: &rusqlite::Row<'_>, base: usize) -> Result<Self> {
+        Ok(Self {
+            codec: row.get(base)?,
+            raw: usize::try_from(row.get::<_, i64>(base + 1)?)
+                .map_err(|_| StoreError::InvalidBlob)?,
+            location: Location::from_row(row, base + 2)?,
+            stored: u64::try_from(row.get::<_, i64>(base + 4)?)
+                .map_err(|_| StoreError::InvalidBlob)?,
+        })
+    }
+
+    pub(crate) fn open(&self, root: &Path, hash: &Hash) -> Result<Box<dyn Read>> {
+        if let Some(location) = self.location {
+            return Ok(Box::new(location.open(
+                root,
+                hash,
+                &self.codec,
+                self.raw,
+            )?));
+        }
+        if !has_file(root, hash, &self.codec, self.stored as i64) {
+            return Err(StoreError::InvalidBlob);
+        }
+        Ok(Box::new(File::open(path(root, hash, &self.codec))?))
+    }
+    pub(crate) fn verify(&self, root: &Path, hash: &Hash) -> Result<()> {
+        verify_reader(
+            self.open(root, hash)?,
+            &self.codec,
+            self.raw,
+            hash,
+            self.stored,
+        )
+    }
+}
+
+pub(crate) fn metadata(db: &Connection, hash: &Hash) -> Result<Option<Metadata>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT compression,raw_size,pack_id,pack_offset,stored_size FROM blobs WHERE hash=?",
+    )?;
+    let mut rows = stmt.query([hash.to_hex().as_str()])?;
+    rows.next()?.map(|r| Metadata::from_row(r, 0)).transpose()
+}
+
+fn decode(
+    input: impl Read,
+    codec: &str,
+    size: usize,
+    stored: u64,
+    mut out: impl Write,
+) -> Result<()> {
     match codec {
-        "webp" if file.metadata()?.len() <= dib::MAX_DIB_BYTES as u64 => {
+        "webp" if stored <= dib::MAX_DIB_BYTES as u64 => {
             let mut encoded = Vec::new();
-            file.take(dib::MAX_DIB_BYTES as u64 + 1)
-                .read_to_end(&mut encoded)?;
+            input.take(stored + 1).read_to_end(&mut encoded)?;
+            if encoded.len() as u64 != stored {
+                return Err(StoreError::InvalidBlob);
+            }
             out.write_all(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?)?;
         }
-        "raw" => {
-            if io::copy(&mut file.take(size as u64 + 1), &mut out)? != size as u64 {
+        "raw" if stored == size as u64 => {
+            if io::copy(&mut input.take(stored + 1), &mut out)? != stored {
                 return Err(StoreError::InvalidBlob);
             }
         }
         "zstd" => {
-            let mut decoder = zstd::stream::read::Decoder::new(file)?.take(size as u64 + 1);
+            let mut decoder = zstd::stream::read::Decoder::new(input)?.take(size as u64 + 1);
             if io::copy(&mut decoder, &mut out)? != size as u64 {
                 return Err(StoreError::InvalidBlob);
             }
@@ -295,50 +478,11 @@ pub(crate) fn verify_reader(
     stored: u64,
 ) -> Result<()> {
     let mut digest = blake3::Hasher::new();
-    match codec {
-        "webp" if stored <= dib::MAX_DIB_BYTES as u64 => {
-            let mut encoded = Vec::with_capacity(stored as usize);
-            input
-                .take(dib::MAX_DIB_BYTES as u64 + 1)
-                .read_to_end(&mut encoded)?;
-            digest.update(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?);
-        }
-        "raw" => {
-            if io::copy(&mut input.take(size as u64 + 1), &mut digest)? != size as u64 {
-                return Err(StoreError::InvalidBlob);
-            }
-        }
-        "zstd" => {
-            let mut decoder = zstd::stream::read::Decoder::new(input)?.take(size as u64 + 1);
-            if io::copy(&mut decoder, &mut digest)? != size as u64 {
-                return Err(StoreError::InvalidBlob);
-            }
-        }
-        _ => return Err(StoreError::InvalidBlob),
-    }
+    decode(input, codec, size, stored, &mut digest)?;
     if digest.finalize() != *expected {
         return Err(StoreError::InvalidBlob);
     }
     Ok(())
-}
-
-pub(crate) fn verify(
-    root: &Path,
-    hash: &Hash,
-    codec: &str,
-    size: usize,
-    stored: i64,
-) -> Result<()> {
-    if !has_file(root, hash, codec, stored) {
-        return Err(StoreError::InvalidBlob);
-    }
-    verify_reader(
-        File::open(path(root, hash, codec))?,
-        codec,
-        size,
-        hash,
-        stored as u64,
-    )
 }
 
 struct HashingVec {
@@ -358,14 +502,32 @@ impl Write for HashingVec {
     }
 }
 
-pub(crate) fn read(root: &Path, hex: &str, size: i64, codec: &str) -> Result<Vec<u8>> {
+pub(crate) fn read(
+    root: &Path,
+    hex: &str,
+    size: i64,
+    codec: &str,
+    location: Option<crate::pack::Location>,
+) -> Result<Vec<u8>> {
     let hash = parse_hash(hex)?;
     let size = usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?;
     let mut out = HashingVec {
         data: Vec::with_capacity(size.min(16 << 20)),
         hasher: blake3::Hasher::new(),
     };
-    decode(root, &hash, codec, size, &mut out)?;
+    if let Some(location) = location {
+        decode(
+            location.open(root, &hash, codec, size)?,
+            codec,
+            size,
+            location.stored,
+            &mut out,
+        )?;
+    } else {
+        let file = File::open(path(root, &hash, codec))?;
+        let stored = file.metadata()?.len();
+        decode(file, codec, size, stored, &mut out)?;
+    }
     if out.hasher.finalize() != hash {
         return Err(StoreError::InvalidBlob);
     }
@@ -389,7 +551,11 @@ pub(crate) fn orphans(
     root: &Path,
     mut visit: impl FnMut(PathBuf) -> io::Result<()>,
 ) -> Result<usize> {
-    let mut known = db.prepare("SELECT 1 FROM blobs WHERE hash = ? AND compression = ?")?;
+    let mut known = db.prepare(if crate::pack::supported(db)? {
+        "SELECT 1 FROM blobs WHERE hash=? AND compression=? AND pack_id IS NULL"
+    } else {
+        "SELECT 1 FROM blobs WHERE hash=? AND compression=?"
+    })?;
     let mut count = 0;
     for first in fs::read_dir(root)? {
         let first = first?;

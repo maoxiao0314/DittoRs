@@ -271,8 +271,7 @@ impl Store {
                 )
                 .optional()?,
         };
-        let mut created = Vec::new();
-        let track = |path| created.push(path);
+        let mut packs = crate::pack::Writer::default();
         let (id, burst_start) = if let Some((id, last)) = existing {
             let staged = same_burst(&tx, id, last, item)?;
             if staged {
@@ -280,12 +279,12 @@ impl Store {
             } else {
                 tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
             }
-            publish_formats(&tx, &root, id, pending, track)?;
+            publish_formats(&tx, &root, id, pending, &mut packs)?;
             refresh(&tx, id, item, staged)?;
             (id, if staged { last } else { item.created_at_ms })
         } else {
             (
-                insert(&tx, &root, item, pending, track)?,
+                insert(&tx, &root, item, pending, &mut packs)?,
                 item.created_at_ms,
             )
         };
@@ -313,12 +312,9 @@ impl Store {
              ON CONFLICT(singleton) DO UPDATE SET clip_id=excluded.clip_id",
             [id],
         )?;
-        // SQL rollback cannot undo file publication. Remove only this capture's
-        // new objects while the immediate transaction still excludes other writers.
+        packs.sync()?;
         if !current() {
-            for path in created {
-                std::fs::remove_file(path)?;
-            }
+            packs.revoke()?;
             return Err(StoreError::HistoryChanged);
         }
         tx.commit()?;

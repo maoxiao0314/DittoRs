@@ -1,13 +1,13 @@
 //! Atomic import batches. Source-specific SQL and format interpretation live in clip-migrate.
 mod prepare;
-pub use prepare::ImportPreparation;
+pub use prepare::{ImportPreparation, ImportStager};
 use std::path::{Path, PathBuf};
 
 use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
-use crate::{Result, Store, StoreError, blob, index, stage_formats};
+use crate::{Result, Store, StoreError, blob, index};
 
 #[derive(Default)]
 pub struct ImportBytes {
@@ -27,8 +27,10 @@ pub struct SourceRow {
 
 pub struct ImportBatch<'a> {
     tx: Transaction<'a>,
+    packs: std::cell::RefCell<crate::pack::Writer>,
     root: PathBuf,
     source: i64,
+    max_id: std::cell::Cell<Option<i64>>,
 }
 
 // Drive this lookup from groups. Starting at the source key scans every
@@ -64,7 +66,20 @@ impl Store {
             [source],
             |r| r.get(0),
         )?;
+        // The row triggers normally rotate the cache key on every edit. All
+        // changes in this transaction become visible together. Rotate only
+        // once at commit, with rollback restoring the original key.
+        tx.execute("DELETE FROM short_terms WHERE id=1", [])?;
+        // BEGIN IMMEDIATE excludes a racing importer. Increasing source IDs
+        // above this watermark are known new without another query per clip.
+        let max_id = tx.query_row(
+            "SELECT max(original_id) FROM import_map WHERE source=?",
+            [source],
+            |row| row.get(0),
+        )?;
         Ok(ImportBatch {
+            max_id: std::cell::Cell::new(max_id),
+            packs: Default::default(),
             tx,
             root: self.dir.join("blobs"),
             source,
@@ -74,6 +89,9 @@ impl Store {
 
 impl ImportBatch<'_> {
     pub fn contains(&self, id: i64) -> Result<bool> {
+        if self.max_id.get().is_none_or(|max| id > max) {
+            return Ok(false);
+        }
         Ok(self
             .tx
             .prepare_cached("SELECT 1 FROM import_map WHERE source=? AND original_id=?")?
@@ -85,6 +103,7 @@ impl ImportBatch<'_> {
             "INSERT INTO import_map(source,original_id,original_parent,metadata,group_id,clip_id)
              VALUES (?,?,?,?,?,?)")?
             .execute(params![self.source, row.id, row.parent, row.metadata, group, clip])?;
+        self.max_id.set(self.max_id.get().max(Some(row.id)));
         for field in row.large_fields {
             let hash = field.hash.to_hex();
             let name = field.name.clone();
@@ -93,6 +112,7 @@ impl ImportBatch<'_> {
                 &self.root,
                 jiff::Timestamp::now().as_millisecond(),
                 &mut ImportBytes::default(),
+                &mut self.packs.borrow_mut(),
             )?;
             self.tx
                 .prepare_cached(
@@ -194,7 +214,13 @@ impl ImportBatch<'_> {
                 ..Default::default()
             }
         } else {
-            crate::publish_formats(&self.tx, &self.root, id, clip.formats, drop)?
+            crate::publish_formats(
+                &self.tx,
+                &self.root,
+                id,
+                clip.formats,
+                &mut self.packs.borrow_mut(),
+            )?
         };
         self.record(row, None, Some(id))?;
         Ok(bytes)
@@ -210,6 +236,11 @@ impl ImportBatch<'_> {
     }
 
     pub fn commit(self) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO short_terms(id,token) VALUES (1,randomblob(32))",
+            [],
+        )?;
+        self.packs.into_inner().sync()?;
         Ok(self.tx.commit()?)
     }
 }
@@ -268,15 +299,19 @@ impl PreparedClip {
                 bytes,
             });
         }
+        let index_text = index::staged(&item, &formats)?;
         if formats.is_empty() {
-            formats = stage_formats(root, &item)?;
+            formats = item
+                .formats
+                .drain(..)
+                .map(|f| StagedFormat::owned(root, f))
+                .collect::<Result<Vec<_>>>()?;
         }
         if formats.is_empty() || formats.iter().any(|f| f.name.is_empty()) {
             return Err(StoreError::InvalidClip);
         }
         let bytes = formats.iter().map(|f| f.raw_size).sum();
         let digest = blob::content_hash(&formats);
-        let index_text = index::staged(&item, &formats)?;
         item.formats.clear();
         Ok(Self {
             item,

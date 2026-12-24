@@ -3,10 +3,12 @@
 pub mod backup;
 mod blob;
 mod capture;
+mod cjk_index;
 mod dib;
 mod i18n;
 pub mod import;
 mod index;
+mod pack;
 use index::index_text;
 mod maintenance;
 pub mod media;
@@ -68,6 +70,7 @@ pub struct Store {
 }
 
 pub struct Reader {
+    cjk: std::cell::RefCell<cjk_index::Cache>,
     generation: u64,
     db: Connection,
     blobs: PathBuf,
@@ -111,7 +114,8 @@ impl Store {
         }
         // Additive indexes also benefit existing v1 profiles without rewriting their history.
         db.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
+            "CREATE INDEX IF NOT EXISTS idx_blobs_pack ON blobs(pack_id,pack_offset) WHERE pack_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
              CREATE INDEX IF NOT EXISTS idx_clips_prunable ON clips(created_at_ms,id)
                  WHERE is_sticky=0 AND dont_auto_delete=0;
              CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
@@ -148,6 +152,7 @@ impl Store {
             organize::register_alias_fold(&db)?;
             search::register(&db)?;
             Ok(Reader {
+                cjk: Default::default(),
                 generation,
                 db,
                 blobs: dir.join("blobs"),
@@ -177,11 +182,13 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut packs = pack::Writer::default();
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
             let formats = stage_formats(&root, item)?;
-            ids.push(insert(&tx, &root, item, formats, drop)?);
+            ids.push(insert(&tx, &root, item, formats, &mut packs)?);
         }
+        packs.sync()?;
         tx.commit()?;
         Ok(ids)
     }
@@ -239,7 +246,7 @@ fn insert(
     root: &Path,
     item: &ClipItem,
     pending: Vec<StagedFormat>,
-    on_new: impl FnMut(PathBuf),
+    packs: &mut pack::Writer,
 ) -> Result<i64> {
     if pending.is_empty() || pending.iter().any(|f| f.name.is_empty()) {
         return Err(StoreError::InvalidClip);
@@ -253,7 +260,7 @@ fn insert(
         bytes,
         index::staged(item, &pending)?,
     )?;
-    publish_formats(db, root, id, pending, on_new)?;
+    publish_formats(db, root, id, pending, packs)?;
     Ok(id)
 }
 
@@ -346,7 +353,7 @@ fn publish_formats(
     root: &Path,
     id: i64,
     pending: Vec<StagedFormat>,
-    mut on_new: impl FnMut(PathBuf),
+    packs: &mut pack::Writer,
 ) -> Result<ImportBytes> {
     let mut formats = db.prepare_cached(
         "INSERT INTO clip_formats(clip_id, format_name, win_format_id, blob_hash, raw_size, priority)
@@ -358,9 +365,7 @@ fn publish_formats(
         let hash = format.hash.to_hex();
         let name = format.name.clone();
         let (win_id, size, priority) = (format.win_format_id, format.raw_size, format.priority);
-        if let Some(path) = format.publish(db, root, now, &mut sizes)? {
-            on_new(path);
-        }
+        format.publish(db, root, now, &mut sizes, packs)?;
         formats.execute(params![
             id,
             name,

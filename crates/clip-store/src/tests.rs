@@ -14,6 +14,120 @@ fn ids(reader: &Reader, query: &str) -> Vec<i64> {
         .collect()
 }
 
+/// Read the published representation independently of the production pack decoder.
+fn packed_bytes(store: &Store, hash: &str) -> Result<(PathBuf, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (id, offset, size): (i64, i64, i64) = store.db.query_row(
+        "SELECT pack_id,pack_offset,stored_size FROM blobs WHERE hash=?",
+        [hash],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let path = store.dir.join("blobs").join(format!("pack-{id:06}.dtp"));
+    let mut file = fs::File::open(&path)?;
+    file.seek(SeekFrom::Start(offset as u64 + 53))?;
+    let mut payload = vec![0; size as usize];
+    file.read_exact(&mut payload)?;
+    Ok((path, payload))
+}
+
+/// Reconstruct the legacy on-disk layout for upgrade and missing-object tests.
+pub(super) fn loose_fixture(store: &Store) -> Result<()> {
+    let mut packs = std::collections::BTreeSet::new();
+    let mut stmt = store
+        .db
+        .prepare("SELECT hash,compression FROM blobs WHERE pack_id IS NOT NULL")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (hash, codec) = row?;
+        let path = blob::path(&store.dir.join("blobs"), &blob::parse_hash(&hash)?, &codec);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let (pack, bytes) = packed_bytes(store, &hash)?;
+        fs::write(path, bytes)?;
+        packs.insert(pack);
+    }
+    store
+        .db
+        .execute_batch("UPDATE blobs SET pack_id=NULL,pack_offset=NULL")?;
+    for pack in packs {
+        fs::remove_file(pack)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_read_only_exchange_and_in_place_upgrade_retain_loose_objects() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let history = dir.path().join("history.db");
+    let db = Connection::open(&history)?;
+    db.execute_batch("CREATE TABLE blobs(
+        hash TEXT PRIMARY KEY,raw_size INTEGER NOT NULL,stored_size INTEGER NOT NULL,
+        compression TEXT NOT NULL DEFAULT 'zstd',mime_hint TEXT,ref_count INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL);")?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    let clip = ClipItem::text("v1历史");
+    let raw = &clip.formats[0].data;
+    let hash = blake3::hash(raw);
+    let hex = hash.to_hex().to_string();
+    let file = blob::path(&dir.path().join("blobs"), &hash, "zstd");
+    fs::create_dir_all(file.parent().unwrap())?;
+    let bytes = zstd::encode_all(raw.as_slice(), 1)?;
+    fs::write(&file, &bytes)?;
+    db.execute(
+        "INSERT INTO blobs(hash,raw_size,stored_size,created_at_ms) VALUES(?,?,?,0)",
+        params![hex, raw.len() as i64, bytes.len() as i64],
+    )?;
+    db.execute("INSERT INTO clips(id,content_hash,primary_kind,preview_text,total_bytes,created_at_ms,last_used_at_ms)
+        VALUES(1,?,'text','v1历史',?,1,1)",params![hex,raw.len() as i64])?;
+    db.execute("INSERT INTO clip_formats(clip_id,format_name,win_format_id,blob_hash,raw_size) VALUES(1,'CF_UNICODETEXT',13,?,?)",
+        params![hex,raw.len() as i64])?;
+    db.execute_batch("PRAGMA user_version=1")?;
+    drop(db);
+    let original = fs::read(&history)?;
+    assert_eq!(backup::inspect(dir.path())?.blobs, 1);
+    let legacy_archive = dir.path().join("legacy.tar");
+    let legacy_target = dir.path().join("old-restored");
+    let summary = backup::export(dir.path(), &legacy_archive)?;
+    assert_eq!(summary.blobs, 1);
+    assert_eq!(backup::restore(&legacy_archive, &legacy_target)?, summary);
+    assert_eq!(Store::open(legacy_target)?.formats(1)?[0].data, *raw);
+    let mut exported = Vec::new();
+    import::visit_history(dir.path(), 4096, |record| {
+        if let import::HistoryEntry::Clip(_, item) = record {
+            exported.push(item);
+        }
+        Ok(())
+    })?;
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0].formats[0].data, *raw);
+    assert_eq!(fs::read(&history)?, original);
+    let mut store = Store::open(dir.path())?;
+    assert_eq!(
+        store
+            .db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        2
+    );
+    assert_eq!(store.formats(1)?[0].data, *raw);
+    let id = store.insert_batch(&[ClipItem::text("v2写入")])?[0];
+    assert_eq!(store.load(id)?.preview_text, "v2写入");
+    assert_eq!(fs::read(file)?, bytes);
+    assert_eq!(
+        store.db.query_row(
+            "SELECT count(*) FROM blobs WHERE pack_id IS NOT NULL AND pack_offset IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    let archive = dir.path().join("mixed.tar");
+    let restored = dir.path().join("restored");
+    backup::export(dir.path(), &archive)?;
+    backup::restore(&archive, &restored)?;
+    let restored = Store::open(restored)?;
+    assert_eq!(restored.formats(1)?[0].data, *raw);
+    assert_eq!(restored.load(id)?.preview_text, "v2写入");
+    Ok(())
+}
+
 #[test]
 fn database_paths_and_wal_readers_stay_bound_to_the_opened_store() -> Result<()> {
     // Exercise WAL on a local drive even when the checkout is on a network share.
@@ -271,13 +385,8 @@ fn cas_shares_exact_bytes_and_reclaims_only_the_last_reference() -> Result<()> {
     other.formats.reverse();
     let inserted = store.insert_batch(&[item, other.clone()])?;
     let hash = blake3::hash(&raw).to_hex();
-    let file = dir
-        .path()
-        .join("blobs")
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(format!("{hash}.zst"));
-    assert_eq!(zstd::decode_all(&fs::read(&file)?[..])?, raw);
+    let (file, encoded) = packed_bytes(&store, &hash)?;
+    assert_eq!(zstd::decode_all(encoded.as_slice())?, raw);
     let keys: i64 =
         store
             .db
@@ -369,12 +478,7 @@ fn a_duplicate_repairs_a_corrupted_blob_even_if_its_length_is_unchanged() -> Res
     let clip = ClipItem::text("完整性校验");
     let id = store.insert_batch(std::slice::from_ref(&clip))?[0];
     let hash = blake3::hash(&clip.formats[0].data).to_hex();
-    let file = dir
-        .path()
-        .join("blobs")
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(format!("{hash}.zst"));
+    let (file, _) = packed_bytes(&store, &hash)?;
     let mut encoded = fs::read(&file)?;
     *encoded.last_mut().unwrap() ^= 0x01;
     fs::write(file, encoded)?;
@@ -1183,6 +1287,7 @@ fn existing_long_text_is_backfilled_once_and_secrets_stay_out_of_search() -> Res
     let reader = store.reader()?;
     assert_eq!(ids(&reader, "unique-title"), [inserted[3]]);
     assert!(ids(&reader, "sensitive-marker").is_empty());
+    loose_fixture(&store)?;
     std::fs::remove_file(missing)?;
     drop(reader);
     // Recreate the pre-upgrade table shape around real CAS objects.
@@ -1291,6 +1396,7 @@ fn unversioned_imports_migrate_once_with_source_identity_and_blob_references() -
     let mut store = Store::open(dir.path())?;
     let item = ClipItem::text("old format");
     store.insert_batch(std::slice::from_ref(&item))?;
+    loose_fixture(&store)?;
     store.db.execute_batch(
         "DROP TABLE import_fields; DROP TABLE import_map; DROP TABLE IF EXISTS import_sources;
          CREATE TABLE import_map (source TEXT,original_id INTEGER,original_parent INTEGER,
@@ -1314,7 +1420,7 @@ fn unversioned_imports_migrate_once_with_source_identity_and_blob_references() -
             store
                 .db
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            1
+            2
         );
         assert!(store.import_batch("v060")?.contains(42)?);
         assert!(store.load(1)?.formats == item.formats);
@@ -1589,18 +1695,16 @@ fn revoking_a_supplement_discards_only_new_files_without_gc() -> Result<()> {
         priority: 0,
         data: b"revoked representation".to_vec(),
     });
-    let path = blob::path(
-        &dir.path().join("blobs"),
-        &blake3::hash(&item.formats[1].data),
-        "zstd",
-    );
+    let path = dir.path().join("blobs/pack-000001.dtp");
+    let before = fs::read(&path)?;
     let capture = PreparedCapture::new(dir.path(), Box::new(item), 1024)?;
     let lease = blob::snapshot(&dir.path().join("blobs"))?;
     assert!(matches!(
-        db.commit_capture(capture, || !path.exists()),
+        db.commit_capture(capture, || fs::metadata(&path)
+            .is_ok_and(|m| m.len() == before.len() as u64)),
         Err(StoreError::HistoryChanged)
     ));
-    assert!(!path.exists());
+    assert_eq!(fs::read(&path)?, before);
     assert!(db.formats(id)? == original);
     assert_eq!(db.latest_id()?, Some(id));
     drop(lease);
@@ -1619,8 +1723,10 @@ fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<
     let hash = blake3::hash(&bytes);
     let original = blob::path(&root, &hash, "zstd");
     let raw = blob::path(&root, &hash, "raw");
+    loose_fixture(&db)?;
     fs::remove_file(&original)?;
-    for (name, path) in [("PNG", &raw), ("CF_UNICODETEXT", &original)] {
+    let pack = root.join("pack-000001.dtp");
+    for (name, path) in [("PNG", &pack), ("CF_UNICODETEXT", &original)] {
         item.formats[0].name = name.into();
         let capture = PreparedCapture::new(dir.path(), Box::new(item.clone()), 1024)?;
         assert!(matches!(
@@ -1628,6 +1734,7 @@ fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<
             Err(StoreError::HistoryChanged)
         ));
         assert!(!raw.exists());
+        assert!(!fs::metadata(&pack).is_ok_and(|m| m.len() > 0));
     }
     assert_eq!(db.formats(id)?[0].data, bytes);
     assert_eq!(backup::inspect(dir.path())?.orphans, 0);

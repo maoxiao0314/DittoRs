@@ -47,6 +47,11 @@ fn snapshot_uri(mut url: Url) -> String {
 }
 
 pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
+    // An offline backup must never be inside the area swept on resume.
+    let staging = output.join("import-staging");
+    if staging.try_exists()? && path.canonicalize()?.starts_with(staging.canonicalize()?) {
+        return Err(ImportError::SameFile);
+    }
     for file in [
         "history.db",
         "history.db-wal",
@@ -64,11 +69,6 @@ pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
 pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String)> {
     let path = fs::canonicalize(path)?;
     check_destination(&path, output)?;
-    // An offline backup must never be inside the area swept on resume.
-    let staging = output.join("import-staging");
-    if staging.try_exists()? && path.starts_with(staging.canonicalize()?) {
-        return Err(ImportError::SameFile);
-    }
     // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -206,8 +206,11 @@ impl Source {
         } else {
             format!("d.{data_row} IN (SELECT rid FROM temp.ditto_parents WHERE parent=?)")
         };
+        // Return short text payloads with the format header. Keep large
+        // payloads out of the sort and read them via incremental blob I/O.
         let formats = format!(
-            "SELECT d.{data_row}, coalesce({},''), typeof(d.ooData) FROM Data d
+            "SELECT d.{data_row}, coalesce({},''), typeof(d.ooData)='blob',
+                    CASE WHEN octet_length(d.ooData)<=4096 THEN d.ooData END FROM Data d
              WHERE {predicate} ORDER BY d.{order} DESC",
             names.join(",")
         );
@@ -479,7 +482,9 @@ mod tests {
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
-    use crate::{ImportError, import_ditto, prepare, stream};
+    use crate::{
+        Ditto, HistorySource, ImportError, import_ditto, intake::Opened, pipeline::stream,
+    };
     use clip_store::Store;
     use rusqlite::functions::FunctionFlags;
     use std::{sync::mpsc, time::Duration};
@@ -542,7 +547,21 @@ mod preparation_tests {
                 .join(&hash[..2])
                 .join(&hash[2..4])
                 .join(format!("{hash}.zst"));
-            let bytes = fs::read(&path)?;
+            // Reconstruct the loose layout produced by a v1 importer, including
+            // the original encoded bytes. Exercise missing and truncated repairs.
+            let (pack, offset, len): (i64, i64, i64) = db.query_row(
+                "SELECT pack_id,pack_offset,stored_size FROM blobs WHERE hash=?",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let slab = fs::read(output.join("blobs").join(format!("pack-{pack:06}.dtp")))?;
+            let bytes = slab[offset as usize + 53..(offset + 53 + len) as usize].to_vec();
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, &bytes)?;
+            db.execute(
+                "UPDATE blobs SET pack_id=NULL,pack_offset=NULL WHERE hash=?",
+                [&hash],
+            )?;
             if files.is_empty() {
                 fs::remove_file(&path)?;
             } else {
@@ -570,13 +589,12 @@ mod preparation_tests {
         import_ditto(&input, &output, None, |_| {})?;
         let source = Source::open(&input, &output)?;
         let staging = ImportPreparation::open(&output, &source.key)?;
-        prepare(
-            &source,
-            &staging,
-            None,
-            &std::sync::atomic::AtomicBool::new(false),
-            |_| Ok(()),
-        )?;
+        Ditto {
+            source: &source,
+            stage: &staging,
+            cancelled: &std::sync::atomic::AtomicBool::new(false),
+        }
+        .scan(None, &mut |_| Ok(()))?;
         assert!(source.pending_index.get().is_some());
         assert!(
             !source
@@ -600,16 +618,15 @@ mod preparation_tests {
         let _store = Store::open(&output)?;
         let staging = ImportPreparation::open(&output, &source.key)?;
         let mut steps = Vec::new();
-        prepare(
-            &source,
-            &staging,
-            None,
-            &std::sync::atomic::AtomicBool::new(false),
-            |page| {
-                steps.push(page.map(|p| p.records.len()));
-                Ok(())
-            },
-        )?;
+        Ditto {
+            source: &source,
+            stage: &staging,
+            cancelled: &std::sync::atomic::AtomicBool::new(false),
+        }
+        .scan(None, &mut |page| {
+            steps.push(page.map(|p| p.records.len()));
+            Ok(())
+        })?;
         assert_eq!(steps, [Some(0), Some(1), None, Some(1), None, Some(1)]);
         Ok(())
     }
@@ -657,7 +674,7 @@ mod preparation_tests {
             .metadata
             .replace("lID AS [lID]", "probe(lID) AS [lID]");
         let result = stream(
-            move |_| Ok(source),
+            move |_| Ok(Opened::Ditto(Box::new(source))),
             &mut store,
             None,
             |progress, _| {
@@ -695,7 +712,7 @@ mod preparation_tests {
             })?;
         source.clip_ids = "SELECT rowid,lID FROM Main WHERE gate() LIMIT ?".into();
         let result = stream(
-            move |_| Ok(source),
+            move |_| Ok(Opened::Ditto(Box::new(source))),
             &mut store,
             None,
             |progress, writer| {

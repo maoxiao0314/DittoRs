@@ -57,8 +57,8 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
 
 pub(super) fn current(db: &Connection) -> Result<bool> {
     match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-        0 => Ok(false),
-        1 => Ok(true),
+        0 | 1 => Ok(false),
+        2 => Ok(true),
         _ => Err(crate::StoreError::Integrity(crate::i18n::future_schema())),
     }
 }
@@ -66,6 +66,33 @@ pub(super) fn current(db: &Connection) -> Result<bool> {
 pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
     // A concurrent opener could have committed the migration while we waited for the writer.
     if current(db)? {
+        return Ok(());
+    }
+    // v1 already has the compact source mapping and the complete external FTS index.
+    // Never run the legacy table rewrite on an existing v1 profile.
+    let v1 = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1;
+    if db
+        .prepare("SELECT 1 FROM pragma_table_info('blobs') WHERE name='hash'")?
+        .exists([])?
+    {
+        for (name, sql) in [
+            ("pack_id", "ALTER TABLE blobs ADD COLUMN pack_id INTEGER"),
+            (
+                "pack_offset",
+                "ALTER TABLE blobs ADD COLUMN pack_offset INTEGER",
+            ),
+        ] {
+            if !db
+                .prepare("SELECT 1 FROM pragma_table_info('blobs') WHERE name=?")?
+                .exists([name])?
+            {
+                db.execute_batch(sql)?;
+            }
+        }
+    }
+    if v1 {
+        crate::cjk_index::install(db)?;
+        db.execute_batch("PRAGMA user_version=2")?;
         return Ok(());
     }
     let upgrade = db
@@ -120,7 +147,8 @@ pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
     if upgrade {
         db.execute("INSERT INTO clips_fts(clips_fts) VALUES ('rebuild')", [])?;
     }
-    db.execute_batch("PRAGMA user_version=1")?;
+    crate::cjk_index::install(db)?;
+    db.execute_batch("PRAGMA user_version=2")?;
     Ok(())
 }
 

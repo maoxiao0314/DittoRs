@@ -96,8 +96,9 @@ impl Store {
         let mut item = ClipItem::text(text);
         item.group_id = group;
         let pending = stage_formats(&root, &item)?;
+        let mut packs = crate::pack::Writer::default();
         let saved = if as_new {
-            insert(&tx, &root, &item, pending, drop)?
+            insert(&tx, &root, &item, pending, &mut packs)?
         } else {
             tx.execute(
                 "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
@@ -112,9 +113,10 @@ impl Store {
                 ],
             )?;
             tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
-            publish_formats(&tx, &root, id, pending, drop)?;
+            publish_formats(&tx, &root, id, pending, &mut packs)?;
             id
         };
+        packs.sync()?;
         tx.commit()?;
         Ok(saved)
     }
@@ -167,6 +169,15 @@ impl Store {
     }
 
     fn collect(&mut self, full: bool) -> Result<usize> {
+        // Compaction retires old files. Its replacement map must survive power loss before
+        // unlinking, even when ordinary WAL commits use synchronous=NORMAL.
+        self.db.execute_batch("PRAGMA synchronous=FULL")?;
+        let result = self.collect_durable(full);
+        self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
+        result
+    }
+
+    fn collect_durable(&mut self, full: bool) -> Result<usize> {
         let root = self.dir.join("blobs");
         let tx = self
             .db
@@ -174,26 +185,77 @@ impl Store {
         let Some(_lease) = blob::try_collect(&root)? else {
             return Ok(0);
         };
-        let removed = if full {
-            tx.execute("DELETE FROM blobs WHERE ref_count=0", [])?;
-            blob::sweep(&tx, &root)?
-        } else {
-            // Automatic retention must not walk the whole CAS tree after each copy.
-            let mut stmt = tx
-                .prepare_cached("DELETE FROM blobs WHERE ref_count=0 RETURNING hash,compression")?;
+        let mut packed = std::collections::BTreeSet::new();
+        let mut loose = Vec::new();
+        let mut removed = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM blobs WHERE ref_count=0 RETURNING hash,compression,pack_id",
+            )?;
             let mut rows = stmt.query([])?;
-            let mut count = 0;
             while let Some(row) = rows.next()? {
-                let hash = blob::parse_hash(&row.get::<_, String>(0)?)?;
-                match fs::remove_file(blob::path(&root, &hash, &row.get::<_, String>(1)?)) {
-                    Ok(()) => count += 1,
+                if let Some(id) = row.get::<_, Option<i64>>(2)? {
+                    packed.insert(u64::try_from(id).map_err(|_| StoreError::InvalidBlob)?);
+                    removed += 1;
+                } else if !full {
+                    let hash = blob::parse_hash(&row.get::<_, String>(0)?)?;
+                    loose.push(blob::path(&root, &hash, &row.get::<_, String>(1)?));
+                }
+            }
+        }
+        let mut retire = Vec::new();
+        if full || !packed.is_empty() {
+            use crate::pack;
+            let slabs = pack::slabs(&tx)?;
+            let mut next = slabs.last().map_or(1, |p| p.id + 1);
+            if full {
+                for id in pack::files(&root)? {
+                    if !packed.contains(&id) && slabs.binary_search_by_key(&id, |p| p.id).is_err() {
+                        retire.push(pack::path(&root, id));
+                        removed += 1;
+                    }
+                }
+            }
+            for slab in slabs {
+                let changed = packed.remove(&slab.id);
+                if !full && !changed {
+                    continue;
+                }
+                let file = pack::path(&root, slab.id);
+                let len = fs::symlink_metadata(&file)?.len();
+                if len < slab.end {
+                    return Err(StoreError::InvalidBlob);
+                }
+                if u128::from(slab.live) * 5 < u128::from(len) * 3 {
+                    next = slab.rewrite(&tx, &root, &root, next, true)? + 1;
+                    retire.push(file);
+                    if !changed {
+                        removed += 1;
+                    }
+                }
+            }
+            retire.extend(packed.into_iter().map(|id| pack::path(&root, id)));
+        }
+        tx.commit()?;
+        // Never unlink a slab while its old offset map could still be recovered on rollback.
+        for file in retire {
+            if let Err(e) = fs::remove_file(file)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
+        if full {
+            removed += blob::sweep(&self.db, &root)?;
+        } else {
+            for file in loose {
+                match fs::remove_file(file) {
+                    Ok(()) => removed += 1,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
                 }
             }
-            count
-        };
-        tx.commit()?;
+        }
         Ok(removed)
     }
 }

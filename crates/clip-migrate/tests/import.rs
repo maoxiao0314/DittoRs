@@ -470,15 +470,14 @@ fn oversized_descriptions_are_archived_outside_paste_formats() -> Result<(), Box
             )?,
             text.chars().take(2000).collect::<String>()
         );
-        let path = output
-            .join("blobs")
-            .join(&hash[..2])
-            .join(&hash[2..4])
-            .join(format!("{hash}.zst"));
-        std::fs::remove_file(&path)?;
+        // Simulate a missing legacy field in an otherwise packed profile.
+        db.execute(
+            "UPDATE blobs SET pack_id=NULL,pack_offset=NULL WHERE hash=?",
+            [&hash],
+        )?;
         let retry = import_ditto(&source, &output, None, |_| {})?;
         assert_eq!((retry.existing, retry.imported), (1, 0));
-        assert!(path.is_file());
+        assert_eq!(clip_store::backup::inspect(&output)?.blobs, 2);
         assert!(store.delete(1)?);
         assert_eq!(store.gc()?, 2);
     }
@@ -622,12 +621,12 @@ fn oversized_record_commits_alone_and_retries_repair_missing_objects() -> Result
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let path = output
-        .join("blobs")
-        .join(&hash[..2])
-        .join(&hash[2..4])
-        .join(format!("{hash}.zst"));
-    std::fs::remove_file(&path)?;
+    // A referenced record can be missing even when the segment still exists.
+    db.execute(
+        "UPDATE blobs SET pack_offset=pack_offset+100000000 WHERE hash=?",
+        [&hash],
+    )?;
+    assert!(Store::open(&output)?.formats(id).is_err());
     let retry = import_ditto(&source, &output, None, |_| {})?;
     assert_eq!((retry.imported, retry.existing), (0, 3));
     let formats = Store::open(&output)?.formats(id)?;

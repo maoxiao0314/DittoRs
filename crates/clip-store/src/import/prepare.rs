@@ -21,6 +21,30 @@ pub struct ImportPreparation {
     dir: TempDir,
 }
 
+/// CPU workers share only the leased staging directory, never a SQLite connection.
+#[derive(Clone, Copy)]
+pub struct ImportStager<'a>(&'a Path);
+
+impl ImportStager<'_> {
+    pub fn clip(
+        &self,
+        item: clip_core::model::ClipItem,
+        formats: Vec<StagedFormat>,
+    ) -> Result<super::PreparedClip> {
+        super::PreparedClip::new(self.0, item, formats)
+    }
+
+    pub fn stage(
+        &self,
+        name: String,
+        win_id: Option<u32>,
+        size: usize,
+        data: impl Read,
+    ) -> Result<StagedFormat> {
+        StagedFormat::stage(self.0, name, win_id, 0, size, data)
+    }
+}
+
 impl ImportPreparation {
     pub fn open(profile: &Path, source: &str) -> Result<Self> {
         let db = Connection::open_with_flags(
@@ -76,12 +100,16 @@ impl ImportPreparation {
         })
     }
 
+    pub fn stager(&self) -> ImportStager<'_> {
+        ImportStager(self.dir.path())
+    }
+
     pub fn clip(
         &self,
         item: clip_core::model::ClipItem,
         formats: Vec<StagedFormat>,
     ) -> Result<super::PreparedClip> {
-        super::PreparedClip::new(self.dir.path(), item, formats)
+        self.stager().clip(item, formats)
     }
 
     pub fn stage(
@@ -91,7 +119,9 @@ impl ImportPreparation {
         size: usize,
         data: impl Read,
     ) -> Result<StagedFormat> {
-        StagedFormat::stage(self.dir.path(), name, win_id, 0, size, data)
+        self.stager()
+            .stage(name, win_id, size, data)?
+            .spill(self.dir.path())
     }
 
     /// Check a page of identities before touching source formats. Missing or
@@ -116,7 +146,7 @@ impl ImportPreparation {
                    UNION ALL
                    SELECT p.original_id,f.blob_hash FROM page p JOIN import_fields f USING(source,original_id)
                  )
-                 SELECT o.original_id,o.blob_hash,b.compression,b.stored_size FROM objects o
+                 SELECT o.original_id,o.blob_hash,b.compression,b.raw_size,b.pack_id,b.pack_offset,b.stored_size FROM objects o
                  LEFT JOIN blobs b ON b.hash=o.blob_hash"
             );
             let mut stmt = self.db.prepare(&sql)?;
@@ -129,9 +159,10 @@ impl ImportPreparation {
                 existing.insert(id);
                 if let Some(hash) = row.get::<_, Option<String>>(1)? {
                     let hash = blob::parse_hash(&hash)?;
-                    let codec: String = row.get(2)?;
-                    let stored: i64 = row.get(3)?;
-                    if !blob::has_file(&self.blobs, &hash, &codec, stored) {
+                    if blob::Metadata::from_row(row, 2)?
+                        .open(&self.blobs, &hash)
+                        .is_err()
+                    {
                         missing.insert(id);
                     }
                 }
@@ -155,7 +186,7 @@ impl ImportBatch<'_> {
         formats: impl Iterator<Item = StagedFormat>,
     ) -> Result<()> {
         let mut stmt = self.tx.prepare_cached(
-            "SELECT DISTINCT b.hash,b.compression,b.raw_size,b.stored_size FROM (
+            "SELECT DISTINCT b.hash,b.compression,b.raw_size,b.pack_id,b.pack_offset,b.stored_size FROM (
                SELECT f.blob_hash FROM import_map m JOIN clip_formats f USING(clip_id)
                WHERE m.source=?1 AND m.original_id=?2
                UNION ALL SELECT blob_hash FROM import_fields WHERE source=?1 AND original_id=?2
@@ -165,11 +196,9 @@ impl ImportBatch<'_> {
         let mut files = Vec::new();
         while let Some(r) = rows.next()? {
             let hash = blob::parse_hash(&r.get::<_, String>(0)?)?;
-            let codec: String = r.get(1)?;
-            let raw = usize::try_from(r.get::<_, i64>(2)?).map_err(|_| StoreError::InvalidBlob)?;
-            let stored: i64 = r.get(3)?;
-            if !blob::has_file(&self.root, &hash, &codec, stored) {
-                files.push((hash, raw));
+            let metadata = blob::Metadata::from_row(r, 1)?;
+            if metadata.open(&self.root, &hash).is_err() {
+                files.push((hash, metadata.raw));
             }
         }
         drop(rows);
@@ -184,13 +213,11 @@ impl ImportBatch<'_> {
                 &self.root,
                 jiff::Timestamp::now().as_millisecond(),
                 &mut ImportBytes::default(),
+                &mut self.packs.borrow_mut(),
             )?;
-            let (codec, stored): (String, i64) = self.tx.query_row(
-                "SELECT compression,stored_size FROM blobs WHERE hash=?",
-                [hash.to_hex().as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            blob::verify(&self.root, &hash, &codec, raw, stored)?;
+            blob::metadata(&self.tx, &hash)?
+                .ok_or(StoreError::InvalidBlob)?
+                .verify(&self.root, &hash)?;
         }
         Ok(())
     }

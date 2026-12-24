@@ -133,6 +133,7 @@ impl Reader {
     ) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;
         let current = tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
+        self.cjk.borrow_mut().observe(current);
         if revision.is_some_and(|v| v != current) {
             return Err(StoreError::HistoryChanged);
         }
@@ -324,6 +325,39 @@ impl Reader {
             }
         }
 
+        // A dense, shallow page is cheaper to walk in display order than to build
+        // a whole index for on first use. Sampling only chooses the plan. The full
+        // predicate and ordering below still determine every row of the result.
+        let dense = like
+            && page.is_some_and(|(start, limit)| start.saturating_add(limit) <= 512)
+            && matches!(query.terms.as_slice(), [Term::Text(text)] if !text.is_ascii())
+            && scope.group.is_none()
+            && scope.alias.is_none()
+            && self
+                .db
+                .prepare_cached(&format!(
+                    "SELECT 1 FROM (
+                   SELECT search_body,ocr_text,file_paths,note,quick_paste_key,source_app
+                   FROM clips c ORDER BY {RANK} LIMIT 16
+                 ) c WHERE {} LIMIT 1 OFFSET 1",
+                    conditions.join(" AND ")
+                ))?
+                .exists(params_from_iter(&values))?;
+        if like
+            && !dense
+            && let Some(ids) = self.short_candidates(query)?
+        {
+            if ids.is_empty() {
+                conditions.push("0".into());
+            } else {
+                let marks = std::iter::repeat_n("?", ids.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                conditions.push(format!("c.id IN ({marks})"));
+                values.extend(ids.into_iter().map(|id| Value::Integer(id.into())));
+            }
+        }
+
         let plan = match (!phrases.is_empty(), like) {
             (true, true) => SearchPlan::Mixed,
             (true, false) => SearchPlan::Fts5,
@@ -403,11 +437,20 @@ impl Reader {
     }
 
     pub fn count_in(&self, query: &Query, scope: &Scope) -> Result<usize> {
-        let (sql, values, _) = self.select(query, scope, "count(*)", None)?;
-        Ok(self
-            .db
-            .prepare_cached(&sql)?
-            .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
+        crate::in_read_tx(&self.db, || {
+            if scope.group.is_none()
+                && scope.alias.is_none()
+                && let Some(total) = self.short_count(query)?
+            {
+                return Ok(total);
+            }
+            let (sql, values, _) = self.select(query, scope, "count(*)", None)?;
+            Ok(self
+                .db
+                .prepare_cached(&sql)?
+                .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?
+                as usize)
+        })
     }
 
     /// A page's size is independent of display order. Stop at the requested limit.
@@ -417,18 +460,23 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<(SearchPlan, usize)> {
-        // SQLite can count an entire index without stepping through every row.
-        if query.terms.is_empty() && offset.saturating_add(limit) >= 4096 {
-            let total = self.count_in(query, &Scope::default())?;
-            return Ok((SearchPlan::Filter, total.saturating_sub(offset).min(limit)));
-        }
-        let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
-        values.extend(page_params(offset, limit));
-        let count = self
-            .db
-            .prepare_cached(&format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)"))?
-            .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?;
-        Ok((plan, count as usize))
+        crate::in_read_tx(&self.db, || {
+            if let Some(total) = self.short_count(query)? {
+                return Ok((SearchPlan::Like, total.saturating_sub(offset).min(limit)));
+            }
+            // SQLite can count an entire index without stepping through every row.
+            if query.terms.is_empty() && offset.saturating_add(limit) >= 4096 {
+                let total = self.count_in(query, &Scope::default())?;
+                return Ok((SearchPlan::Filter, total.saturating_sub(offset).min(limit)));
+            }
+            let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
+            values.extend(page_params(offset, limit));
+            let count = self
+                .db
+                .prepare_cached(&format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)"))?
+                .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?;
+            Ok((plan, count as usize))
+        })
     }
 
     pub fn ids_in(
@@ -438,12 +486,14 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<i64>> {
-        let (sql, values, _) = self.select(query, scope, "c.id", Some((offset, limit)))?;
-        Ok(self
-            .db
-            .prepare_cached(&sql)?
-            .query_map(params_from_iter(values), |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        crate::in_read_tx(&self.db, || {
+            let (sql, values, _) = self.select(query, scope, "c.id", Some((offset, limit)))?;
+            Ok(self
+                .db
+                .prepare_cached(&sql)?
+                .query_map(params_from_iter(values), |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     pub fn history_in(
@@ -533,23 +583,25 @@ impl Reader {
     }
 
     pub fn search_page(&self, query: &Query, offset: usize, limit: usize) -> Result<SearchResult> {
-        let (sql, values, plan) = self.select(
-            query,
-            &Scope::default(),
-            "c.id, c.preview_text",
-            Some((offset, limit)),
-        )?;
-        let hits = self
-            .db
-            .prepare_cached(&sql)?
-            .query_map(params_from_iter(values), |row| {
-                Ok(SearchHit {
-                    id: row.get(0)?,
-                    preview_text: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(SearchResult { plan, hits })
+        crate::in_read_tx(&self.db, || {
+            let (sql, values, plan) = self.select(
+                query,
+                &Scope::default(),
+                "c.id, c.preview_text",
+                Some((offset, limit)),
+            )?;
+            let hits = self
+                .db
+                .prepare_cached(&sql)?
+                .query_map(params_from_iter(values), |row| {
+                    Ok(SearchHit {
+                        id: row.get(0)?,
+                        preview_text: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(SearchResult { plan, hits })
+        })
     }
 }
 

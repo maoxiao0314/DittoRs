@@ -21,8 +21,12 @@ CREATE TABLE IF NOT EXISTS blobs (
     stored_size     INTEGER NOT NULL,
     compression     TEXT NOT NULL DEFAULT 'zstd', -- 'raw' | 'zstd' | 'webp'
     mime_hint       TEXT NULL,
+    pack_id         INTEGER,
+    pack_offset     INTEGER,
     ref_count       INTEGER NOT NULL DEFAULT 0,
-    created_at_ms   INTEGER NOT NULL
+    created_at_ms   INTEGER NOT NULL,
+    CHECK ((pack_id IS NULL AND pack_offset IS NULL) OR
+           (pack_id IS NOT NULL AND pack_id > 0 AND pack_offset IS NOT NULL AND pack_offset >= 0))
 );
 
 CREATE TABLE IF NOT EXISTS clips (

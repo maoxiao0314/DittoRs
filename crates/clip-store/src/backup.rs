@@ -2,7 +2,7 @@
 use crate::{
     Result,
     StoreError::{Integrity, InvalidBlob},
-    blob, i18n,
+    blob, i18n, pack,
 };
 use blake3::{Hash, Hasher};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, backup::NO_PROGRESS};
@@ -119,51 +119,60 @@ fn audit(
         )?;
         vault_db.prepare("SELECT id,nonce,ciphertext FROM entries")?;
     }
-    let mut stmt =
-        db.prepare("SELECT hash,raw_size,stored_size,compression FROM blobs ORDER BY hash")?;
+    let packed = pack::supported(&db)?;
+    let mut stmt=db.prepare(if packed {
+        "SELECT hash,compression,raw_size,pack_id,pack_offset,stored_size FROM blobs ORDER BY pack_id,pack_offset"
+    } else {
+        "SELECT hash,compression,raw_size,NULL,NULL,stored_size FROM blobs ORDER BY hash"
+    })?;
     let mut rows = stmt.query([])?;
     let mut blobs = 0;
+    let mut scan = pack::Scan::default();
     let root = data.join("blobs");
     let mut buf = Vec::new();
     while let Some(row) = rows.next()? {
         let hex: String = row.get(0)?;
         let hash = blob::parse_hash(&hex)?;
-        let codec: String = row.get(3)?;
         if hash.to_hex().as_str() != hex {
             return Err(InvalidBlob);
         }
-        let size = usize::try_from(row.get::<_, i64>(1)?).map_err(|_| InvalidBlob)?;
-        let stored: i64 = row.get(2)?;
-        let rel = blob::path(Path::new("blobs"), &hash, &codec);
-        if let Some(include) = include.as_deref_mut() {
-            if !blob::has_file(&root, &hash, &codec, stored) {
-                return Err(InvalidBlob);
-            }
-            let stored_u64 = stored as u64;
-            if stored_u64 <= INLINE_VERIFY_MAX {
+        let meta = blob::Metadata::from_row(row, 1)?;
+        if let Some(loc) = meta.location {
+            let input = scan.open(&root, loc, &hash, &meta.codec, meta.raw)?;
+            blob::verify_reader(input, &meta.codec, meta.raw, &hash, meta.stored)?;
+        } else if let Some(include) = include.as_deref_mut() {
+            let rel = blob::path(Path::new("blobs"), &hash, &meta.codec);
+            if meta.stored <= INLINE_VERIFY_MAX {
                 buf.clear();
-                buf.reserve(stored_u64 as usize);
-                File::open(data.join(&rel))?
-                    .take(stored_u64 + 1)
+                meta.open(&root, &hash)?
+                    .take(meta.stored + 1)
                     .read_to_end(&mut buf)?;
-                if buf.len() as u64 != stored_u64 {
+                if buf.len() as u64 != meta.stored {
                     return Err(InvalidBlob);
                 }
-                blob::verify_reader(&buf[..], &codec, size, &hash, stored_u64)?;
-                include(&rel, Some(&buf[..]))?;
+                blob::verify_reader(&buf[..], &meta.codec, meta.raw, &hash, meta.stored)?;
+                include(&rel, Some(&buf))?;
             } else {
-                blob::verify(&root, &hash, &codec, size, stored)?;
+                meta.verify(&root, &hash)?;
                 include(&rel, None)?;
             }
         } else {
-            blob::verify(&root, &hash, &codec, size, stored)?;
+            meta.verify(&root, &hash)?;
         }
         blobs += 1;
     }
     Ok(Health {
         wal: mode.eq_ignore_ascii_case("wal"),
         orphans: if count_orphans && root.try_exists()? {
-            blob::orphans(&db, &root, |_| Ok(()))? as u64
+            let mut orphans = blob::orphans(&db, &root, |_| Ok(()))? as u64;
+            if packed {
+                let slabs = pack::slabs(&db)?;
+                orphans += pack::files(&root)?
+                    .into_iter()
+                    .filter(|id| slabs.binary_search_by_key(id, |p| p.id).is_err())
+                    .count() as u64;
+            }
+            orphans
         } else {
             0
         },
@@ -306,12 +315,51 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
     } else {
         add(dir, Path::new(CONFIG), None)?;
     }
-    add(tmp.path(), Path::new(HISTORY), None)?;
+
     if tmp.path().join(VAULT).try_exists()? {
         add(tmp.path(), Path::new(VAULT), None)?;
     }
     let mut emit_blob = |path: &Path, bytes: Option<&[u8]>| add(dir, path, bytes);
-    audit(tmp.path(), dir, false, Some(&mut emit_blob))?;
+    let report = audit(tmp.path(), dir, false, Some(&mut emit_blob))?;
+
+    // Copy only the committed prefix of densely packed files. If history has gaps, rebuild
+    // that slab in the disposable snapshot so deleted or concurrent data never enters tar.
+    let staged = tmp.path().join("blobs");
+    let root = dir.join("blobs");
+    let mut output = Vec::new();
+    {
+        let mut db = Connection::open_with_flags(
+            tmp.path().join(HISTORY),
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        db.execute_batch("PRAGMA trusted_schema=OFF")?;
+        let tx = db.transaction()?;
+        let slabs = pack::slabs(&tx)?;
+        let mut next = slabs.last().map_or(1, |p| p.id + 1);
+        for slab in slabs {
+            let (source, id) = if slab.live == slab.end {
+                (&root, slab.id)
+            } else {
+                fs::create_dir_all(&staged)?;
+                let id = slab.rewrite(&tx, &root, &staged, next, false)?;
+                next = id + 1;
+                (&staged, id)
+            };
+            output.push((pack::path(source, id), id, slab.live));
+        }
+        tx.commit()?;
+    }
+    add(tmp.path(), Path::new(HISTORY), None)?;
+    for (file, id, size) in output {
+        let name = format!("blobs/pack-{id:06}.dtp");
+        append(
+            &mut builder,
+            &name,
+            size,
+            manifest.payload(&name, size, File::open(file)?),
+        )?;
+    }
+    manifest.summary.blobs = report.blobs;
     append(
         &mut builder,
         CHECKSUM,
@@ -325,6 +373,13 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
 
 fn safe_path(name: &str) -> Result<PathBuf> {
     if matches!(name, CONFIG | HISTORY | VAULT) {
+        return Ok(name.into());
+    }
+    if name
+        .strip_prefix("blobs/")
+        .and_then(pack::pack_id)
+        .is_some()
+    {
         return Ok(name.into());
     }
     let bad = || Integrity(i18n::unexpected_path());
@@ -372,13 +427,29 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
                 return Err(Integrity(i18n::checksum()));
             }
             fs::create_dir_all(dir.join("blobs"))?;
-            // Extraction creates unique, canonical files in an empty directory. Verifying
-            // each referenced file and the exact count already rules out extra blobs.
-            if !dir.join(CONFIG).is_file()
-                || audit(dir, dir, false, None)?.blobs != manifest.summary.blobs
-            {
+            let report = audit(dir, dir, false, None)?;
+            let db = read_only(&dir.join(HISTORY))?;
+            let slabs = pack::slabs(&db)?;
+            let mut files = report.blobs;
+            if pack::supported(&db)? {
+                files = db.query_row(
+                    "SELECT count(*) FROM blobs WHERE pack_id IS NULL",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )? as u64
+                    + slabs.len() as u64;
+                for slab in slabs {
+                    if slab.live != slab.end
+                        || fs::metadata(pack::path(&dir.join("blobs"), slab.id))?.len() != slab.end
+                    {
+                        return Err(Integrity(i18n::contents()));
+                    }
+                }
+            }
+            if !dir.join(CONFIG).is_file() || files != manifest.summary.blobs {
                 return Err(Integrity(i18n::contents()));
             }
+            manifest.summary.blobs = report.blobs;
             return Ok(manifest.summary);
         }
         let path = dir.join(safe_path(&name)?);
