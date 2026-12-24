@@ -16,7 +16,6 @@ clip_core::messages! {
     elevated => "Target runs as administrator. Copied to clipboard. Paste manually.", "目标为管理员窗口，已写入剪贴板，请手动粘贴";
     focus_lost => "Focus changed. Automatic paste cancelled.", "原窗口或输入焦点已变化，已停止自动粘贴";
     held => "Modifier key held. Copied to clipboard. Paste manually.", "修饰键仍按下，已写入剪贴板，请手动粘贴";
-    blocked => "Windows blocked input. Copied to clipboard. Paste manually.", "系统阻止自动输入，已写入剪贴板，请手动粘贴";
     paste_changed => "Clipboard changed. Automatic paste cancelled.", "剪贴板已变化，已停止自动粘贴";
     cancelled => "Paste cancelled.", "已取消粘贴";
     copy_changed => "Clipboard changed. Copy cancelled.", "剪贴板已变化，已取消写回";
@@ -27,8 +26,19 @@ clip_core::messages! {
     separator => "Separator cannot contain NUL", "分隔符不能包含 NUL";
     timeout => "Temporary storage and vault timeouts must be positive", "暂存和保险库超时必须大于零";
     bound(key: crate::Hotkey, name: &str) => "{key} is already assigned to {name}. No changes made.", "{key} 已绑定到{name}，原绑定保持不变";
-    bad_hotkey => "Invalid shortcut. Try Ctrl+` or Ctrl+Alt+Space.", "快捷键无效，请尝试 Ctrl+` 或 Ctrl+Alt+Space。";
     pin_size => "Invalid pin size", "贴图尺寸无效";
     work_area => "Invalid popup size or monitor work area", "弹窗尺寸或显示器工作区无效";
     unavailable => "This platform does not support this operation.", "当前平台不支持此操作。";
+}
+
+#[cfg(not(target_os = "macos"))]
+clip_core::messages! {
+    blocked => "Windows blocked input. Copied to clipboard. Paste manually.", "系统阻止自动输入，已写入剪贴板，请手动粘贴";
+    bad_hotkey => "Invalid shortcut. Try Ctrl+` or Ctrl+Alt+Space.", "快捷键无效，请尝试 Ctrl+` 或 Ctrl+Alt+Space。";
+}
+
+#[cfg(target_os = "macos")]
+clip_core::messages! {
+    blocked => "Copied to clipboard. Allow Accessibility access in System Settings to paste automatically.", "已复制到剪贴板。请在系统设置中允许辅助功能访问，以便自动粘贴。";
+    bad_hotkey => "Invalid shortcut. Try Ctrl+` or Cmd+Option+K (⌘ ⌥ K).", "快捷键无效，请尝试 Ctrl+` 或 Cmd+Option+K（⌘ ⌥ K）。";
 }

@@ -12,8 +12,10 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum PasteKeys {
+    #[cfg_attr(target_os = "macos", serde(alias = "Cmd+V"))]
     #[serde(rename = "Ctrl+V")]
     CtrlV,
+    #[cfg_attr(target_os = "macos", serde(alias = "Cmd+Shift+V"))]
     #[serde(rename = "Ctrl+Shift+V")]
     CtrlShiftV,
     #[serde(rename = "Shift+Insert")]
@@ -29,6 +31,8 @@ pub struct PasteRule {
 impl PasteKeys {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::CtrlV if cfg!(target_os = "macos") => "Cmd+V",
+            Self::CtrlShiftV if cfg!(target_os = "macos") => "Cmd+Shift+V",
             Self::CtrlV => "Ctrl+V",
             Self::CtrlShiftV => "Ctrl+Shift+V",
             Self::ShiftInsert => "Shift+Insert",
@@ -233,6 +237,18 @@ fn builtin_rules() -> impl Iterator<Item = (&'static str, PasteKeys, u64, Option
         .into_iter()
         .map(|name| (name, PasteKeys::CtrlShiftV, 0, None)),
     );
+    #[cfg(target_os = "macos")]
+    let rules = rules.chain(
+        [
+            "com.apple.terminal",
+            "com.googlecode.iterm2",
+            "dev.warp.warp-stable",
+            "com.mitchellh.ghostty",
+            "net.kovidgoyal.kitty",
+        ]
+        .into_iter()
+        .map(|name| (name, PasteKeys::CtrlV, 0, None)),
+    );
     rules
 }
 
@@ -435,6 +451,9 @@ impl Config {
 mod tests {
     #[test]
     fn shipped_config_and_empty_files_have_identical_defaults() -> Result<()> {
+        #[cfg(target_os = "macos")]
+        let example = include_str!("../../../docs/macos-config.example.toml");
+        #[cfg(not(target_os = "macos"))]
         let example = include_str!("../../../docs/windows-config.example.toml");
         assert_eq!(Config::parse(example)?, Config::default());
         assert_eq!(Config::parse("")?, Config::default());
@@ -458,12 +477,13 @@ mod tests {
             "hotkey='Ctrl+F9'\n[hotkeys]\nhistory='Ctrl+F9'",
             "[hotkeys]\npause='Ctrl+Shift+G'",
             "[hotkeys]\nqueue='Ctrl+Q'",
-            "[keymap]\nedit='Ctrl+1'",
+            "[keymap]\nnumbers='ctrl'\nedit='Ctrl+1'",
             "[keymap]\nedit='Shift+Up'",
             "[keymap]\nedit='Ctrl+Alt+2'",
             "[keymap]\nedit='Ctrl+P'",
             "[keymap]\nedit='F3'",
             "[keymap]\nedit='x'",
+            #[cfg(not(target_os = "macos"))]
             "[keymap]\nedit='Win+J'",
             "[keymap]\npause='F3'",
             "[hotkeys]\nedit='Ctrl+F5'",
@@ -691,7 +711,17 @@ mod tests {
 
     #[test]
     fn hotkeys_round_trip_and_reject_ambiguous_input() {
-        for name in ["Win+V", "Ctrl+`", "Ctrl+Alt+Space", "Shift+F24", "Alt+0"] {
+        #[cfg(target_os = "macos")]
+        let names = [
+            "Cmd+K",
+            "Ctrl+`",
+            "Ctrl+Option+Space",
+            "Shift+F24",
+            "Option+0",
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let names = ["Win+V", "Ctrl+`", "Ctrl+Alt+Space", "Shift+F24", "Alt+0"];
+        for name in names {
             assert_eq!(name.parse::<Hotkey>().unwrap().to_string(), name);
         }
         for name in [
@@ -737,5 +767,25 @@ fn terminal_defaults_can_be_overridden_without_affecting_editors() -> Result<()>
     }
     assert_eq!(config.rule("Kitty").keys, PasteKeys::ShiftInsert);
     assert_eq!(config.rule("editor").keys, PasteKeys::CtrlV);
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn apple_terminal_bundles_use_command_and_accept_overrides() -> Result<()> {
+    let config = Config::parse("[app_rules.'com.apple.Terminal']\nkeys='Cmd+Shift+V'")?;
+    for bundle in [
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "com.mitchellh.ghostty",
+        "net.kovidgoyal.kitty",
+    ] {
+        assert_eq!(config.builtin_rule_modified(bundle), Some(false));
+        assert_eq!(config.rule(bundle).keys.as_str(), "Cmd+V");
+    }
+    assert_eq!(
+        config.rule("com.apple.terminal").keys.as_str(),
+        "Cmd+Shift+V"
+    );
     Ok(())
 }

@@ -1,0 +1,18 @@
+# DittoRs for macOS. Unspecified actions use the built-in shortcuts.
+# Cmd = ⌘, Option = ⌥. Edit shortcuts in Settings or here.
+# Cmd 表示 ⌘，Option 表示 ⌥。未指定的操作沿用默认快捷键。
+language = "auto"
+
+[hotkeys]
+history = "Ctrl+`"
+queue = "Ctrl+Shift+G"
+
+[keymap]
+numbers = "cmd"
+copy = "Cmd+Enter"
+edit = "Cmd+E"
+settings = "Cmd+,"
+
+# [app_rules."com.apple.Terminal"]
+# keys = "Cmd+V"
+# delay_ms = 0

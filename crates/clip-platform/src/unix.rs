@@ -3,13 +3,10 @@ use std::{
     env,
     fs::{self, File, TryLockError},
     io::{self, ErrorKind, Read, Seek, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            ffi::OsStrExt,
-            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-            net::UnixDatagram,
-        },
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+        net::UnixDatagram,
     },
     path::{Path, PathBuf},
     sync::mpsc::Sender,
@@ -17,9 +14,7 @@ use std::{
     time::Duration,
 };
 
-use clip_platform::{Foreground, InstanceResult, Result};
-
-use crate::{Event, x11::Target};
+use crate::{Desktop, Event, Foreground, InstanceResult, Result};
 
 const SHOW: u8 = 1;
 const TOGGLE: u8 = 2;
@@ -57,7 +52,7 @@ fn lock_file(dir: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn running(dir: &Path) -> io::Result<bool> {
+pub fn running(dir: &Path) -> io::Result<bool> {
     if !dir.join(".dittors.lock").try_exists()? {
         return Ok(false);
     }
@@ -70,8 +65,15 @@ pub(crate) fn running(dir: &Path) -> io::Result<bool> {
 
 // Linux resolves the pathname at bind/send time. Avoid sockaddr_un's length limit
 // for deeply nested portable profiles without publishing a socket in a shared directory.
-fn endpoint(parent: &File, name: &str) -> PathBuf {
+#[cfg(target_os = "linux")]
+fn endpoint(parent: &File, _dir: &Path, name: &str) -> PathBuf {
+    use std::os::fd::AsRawFd;
     PathBuf::from(format!("/proc/self/fd/{}/{name}", parent.as_raw_fd()))
+}
+
+#[cfg(target_os = "macos")]
+fn endpoint(_parent: &File, dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
 }
 
 fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
@@ -87,7 +89,7 @@ fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
             && sender
                 .send_to(
                     &[if toggle { TOGGLE } else { SHOW }],
-                    endpoint(&parent, name),
+                    endpoint(&parent, dir, name),
                 )
                 .is_ok()
         {
@@ -98,12 +100,26 @@ fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
     Err(ErrorKind::ConnectionRefused.into())
 }
 
+// Darwin has no /proc/self/fd and only 104 bytes in sun_path. Keep sockets
+// independent of the length of Application Support and portable profile paths.
+#[cfg(target_os = "macos")]
+fn ipc_dir(_: &Path) -> PathBuf {
+    PathBuf::from("/tmp").join(format!("dittors-{}", rustix::process::geteuid().as_raw()))
+}
+
+#[cfg(target_os = "linux")]
+fn ipc_dir(directory: &Path) -> PathBuf {
+    directory.join(".ipc")
+}
+
 fn runtime_dir(directory: &Path, runtime: Option<PathBuf>) -> io::Result<PathBuf> {
     let parent = runtime
         .filter(|p| private(p) && rustix::fs::access(p, rustix::fs::Access::WRITE_OK).is_ok())
-        .unwrap_or_else(|| directory.join(".ipc"));
-    if !parent.try_exists()? {
-        fs::DirBuilder::new().mode(0o700).create(&parent)?;
+        .unwrap_or_else(|| ipc_dir(directory));
+    if let Err(err) = fs::DirBuilder::new().mode(0o700).create(&parent)
+        && err.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(err);
     }
     if !private(&parent) {
         return Err(ErrorKind::PermissionDenied.into());
@@ -120,7 +136,7 @@ fn remove_socket(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<Instance>> {
+pub fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<Instance>> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -137,12 +153,14 @@ pub(crate) fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<I
         }
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
-    let parent = runtime_dir(
-        &directory,
-        env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-    )?;
+    let runtime = if cfg!(target_os = "linux") {
+        env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    } else {
+        None
+    };
+    let parent = runtime_dir(&directory, runtime)?;
     let dir = File::open(&parent)?;
-    let path = endpoint(&dir, &name);
+    let path = endpoint(&dir, &parent, &name);
     remove_socket(&path)?;
     let socket = UnixDatagram::bind(&path)?;
     lock.set_len(0)?;
@@ -157,22 +175,37 @@ pub(crate) fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<I
 }
 
 impl Instance {
-    pub(super) fn listen(&mut self, tx: Sender<Event>) -> Result<()> {
+    pub fn listen<H: Desktop + 'static>(&mut self, tx: Sender<Event<H>>) -> Result<()> {
+        self.listen_with(move |toggle| {
+            let target = H::Target::snapshot();
+            let event = if toggle {
+                Event::TrayToggle {
+                    target,
+                    shell_press: None,
+                }
+            } else {
+                Event::Wake(target)
+            };
+            tx.send(event).is_ok()
+        })
+    }
+
+    fn listen_with(&mut self, send: impl Fn(bool) -> bool + Send + 'static) -> Result<()> {
+        if self.listener.is_some() {
+            return Err(crate::Error::Busy);
+        }
         let socket = self.socket.try_clone()?;
         self.listener = Some(thread::Builder::new().name("profile-wake".into()).spawn(
             move || {
                 let mut data = [0; 2];
                 while let Ok(n) = socket.recv(&mut data) {
-                    let event = match &data[..n] {
-                        [SHOW] => Event::Wake(Target::snapshot()),
-                        [TOGGLE] => Event::TrayToggle {
-                            target: Target::snapshot(),
-                            shell_press: None,
-                        },
-                        [] => break,
+                    let toggle = match &data[..n] {
+                        [SHOW] => false,
+                        [TOGGLE] => true,
+                        [] | [0] => break,
                         _ => continue,
                     };
-                    if tx.send(event).is_err() {
+                    if !send(toggle) {
                         break;
                     }
                 }
@@ -185,7 +218,10 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         if let Some(thread) = self.listener.take() {
+            #[cfg(target_os = "linux")]
             let _ = self.socket.shutdown(std::net::Shutdown::Read);
+            #[cfg(target_os = "macos")]
+            let _ = self.socket.send_to(&[0], &self.path);
             let _ = thread.join();
         }
         let _ = remove_socket(&self.path);
@@ -204,7 +240,7 @@ mod tests {
         fs::create_dir(&public)?;
         fs::set_permissions(&public, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
         let fallback = runtime_dir(profile.path(), Some(public))?;
-        assert_eq!(fallback, profile.path().join(".ipc"));
+        assert_eq!(fallback, ipc_dir(profile.path()));
         assert!(private(&fallback));
         assert_eq!(runtime_dir(profile.path(), None)?, fallback);
         let path = fallback.join("test.sock");
@@ -243,21 +279,22 @@ mod tests {
             acquire(&relative, false)?,
             InstanceResult::WokeExisting
         ));
-        instance.listen(tx)?;
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Ok(Event::Wake(_))
-        ));
+        instance.listen_with(move |toggle| tx.send(toggle).is_ok())?;
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(false)));
         assert!(matches!(
             acquire(&path, true)?,
             InstanceResult::WokeExisting
         ));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(true)));
         assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Ok(Event::TrayToggle { .. })
-        ));
-        assert!(matches!(
-            acquire(&dir.path().join("alias"), false)?,
+            acquire(
+                &dir.path().join(if cfg!(target_os = "macos") {
+                    "second"
+                } else {
+                    "alias"
+                }),
+                false
+            )?,
             InstanceResult::Primary(_)
         ));
         drop(instance);

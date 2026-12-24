@@ -53,7 +53,22 @@ pub fn default_root() -> Result<PathBuf> {
     Ok(base.join("dittors"))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub fn default_root() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    if exe.with_file_name("portable.flag").try_exists()? {
+        return Ok(exe.with_file_name("data"));
+    }
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| {
+            std::io::Error::new(ErrorKind::NotFound, "Set HOME to select a data directory.")
+        })?;
+    Ok(home.join("Library/Application Support/DittoRs"))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn default_root() -> Result<PathBuf> {
     Ok(".dittors".into())
 }

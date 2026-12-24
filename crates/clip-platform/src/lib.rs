@@ -6,6 +6,8 @@ pub mod geometry;
 mod host;
 mod i18n;
 mod keymap;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod unix;
 #[cfg(any(not(windows), test))]
 pub mod unsupported;
 

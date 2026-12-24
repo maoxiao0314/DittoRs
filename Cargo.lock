@@ -1129,7 +1129,6 @@ dependencies = [
  "ashpd 0.13.13",
  "async-channel",
  "async-signal",
- "blake3",
  "clip-core",
  "clip-platform",
  "futures-lite",
@@ -1172,9 +1171,12 @@ dependencies = [
 name = "clip-platform"
 version = "0.7.0"
 dependencies = [
+ "blake3",
  "clip-core",
  "raw-window-handle",
+ "rustix",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "zeroize",

@@ -16,7 +16,6 @@ categories.workspace = true
 ashpd.workspace = true
 async-channel.workspace = true
 async-signal.workspace = true
-blake3.workspace = true
 clip-core.workspace = true
 clip-platform.workspace = true
 futures-lite.workspace = true

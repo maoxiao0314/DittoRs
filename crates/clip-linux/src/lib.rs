@@ -3,7 +3,7 @@
 
 mod daemon;
 mod desktop;
-mod instance;
+use clip_platform::unix as instance;
 mod mime;
 mod selection;
 mod tray;

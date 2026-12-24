@@ -60,11 +60,24 @@ const CTRL: u8 = Modifier::Ctrl as u8;
 const ALT: u8 = Modifier::Alt as u8;
 const SHIFT: u8 = Modifier::Shift as u8;
 const META: u8 = Modifier::Meta as u8;
+const PRIMARY: u8 = Modifier::PRIMARY as u8;
+const OPTION: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
 const MODIFIERS: [(&str, u8); 4] = [
     ("Ctrl", CTRL),
-    ("Alt", ALT),
+    (OPTION, ALT),
     ("Shift", SHIFT),
-    ("Win", META),
+    (
+        if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Win"
+        },
+        META,
+    ),
 ];
 const SPECIAL: &[(&str, Key)] = &[
     ("Enter", Key::Enter),
@@ -110,10 +123,14 @@ impl Hotkey {
         let key = parts.next_back().ok_or_else(invalid)?;
         let mut modifiers = 0;
         for part in parts {
-            let &(_, mask) = MODIFIERS
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(part))
-                .ok_or_else(invalid)?;
+            let mask = match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => CTRL,
+                "alt" | "option" | "⌥" => ALT,
+                "shift" => SHIFT,
+                "win" | "cmd" | "command" | "super" | "⌘" => META,
+                "primary" => PRIMARY,
+                _ => return Err(invalid()),
+            };
             if modifiers & mask != 0 {
                 return Err(invalid());
             }
@@ -155,16 +172,12 @@ impl Hotkey {
     fn reserved(self, numbers: NumberKeys) -> bool {
         let m = self.modifiers;
         if matches!(self.key, Key::Alphanumeric(b'1'..=b'9')) {
-            return m == (CTRL | ALT)
-                || matches!(
-                    (numbers, m),
-                    (NumberKeys::Ctrl, CTRL) | (NumberKeys::Alt, ALT)
-                );
+            return m == (CTRL | ALT) || numbers.matches_modifier(self);
         }
         match self.key {
             Key::Up | Key::Down | Key::PageUp | Key::PageDown => m & !SHIFT == 0,
             Key::Home | Key::End => m & !SHIFT == CTRL,
-            Key::Alphanumeric(b'A' | b'C' | b'X' | b'V' | b'Z' | b'Y') => m == CTRL,
+            Key::Alphanumeric(b'A' | b'C' | b'X' | b'V' | b'Z' | b'Y') => m == CTRL || m == PRIMARY,
             _ => false,
         }
     }
@@ -175,6 +188,12 @@ impl FromStr for Hotkey {
     fn from_str(value: &str) -> Result<Self> {
         let key = Self::chord(value)?;
         if key.modifiers == 0
+            || (cfg!(target_os = "macos")
+                && key.modifiers & !SHIFT == META
+                && matches!(
+                    key.key,
+                    Key::Backquote | Key::Space | Key::Alphanumeric(b'V')
+                ))
             || (key.key == Key::Alphanumeric(b'V') && key.modifiers & !SHIFT == CTRL)
             || (key.modifiers == SHIFT && !matches!(key.key, Key::Function(_)))
         {
@@ -203,16 +222,43 @@ impl fmt::Display for Hotkey {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NumberKeys {
-    #[default]
+    #[cfg_attr(not(target_os = "macos"), default)]
     Ctrl,
+    #[cfg(target_os = "macos")]
+    #[default]
+    #[serde(alias = "super")]
+    Cmd,
+    #[serde(alias = "option")]
     Alt,
     Off,
 }
 
 impl NumberKeys {
+    pub fn matches_modifier(self, key: Hotkey) -> bool {
+        match self {
+            Self::Ctrl => key.modifiers == CTRL,
+            #[cfg(target_os = "macos")]
+            Self::Cmd => key.modifiers == META,
+            Self::Alt => key.modifiers == ALT,
+            Self::Off => false,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl",
+            #[cfg(target_os = "macos")]
+            Self::Cmd => "Cmd",
+            Self::Alt => OPTION,
+            Self::Off => "",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ctrl => "ctrl",
+            #[cfg(target_os = "macos")]
+            Self::Cmd => "cmd",
             Self::Alt => "alt",
             Self::Off => "off",
         }
@@ -236,6 +282,18 @@ macro_rules! shortcuts {
     };
 }
 
+const EDIT: Hotkey = if cfg!(target_os = "macos") {
+    Hotkey {
+        modifiers: META,
+        key: Key::Alphanumeric(b'E'),
+    }
+} else {
+    Hotkey {
+        modifiers: 0,
+        key: Key::Function(2),
+    }
+};
+
 shortcuts! {
     History history (CTRL,Key::Backquote) "Open history" "打开历史";
     Queue queue (CTRL|SHIFT,Key::Alphanumeric(b'G')) "Paste next in queue" "粘贴队列下一条";
@@ -243,10 +301,10 @@ shortcuts! {
     Pause pause (0,Key::Unbound) "Pause or resume monitoring" "暂停或恢复监听";
     Paste paste (0,Key::Enter) "Default paste" "默认粘贴";
     Plain plain (SHIFT,Key::Enter) "Alternate paste" "反转粘贴模式";
-    Copy copy (CTRL,Key::Enter) "Copy only" "仅复制";
+    Copy copy (PRIMARY,Key::Enter) "Copy only" "仅复制";
     AllFormats all_formats (ALT,Key::Enter) "Paste all formats" "原样粘贴";
     Reverse reverse (CTRL|SHIFT,Key::Enter) "Paste in reverse" "逆序粘贴";
-    Edit edit (0,Key::Function(2)) "Edit text" "编辑文本";
+    Edit edit (EDIT.modifiers,EDIT.key) "Edit text" "编辑文本";
     KeepOpen keep_open (CTRL|SHIFT,Key::Alphanumeric(b'K')) "Keep window open" "固定窗口";
     Preview preview (0,Key::Function(3)) "Toggle preview" "切换预览";
     Pin pin (CTRL,Key::Alphanumeric(b'T')) "Toggle pin" "切换置顶";
@@ -257,7 +315,7 @@ shortcuts! {
     QueuePanel queue_panel (CTRL|SHIFT,Key::Alphanumeric(b'Q')) "Open queue" "打开队列";
     Groups groups (CTRL,Key::Alphanumeric(b'G')) "Open groups" "打开分组";
     Vault vault (CTRL|SHIFT,Key::Alphanumeric(b'L')) "Open vault" "打开保险库";
-    Settings settings (CTRL,Key::Comma) "Open settings" "打开设置";
+    Settings settings (PRIMARY,Key::Comma) "Open settings" "打开设置";
     Next next (CTRL,Key::Alphanumeric(b'N')) "Next clip" "下一条";
     Prev prev (CTRL,Key::Alphanumeric(b'P')) "Previous clip" "上一条";
     Select select (CTRL,Key::Space) "Toggle selection" "切换选中";
@@ -414,7 +472,7 @@ impl Config {
                     Some(value) => Hotkey::chord(value)?,
                     None => action.default_key(),
                 };
-                if key.has(Modifier::Meta) {
+                if !cfg!(target_os = "macos") && key.has(Modifier::Meta) {
                     return Err(Error::Config(i18n::global_only().into()));
                 }
                 if key.modifiers & !SHIFT == 0 && !matches!(key.key, Key::Function(_) | Key::Enter)
@@ -471,7 +529,7 @@ mod tests {
         for &(name, key) in SPECIAL {
             let chord = Hotkey::from_key(name, true, true, false, false)?;
             assert_eq!(chord.key(), key);
-            assert_eq!(chord.to_string(), format!("Ctrl+Alt+{name}"));
+            assert_eq!(chord.to_string(), format!("Ctrl+{OPTION}+{name}"));
             assert_eq!(chord.to_string().parse::<Hotkey>()?, chord);
         }
         for n in 1..=24 {
@@ -484,17 +542,58 @@ mod tests {
     }
 
     #[test]
+    fn command_and_option_aliases_preserve_modifier_identity() -> Result<()> {
+        let chord = Hotkey::from_key("K", false, true, false, true)?;
+        for value in ["Cmd+Option+K", "Super+Alt+K", "⌥+⌘+K", "command+option+k"] {
+            assert_eq!(Hotkey::chord(value)?, chord);
+        }
+        assert_eq!(Hotkey::chord("Primary+K")?.modifiers, PRIMARY);
+        for value in ["Cmd+Super+K", "Win+⌘+K", "Option+Alt+K"] {
+            assert!(Hotkey::chord(value).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_bindings_round_trip_and_detect_command_conflicts() -> Result<()> {
+        let config = Config::parse("")?;
+        for (action, label) in [
+            (Shortcut::Settings, "Cmd+,"),
+            (Shortcut::Edit, "Cmd+E"),
+            (Shortcut::Copy, "Cmd+Enter"),
+        ] {
+            assert_eq!(config.shortcut(action), Some(Hotkey::chord(label)?));
+        }
+        assert_eq!(config.keymap.numbers, NumberKeys::Cmd);
+        for chord in ["Cmd+1", "Super+,", "Cmd+C"] {
+            assert!(Config::parse(&format!("[keymap]\nedit='{chord}'")).is_err());
+        }
+        for chord in ["Cmd+`", "Cmd+Space", "Cmd+V", "Cmd+Shift+V"] {
+            assert!(chord.parse::<Hotkey>().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn legacy_modifiers_keep_their_spelling_and_conflict_identity() -> Result<()> {
         let chord = "win+Alt+CTRL+shift+v".parse::<Hotkey>()?;
         assert!(chord.has(Modifier::Meta));
         assert!(chord.has(Modifier::Ctrl));
         let primary = if cfg!(target_os = "macos") {
-            "Win+K"
+            "Cmd+K"
         } else {
             "Ctrl+K"
         };
         assert!(Hotkey::chord(primary)?.has(Modifier::PRIMARY));
-        assert_eq!(chord.to_string(), "Ctrl+Alt+Shift+Win+V");
+        assert_eq!(
+            chord.to_string(),
+            if cfg!(target_os = "macos") {
+                "Ctrl+Option+Shift+Cmd+V"
+            } else {
+                "Ctrl+Alt+Shift+Win+V"
+            }
+        );
         assert!(Config::parse("hotkey='Alt+Ctrl+F8'\n[hotkeys]\nqueue='ctrl+alt+f8'").is_err());
         Ok(())
     }
