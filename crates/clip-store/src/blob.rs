@@ -132,7 +132,7 @@ impl StagedFormat {
         root: &Path,
         now: i64,
         sizes: &mut ImportBytes,
-    ) -> Result<()> {
+    ) -> Result<Option<PathBuf>> {
         let hex = self.hash.to_hex();
         sizes.raw_bytes += self.raw_size as u64;
         let known: Option<(String, i64, i64)> = db
@@ -145,14 +145,14 @@ impl StagedFormat {
             && *raw == self.raw_size as i64
             && verify(root, &self.hash, codec, self.raw_size, *stored).is_ok()
         {
-            return Ok(());
+            return Ok(None);
         }
         let storage = path(root, &self.hash, self.codec);
         let stored = self.path.metadata()?.len();
         if let Some(dir) = storage.parent() {
             fs::create_dir_all(dir)?;
         }
-        self.path.persist(storage).map_err(|error| error.error)?;
+        self.path.persist(&storage).map_err(|error| error.error)?;
         db.prepare_cached(
             "INSERT INTO blobs(hash,raw_size,stored_size,compression,created_at_ms) VALUES (?,?,?,?,?)
              ON CONFLICT(hash) DO UPDATE SET raw_size=excluded.raw_size, stored_size=excluded.stored_size, compression=excluded.compression"
@@ -166,7 +166,10 @@ impl StagedFormat {
                 sizes.plain_bytes += stored;
             }
         }
-        Ok(())
+        // Only a repair at the existing codec's path belongs to an older snapshot.
+        Ok(known
+            .is_none_or(|(codec, _, _)| codec != self.codec)
+            .then_some(storage))
     }
 }
 

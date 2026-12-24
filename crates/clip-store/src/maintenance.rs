@@ -80,7 +80,7 @@ impl Store {
         item.group_id = group;
         let pending = stage_formats(&root, &item)?;
         let saved = if as_new {
-            insert(&tx, &root, &item, pending)?.0
+            insert(&tx, &root, &item, pending, drop)?
         } else {
             tx.execute(
                 "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
@@ -95,7 +95,7 @@ impl Store {
                 ],
             )?;
             tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
-            publish_formats(&tx, &root, id, pending)?;
+            publish_formats(&tx, &root, id, pending, drop)?;
             id
         };
         tx.commit()?;

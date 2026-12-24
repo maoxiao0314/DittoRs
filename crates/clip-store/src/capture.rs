@@ -241,6 +241,9 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !current() {
+            return Err(StoreError::HistoryChanged);
+        }
         if let (Some(pixels), Some((id, captioned))) = (base, legacy) {
             tx.execute(
                 "UPDATE capture_keys SET fingerprint=? WHERE clip_id=? AND fingerprint=?",
@@ -268,6 +271,8 @@ impl Store {
                 )
                 .optional()?,
         };
+        let mut created = Vec::new();
+        let track = |path| created.push(path);
         let (id, burst_start) = if let Some((id, last)) = existing {
             let staged = same_burst(&tx, id, last, item)?;
             if staged {
@@ -275,11 +280,14 @@ impl Store {
             } else {
                 tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
             }
-            publish_formats(&tx, &root, id, pending)?;
+            publish_formats(&tx, &root, id, pending, track)?;
             refresh(&tx, id, item, staged)?;
             (id, if staged { last } else { item.created_at_ms })
         } else {
-            (insert(&tx, &root, item, pending)?.0, item.created_at_ms)
+            (
+                insert(&tx, &root, item, pending, track)?,
+                item.created_at_ms,
+            )
         };
         // Windows can report consecutive copies in one millisecond. Older IDs must
         // still sort above the newest row, without inheriting distant future dates.
@@ -305,8 +313,12 @@ impl Store {
              ON CONFLICT(singleton) DO UPDATE SET clip_id=excluded.clip_id",
             [id],
         )?;
-        // A lock or policy reload can race with acquiring the SQL write lock.
+        // SQL rollback cannot undo file publication. Remove only this capture's
+        // new objects while the immediate transaction still excludes other writers.
         if !current() {
+            for path in created {
+                std::fs::remove_file(path)?;
+            }
             return Err(StoreError::HistoryChanged);
         }
         tx.commit()?;

@@ -1571,7 +1571,65 @@ fn revoked_capture_rolls_back_when_policy_changes_during_publication() -> Result
     ));
     assert_eq!(db.reader()?.stats()?.clips, 0);
     assert!(db.latest_key()?.is_none());
-    db.gc()?;
+    assert_eq!(backup::inspect(dir.path())?.orphans, 0);
     assert_eq!(db.reader()?.stats()?.blobs, 0);
+    Ok(())
+}
+
+#[test]
+fn revoking_a_supplement_discards_only_new_files_without_gc() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let mut item = ClipItem::text("kept");
+    let id = db.capture(&item)?;
+    let original = item.formats.clone();
+    item.formats.push(ClipFormat {
+        name: "HTML Format".into(),
+        win_format_id: None,
+        priority: 0,
+        data: b"revoked representation".to_vec(),
+    });
+    let path = blob::path(
+        &dir.path().join("blobs"),
+        &blake3::hash(&item.formats[1].data),
+        "zstd",
+    );
+    let capture = PreparedCapture::new(dir.path(), Box::new(item), 1024)?;
+    let lease = blob::snapshot(&dir.path().join("blobs"))?;
+    assert!(matches!(
+        db.commit_capture(capture, || !path.exists()),
+        Err(StoreError::HistoryChanged)
+    ));
+    assert!(!path.exists());
+    assert!(db.formats(id)? == original);
+    assert_eq!(db.latest_id()?, Some(id));
+    drop(lease);
+    assert_eq!(backup::inspect(dir.path())?.orphans, 0);
+    Ok(())
+}
+
+#[test]
+fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let mut item = ClipItem::text("shared");
+    let bytes = item.formats[0].data.clone();
+    let id = db.insert_batch(std::slice::from_ref(&item))?[0];
+    let root = dir.path().join("blobs");
+    let hash = blake3::hash(&bytes);
+    let original = blob::path(&root, &hash, "zstd");
+    let raw = blob::path(&root, &hash, "raw");
+    fs::remove_file(&original)?;
+    for (name, path) in [("PNG", &raw), ("CF_UNICODETEXT", &original)] {
+        item.formats[0].name = name.into();
+        let capture = PreparedCapture::new(dir.path(), Box::new(item.clone()), 1024)?;
+        assert!(matches!(
+            db.commit_capture(capture, || !path.exists()),
+            Err(StoreError::HistoryChanged)
+        ));
+        assert!(!raw.exists());
+    }
+    assert_eq!(db.formats(id)?[0].data, bytes);
+    assert_eq!(backup::inspect(dir.path())?.orphans, 0);
     Ok(())
 }

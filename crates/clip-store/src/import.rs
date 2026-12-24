@@ -194,7 +194,7 @@ impl ImportBatch<'_> {
                 ..Default::default()
             }
         } else {
-            crate::publish_formats(&self.tx, &self.root, id, clip.formats)?
+            crate::publish_formats(&self.tx, &self.root, id, clip.formats, drop)?
         };
         self.record(row, None, Some(id))?;
         Ok(bytes)

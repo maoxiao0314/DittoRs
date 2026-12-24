@@ -172,7 +172,7 @@ impl Store {
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
             let formats = stage_formats(&root, item)?;
-            ids.push(insert(&tx, &root, item, formats)?.0);
+            ids.push(insert(&tx, &root, item, formats, drop)?);
         }
         tx.commit()?;
         Ok(ids)
@@ -231,7 +231,8 @@ fn insert(
     root: &Path,
     item: &ClipItem,
     pending: Vec<StagedFormat>,
-) -> Result<(i64, ImportBytes)> {
+    on_new: impl FnMut(PathBuf),
+) -> Result<i64> {
     if pending.is_empty() || pending.iter().any(|f| f.name.is_empty()) {
         return Err(StoreError::InvalidClip);
     }
@@ -244,7 +245,8 @@ fn insert(
         bytes,
         index::staged(item, &pending)?,
     )?;
-    Ok((id, publish_formats(db, root, id, pending)?))
+    publish_formats(db, root, id, pending, on_new)?;
+    Ok(id)
 }
 
 fn insert_row(
@@ -336,6 +338,7 @@ fn publish_formats(
     root: &Path,
     id: i64,
     pending: Vec<StagedFormat>,
+    mut on_new: impl FnMut(PathBuf),
 ) -> Result<ImportBytes> {
     let mut formats = db.prepare_cached(
         "INSERT INTO clip_formats(clip_id, format_name, win_format_id, blob_hash, raw_size, priority)
@@ -347,7 +350,9 @@ fn publish_formats(
         let hash = format.hash.to_hex();
         let name = format.name.clone();
         let (win_id, size, priority) = (format.win_format_id, format.raw_size, format.priority);
-        format.publish(db, root, now, &mut sizes)?;
+        if let Some(path) = format.publish(db, root, now, &mut sizes)? {
+            on_new(path);
+        }
         formats.execute(params![
             id,
             name,
