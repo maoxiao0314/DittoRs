@@ -256,7 +256,7 @@ impl Writer {
                     return Ok(None);
                 }
                 Job::Latest(loader, mut request) => {
-                    if std::mem::take(&mut self.capture_failed) {
+                    if self.capture_failed {
                         request.failure(clip_win32::Error::Invalid(t::dependency_failed()))
                     } else {
                         match db.latest_key() {
@@ -585,6 +585,54 @@ mod tests {
                 .len(),
             10
         );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_capture_blocks_repeated_latest_pastes_until_a_new_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        db.insert_batch(&[ClipItem::text("previous")])?;
+        let (ui, events) = async_channel::unbounded();
+        let loader = Loader::start(&db, ui.clone())?;
+        let mut writer = Writer {
+            capture_failed: false,
+            ui,
+            active: HashMap::new(),
+            bind: Box::new(|_, _| Ok(())),
+        };
+        let latest = |number| {
+            let request = replay::Writes::default().request(
+                number,
+                Source::Latest,
+                Paste::new(PasteMode::PlainText),
+                String::new(),
+            );
+            Job::Latest(loader.clone(), request)
+        };
+        writer.process(
+            &mut db,
+            Job::Capture(Err(clip_store::StoreError::InvalidBlob), None),
+        );
+        assert!(matches!(events.recv_blocking()?, Message::Error(_)));
+        for number in [1, 2] {
+            writer.process(&mut db, latest(number));
+            assert!(matches!(
+                events.recv_blocking()?,
+                Message::Loaded { operation, item: Err(_), .. } if operation == number
+            ));
+        }
+        let capture = PreparedCapture::new(dir.path(), Box::new(ClipItem::text("current")), 1024)?;
+        writer.process(&mut db, Job::Capture(Ok(Box::new(capture)), None));
+        assert!(matches!(
+            events.recv_blocking()?,
+            Message::Captured(_, false)
+        ));
+        writer.process(&mut db, latest(3));
+        assert!(matches!(
+            events.recv_blocking()?,
+            Message::Loaded { operation: 3, item: Ok(item), .. } if item.preview_text == "current"
+        ));
         Ok(())
     }
 

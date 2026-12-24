@@ -203,7 +203,7 @@ impl Drop for CapturePermit {
 
 pub(crate) type CaptureSink = Box<dyn Fn(Captured) -> bool + Send>;
 
-type Barrier = Box<dyn FnOnce() -> bool + Send>;
+type Barrier = Box<dyn FnOnce(Result<()>) -> bool + Send>;
 
 pub(crate) enum Work {
     DropFiles(FileDrop),
@@ -441,7 +441,7 @@ impl Worker<'_> {
                                 self.classify(snapshot, &sink, &secrets)
                             }
                             Delivery::Barrier(submit) => {
-                                self.stopping.load(Ordering::Acquire) || submit()
+                                self.stopping.load(Ordering::Acquire) || submit(Ok(()))
                             }
                         };
                         if !accepted {
@@ -478,6 +478,7 @@ impl Worker<'_> {
         let budget = &self.gate.0.budget;
         let mut last = None;
         let mut retry: Option<Retry> = None;
+        let mut read_failed = false;
         loop {
             if retry
                 .as_ref()
@@ -517,7 +518,14 @@ impl Worker<'_> {
                     continue;
                 }
                 Work::AfterCaptures(submit) => {
-                    if snapshots.send(Delivery::Barrier(submit)).is_err() {
+                    // The clipboard sequence already names the unread clip. A replay
+                    // of the preceding row could otherwise pass the sequence guard.
+                    if retry.is_some() || read_failed {
+                        if !submit(Err(crate::Error::Invalid(i18n::paste_changed()))) {
+                            let _ = self.events.send(Event::Stopped);
+                            break;
+                        }
+                    } else if snapshots.send(Delivery::Barrier(submit)).is_err() {
                         break;
                     }
                     continue;
@@ -554,6 +562,7 @@ impl Worker<'_> {
                         });
                         continue;
                     };
+                    read_failed = false;
                     match read(&config.policy, &writes, last, sequence) {
                         Ok((seq, Capture::Item(item))) => {
                             last = Some(seq);
@@ -591,7 +600,10 @@ impl Worker<'_> {
                             });
                             continue;
                         }
-                        Ok((_, Capture::Empty(_))) => Event::Ignored("empty_or_unavailable"),
+                        Ok((_, Capture::Empty(_))) => {
+                            read_failed = true;
+                            Event::Ignored("empty_or_unavailable")
+                        }
                         Ok((_, Capture::Own)) => continue,
                         Err(crate::Error::Busy) if !recheck => {
                             retry = Some(Retry {
@@ -603,7 +615,10 @@ impl Worker<'_> {
                             });
                             continue;
                         }
-                        Err(e) => Event::Warning(e),
+                        Err(e) => {
+                            read_failed = true;
+                            Event::Warning(e)
+                        }
                     }
                 }
                 Work::Copy { content, sequence } => {
@@ -635,6 +650,7 @@ impl Worker<'_> {
                                 let _ = self.events.send(Event::Ignored("capture_backpressure"));
                             }
                             last = Some(seq);
+                            read_failed = false;
                             Event::Copied
                         }
                         Err(e) => Event::Warning(e),
@@ -663,6 +679,7 @@ impl Worker<'_> {
                                 let _ = self.events.send(Event::Ignored("capture_backpressure"));
                             }
                             last = Some(sequence);
+                            read_failed = false;
                             Ok(sequence)
                         },
                         || {
@@ -823,9 +840,9 @@ mod tests {
     fn blocked_classifier_preserves_order_and_does_not_block_control() {
         let (tx, rx) = channel();
         let (events, output) = channel();
-        let (submit, order) = channel();
+        let (submit, order) = channel::<usize>();
         let (release, wait) = channel();
-        let barrier = submit.clone();
+        let (barrier, ready) = channel();
         let mut calls = 0;
         thread::scope(|scope| {
             scope.spawn(move || {
@@ -836,8 +853,8 @@ mod tests {
                     })
                     .unwrap();
                 }
-                tx.send(Work::AfterCaptures(Box::new(move || {
-                    barrier.send(0).is_ok()
+                tx.send(Work::AfterCaptures(Box::new(move |result| {
+                    barrier.send(result.is_ok()).is_ok()
                 })))
                 .unwrap();
                 // Invalid owner fails before opening the clipboard.
@@ -855,6 +872,7 @@ mod tests {
                     output.recv_timeout(Duration::from_secs(5)),
                     Ok(Event::Warning(crate::Error::Invalid(_)))
                 ));
+                assert_eq!(ready.recv_timeout(Duration::from_secs(5)), Ok(false));
                 release.send(()).unwrap();
             });
             let wait = std::cell::Cell::new(Some(wait));
@@ -889,7 +907,7 @@ mod tests {
         assert_eq!(calls, MAX_CAPTURES);
         assert_eq!(
             order.into_iter().collect::<Vec<_>>(),
-            (1..=MAX_CAPTURES).chain([0]).collect::<Vec<_>>()
+            (1..=MAX_CAPTURES).collect::<Vec<_>>()
         );
     }
 
@@ -1025,6 +1043,65 @@ mod tests {
             assert_eq!(item.preview_text, format!("sample-{sequence}"));
         }
         assert!(output.try_recv().is_err());
+    }
+
+    #[test]
+    fn latest_paste_rejects_unread_clipboard_then_waits_for_recovered_capture() {
+        for initial in [
+            Err(crate::Error::Busy),
+            Err(crate::Error::Invalid(i18n::privacy_markers())),
+            Ok((2, Capture::Empty(Duration::from_secs(10)))),
+        ] {
+            let (tx, rx) = channel();
+            let (events, _output) = channel();
+            let (submit, order) = channel();
+            let barrier = || {
+                let submit = submit.clone();
+                Work::AfterCaptures(Box::new(move |result| {
+                    submit
+                        .send(if result.is_ok() { "latest" } else { "refused" })
+                        .is_ok()
+                }))
+            };
+            let change = || Work::Changed {
+                sequence: 2,
+                generation: 0,
+            };
+            for command in [
+                change(),
+                barrier(),
+                barrier(),
+                change(),
+                barrier(),
+                Work::Stop,
+            ] {
+                tx.send(command).unwrap();
+            }
+            let mut first = Some(initial);
+            let captured = submit.clone();
+            Worker {
+                announce_paste: false,
+                owner: 0,
+                events,
+                stopping: &AtomicBool::new(false),
+                gate: CaptureGate::default(),
+            }
+            .run(
+                Config::default(),
+                rx,
+                Some(Box::new(move |_| captured.send("captured").is_ok())),
+                |_, _, _, seq| {
+                    if let Some(result) = first.take() {
+                        return result;
+                    }
+                    Ok((seq, Capture::Item(Box::new(ClipItem::text("new")))))
+                },
+            );
+            assert_eq!(
+                order.try_iter().collect::<Vec<_>>(),
+                ["refused", "refused", "captured", "latest"]
+            );
+        }
     }
 
     #[test]

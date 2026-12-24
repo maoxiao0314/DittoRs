@@ -264,9 +264,12 @@ impl Daemon {
         self.gate.invalidate();
     }
 
-    /// Enqueue a command after all previously accepted snapshots have been
-    /// classified and handed off. Returning false stops the service.
-    pub fn after_captures(&self, submit: impl FnOnce() -> bool + Send + 'static) -> Result<()> {
+    /// Called after accepted snapshots are handed off, or immediately with an
+    /// error if a read is unresolved. Never block on error. False stops the service.
+    pub fn after_captures(
+        &self,
+        submit: impl FnOnce(Result<()>) -> bool + Send + 'static,
+    ) -> Result<()> {
         self.commands
             .send(Work::AfterCaptures(Box::new(submit)))
             .map_err(|_| Error::Stopped)

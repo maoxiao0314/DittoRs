@@ -1047,9 +1047,10 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     }),
                 );
                 if latest {
-                    let (stage, loader) = (stage.clone(), loader.clone());
-                    daemon.after_captures(move || {
-                        stage.send(Stage::Latest(loader, request)).is_ok()
+                    let (stage, loader, ui) = (stage.clone(), loader.clone(), ui.clone());
+                    daemon.after_captures(move |result| match result {
+                        Ok(()) => stage.send(Stage::Latest(loader, request)).is_ok(),
+                        Err(error) => ui.try_send(request.failure(error)).is_ok(),
                     })?;
                 } else {
                     loader.send(request, &ui);
