@@ -358,10 +358,12 @@ fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn unix_profile_precedence_is_explicit_env_portable_then_desktop_default() {
-    let tmp = tempfile::tempdir().unwrap();
+    // A concurrent fork can inherit a copy's writable descriptor and make exec fail with ETXTBSY.
+    let binary = std::path::PathBuf::from(cli().get_program());
+    let tmp = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
     let root = tmp.path();
     let exe = root.join("dittors-cli");
-    std::fs::copy(cli().get_program(), &exe).unwrap();
+    std::fs::hard_link(binary, &exe).unwrap();
     let check = |env: &[(&str, &str)], args: &[&str], expected: &str| {
         let mut cmd = Command::new(&exe);
         cmd.env_clear().current_dir(root).env("HOME", root);
