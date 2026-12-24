@@ -97,6 +97,11 @@ fn action_button(label: &'static str, style: ButtonStyle, cx: &App) -> Stateful<
         .child(label)
 }
 
+enum Choice {
+    Paste(Option<usize>, Paste),
+    Enqueue,
+}
+
 pub struct QuickPasteWindow {
     pub config: clip_win32::Config,
     regions: regions::Regions,
@@ -125,7 +130,6 @@ pub struct QuickPasteWindow {
     queue_cursor: usize,
     queue_panel: bool,
     queue_scroll: UniformListScrollHandle,
-    pending_enqueue: bool,
     selection_dispatched: bool,
     active: bool,
     pub keep_open: bool,
@@ -143,7 +147,7 @@ pub struct QuickPasteWindow {
     version: u64,
     pages: VecDeque<Page>,
     pending: HashSet<usize>,
-    pending_choice: Option<(Option<usize>, Paste)>,
+    pending_choice: Option<Choice>,
     next_cursor: Option<(Cursor, bool)>,
     total: usize,
     exact: bool,
@@ -261,7 +265,6 @@ impl QuickPasteWindow {
             queue_cursor: 0,
             queue_panel: false,
             queue_scroll: UniformListScrollHandle::new(),
-            pending_enqueue: false,
             selection_dispatched: false,
             active: false,
             keep_open: false,
@@ -548,27 +551,42 @@ impl QuickPasteWindow {
             self.search.prioritize_total(self.version, false);
         }
         self.pending_choice = None;
-        self.pending_enqueue = false;
     }
 
-    fn choose(&mut self, target: Option<usize>, paste: Paste) {
+    fn choose(&mut self, choice: Choice) {
         if self.replacing() || self.selection.waiting || self.deferred_cursor.is_some() {
-            self.pending_choice = Some((target, paste));
+            self.pending_choice = Some(choice);
             return;
         }
-        let index = target.unwrap_or(self.selected);
+        let index = match choice {
+            Choice::Paste(Some(index), _) => index,
+            _ => self.selected,
+        };
         let ids = if !self.selection.ids.is_empty() {
             self.selection.ids.clone()
         } else if let Some(item) = self.get(index) {
             vec![item.replay]
         } else {
             if index < self.total {
-                self.pending_choice = Some((Some(index), paste));
+                self.pending_choice = Some(choice);
                 self.request(index / PAGE * PAGE);
             }
             return;
         };
-        self.send_selection(Message::Choose(ids, paste));
+        match choice {
+            Choice::Paste(_, paste) => self.send_selection(Message::Choose(ids, paste)),
+            Choice::Enqueue => {
+                let _ = self.ui.try_send(Message::Enqueue(ids));
+            }
+        }
+    }
+
+    fn resume_choice(&mut self) {
+        if let Some(choice) = self.pending_choice.take()
+            && !self.panel_open()
+        {
+            self.choose(choice);
+        }
     }
 
     fn extend(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -585,6 +603,7 @@ impl QuickPasteWindow {
             },
         ) {
             self.selection.waiting = false;
+            self.cancel_actions();
             self.warn(t::search_stopped().into(), cx);
         }
         cx.notify();
@@ -602,18 +621,10 @@ impl QuickPasteWindow {
         }
         self.selection.waiting = false;
         self.regions.selection(cx);
-        let enqueue = std::mem::take(&mut self.pending_enqueue);
         match ids {
             Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
                 self.selection.replace(ids);
-                if enqueue {
-                    let _ = self.ui.try_send(Message::Enqueue(self.ids()));
-                }
-                if let Some((index, paste)) = self.pending_choice.take()
-                    && !self.panel_open()
-                {
-                    self.choose(index, paste);
-                }
+                self.resume_choice();
             }
             Err(e) if !matches!(e, clip_store::StoreError::HistoryChanged) => {
                 self.selection.clear(self.selected);
@@ -645,7 +656,7 @@ impl QuickPasteWindow {
             self.selection.clear(index);
             if (self.config.single_click && count == 1) || (!self.config.single_click && count == 2)
             {
-                self.choose(Some(index), Paste::new(PasteMode::Original));
+                self.choose(Choice::Paste(Some(index), Paste::new(PasteMode::Original)));
             }
         }
         cx.notify();
@@ -712,32 +723,11 @@ impl QuickPasteWindow {
             self.hovered = None;
             self.regions.list(cx);
         }
-        if matches!(command, Move(..) | PageBy(..) | Select | Choose(Some(_), _)) {
-            self.cancel_selection();
-        }
+        // A delayed cursor still points at the previous row. Only paste and
+        // enqueue can wait for the destination's identities.
         let deferred = self.deferred_cursor;
-        if matches!(command, Choose(None, _)) {
-            self.pending_choice = None;
-            self.pending_enqueue = false;
-        } else {
-            self.cancel_actions();
-        }
-        if self.debounce.task.is_some() && matches!(command, Move(..) | PageBy(..) | Choose(..)) {
-            self.reload(cx);
-        }
-        if self.replacing() {
-            if let Choose(index, paste) = command {
-                if self.next_cursor.is_some() {
-                    if index.is_some() {
-                        self.next_cursor = Some((Cursor::Index(0), false));
-                    }
-                    self.choose(index, paste);
-                } else if let Some(row) = self.display_row(index.unwrap_or(self.selected)) {
-                    self.send_selection(Message::Choose(vec![row.replay], paste));
-                }
-                return;
-            }
-            if matches!(
+        if (self.replacing() || deferred.is_some())
+            && matches!(
                 command,
                 Select
                     | Menu
@@ -754,8 +744,43 @@ impl QuickPasteWindow {
                     | PinImage
                     | Ocr
                     | CopyOcr
-                    | QueueAdd
-            ) {
+            )
+        {
+            self.pending_choice = None;
+            if deferred.is_some() {
+                self.status(t::loading().into(), cx);
+            }
+            return;
+        }
+        if matches!(command, Move(..) | PageBy(..) | Select | Choose(Some(_), _)) {
+            self.cancel_selection();
+        }
+        if matches!(command, Choose(None, _) | QueueAdd) {
+            self.pending_choice = None;
+        } else {
+            self.cancel_actions();
+        }
+        if self.debounce.task.is_some()
+            && matches!(command, Move(..) | PageBy(..) | Choose(..) | QueueAdd)
+        {
+            self.reload(cx);
+        }
+        if self.replacing() {
+            if let Choose(index, paste) = command {
+                if self.next_cursor.is_some() {
+                    if index.is_some() {
+                        self.next_cursor = Some((Cursor::Index(0), false));
+                    }
+                    self.choose(Choice::Paste(index, paste));
+                } else if let Some(row) = self.display_row(index.unwrap_or(self.selected)) {
+                    self.send_selection(Message::Choose(vec![row.replay], paste));
+                }
+                return;
+            }
+            if command == QueueAdd {
+                if self.next_cursor.is_some() {
+                    self.choose(Choice::Enqueue);
+                }
                 return;
             }
         }
@@ -798,7 +823,7 @@ impl QuickPasteWindow {
                 if let Some(i) = index {
                     self.selection.clear(i);
                 }
-                self.choose(index, paste);
+                self.choose(Choice::Paste(index, paste));
                 return;
             }
             Groups => return self.menu(MenuKind::Browse, window, cx),
@@ -862,12 +887,10 @@ impl QuickPasteWindow {
                 return;
             }
             QueueAdd => {
-                if self.selection.waiting {
-                    self.pending_enqueue = true;
-                } else if id.is_some() || !self.selection.ids.is_empty() {
-                    let _ = self.ui.try_send(Message::Enqueue(self.ids()));
-                } else {
+                if self.total == 0 {
                     self.warn(t::select_queue().into(), cx);
+                } else {
+                    self.choose(Choice::Enqueue);
                 }
                 return;
             }

@@ -1,4 +1,4 @@
-use super::{Edit, Message, QuickPasteWindow};
+use super::{Choice, Edit, Message, QuickPasteWindow};
 use crate::history::{self, History};
 use clip_core::{
     i18n::Language,
@@ -172,6 +172,14 @@ async fn exercise(
                 v.receive_total(version.wrapping_sub(1), Ok(1), cx);
                 assert!(!v.exact);
             });
+            // Until the destination is known the old row cannot be queued or edited.
+            press("ctrl-end", cx)?;
+            press("ctrl-q", cx)?;
+            assert!(events.is_empty(), "queued the old row before counting");
+            press("ctrl-t", cx)?;
+            assert!(events.is_empty(), "pinned the old row before counting");
+            assert!(view.read_with(cx, |v, _| v.pending_choice.is_none() && !v.has_selection()));
+            press("ctrl-home", cx)?;
             // A failed count revokes the pending range but leaves known IDs usable.
             press("ctrl-shift-end", cx)?;
             press("enter", cx)?;
@@ -187,7 +195,14 @@ async fn exercise(
             let Message::Page(version, result) = events.recv().await? else {
                 return Err(io::Error::other("expected a refreshed page").into());
             };
+            // Navigation and queueing can both arrive before the first page.
+            press("ctrl-shift-end", cx)?;
+            press("ctrl-q", cx)?;
             view.update(cx, |v, cx| v.receive(version, result, cx));
+            assert!(
+                view.read_with(cx, |v, _| matches!(v.pending_choice, Some(Choice::Enqueue))
+                    && !v.has_selection())
+            );
             let Message::Total(generation, fresh) = events.recv().await? else {
                 return Err(io::Error::other("expected a refreshed total").into());
             };
@@ -214,20 +229,62 @@ async fn exercise(
             );
             press("ctrl-home", cx)?;
             assert!(matches!(events.try_recv()?, Message::CancelSelection));
-            // Resolve the range only once its identities, including the tail, are bound.
-            press("ctrl-shift-end", cx)?;
-            press("enter", cx)?;
-            let Message::Range(v, ticket, keys) = events.recv().await? else {
-                return Err(io::Error::other("expected the full range").into());
+            // Withhold the total again. A range must supply all identities before
+            // enqueue or paste, even if the destination page is already cached.
+            for enqueue in [true, false] {
+                view.update(cx, |v, _| {
+                    v.exact = false;
+                    v.total = history::PAGE + 1;
+                });
+                press("ctrl-shift-end", cx)?;
+                press("ctrl-q", cx)?;
+                if !enqueue {
+                    press("enter", cx)?;
+                }
+                assert!(events.is_empty());
+                view.update(cx, |v, cx| v.receive_total(version, Ok(total), cx));
+                let Message::Range(v, ticket, keys) = events.recv().await? else {
+                    return Err(io::Error::other("expected the full range").into());
+                };
+                let keys = keys?;
+                assert_eq!(keys.len(), total);
+                assert_eq!(keys.last(), Some(&last));
+                assert!(events.is_empty());
+                view.update(cx, |view, cx| view.range(v, ticket, Ok(keys.clone()), cx));
+                match events.try_recv()? {
+                    Message::Enqueue(rows) if enqueue => assert_eq!(rows, keys),
+                    Message::Choose(rows, _) if !enqueue => assert_eq!(rows, keys),
+                    _ => return Err(io::Error::other("wrong pending action").into()),
+                }
+                press("ctrl-home", cx)?;
+                if !enqueue {
+                    assert!(matches!(events.try_recv()?, Message::CancelSelection));
+                }
+            }
+            // A known offset without its page is not yet a queueable identity.
+            view.update(cx, |v, _| v.pages.retain(|page| page.offset == 0));
+            press("ctrl-end", cx)?;
+            press("ctrl-q", cx)?;
+            let Message::Page(v, tail) = events.recv().await? else {
+                return Err(io::Error::other("expected a page before enqueue").into());
             };
-            let keys = keys?;
-            assert_eq!(keys.len(), total);
-            assert_eq!(keys.last(), Some(&last));
             assert!(events.is_empty());
-            view.update(cx, |view, cx| view.range(v, ticket, Ok(keys.clone()), cx));
-            assert!(matches!(events.try_recv()?, Message::Choose(rows, _) if rows == keys));
+            view.update(cx, |view, cx| {
+                let preview = view.preview_open;
+                view.preview_open = true;
+                let first = view.get(0).unwrap().id;
+                view.hover_row(0, first, cx);
+                assert!(
+                    view.hover_task.is_none(),
+                    "hover could redirect the queued row"
+                );
+                view.receive(v, tail, cx);
+                view.hover_row(0, first, cx);
+                assert!(view.hover_task.take().is_some());
+                view.preview_open = preview;
+            });
+            assert!(matches!(events.try_recv()?, Message::Enqueue(rows) if rows == [last]));
             press("ctrl-home", cx)?;
-            assert!(matches!(events.try_recv()?, Message::CancelSelection));
             handle.update(cx, |_, window, cx| {
                 let reduced = cx.reduce_motion();
                 cx.set_reduce_motion(false);
@@ -421,13 +478,12 @@ async fn exercise(
     view.update(cx, |v, cx| v.receive(version, result, cx));
     handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
-            v.pending_choice = Some((
+            v.pending_choice = Some(Choice::Paste(
                 Some(1),
                 history::Paste::new(clip_win32::PasteMode::Original),
             ));
-            v.pending_enqueue = true;
             v.prompt(super::Field::Remove(ids[1]), String::new(), window, cx);
-            assert!(v.pending_choice.is_none() && !v.pending_enqueue);
+            assert!(v.pending_choice.is_none());
             assert!(!v.should_hide_on_blur(false));
         });
         window.draw(cx).clear(cx);
@@ -920,10 +976,10 @@ async fn exercise(
         v.receive(version, Err(clip_store::StoreError::InvalidBlob), cx);
         assert_ne!(v.version, version);
         assert!(v.ids().is_empty() && v.get(v.selected).is_none());
-        v.choose(
+        v.choose(Choice::Paste(
             Some(0),
             history::Paste::new(clip_win32::PasteMode::Original),
-        );
+        ));
         assert!(events.is_empty(), "an invisible row must never be pasted");
     });
     for expected in ["pin:true", ""] {

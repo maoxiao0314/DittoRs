@@ -159,6 +159,7 @@ impl QuickPasteWindow {
             && !self.search.request(self.version, &self.filter, read)
         {
             self.pending.remove(&offset);
+            self.cancel_actions();
             self.clear_rows();
             self.search_error = Some(SearchError::Stopped);
         }
@@ -167,16 +168,17 @@ impl QuickPasteWindow {
     pub(super) fn move_to(&mut self, target: Cursor, extend: bool, cx: &mut Context<Self>) {
         let Some(index) = target.resolve(self.total, self.exact) else {
             // The final slot is a loading indicator, never an actionable offset.
-            if matches!(target, Cursor::FromEnd(_)) {
-                if self.count_failed {
-                    self.warn(t::popup::count_failed().into(), cx);
-                    return;
-                }
+            let from_end = matches!(target, Cursor::FromEnd(_));
+            if from_end && self.count_failed {
+                self.warn(t::popup::count_failed().into(), cx);
+                return;
+            }
+            self.deferred_cursor = Some((target, extend));
+            if from_end {
                 self.search.prioritize_total(self.version, true);
             } else {
                 self.request(self.total.saturating_sub(1));
             }
-            self.deferred_cursor = Some((target, extend));
             return;
         };
         if extend && self.total > 0 {
@@ -197,13 +199,7 @@ impl QuickPasteWindow {
         if let Some((target, extend)) = self.deferred_cursor.take() {
             self.move_to(target, extend, cx);
         }
-        if !self.selection.waiting
-            && self.deferred_cursor.is_none()
-            && let Some((index, paste)) = self.pending_choice.take()
-            && !self.panel_open()
-        {
-            self.choose(index, paste);
-        }
+        self.resume_choice();
     }
 
     pub(super) fn history_changed(&mut self, cx: &mut Context<Self>) {

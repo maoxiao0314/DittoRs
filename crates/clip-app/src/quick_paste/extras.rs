@@ -14,6 +14,8 @@ impl QuickPasteWindow {
             && self.preview_open
             && self.wheel.is_none()
             && self.burst.is_none()
+            && self.pending_choice.is_none()
+            && self.deferred_cursor.is_none()
             && !self.interacting()
     }
 
