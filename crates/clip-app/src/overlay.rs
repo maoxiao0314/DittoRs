@@ -11,6 +11,22 @@ use gpui_kit::{
 
 use crate::{Message, native_popup};
 
+pub(super) fn history_options(base: (u32, u32), preview: bool) -> WindowOptions {
+    let (width, height) = clip_platform::geometry::logical_size(base, preview);
+    let options = popup_options(width as f32, height as f32);
+    #[cfg(target_os = "linux")]
+    if crate::Host::wayland() {
+        let (w, h) =
+            clip_platform::geometry::logical_size(clip_platform::Config::MIN_SIZE, preview);
+        return WindowOptions {
+            is_resizable: true,
+            window_min_size: Some(size(px(w as f32), px(h as f32))),
+            ..options
+        };
+    }
+    options
+}
+
 pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
     WindowOptions {
         #[cfg(target_os = "linux")]

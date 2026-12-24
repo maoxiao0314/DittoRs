@@ -86,34 +86,47 @@ async fn exercise(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let (handle, view) = opening.await?;
+    let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
+    popup.prepare((640, 480))?;
     let check_grip = |enabled: bool, cx: &mut AsyncApp| -> Result<()> {
         use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
         handle.update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
             let bounds = window.viewport_size();
-            let position = point(bounds.width - px(9.), bounds.height - px(9.));
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            view.update(cx, |v, _| {
-                assert_eq!(v.resizing.take().is_some(), enabled);
-                if !enabled {
-                    assert!(v.queue_panel || v.panel.is_some());
-                }
-            });
-            window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
+            for edge in clip_platform::geometry::Edge::ALL {
+                let (x, y) = edge.axes();
+                let axis = |direction, extent: gpui_kit::Pixels| match direction {
+                    -1 => px(3.),
+                    1 => extent - px(3.),
+                    _ => extent / 2.,
+                };
+                let position = point(axis(x, bounds.width), axis(y, bounds.height));
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                view.update(cx, |v, _| {
+                    assert_eq!(
+                        v.resizing.take().map(|drag| drag.edge),
+                        enabled.then_some(edge)
+                    );
+                    if !enabled {
+                        assert!(v.queue_panel || v.panel.is_some());
+                    }
+                });
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
         })?;
         Ok(())
     };
@@ -292,7 +305,7 @@ async fn exercise(
                 window.draw(cx).clear(cx);
                 use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
                 let bounds = window.viewport_size();
-                let grip = point(bounds.width - px(9.), bounds.height - px(9.));
+                let grip = point(bounds.width - px(3.), bounds.height - px(3.));
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
                         button: MouseButton::Left,
@@ -540,7 +553,6 @@ async fn exercise(
     assert!(view.read_with(cx, |v, _| v.text_edit.is_none()));
     cancelled.closed().await;
 
-    let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
     for (key, as_new) in [("ctrl-s", false), ("ctrl-shift-s", true)] {
         press("f2", cx)?;
         let Message::Edit(Edit::ReadText(id, reply)) = events.try_recv()? else {
@@ -1065,6 +1077,11 @@ async fn exercise(
             })?;
         }
     }
+    crate::Host::check_frame_and_close(popup)?;
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|message| matches!(message, Message::System(crate::Event::Stopped)))
+    );
     Ok(())
 }
 

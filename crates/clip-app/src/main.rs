@@ -482,7 +482,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     let mut preview = config.preview;
     let mut base_size = config.popup_size();
     let (width, height) = logical_size(base_size, preview);
-    let options = overlay::popup_options(width as f32, height as f32);
+    let options = overlay::history_options(base_size, preview);
     let actions = ui.clone();
     let initial = config.clone();
     let (handle, view) = cx
@@ -1032,8 +1032,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 // keeping the history, active search and in-memory editor in the same entity.
                 #[cfg(target_os = "linux")]
                 if unmounted {
-                    let (width, height) = logical_size(config.popup_size(), preview);
-                    let options = overlay::popup_options(width as f32, height as f32);
+                    let options = overlay::history_options(config.popup_size(), preview);
                     let current = view.clone();
                     handle = cx
                         .update(|cx| {

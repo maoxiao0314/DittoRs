@@ -144,6 +144,8 @@ pub struct QuickPasteWindow {
     preview: Option<Box<crate::preview::Preview>>,
     original: bool,
     resizing: Option<resize::Drag>,
+    #[cfg(target_os = "linux")]
+    configure: Option<Subscription>,
     drag_source: Option<(ReplayKey, Point<Pixels>)>,
     notice: Option<String>,
     version: u64,
@@ -219,6 +221,8 @@ impl QuickPasteWindow {
             preview: None,
             original: false,
             resizing: None,
+            #[cfg(target_os = "linux")]
+            configure: None,
             drag_source: None,
             notice: None,
             version: 0,
@@ -304,6 +308,9 @@ impl QuickPasteWindow {
         });
         let close = ui.clone();
         window.on_window_should_close(cx, move |_, _| {
+            #[cfg(windows)]
+            let _ = close.try_send(Message::System(clip_platform::Event::Stopped));
+            #[cfg(not(windows))]
             let _ = close.try_send(Message::Escape);
             false
         });

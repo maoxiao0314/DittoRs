@@ -123,6 +123,7 @@ pub trait Desktop: Platform<Daemon: Clipboard<Self>> {
 #[cfg(feature = "test-support")]
 pub trait DesktopTest: Desktop {
     fn process_sample() -> std::io::Result<String>;
+    fn check_frame_and_close(popup: Self::Popup) -> Result<()>;
     fn simulate_dpi(popup: Self::Popup, dpi: u16, preview: bool) -> Result<(i32, i32)>;
 }
 

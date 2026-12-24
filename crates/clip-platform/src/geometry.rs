@@ -113,6 +113,67 @@ pub fn placement(
     clamp(origin, work, width, height)
 }
 
+pub const RESIZE_BAND: u32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Edge {
+    pub fn axes(self) -> (i32, i32) {
+        match self {
+            Self::TopLeft => (-1, -1),
+            Self::Top => (0, -1),
+            Self::TopRight => (1, -1),
+            Self::Left => (-1, 0),
+            Self::Right => (1, 0),
+            Self::BottomLeft => (-1, 1),
+            Self::Bottom => (0, 1),
+            Self::BottomRight => (1, 1),
+        }
+    }
+
+    pub fn hit(rect: Rect, point: Point, dpi: u32) -> Option<Self> {
+        if !(rect.left..rect.right).contains(&point.x)
+            || !(rect.top..rect.bottom).contains(&point.y)
+        {
+            return None;
+        }
+        let band = scaled(RESIZE_BAND, dpi);
+        let axis = |start: i32, pos: i32, end: i32| {
+            if pos < start.saturating_add(band) {
+                -1
+            } else if pos >= end.saturating_sub(band) {
+                1
+            } else {
+                0
+            }
+        };
+        let x = axis(rect.left, point.x, rect.right);
+        let y = axis(rect.top, point.y, rect.bottom);
+        Self::ALL.into_iter().find(|edge| edge.axes() == (x, y))
+    }
+
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::Top,
+        Self::TopRight,
+        Self::Left,
+        Self::Right,
+        Self::BottomLeft,
+        Self::Bottom,
+        Self::BottomRight,
+    ];
+}
+
 /// Geometry sampled once on mouse-down. Native positioning stays in device pixels.
 pub struct ResizeFrame {
     rect: Rect,
@@ -124,6 +185,8 @@ pub struct ResizeFrame {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeResize {
+    /// The DPI that produced the physical placement, even if the screen changes mid-drag.
+    pub dpi: u32,
     pub outer: Placement,
     pub logical: (u32, u32),
 }
@@ -145,7 +208,8 @@ impl ResizeFrame {
         }
     }
 
-    pub fn drag(&self, dx: i32, dy: i32) -> NativeResize {
+    pub fn drag(&self, edge: Edge, dx: i32, dy: i32, released: bool) -> NativeResize {
+        let (x, y) = edge.axes();
         let r = self.rect;
         let dpi = self.dpi;
         let axis =
@@ -161,19 +225,26 @@ impl ResizeFrame {
                 let logical = (i64::from(physical) * i64::from(BASE_DPI) + i64::from(dpi / 2))
                     / i64::from(dpi);
                 let logical = (logical as u32).saturating_sub(extra).clamp(min, max);
-                (
-                    physical,
-                    if changed {
-                        logical
-                    } else {
-                        preferred.unwrap_or(logical)
-                    },
-                )
+                if !changed {
+                    return (physical, preferred.unwrap_or(logical));
+                }
+                // Snap once on release, so reopening at fractional scale reproduces
+                // the same outer size without quantizing intermediate pointer moves.
+                let physical = if released {
+                    scaled(logical + extra, dpi).min(high)
+                } else {
+                    physical
+                };
+                (physical, logical)
             };
         let (width, w) = axis(
             r.right.saturating_sub(r.left),
-            dx,
-            self.work.right.saturating_sub(r.left),
+            dx.saturating_mul(x),
+            if x < 0 {
+                r.right.saturating_sub(self.work.left)
+            } else {
+                self.work.right.saturating_sub(r.left)
+            },
             Config::MIN_SIZE.0,
             Config::MAX_SIZE.0,
             if self.preview { PREVIEW_WIDTH } else { 0 },
@@ -181,17 +252,30 @@ impl ResizeFrame {
         );
         let (height, h) = axis(
             r.bottom.saturating_sub(r.top),
-            dy,
-            self.work.bottom.saturating_sub(r.top),
+            dy.saturating_mul(y),
+            if y < 0 {
+                r.bottom.saturating_sub(self.work.top)
+            } else {
+                self.work.bottom.saturating_sub(r.top)
+            },
             Config::MIN_SIZE.1,
             Config::MAX_SIZE.1,
             0,
             self.preferred.map(|s| s.1),
         );
         NativeResize {
+            dpi,
             outer: Placement {
-                x: r.left,
-                y: r.top,
+                x: if x < 0 {
+                    r.right.saturating_sub(width)
+                } else {
+                    r.left
+                },
+                y: if y < 0 {
+                    r.bottom.saturating_sub(height)
+                } else {
+                    r.top
+                },
                 width,
                 height,
             },
@@ -258,6 +342,100 @@ mod tests {
     }
 
     #[test]
+    fn all_eight_edges_hit_on_negative_monitors_and_keep_the_opposite_side_fixed() {
+        let work = Rect {
+            left: -3500,
+            top: -2000,
+            right: 0,
+            bottom: 500,
+        };
+        let rect = Rect {
+            left: -2200,
+            top: -1400,
+            right: -1000,
+            bottom: -500,
+        };
+        for dpi in [96, 120, 144] {
+            let band = scaled(RESIZE_BAND, dpi);
+            let frame = ResizeFrame::new(rect, work, dpi, false, None);
+            let mid = Point { x: -1600, y: -950 };
+            for edge in Edge::ALL {
+                let (x, y) = edge.axes();
+                let point = Point {
+                    x: [rect.left + band - 1, mid.x, rect.right - band][(x + 1) as usize],
+                    y: [rect.top + band - 1, mid.y, rect.bottom - band][(y + 1) as usize],
+                };
+                assert_eq!(Edge::hit(rect, point, dpi), Some(edge));
+                let next = frame.drag(edge, x * 12, y * 8, false).outer;
+                assert_eq!(next.x, rect.left + x.min(0) * 12);
+                assert_eq!(next.y, rect.top + y.min(0) * 8);
+                assert_eq!(next.x + next.width, rect.right + x.max(0) * 12);
+                assert_eq!(next.y + next.height, rect.bottom + y.max(0) * 8);
+                let min = frame.drag(edge, -x * 2000, -y * 2000, false);
+                if x != 0 {
+                    assert_eq!(min.logical.0, Config::MIN_SIZE.0);
+                }
+                if y != 0 {
+                    assert_eq!(min.logical.1, Config::MIN_SIZE.1);
+                }
+            }
+            assert_eq!(
+                Edge::hit(
+                    rect,
+                    Point {
+                        x: rect.left + band,
+                        ..mid
+                    },
+                    dpi
+                ),
+                None
+            );
+            assert_eq!(
+                Edge::hit(
+                    rect,
+                    Point {
+                        x: rect.right,
+                        ..mid
+                    },
+                    dpi
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn released_frame_round_trips_at_fractional_dpi_with_preview() -> Result<()> {
+        let work = Rect {
+            left: -3000,
+            top: -1500,
+            right: 3000,
+            bottom: 1500,
+        };
+        for dpi in [120, 144] {
+            let rect = Rect {
+                left: -1100,
+                top: -300,
+                right: -1100 + scaled(1020, dpi),
+                bottom: -300 + scaled(540, dpi),
+            };
+            let frame = ResizeFrame::new(rect, work, dpi, true, None);
+            for dx in -20..=20 {
+                let saved = frame.drag(Edge::TopLeft, dx, -dx, true);
+                assert_eq!(saved.dpi, dpi);
+                let again = placement(work, dpi, None, logical_size(saved.logical, true))?;
+                assert_eq!(
+                    (saved.outer.width, saved.outer.height),
+                    (again.width, again.height)
+                );
+                assert_eq!(saved.outer.x + saved.outer.width, rect.right);
+                assert_eq!(saved.outer.y + saved.outer.height, rect.bottom);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn repeated_small_drags_grow_the_outer_frame_at_100_and_150_percent() {
         for dpi in [96, 144] {
             for preview in [false, true] {
@@ -276,7 +454,7 @@ mod tests {
                 };
                 for i in 1..=5 {
                     let frame = ResizeFrame::new(rect, work, dpi, preview, None);
-                    let next = frame.drag(10, 8);
+                    let next = frame.drag(Edge::BottomRight, 10, 8, false);
                     assert_eq!(next.outer.width, rect.right - rect.left + 10);
                     assert_eq!(next.outer.height, rect.bottom - rect.top + 8);
                     let logical = |n: u32| (n * 96 + dpi / 2) / dpi;
@@ -302,18 +480,36 @@ mod tests {
             ..rect
         };
         let drag = ResizeFrame::new(rect, work, 96, true, Some((660, 540)));
-        assert_eq!(drag.drag(0, 0).logical, (660, 540));
-        assert_eq!(drag.drag(0, 35).logical, (660, 495));
-        assert_eq!(drag.drag(118, 0).logical, (578, 540));
-        assert_eq!(drag.drag(-833, -451).logical, Config::MIN_SIZE);
-        assert_eq!(drag.drag(9000, 9000).logical, Config::MAX_SIZE);
+        assert_eq!(
+            drag.drag(Edge::BottomRight, 0, 0, false).logical,
+            (660, 540)
+        );
+        assert_eq!(
+            drag.drag(Edge::BottomRight, 0, 35, false).logical,
+            (660, 495)
+        );
+        assert_eq!(
+            drag.drag(Edge::BottomRight, 118, 0, false).logical,
+            (578, 540)
+        );
+        assert_eq!(
+            drag.drag(Edge::BottomRight, -833, -451, false).logical,
+            Config::MIN_SIZE
+        );
+        assert_eq!(
+            drag.drag(Edge::BottomRight, 9000, 9000, false).logical,
+            Config::MAX_SIZE
+        );
         let work = Rect {
             right: 820,
             bottom: 600,
             ..rect
         };
         let constrained = ResizeFrame::new(rect, work, 96, true, Some((660, 540)));
-        assert_eq!(constrained.drag(250, 230).logical, (660, 600));
+        assert_eq!(
+            constrained.drag(Edge::BottomRight, 250, 230, false).logical,
+            (660, 600)
+        );
     }
 
     #[test]

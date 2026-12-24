@@ -1,12 +1,14 @@
 use super::{Message, QuickPasteWindow};
 use crate::preferences::Change;
-use clip_platform::PopupWindow as _;
-use clip_platform::{NativeResize, ResizeFrame};
-use gpui_kit::{component::ActiveTheme, *};
+use clip_platform::{
+    NativeResize, PopupWindow as _, ResizeFrame,
+    geometry::{Edge, RESIZE_BAND},
+};
+use gpui_kit::*;
 
-const GRIP: f32 = 16.;
+const BAND: f32 = RESIZE_BAND as f32;
 
-pub(super) fn supported() -> bool {
+pub(super) fn can_position() -> bool {
     #[cfg(target_os = "linux")]
     {
         !crate::Host::wayland()
@@ -16,47 +18,92 @@ pub(super) fn supported() -> bool {
 }
 
 pub(super) fn in_grip(event: &MouseDownEvent, window: &Window) -> bool {
-    let bounds = window.viewport_size();
-    supported()
-        && event.position.x >= bounds.width - px(GRIP)
-        && event.position.y >= bounds.height - px(GRIP)
+    let size = window.viewport_size();
+    event.position.x < px(BAND)
+        || event.position.y < px(BAND)
+        || event.position.x >= size.width - px(BAND)
+        || event.position.y >= size.height - px(BAND)
 }
 
 pub(super) struct Drag {
+    pub(super) edge: Edge,
     start: Point<Pixels>,
+    size: Size<Pixels>,
     scale: f32,
     frame: ResizeFrame,
 }
 
 impl Drag {
-    fn at(&self, position: Point<Pixels>) -> NativeResize {
-        let delta = position - self.start;
+    fn at(&self, position: Point<Pixels>, window: &Window, released: bool) -> NativeResize {
+        let mut delta = position - self.start;
+        // GPUI reports local positions. For a moving origin, reconstruct the
+        // pointer displacement from the fixed opposite edge of the viewport.
+        let (x, y) = self.edge.axes();
+        let size = window.viewport_size();
+        if x < 0 {
+            delta.x += self.size.width - size.width;
+        }
+        if y < 0 {
+            delta.y += self.size.height - size.height;
+        }
         let physical = |d: Pixels| (f32::from(d) * self.scale).round() as i32;
-        self.frame.drag(physical(delta.x), physical(delta.y))
+        self.frame
+            .drag(self.edge, physical(delta.x), physical(delta.y), released)
+    }
+}
+
+fn band(edge: Edge) -> Div {
+    let (x, y) = edge.axes();
+    let el = div().absolute().occlude();
+    let el = match x {
+        -1 => el.left_0().w(px(BAND)),
+        1 => el.right_0().w(px(BAND)),
+        _ => el.left(px(BAND)).right(px(BAND)),
+    };
+    let el = match y {
+        -1 => el.top_0().h(px(BAND)),
+        1 => el.bottom_0().h(px(BAND)),
+        _ => el.top(px(BAND)).bottom(px(BAND)),
+    };
+    match (x, y) {
+        (0, _) => el.cursor_ns_resize(),
+        (_, 0) => el.cursor_ew_resize(),
+        _ if x == y => el.cursor_nwse_resize(),
+        _ => el.cursor_nesw_resize(),
     }
 }
 
 impl QuickPasteWindow {
-    pub(super) fn resize_handle(&self, cx: &Context<Self>) -> Div {
-        let motion = cx.listener(|this, event: &MouseMoveEvent, _, _| {
+    pub(super) fn resize_edges(&self, root: Div, cx: &Context<Self>) -> Div {
+        let motion = cx.listener(|this, event: &MouseMoveEvent, window, _| {
             if let Some(drag) = &this.resizing
                 && event.dragging()
             {
-                let _ = this
-                    .ui
-                    .try_send(Message::Resize(drag.at(event.position), false));
+                let _ = this.ui.try_send(Message::Resize(
+                    drag.at(event.position, window, false),
+                    false,
+                ));
             }
         });
-        div()
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .size(px(GRIP))
-            .occlude()
-            .cursor_nwse_resize()
-            .on_mouse_down(
+        let finish = cx.listener(|this, event: &MouseUpEvent, window, _| {
+            if event.button == MouseButton::Left
+                && let Some(drag) = this.resizing.take()
+            {
+                let _ = this
+                    .ui
+                    .try_send(Message::Resize(drag.at(event.position, window, true), true));
+            }
+        });
+        root.children(Edge::ALL.map(|edge| {
+            band(edge).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    #[cfg(target_os = "linux")]
+                    if crate::Host::wayland() {
+                        this.compositor_resize(edge, window, cx);
+                        return;
+                    }
                     let preferred = this.config.remember_size.then(|| this.config.popup_size());
                     let frame = match crate::native_popup(window)
                         .and_then(|popup| Ok(popup.resize_frame(this.preview_open, preferred)?))
@@ -65,58 +112,74 @@ impl QuickPasteWindow {
                         Err(error) => return this.warn(error.to_string(), cx),
                     };
                     this.resizing = Some(Drag {
+                        edge,
                         start: event.position,
+                        size: window.viewport_size(),
                         scale: window.scale_factor(),
                         frame,
                     });
-                    cx.stop_propagation();
                 }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_resize))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_resize))
-            // Win32 captures the pointer until mouse-up. A hovered-only handler would
-            // stop receiving moves as soon as the pointer crossed the old window edge.
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| {
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase.bubble() && event.dragging() {
-                                motion(event, window, cx);
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_full(),
+        }))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() && event.dragging() {
+                            motion(event, window, cx);
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase.capture() {
+                            finish(event, window, cx);
+                        }
+                    });
+                },
             )
-            .children(
-                [
-                    (6., 6.),
-                    (10., 6.),
-                    (6., 10.),
-                    (14., 6.),
-                    (10., 10.),
-                    (6., 14.),
-                ]
-                .map(|(x, y)| {
-                    div()
-                        .absolute()
-                        .right(px(x))
-                        .bottom(px(y))
-                        .size(px(2.))
-                        .rounded_full()
-                        .bg(cx.theme().muted_foreground)
-                }),
-            )
+            .absolute()
+            .size_full(),
+        )
     }
 
-    fn finish_resize(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(drag) = self.resizing.take() {
-            let _ = self
-                .ui
-                .try_send(Message::Resize(drag.at(event.position), true));
-        }
+    #[cfg(target_os = "linux")]
+    fn compositor_resize(&mut self, edge: Edge, window: &mut Window, cx: &mut Context<Self>) {
+        use clip_platform::{Config, geometry::PREVIEW_WIDTH};
+        use std::time::Duration;
+        // Wayland gives the compositor the pointer grab. Persist the last
+        // configure event after it settles, never a synthetic global position.
+        let mut pending = None;
+        self.configure = Some(cx.observe_window_bounds(window, move |this, window, cx| {
+            if !this.active
+                || !this.config.remember_size
+                || window.is_maximized()
+                || window.is_fullscreen()
+            {
+                return;
+            }
+            let size = window.viewport_size();
+            let extra = if this.preview_open { PREVIEW_WIDTH } else { 0 };
+            let width = (f32::from(size.width).round() as u32)
+                .saturating_sub(extra)
+                .clamp(Config::MIN_SIZE.0, Config::MAX_SIZE.0);
+            let height = (f32::from(size.height).round() as u32)
+                .clamp(Config::MIN_SIZE.1, Config::MAX_SIZE.1);
+            let timer = cx.background_executor().timer(Duration::from_millis(180));
+            drop(pending.replace(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, _| this.remember_size((width, height)));
+            })));
+        }));
+        window.start_window_resize(match edge {
+            Edge::TopLeft => ResizeEdge::TopLeft,
+            Edge::Top => ResizeEdge::Top,
+            Edge::TopRight => ResizeEdge::TopRight,
+            Edge::Left => ResizeEdge::Left,
+            Edge::Right => ResizeEdge::Right,
+            Edge::BottomLeft => ResizeEdge::BottomLeft,
+            Edge::Bottom => ResizeEdge::Bottom,
+            Edge::BottomRight => ResizeEdge::BottomRight,
+        });
     }
 
     pub(crate) fn remember_size(&mut self, (width, height): (u32, u32)) {

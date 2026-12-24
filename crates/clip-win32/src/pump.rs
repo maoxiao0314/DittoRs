@@ -273,6 +273,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         return LRESULT(0);
     }
+    if msg == WM_QUERYENDSESSION {
+        return LRESULT(1);
+    }
+    if msg == WM_ENDSESSION && wp.0 != 0 {
+        // SAFETY: Route confirmed shutdown through the owning pump's normal stop path.
+        post(unsafe { GetCurrentThreadId() }, WM_CLOSE, WPARAM(0));
+        return LRESULT(0);
+    }
     if matches!(msg, WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_CLOSE)
         || msg == taskbar_created()
     {

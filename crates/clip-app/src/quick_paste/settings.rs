@@ -679,7 +679,7 @@ impl QuickPasteWindow {
                         ],
                         cx,
                     )))
-                    .when(super::resize::supported(), |section| {
+                    .when(super::resize::can_position(), |section| {
                         section.child(row().child(t::anchor()).child(self.options(
                             fields::anchor(),
                             c.anchor,
@@ -694,14 +694,7 @@ impl QuickPasteWindow {
                     })
                     .child(self.toggle(t::hide(), fields::hide_on_blur(), c.hide_on_blur, cx))
                     .child(self.toggle(t::preview(), fields::preview(), c.preview, cx))
-                    .when(super::resize::supported(), |section| {
-                        section.child(self.toggle(
-                            t::remember(),
-                            fields::remember_size(),
-                            c.remember_size,
-                            cx,
-                        ))
-                    })
+                    .child(self.toggle(t::remember(), fields::remember_size(), c.remember_size, cx))
                     .child(row().child(t::density()).child(self.options(
                         fields::density(),
                         c.density,

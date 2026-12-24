@@ -42,7 +42,7 @@ impl Render for Region {
                     v.list(window, cx)
                 }
                 Section::Preview => v.sidebar(window, cx),
-                Section::Footer => v.footer(window, cx).w_full().pr(px(28.)).into_any_element(),
+                Section::Footer => v.footer(window, cx).w_full().into_any_element(),
                 Section::Secondary => {
                     if v.settings.focus.is_none()
                         && let Some(edit) = &v.text_edit
@@ -115,10 +115,11 @@ impl Regions {
         } else {
             self.history(v, root, cx)
         };
-        shell.when(
-            super::resize::supported() && v.panel.is_none() && !v.queue_panel,
-            |el| el.child(v.resize_handle(cx)),
-        )
+        if v.panel.is_none() && !v.queue_panel {
+            v.resize_edges(shell, cx)
+        } else {
+            shell
+        }
     }
 
     fn history(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {
