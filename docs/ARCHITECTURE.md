@@ -4,18 +4,27 @@ See the [interaction design](INTERACTION_ARCHITECTURE.zh-CN.md) and [implementat
 
 DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
 
-| Crate | Responsibility |
-| --- | --- |
-| [clip-core](../crates/clip-core/src/lib.rs) | Clip and group models, capture policy, credential detection, queries, transforms and FIFO semantics |
-| [clip-store](../crates/clip-store/src/lib.rs) | SQLite, content-addressed blobs, search, vault, backup and profile selection |
-| [clip-migrate](../crates/clip-migrate/src/lib.rs) | Read-only history adapters, JSONL exchange and batch coordination |
-| [clip-win32](../crates/clip-win32/src/lib.rs) | Window messages, clipboard handles, foreground tracking, DPI, global shortcuts, tray, startup and WinRT OCR |
-| [clip-app](../crates/clip-app/src/main.rs) | `dittors.exe`, search UI, previews, desktop pins, settings and background jobs |
-| [clip-cli](../crates/clip-cli/src/main.rs) | `dittors-cli.exe`, scripted history operations and host diagnostics |
+| Crate | Direct workspace dependencies | Responsibility |
+| --- | --- | --- |
+| [clip-core](../crates/clip-core/src/lib.rs) | None | Clip and group models, capture policy, credential detection, queries, transforms and FIFO semantics |
+| [clip-store](../crates/clip-store/src/lib.rs) | clip-core | SQLite, content-addressed blobs, search, vault, backup and profile selection |
+| [clip-migrate](../crates/clip-migrate/src/lib.rs) | clip-core, clip-store | Read-only history adapters, JSONL exchange and batch coordination |
+| [clip-platform](../crates/clip-platform/src/lib.rs) | clip-core | Configuration, shortcuts, host events, paste guards, geometry and desktop contracts |
+| [clip-win32](../crates/clip-win32/src/lib.rs) | clip-core, clip-platform | Windows handles, messages, clipboard, hotkeys, tray, focus, DPI, file dialogs, startup and WinRT OCR |
+| [clip-app](../crates/clip-app/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, clip-win32 (Windows only) | `dittors.exe`, GPUI views, settings and background jobs |
+| [clip-cli](../crates/clip-cli/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, plus clip-win32 on Windows | `dittors-cli.exe`, history operations and host diagnostics |
 
-Keep dependencies directed toward the domain model. The store and Windows bridge depend on core. The importer writes through the store. The app and CLI coordinate these services. Only the Windows bridge contains unsafe Rust.
+## Desktop boundary
 
-The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
+Each executable selects its `Host` in `main.rs`. On Windows the alias resolves to `clip_win32::Windows`. [Platform](../crates/clip-platform/src/host.rs) covers profile ownership or wake-up, monitoring and diagnostics. `Desktop` associates concrete foreground, popup, capture permit and OCR types with that host. [Clipboard and Controls](../crates/clip-platform/src/clipboard.rs) carry events, registration changes and guarded writes across the existing worker channels. The compiler resolves these calls statically. Only `clip-win32` handles Windows API calls, native resources and unsafe Rust.
+
+The app passes a portable window handle to the backend. [Geometry](../crates/clip-platform/src/geometry.rs) uses physical monitor coordinates and logical preferences. The backend measures window frames, obtains work areas and applies the calculated bounds. Capture sequence checks, cancellation and private write permission must still pass immediately before publication.
+
+`PlatformCapabilities` describes backend support at compile time. The UI filters unavailable bindings, startup controls, app rules, pins and OCR actions. A host without input simulation falls back to copying. The CLI skips unavailable desktop probes. Runtime failures such as a hotkey collision or missing OCR languages still have separate diagnostics.
+
+On other targets the [unsupported host](../crates/clip-platform/src/unsupported.rs) advertises no desktop features. Ownership, monitoring and registration probes return `Error::Unsupported`. The CLI keeps its storage commands and reports unavailable desktop checks. The GUI requires a real desktop implementation.
+
+The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. Native Windows builds use winresource and cross builds use LLVM RC with the same [resource template](../crates/clip-app/dittors.rc). GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
 
 ## Interface language
 
@@ -23,7 +32,7 @@ The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/
 
 ## Settings and shortcuts
 
-The Windows [configuration schema](../crates/clip-win32/src/config.rs) owns defaults, process normalization, validation and TOML field names. The [shortcut table](../crates/clip-win32/src/keymap.rs) defines each action once, including its default binding and both labels. The popup resolves commands through this table. The Windows listener owns global registrations and checks per-clip bindings before changing them.
+The shared [configuration schema](../crates/clip-platform/src/config.rs) owns defaults, process normalization, validation and TOML field names. The [shortcut table](../crates/clip-platform/src/keymap.rs) defines each action once, including its default binding and both labels. The popup resolves commands through this table. The primary modifier maps to Ctrl on Windows and Command on macOS. Existing Windows configurations keep the same Ctrl, Alt, Shift and Win spellings and defaults. The Windows listener owns global registrations and checks per-clip bindings before changing them.
 
 The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI requests. It keeps the exact accepted file text separate from the active configuration. The [TOML editor](../crates/clip-app/src/preferences.rs) stages a comment-preserving edit, validates the candidate and checks registrations before publication. If the source changed or publication fails, it restores the previous runtime configuration. A reload invalidates open [form drafts](../crates/clip-app/src/quick_paste/settings.rs). [Profile operations](../crates/clip-app/src/settings.rs) own startup, export and restore.
 
@@ -58,7 +67,7 @@ FTS5 also indexes OCR text, file paths, notes, aliases and source applications. 
 
 ## Design decisions and limits
 
-The six crates separate Windows handle ownership, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
+The seven crates separate native handle ownership, platform contracts, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
 
 | Decision | Reason and trade-off |
 | --- | --- |

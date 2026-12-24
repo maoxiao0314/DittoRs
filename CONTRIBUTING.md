@@ -30,7 +30,8 @@ The app starts in the tray. Exit any other DittoRs instance first so the default
 | Search syntax, privacy rules or paste transforms | [clip-core](crates/clip-core/src) | `cargo test -p clip-core` |
 | Ranking, blobs, backups or the vault | [clip-store](crates/clip-store/src) | `cargo test -p clip-store` |
 | [History import and exchange](docs/MIGRATION.md) | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
-| Clipboard, hotkeys, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
+| Configuration, shortcut mappings, geometry or desktop contracts | [clip-platform](crates/clip-platform/src) | `cargo test -p clip-platform` |
+| Windows clipboard, hotkey registration, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
 | Windows, keyboard navigation or previews | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
 | Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |
 
