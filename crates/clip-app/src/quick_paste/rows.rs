@@ -91,6 +91,7 @@ impl QuickPasteWindow {
         use RowTool::*;
         let theme = cx.theme();
         let id = row.id;
+        let key = row.replay;
         let tool = |action, label: &'static str, icon: Icon| {
             div()
                 .id(label)
@@ -112,9 +113,10 @@ impl QuickPasteWindow {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if this.get(index).is_none_or(|current| current.id != id) {
+                    if this.get(index).is_none_or(|row| row.replay != key) {
                         return;
                     }
+                    this.cancel_selection();
                     this.cancel_actions();
                     this.hover_task = None;
                     this.drag_source = None;
@@ -124,7 +126,7 @@ impl QuickPasteWindow {
                     match action {
                         Pin => this.execute(Command::Pin, window, cx),
                         Copy => {
-                            let _ = this.ui.try_send(Message::CopyClip(id));
+                            this.send_selection(Message::CopySelected(key));
                         }
                         Edit => this.execute(Command::EditText, window, cx),
                         Float => this.execute(Command::PinImage, window, cx),
@@ -204,6 +206,7 @@ impl QuickPasteWindow {
         let order = self.selection.order(row.id);
         let selected = order.is_some() || self.selected == index && self.selection.ids.is_empty();
         let id = row.id;
+        let replay = row.replay;
         let summary: SharedString = t::label(&row.preview).into();
         let (icon, color) = clip_icon(row.kind, &summary, theme);
         let spans = self
@@ -286,29 +289,36 @@ impl QuickPasteWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    if this.get(index).is_none_or(|row| row.id != id) {
+                    if this.get(index).is_none_or(|row| row.replay != replay) {
                         return;
                     }
                     this.hover_task = None;
-                    this.drag_source = Some((id, event.position));
+                    this.drag_source = Some((replay, event.position));
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if this.drag_source.take().is_some_and(|(from, _)| from == id) {
+                if this.drag_source.take().is_some_and(|(from, _)| {
+                    from == replay && this.get(index).is_some_and(|row| row.replay == from)
+                }) {
                     this.click(index, id, event.modifiers(), event.click_count(), cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _, _, _| this.middle_click(index, id)),
+                cx.listener(move |this, _, _, _| {
+                    if this.get(index).is_some_and(|row| row.replay == replay) {
+                        this.middle_click(index, id);
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
-                    if this.get(index).is_none_or(|row| row.id != id) {
+                    if this.get(index).is_none_or(|row| row.replay != replay) {
                         return;
                     }
                     this.hover_task = None;
+                    this.cancel_selection();
                     if this.selection.order(id).is_none() {
                         this.selection.clear(index);
                     }
@@ -595,7 +605,7 @@ fn relative_time(now: i64, at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::search::cache_page;
-    use super::{PAGE, Page, TextMark, VecDeque, relative_time, t, text_mark};
+    use super::{Extent, PAGE, Page, TextMark, VecDeque, relative_time, t, text_mark};
 
     #[test]
     fn content_marks_use_the_summary_without_parsing_full_documents() {
@@ -623,7 +633,8 @@ mod tests {
                 PAGE + 6,
                 Page {
                     offset: i * PAGE,
-                    total: None,
+                    first: i == 0,
+                    extent: Extent::Exact(12 * PAGE),
                     rows: vec![],
                     highlights: vec![],
                 },

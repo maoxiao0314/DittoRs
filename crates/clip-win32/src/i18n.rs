@@ -26,6 +26,8 @@ clip_core::messages! {
     held => "Modifier key held. Copied to clipboard. Paste manually.", "修饰键仍按下，已写入剪贴板，请手动粘贴";
     blocked => "Windows blocked input. Copied to clipboard. Paste manually.", "系统阻止自动输入，已写入剪贴板，请手动粘贴";
     paste_changed => "Clipboard changed. Automatic paste cancelled.", "剪贴板已变化，已停止自动粘贴";
+    paste_size => "Clipboard write exceeds 512 MiB or memory is unavailable.", "剪贴板写入超过 512 MiB 或内存不足";
+    cancelled => "Paste cancelled.", "已取消粘贴";
     copy_changed => "Clipboard changed. Copy cancelled.", "剪贴板已变化，已取消写回";
     expired => "Private content locked or expired", "敏感内容已锁定或过期";
     copy_focus => "Focus changed. Copy cancelled.", "焦点已变化，已取消写回";
@@ -36,6 +38,8 @@ clip_core::messages! {
     duplicate => "Duplicate clipboard format", "剪贴板格式重复";
     missing => "Missing clipboard owner or formats", "缺少剪贴板所有者或格式";
 
+    files_paused => "Capture is paused or locked.", "捕获已暂停或锁定";
+    files_busy => "Capture queue full. Try dropping the files again.", "捕获队列已满，请稍后重新拖入文件";
     files_disabled => "File lists are disabled", "已禁用文件列表格式";
     files_empty => "No files dropped", "拖入的文件列表为空";
     files_absolute => "Dropped files need absolute paths", "文件拖入需要完整路径";

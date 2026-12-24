@@ -130,8 +130,8 @@ CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF preview_text, index_text, 
     VALUES (new.id, new.search_body, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
 END;
 
-CREATE INDEX IF NOT EXISTS idx_clips_recent
-    ON clips(is_sticky DESC, sticky_order DESC, last_used_at_ms DESC, id DESC);
+-- Rowid is the implicit final key. Reverse iteration also breaks timestamp ties by descending id.
+CREATE INDEX IF NOT EXISTS idx_clips_recent ON clips(is_sticky, sticky_order, last_used_at_ms);
 
 CREATE TRIGGER IF NOT EXISTS formats_ai AFTER INSERT ON clip_formats BEGIN
     UPDATE blobs SET ref_count = ref_count + 1 WHERE hash = new.blob_hash;
@@ -191,5 +191,4 @@ CREATE TRIGGER IF NOT EXISTS import_fields_ad AFTER DELETE ON import_fields BEGI
     UPDATE blobs SET ref_count = ref_count - 1 WHERE hash = old.blob_hash;
 END;
 
-CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_blobs_unused ON blobs(hash) WHERE ref_count = 0;

@@ -64,7 +64,7 @@ Open **DittoRs** from Start. Exit the tray app before running `scoop update ditt
 
 Each data directory runs one instance. Starting DittoRs again opens the existing window and leaves paused capture paused.
 
-Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. The first launch after updating rebuilds the search index.
+Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. New Ditto imports also match a distinct short title and body. Profiles without extended text indexing rebuild the index on first open. Existing version 1 profiles keep their indexed text.
 
 Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **All** clears the type while keeping other filters. Hover over a result to pin, copy, edit, float an image or delete the clip. Select a color to copy its HEX, RGB or HSL value from the preview.
 
@@ -91,6 +91,8 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | Ctrl+Q / Ctrl+Shift+Q / Ctrl+Shift+G | Enqueue / edit the queue / paste the next clip globally |
 | Ctrl+Shift+L / Ctrl+L | Open the vault / lock it while inside |
 | Ctrl+O / Ctrl+, | Import from Ditto / open settings |
+
+After Ctrl+End or Ctrl+Shift+End, Enter and Ctrl+Q wait for the last clip or the full selection to load. If you press both while waiting, only the last command runs. Wait for the selection before pinning or editing.
 
 Drag the title or empty space in the header to move the window. Settings, the editor, forms and menus stay open when you switch apps. The vault locks on focus loss.
 

@@ -11,9 +11,10 @@ use html5ever::tokenizer::{
     BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, codecs::bmp::BmpDecoder};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use zeroize::Zeroizing;
 
-use crate::{Reader, Result, Store, StoreError, blob, i18n, kind};
+use crate::{Reader, ReplayKey, Result, Store, StoreError, blob, i18n, kind};
 
 const MAX_PAYLOAD: u64 = 128 * 1024 * 1024;
 const MAX_EDGE: u32 = 16_384;
@@ -60,16 +61,61 @@ pub struct Picture {
     pub pixels: RgbaImage,
 }
 
+/// The exact representation that decoded successfully, including when a
+/// preferred format failed. The cached text belongs to the same SQL snapshot.
+pub struct OcrSource {
+    key: crate::ReplayKey,
+    format: String,
+    hash: String,
+    cached: Zeroizing<String>,
+}
+
+impl OcrSource {
+    pub fn cached(&self) -> &str {
+        &self.cached
+    }
+    pub fn id(&self) -> i64 {
+        self.key.id
+    }
+}
+
 impl Store {
-    pub fn set_ocr(&self, id: i64, text: &str) -> Result<()> {
-        let rows = self.db.execute(
-            "UPDATE clips SET ocr_text=? WHERE id=? AND primary_kind='image'",
-            params![text, id],
-        )?;
-        if rows == 0 {
-            return Err(StoreError::Edit(i18n::image_missing()));
+    /// None validates cached copies and private results without writing text.
+    pub fn commit_ocr(
+        &mut self,
+        source: &OcrSource,
+        text: Option<&str>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        if text.is_some_and(|s| clip_core::policy::detect_sensitive(s).is_some()) {
+            return Ok(false);
         }
-        Ok(())
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = source.id();
+        match crate::replay::keys(&tx, self.generation, &[id]) {
+            Ok(keys) if keys[0] == source.key => {}
+            Ok(_) | Err(StoreError::HistoryChanged) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        let predicate = "id=?1 AND primary_kind='image' AND ocr_text=?2 AND EXISTS (
+            SELECT 1 FROM clip_formats WHERE clip_id=?1 AND format_name=?3 AND blob_hash=?4)";
+        let accepted = if let Some(text) = text {
+            tx.execute(
+                &format!("UPDATE clips SET ocr_text=?5 WHERE {predicate}"),
+                params![id, source.cached(), source.format, source.hash, text],
+            )? == 1
+        } else {
+            tx.prepare(&format!("SELECT 1 FROM clips WHERE {predicate}"))?
+                .exists(params![id, source.cached(), source.format, source.hash])?
+        };
+        // Policy or lock state can change while the writer waits on SQLite.
+        if !accepted || !current() {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
     }
 }
 
@@ -135,9 +181,7 @@ impl Reader {
                     formats,
                 })
             })?;
-        if details.formats.is_empty()
-            && let Some(format) = crate::inline_format(&self.db, id)?
-        {
+        if let Some(format) = crate::inline_format(&self.db, id)? {
             details.formats.push(FormatInfo {
                 name: format.name,
                 raw_bytes: format.data.len() as u64,
@@ -184,7 +228,70 @@ impl Reader {
     /// Prefer the lossless PNG representation; a broken alternate must not hide a valid bitmap.
     pub fn picture(&self, id: i64, max_edge: Option<u32>) -> Result<Picture> {
         let _lease = blob::snapshot(&self.blobs)?;
-        let mut formats = self.formats(id)?;
+        self.decode_picture(self.formats(id)?, max_edge)
+            .map(|(image, _)| image)
+    }
+
+    /// Verify the displayed identity in the same read snapshot as the image descriptors.
+    pub fn selected_picture(&self, key: ReplayKey) -> Result<Picture> {
+        let _lease = blob::snapshot(&self.blobs)?;
+        let tx = self.db.unchecked_transaction()?;
+        if self.key(key.id)? != key {
+            return Err(StoreError::HistoryChanged);
+        }
+        let formats = self.formats(key.id)?;
+        tx.commit()?;
+        self.decode_picture(formats, None).map(|(image, _)| image)
+    }
+
+    pub fn ocr_frame(&self, id: i64, max_edge: Option<u32>) -> Result<(OcrSource, Picture)> {
+        self.ocr_frame_for(id, None, |_| Ok(max_edge))
+    }
+
+    /// Resolve the decoder bound after checking the selected source and cache,
+    /// outside the SQL transaction but before allocating the returned bitmap.
+    pub fn ocr_frame_for<E: From<StoreError>>(
+        &self,
+        id: i64,
+        selected: Option<ReplayKey>,
+        max_edge: impl FnOnce(bool) -> std::result::Result<Option<u32>, E>,
+    ) -> std::result::Result<(OcrSource, Picture), E> {
+        let _lease = blob::snapshot(&self.blobs).map_err(StoreError::from)?;
+        let tx = self.db.unchecked_transaction().map_err(StoreError::from)?;
+        let key = self.key(id)?;
+        if selected.is_some_and(|expected| expected != key) {
+            return Err(StoreError::HistoryChanged.into());
+        }
+        let cached: Zeroizing<String> = Zeroizing::new(
+            tx.query_row(
+                "SELECT ocr_text FROM clips WHERE id=? AND primary_kind='image'",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?
+            .ok_or(StoreError::Edit(i18n::image_missing()))?,
+        );
+        let formats = self.formats(id)?;
+        tx.commit().map_err(StoreError::from)?;
+        let edge = max_edge(!cached.is_empty())?;
+        let (picture, format) = self.decode_picture(formats, edge)?;
+        Ok((
+            OcrSource {
+                key,
+                format: format.name,
+                hash: format.hash,
+                cached,
+            },
+            picture,
+        ))
+    }
+
+    fn decode_picture(
+        &self,
+        mut formats: Vec<FormatInfo>,
+        max_edge: Option<u32>,
+    ) -> Result<(Picture, FormatInfo)> {
         formats.sort_by_key(|format| image_order(&format.name));
         let mut error = StoreError::Edit(i18n::unsupported_image());
         for format in formats {
@@ -195,7 +302,7 @@ impl Reader {
                 .read_format(&format)
                 .and_then(|data| decode_payload(Cow::Owned(data), dib, max_edge))
             {
-                Ok(image) => return Ok(image),
+                Ok(image) => return Ok((image, format)),
                 Err(e) => error = e,
             }
         }
@@ -357,25 +464,106 @@ mod tests {
     }
 
     #[test]
+    fn pin_and_ocr_require_the_displayed_formats_and_resolve_limits_before_decode() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[image(vec![format("CF_DIB", dib(40, 2))])])?[0];
+        let reader = db.reader()?;
+        let key = reader.key(id)?;
+        let full = reader.selected_picture(key)?;
+        assert_eq!(full.pixels.height(), 2);
+        let (source, frame) = reader.ocr_frame_for(id, Some(key), |cached| -> Result<_> {
+            assert!(!cached);
+            Ok(Some(1))
+        })?;
+        assert_eq!(frame.pixels.dimensions(), (1, 1));
+        assert!(db.commit_ocr(&source, Some("synthetic"), || true)?);
+        let (cached, _) = reader.ocr_frame_for(id, Some(key), |cached| -> Result<_> {
+            assert!(cached);
+            Ok(Some(1))
+        })?;
+        assert_eq!(cached.cached(), "synthetic");
+        db.db.execute(
+            "UPDATE clip_formats SET priority=priority+1 WHERE clip_id=?",
+            [id],
+        )?;
+        assert!(matches!(
+            reader.selected_picture(key),
+            Err(StoreError::HistoryChanged)
+        ));
+        assert!(matches!(
+            reader.ocr_frame_for(id, Some(key), |_| -> Result<_> {
+                panic!("stale selection initialized OCR")
+            }),
+            Err(StoreError::HistoryChanged)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_ocr_preserves_newer_work_and_checks_the_decoded_fallback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[image(vec![
+            format("PNG", vec![1]),
+            format("CF_DIB", dib(40, 2)),
+        ])])?[0];
+        let reader = db.reader()?;
+        let (source, _) = reader.ocr_frame(id, None)?;
+        assert_eq!(source.format, "CF_DIB");
+        assert!(!db.commit_ocr(&source, Some("cancelled"), || false)?);
+        assert!(reader.details(id)?.ocr_text.is_empty());
+        assert!(!db.commit_ocr(&source, Some("password=synthetic;"), || true)?);
+        assert!(db.commit_ocr(&source, Some("new text"), || true)?);
+        assert!(!db.commit_ocr(&source, Some("stale"), || true)?);
+        let (current, _) = reader.ocr_frame(id, None)?;
+        assert_eq!(current.cached(), "new text");
+        assert!(db.commit_ocr(&current, None, || true)?);
+        assert!(!Store::open(dir.path())?.commit_ocr(&current, None, || true)?);
+        db.db.execute(
+            "UPDATE clip_formats SET priority=priority+1 WHERE clip_id=?",
+            [id],
+        )?;
+        assert!(!db.commit_ocr(&current, None, || true)?);
+        let (edited, _) = reader.ocr_frame(id, None)?;
+        db.db.execute(
+            "DELETE FROM clip_formats WHERE clip_id=? AND format_name='CF_DIB'",
+            [id],
+        )?;
+        assert!(!db.commit_ocr(&edited, Some("stale"), || true)?);
+        assert_eq!(reader.details(id)?.ocr_text, "new text");
+        db.db.execute("DELETE FROM clips WHERE id=?", [id])?;
+        assert!(!db.commit_ocr(&edited, None, || true)?);
+        Ok(())
+    }
+
+    #[test]
     fn ocr_replacement_refreshes_fts_and_short_queries_without_affecting_text() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
-        let ids =
-            db.insert_batch(&[image(vec![format("PNG", vec![1])]), ClipItem::text("正文")])?;
+        let ids = db.insert_batch(&[
+            image(vec![format("CF_DIB", dib(40, 2))]),
+            ClipItem::text("正文"),
+        ])?;
         let reader = db.reader()?;
         let count = |q| reader.count_in(&Query::parse(q).unwrap(), &crate::Scope::default());
-        db.set_ocr(ids[0], "完整截图中的中文")?;
+        let mut write = |s: &str| -> Result<()> {
+            let (source, _) = reader.ocr_frame(ids[0], None)?;
+            assert!(db.commit_ocr(&source, Some(s), || true)?);
+            Ok(())
+        };
+        write("完整截图中的中文")?;
         assert_eq!(count("ocr:完整截图")?, 1);
         assert_eq!(count("截图中")?, 1);
         assert_eq!(count("ocr:中文")?, 1);
         assert_eq!(count("图")?, 1);
-        assert!(db.set_ocr(ids[1], "中文").is_err());
-        db.set_ocr(ids[0], "替换结果")?;
+        assert!(reader.ocr_frame(ids[1], None).is_err());
+        write("替换结果")?;
         assert_eq!(count("完整截图")?, 0);
         assert_eq!(count("中文")?, 0);
         assert_eq!(count("type:img ocr:替换结果")?, 1);
         assert_eq!(reader.details(ids[0])?.ocr_text, "替换结果");
-        db.set_ocr(ids[0], "")?;
+        write("")?;
         assert_eq!(count("替换")?, 0);
         Ok(())
     }
@@ -452,7 +640,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
         let id = db.capture(&image(vec![format("CF_DIB", dib(40, 2))]))?;
-        db.set_ocr(id, "识别文字")?;
+        let (source, _) = db.reader()?.ocr_frame(id, None)?;
+        assert!(db.commit_ocr(&source, Some("识别文字"), || true)?);
         let mut pixels = db.reader()?.picture(id, None)?.pixels;
         let mut png = Cursor::new(Vec::new());
         pixels.write_to(&mut png, ImageFormat::Png)?;

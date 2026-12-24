@@ -188,7 +188,11 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
     );
     assert!(retry.contains("imported=0 skipped=0 existing=1 "));
     assert!(retry.contains("total_saved=0.00%"));
-    assert!(success(&out, &["stats"]).contains("clips=1 blobs=1 references=1 "));
+    assert!(
+        success(&out, &["stats"])
+            .contains("clips=1 blobs=0 references=0 raw_bytes=14 stored_bytes=18")
+    );
+    assert!(success(&out, &["search", "中文"]).contains("中文私有预览"));
     assert_eq!(std::fs::read(&source).unwrap(), before);
 }
 

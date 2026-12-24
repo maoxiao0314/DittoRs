@@ -1,4 +1,7 @@
-use std::borrow::Borrow;
+use std::{
+    borrow::Borrow,
+    fmt::{self, Write},
+};
 
 use crate::{
     formats,
@@ -10,6 +13,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum TransformError {
+    #[error("{}", crate::i18n::paste_size())]
+    TooLarge,
     #[error("{}", crate::i18n::no_selection())]
     EmptySelection,
     #[error("{}", crate::i18n::unsupported())]
@@ -26,40 +31,65 @@ pub enum TransformError {
     Json(#[from] serde_json::Error),
 }
 
-fn payload<'a>(item: &'a ClipItem, name: &str) -> Option<&'a [u8]> {
-    item.formats
-        .iter()
-        .find(|f| f.name.eq_ignore_ascii_case(name))
-        .map(|f| f.data.as_slice())
+/// Applies independently to source formats, intermediate text and replay bytes.
+pub const MAX_PASTE_BYTES: usize = 512 * 1024 * 1024;
+
+fn checked_size(current: usize, extra: usize, limit: usize) -> Result<usize, TransformError> {
+    current
+        .checked_add(extra)
+        .filter(|&size| size <= limit)
+        .ok_or(TransformError::TooLarge)
+}
+
+struct Output(String, usize);
+
+impl Output {
+    fn append(&mut self, part: &str) -> Result<(), TransformError> {
+        checked_size(self.0.len(), part.len(), self.1)?;
+        self.0
+            .try_reserve(part.len())
+            .map_err(|_| TransformError::TooLarge)?;
+        self.0.push_str(part);
+        Ok(())
+    }
+
+    fn push(&mut self, ch: char) -> Result<(), TransformError> {
+        self.append(ch.encode_utf8(&mut [0; 4]))
+    }
+}
+
+impl Write for Output {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.append(s).map_err(|_| fmt::Error)
+    }
 }
 
 pub fn plain_text(item: &ClipItem) -> Result<String, TransformError> {
-    let mut text = String::new();
+    let mut text = Output(String::new(), MAX_PASTE_BYTES);
     append_text(&mut text, item)?;
-    Ok(text)
+    Ok(text.0)
 }
 
-fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError> {
+fn append_text(text: &mut Output, item: &ClipItem) -> Result<(), TransformError> {
     if !item.primary_kind.is_text() {
         return Err(TransformError::Unsupported);
     }
-    if let Some(bytes) = payload(item, "CF_UNICODETEXT") {
+    let format = item.preferred_text().ok_or(TransformError::Unsupported)?;
+    let bytes = &format.data;
+    if format.name.eq_ignore_ascii_case("CF_UNICODETEXT") {
         for c in char::decode_utf16(formats::wide(bytes)) {
             let c = c.map_err(|_| TransformError::InvalidText)?;
             if c == '\0' {
                 return Ok(());
             }
-            text.push(c);
+            text.push(c)?;
         }
         if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
             return Err(TransformError::InvalidText);
         }
     } else {
-        let bytes = payload(item, "CF_TEXT")
-            .or_else(|| payload(item, "CF_OEMTEXT"))
-            .ok_or(TransformError::Unsupported)?;
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        text.push_str(std::str::from_utf8(&bytes[..end]).map_err(|_| TransformError::InvalidText)?);
+        text.append(std::str::from_utf8(&bytes[..end]).map_err(|_| TransformError::InvalidText)?)?;
     }
     Ok(())
 }
@@ -68,6 +98,7 @@ fn append_text(text: &mut String, item: &ClipItem) -> Result<(), TransformError>
 // A clipboard allocation can contain extra padding beyond the two terminating NULs.
 fn merge_files<T: Borrow<ClipItem>, E: From<TransformError>>(
     items: impl Iterator<Item = Result<T, E>>,
+    limit: usize,
 ) -> Result<ClipItem, E> {
     let mut data = vec![0; 20];
     data[0] = 20;
@@ -77,8 +108,11 @@ fn merge_files<T: Borrow<ClipItem>, E: From<TransformError>>(
         if item.primary_kind != FormatKind::Files {
             return Err(TransformError::Unsupported.into());
         }
-        let (wide, names) = payload(item, "CF_HDROP")
-            .and_then(formats::drop_list)
+        let (wide, names) = item
+            .formats
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case("CF_HDROP"))
+            .and_then(|f| formats::drop_list(&f.data))
             .ok_or(TransformError::InvalidFiles)?;
         if data.len() > 20 && (data[16] != 0) != wide {
             return Err(TransformError::InvalidFiles.into());
@@ -98,9 +132,17 @@ fn merge_files<T: Borrow<ClipItem>, E: From<TransformError>>(
         if end < 2 || names[..width].iter().all(|&b| b == 0) {
             return Err(TransformError::InvalidFiles.into());
         }
-        data.extend_from_slice(&names[..end * width]);
+        let bytes = end.checked_mul(width).ok_or(TransformError::TooLarge)?;
+        checked_size(data.len(), bytes, limit)?;
+        data.try_reserve(bytes)
+            .map_err(|_| TransformError::TooLarge)?;
+        data.extend_from_slice(&names[..bytes]);
     }
-    data.resize(data.len() + 1 + usize::from(data[16]), 0);
+    let tail = 1 + usize::from(data[16]);
+    let size = checked_size(data.len(), tail, limit)?;
+    data.try_reserve(tail)
+        .map_err(|_| TransformError::TooLarge)?;
+    data.resize(size, 0);
     let mut item = ClipItem::default();
     let win_format_id = formats::describe(&mut item, "CF_HDROP", &data);
     item.formats.push(ClipFormat {
@@ -124,11 +166,29 @@ pub fn combine(
 
 /// Read one source at a time in paste order. A read or transform error stops the merge.
 pub fn try_combine<T: Borrow<ClipItem>, E: From<TransformError>>(
-    mut items: impl DoubleEndedIterator<Item = Result<T, E>> + ExactSizeIterator,
+    items: impl DoubleEndedIterator<Item = Result<T, E>> + ExactSizeIterator,
     separator: &str,
     reverse: bool,
     steps: &[PasteTransform],
 ) -> Result<ClipItem, E> {
+    combine_bounded(items, separator, reverse, steps, MAX_PASTE_BYTES)
+}
+
+fn combine_bounded<T: Borrow<ClipItem>, E: From<TransformError>>(
+    items: impl DoubleEndedIterator<Item = Result<T, E>> + ExactSizeIterator,
+    separator: &str,
+    reverse: bool,
+    steps: &[PasteTransform],
+    limit: usize,
+) -> Result<ClipItem, E> {
+    let mut bytes = 0;
+    let mut items = items.map(|source| {
+        let source = source?;
+        for format in &source.borrow().formats {
+            bytes = checked_size(bytes, format.data.len(), limit)?;
+        }
+        Ok::<_, E>(source)
+    });
     let single = items.len() == 1;
     let mut ordered = std::iter::from_fn(|| {
         if reverse {
@@ -145,52 +205,114 @@ pub fn try_combine<T: Borrow<ClipItem>, E: From<TransformError>>(
     }
     let ordered = std::iter::once(Ok(first)).chain(ordered);
     if plain && kind == FormatKind::Files {
-        return merge_files(ordered);
+        return merge_files(ordered, limit);
     }
-    let mut text = String::new();
+    let mut text = Output(String::new(), limit);
     for (i, item) in ordered.enumerate() {
         if i != 0 {
-            text.push_str(separator);
+            text.append(separator)?;
         }
         append_text(&mut text, item?.borrow())?;
     }
-    let text = apply_owned(text, steps)?;
+    let text = apply_owned(text.0, steps, limit)?;
     if text.contains('\0') {
         return Err(TransformError::InvalidText.into());
     }
-    Ok(ClipItem::text(&text))
+    let units = checked_size(text.encode_utf16().count(), 1, limit / 2)?;
+    let mut item = ClipItem::text("");
+    item.preview_text = text.chars().take(crate::model::PREVIEW_CHARS).collect();
+    let data = &mut item.formats[0].data;
+    data.clear();
+    data.try_reserve_exact(units * 2)
+        .map_err(|_| TransformError::TooLarge)?;
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    Ok(item)
+}
+
+/// A small, deeply nested document can expand by orders of magnitude when indented.
+/// Keep the original valid JSON if it would exceed the preview budget.
+pub fn preview_json(text: &mut String, budget: usize) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let mut output = Output(String::new(), budget);
+    if write!(output, "{value:#}").is_ok() {
+        *text = output.0;
+    }
+    true
 }
 
 pub fn apply(input: &str, steps: &[PasteTransform]) -> Result<String, TransformError> {
-    apply_owned(input.to_owned(), steps)
+    let mut text = Output(String::new(), MAX_PASTE_BYTES);
+    text.append(input)?;
+    apply_owned(text.0, steps, MAX_PASTE_BYTES)
 }
 
-fn apply_owned(mut text: String, steps: &[PasteTransform]) -> Result<String, TransformError> {
+fn apply_owned(
+    mut text: String,
+    steps: &[PasteTransform],
+    limit: usize,
+) -> Result<String, TransformError> {
     use PasteTransform::*;
     for step in steps {
         text = match step {
             PlainText => text,
-            Trim => text.trim().to_owned(),
+            Trim => {
+                text.truncate(text.trim_end().len());
+                text.drain(..text.len() - text.trim_start().len());
+                text
+            }
             JoinLines => {
-                let mut joined = String::new();
+                let mut joined = Output(String::new(), limit);
                 for line in text
                     .split(['\r', '\n'])
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    if !joined.is_empty() {
-                        joined.push(' ');
+                    if !joined.0.is_empty() {
+                        joined.push(' ')?;
                     }
-                    joined.push_str(line);
+                    joined.append(line)?;
                 }
-                joined
+                joined.0
             }
-            Uppercase => text.to_uppercase(),
-            Lowercase => text.to_lowercase(),
-            UrlEncode => utf8_percent_encode(&text, URL_COMPONENT).to_string(),
+            Uppercase | Lowercase => {
+                // Contextual final sigma has the same UTF-8 width as ordinary sigma.
+                // Preserve str's contextual mapping after preflighting the output.
+                if *step == Lowercase && text.contains('Σ') {
+                    text.chars()
+                        .flat_map(char::to_lowercase)
+                        .try_fold(0, |size, ch| checked_size(size, ch.len_utf8(), limit))?;
+                    text.to_lowercase()
+                } else {
+                    let mut out = Output(String::new(), limit);
+                    if *step == Uppercase {
+                        text.chars()
+                            .flat_map(char::to_uppercase)
+                            .try_for_each(|ch| out.push(ch))?;
+                    } else {
+                        text.chars()
+                            .flat_map(char::to_lowercase)
+                            .try_for_each(|ch| out.push(ch))?;
+                    }
+                    out.0
+                }
+            }
+            UrlEncode => {
+                let mut out = Output(String::new(), limit);
+                for part in utf8_percent_encode(&text, URL_COMPONENT) {
+                    out.append(part)?;
+                }
+                out.0
+            }
             UrlDecode => decode(&text)?,
-            PrettyJson => format!("{:#}", serde_json::from_str::<serde_json::Value>(&text)?),
-            MarkdownToText => markdown_text(&text),
+            PrettyJson => {
+                let value = serde_json::from_str::<serde_json::Value>(&text)?;
+                let mut out = Output(String::new(), limit);
+                write!(out, "{value:#}").map_err(|_| TransformError::TooLarge)?;
+                out.0
+            }
+            MarkdownToText => markdown_text(&text, limit)?,
         };
     }
     Ok(text)
@@ -212,29 +334,82 @@ fn decode(input: &str) -> Result<String, TransformError> {
     Ok(percent_decode_str(input).decode_utf8()?.into_owned())
 }
 
-fn markdown_text(input: &str) -> String {
-    let mut text = String::new();
+fn markdown_text(input: &str, limit: usize) -> Result<String, TransformError> {
+    let mut text = Output(String::new(), limit);
     for event in Parser::new(input) {
         match event {
-            Event::Text(s) | Event::Code(s) => text.push_str(&s),
+            Event::Text(s) | Event::Code(s) => text.append(&s)?,
             Event::SoftBreak
             | Event::HardBreak
             | Event::End(
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
-            ) if !text.ends_with('\n') => text.push('\n'),
+            ) if !text.0.ends_with('\n') => text.push('\n')?,
             _ => {}
         }
     }
-    if text.ends_with('\n') {
-        text.pop();
+    if text.0.ends_with('\n') {
+        text.0.pop();
     }
-    text
+    Ok(text.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use PasteTransform::*;
+
+    #[test]
+    fn bounded_transforms_reject_expansion_instead_of_truncating() {
+        let nested = format!("{}0{}", "[".repeat(80), "]".repeat(80));
+        for (source, op) in [
+            (nested.as_str(), PrettyJson),
+            ("汉", UrlEncode),
+            ("İ", Lowercase),
+            ("ŉ", Uppercase),
+        ] {
+            assert!(matches!(
+                apply_owned(source.to_owned(), &[op], source.len()),
+                Err(TransformError::TooLarge)
+            ));
+        }
+        assert_eq!(apply("ΟΣ", &[Lowercase]).unwrap(), "ος");
+        assert_eq!(apply("ΣΟ", &[Lowercase]).unwrap(), "σο");
+        let mut preview = nested.clone();
+        assert!(preview_json(&mut preview, 1024));
+        assert_eq!(preview, nested);
+    }
+
+    #[test]
+    fn bounded_merge_counts_raw_formats_separators_and_utf16_nul() {
+        let merge = |a: &str, b: &str, separator, limit| {
+            let items = [ClipItem::text(a), ClipItem::text(b)];
+            combine_bounded(
+                items.into_iter().map(Ok::<_, TransformError>),
+                separator,
+                false,
+                &[],
+                limit,
+            )
+        };
+        assert!(matches!(
+            merge("a", "b", "", 7),
+            Err(TransformError::TooLarge)
+        ));
+        assert!(matches!(
+            merge("a", "b", "1234567", 8),
+            Err(TransformError::TooLarge)
+        ));
+        assert!(matches!(
+            merge("a", "b", "😀", 9),
+            Err(TransformError::TooLarge)
+        ));
+        let item = merge("a", "b", "😀", 10).unwrap();
+        assert!(item.formats == ClipItem::text("a😀b").formats);
+        assert!(matches!(
+            checked_size(usize::MAX, 1, usize::MAX),
+            Err(TransformError::TooLarge)
+        ));
+    }
 
     #[test]
     fn streaming_releases_each_source_before_reading_the_next() {

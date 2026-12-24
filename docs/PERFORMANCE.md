@@ -1,6 +1,6 @@
 # Measuring DittoRs
 
-See the [startup, storage and installation breakdown](FOOTPRINT.md) for the Windows Sandbox procedure and local build measurements.
+See the [startup, storage and installation breakdown](FOOTPRINT.md) for Windows Sandbox measurements and the [paired efficiency review](EFFICIENCY.md) for search, migration and retention results.
 
 ## Compare two Windows builds
 
@@ -11,7 +11,7 @@ cargo build --locked --release -p clip-cli
 python scripts/compare-search.py ..\baseline\target\release\dittors-cli.exe .\target\release\dittors-cli.exe --count 100000
 ```
 
-The [comparison script](../scripts/compare-search.py) creates a temporary profile with the baseline CLI, runs 14 queries and compares the complete output except elapsed time. It alternates execution order, discards the first pair and reports medians of nine more pairs. Query time covers parsing and the database read. Wall time includes process startup, opening the profile and writing the results.
+The [comparison script](../scripts/compare-search.py) creates a temporary profile with the baseline CLI and copies its closed, checkpointed metadata database for the candidate. This keeps newly installed indexes out of the baseline. The script compares the complete output of 33 searches and counts, excluding elapsed time. These include ordered pages and full counts for code, link, short Chinese, OCR and alias filters. The fixture assigns an alias to every eleventh clip. Compare `alias:be`, `alias:无` and `中文 alias:be` to separate index-only counts, misses and checks that also need the body. The synthetic data has commands and no matching links, so both positive and negative classification paths run. It exercises metadata only and never opens the synthetic attachments. It alternates execution order, discards the first pair and reports medians of nine more pairs. Query time covers parsing and the database read. Wall time includes process startup, opening the profile and writing the results.
 
 Report both measurements with the Git revisions, Windows build, CPU, disk and power mode. Cover these cases.
 

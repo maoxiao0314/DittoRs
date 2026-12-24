@@ -8,6 +8,9 @@ mod history;
 mod i18n;
 mod media;
 mod onboarding;
+mod operation;
+use history::replay::{self, Source, Stage, Writes};
+use operation::{Action, Operation};
 mod overlay;
 mod preferences;
 mod preview;
@@ -30,7 +33,7 @@ use clip_core::{
     model::{ClipItem, ClipLabel},
 };
 use clip_migrate::{ImportError, ImportKind, Progress};
-use clip_store::{Group, vault::worker as secrets};
+use clip_store::{Group, ReplayKey, vault::worker as secrets};
 use clip_win32::{
     Captured, ClipboardCopy, Config, Daemon, Error, Event, Instance, PasteGuard, PasteMode,
     PasteOutcome, Popup, Target, enable_dpi, show_error,
@@ -56,22 +59,24 @@ enum Message {
     Thumbnail(media::RowImage),
     Inspected(u64, Result<Box<preview::Preview>>),
     ToggleZoom,
-    Pin(i64),
-    Pinned(i64, Arc<RenderImage>),
-    CopyClip(i64),
+    Pin(ReplayKey),
+    Pinned(ReplayKey, Arc<RenderImage>),
+    CopySelected(ReplayKey),
+    CancelSelection,
     SaveImage(i64),
     Prune,
-    CopyOcr(i64),
+    CopyOcr(ReplayKey),
     Copy(Box<ClipItem>),
-    Ocr(i64),
+    Ocr(ReplayKey),
     Captured(i64, bool),
-    Recognized(i64, String, media::Recognition),
+    Recognized(Box<media::OcrResult>),
+    CopyOcrResult(media::OcrCopy),
     Indexed(i64, bool, media::Recognition),
     SecretCommand(secrets::Command),
     Private(secrets::Update),
-    Enqueue(Vec<i64>),
-    Queued(Vec<(i64, ClipLabel)>),
-    Drag(i64),
+    Enqueue(Vec<ReplayKey>),
+    Queued(Vec<(ReplayKey, ClipLabel)>),
+    Drag(ReplayKey),
     DropFiles(Vec<PathBuf>),
     Configured(Option<u64>, Box<Config>),
     Change(u64, preferences::Change),
@@ -79,16 +84,17 @@ enum Message {
     Changed,
     Groups(Vec<Group>, Option<i64>),
     Page(u64, clip_store::Result<Page>),
-    Range(u64, u64, clip_store::Result<Vec<i64>>),
+    Total(u64, clip_store::Result<usize>),
+    Range(u64, u64, clip_store::Result<Vec<ReplayKey>>),
     Edit(Edit),
-    Choose(Vec<i64>, Paste),
+    Choose(Vec<ReplayKey>, Paste),
     Loaded {
         ids: Vec<i64>,
-        session: u64,
+        operation: u64,
         mode: PasteMode,
         item: Result<Box<ClipItem>>,
     },
-    HideAfterWrite(mpsc::Sender<clip_win32::Result<()>>),
+    HideAfterWrite(u64, mpsc::Sender<clip_win32::Result<()>>),
     Import(ImportKind),
     ImportCopyQFolder,
     ImportDetected(PathBuf),
@@ -175,18 +181,58 @@ fn tray_action(visible: bool, blur: Option<TrayBlur>, shell_press: Option<Instan
     }
 }
 
-fn bridge(daemon: &mut Daemon, ui: Sender<Message>, log: PathBuf) -> io::Result<()> {
+// Hide acknowledgements and OS lock/stop notifications bypass even a long
+// stream of page and progress messages. UI selection commands stay FIFO.
+async fn next_message(
+    control: &async_channel::Receiver<Message>,
+    messages: &async_channel::Receiver<Message>,
+) -> Option<Message> {
+    let mut urgent = std::pin::pin!(control.recv());
+    let mut normal = std::pin::pin!(messages.recv());
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(Ok(message)) = urgent.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(message));
+        }
+        normal.as_mut().poll(cx).map(Result::ok)
+    })
+    .await
+}
+
+fn bridge(
+    daemon: &mut Daemon,
+    ui: Sender<Message>,
+    control: Sender<Message>,
+    log: PathBuf,
+) -> io::Result<()> {
     let events = daemon.take_events();
     thread::Builder::new()
         .name("clipboard-events".into())
         .spawn(move || {
             let mut skips = media::MediaLog::new(log);
+            let mut gaps = [None::<Instant>; 2];
             for event in events {
                 if let Event::Ignored(reason) = event {
                     skips.record("capture", reason);
+                    let (slot, text) = match reason {
+                        "capture_backpressure" => (0, t::capture_gap()),
+                        "secret_backpressure" => (1, t::secret_gap()),
+                        _ => continue,
+                    };
+                    if gaps[slot].is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                        gaps[slot] = Some(Instant::now());
+                        let _ = ui.try_send(Message::Error(text.into()));
+                    }
                     continue;
                 }
-                if ui.try_send(Message::System(event)).is_err() {
+                if matches!(event, Event::CaptureOversize) {
+                    skips.record("capture", "capture_oversize");
+                    continue;
+                }
+                let output = match event {
+                    Event::SessionLocked | Event::Stopped => &control,
+                    _ => &ui,
+                };
+                if output.try_send(Message::System(event)).is_err() {
                     break;
                 }
             }
@@ -275,13 +321,16 @@ struct Backend {
     ui: Sender<Message>,
     messages: async_channel::Receiver<Message>,
     jobs: Sender<Job>,
+    stage: mpsc::SyncSender<Stage>,
+    preparer: thread::JoinHandle<()>,
 }
 
 fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let (ui, messages) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(8);
-    let capture = jobs.clone();
     let dir = paths.current.clone();
+    let (stage, preparer) = replay::stager(dir.clone(), jobs.clone())?;
+    let capture = stage.clone();
     let settings = config::settings(&dir)?;
     startup::mark("config");
     let config = settings.active.clone();
@@ -298,19 +347,19 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let sensitive = secrets.clone();
     startup::mark("vault");
     let daemon = Daemon::start_app(config.clone(), instance, move |item| match item {
-        Captured::Regular(item, limit) => capture.send_blocking(Job::Capture(item, limit)).is_ok(),
-        Captured::Sensitive(secret) => sensitive.send(secrets::Command::Capture(secret)).is_ok(),
+        Captured::Regular(item, limit, permit) => capture
+            .send(Stage::Capture(item, limit, Some(permit)))
+            .is_ok(),
+        Captured::Sensitive(secret, permit) => sensitive
+            .send(secrets::Command::GuardedCapture(
+                secret,
+                Box::new(move || permit.is_current()),
+            ))
+            .is_ok(),
     })?;
     let reload = daemon.controls();
     startup::mark("pump");
-    let watcher = config::watch(
-        &dir,
-        settings,
-        move |config| reload.reload(config),
-        ui.clone(),
-    )?;
     let controls = daemon.controls();
-    startup::mark("watcher");
     let history = history::open(
         &dir,
         ui.clone(),
@@ -318,6 +367,13 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
         Box::new(move |id, key| controls.bind(id, key)),
     )?;
     startup::mark("history");
+    let watcher = config::watch(
+        &dir,
+        settings,
+        move |config| reload.reload(config),
+        ui.clone(),
+    )?;
+    startup::mark("watcher");
     Ok(Backend {
         paths,
         config,
@@ -327,6 +383,8 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
         history,
         ui,
         messages,
+        stage,
+        preparer,
         jobs,
     })
 }
@@ -343,10 +401,14 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 search,
                 groups,
                 writer,
+                stopping,
+                loader,
                 media,
             },
         ui,
         messages,
+        stage,
+        preparer,
         jobs,
     } = backend.await?;
     cx.update(|cx| {
@@ -383,13 +445,22 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     }
 
     let controls = daemon.controls();
-    bridge(&mut daemon, ui.clone(), paths.current.join("capture.log"))?;
+    let (urgent, control) = async_channel::unbounded();
+    bridge(
+        &mut daemon,
+        ui.clone(),
+        urgent.clone(),
+        paths.current.join("capture.log"),
+    )?;
     let mut last_blur: Option<(Instant, Option<Task<Instant>>)> = None;
     let mut idle = Some(trim_after_idle(popup, &jobs, cx));
     let mut target: Option<Target> = None;
     let mut session = 0;
-    let mut loading: Option<Pending> = None;
-    let mut writing: Option<(Vec<i64>, bool)> = None;
+    let mut trace = startup::Interaction::new();
+    let mut operation = Operation::Idle;
+    let mut number = 0_u64;
+    let mut writes = Writes::default();
+    let mut copy_valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut hud = overlay::Hud::default();
     let mut importing = false;
     let mut archiving = false;
@@ -420,15 +491,17 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     startup::finish();
     let mut pending_open = None;
     loop {
-        let busy = picking || writing.is_some() || loading.is_some();
-        let message = if !busy && let Some(settings) = pending_open.take() {
+        let busy = picking || operation.busy();
+        let message = if let Ok(message) = control.try_recv() {
+            message
+        } else if !busy && let Some(settings) = pending_open.take() {
             let target = clip_win32::snapshot();
             Message::System(if settings {
                 Event::Settings(target)
             } else {
                 Event::Wake(target)
             })
-        } else if let Ok(message) = messages.recv().await {
+        } else if let Some(message) = next_message(&control, &messages).await {
             message
         } else {
             break;
@@ -474,7 +547,29 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             continue;
         }
         match message {
-            Message::System(Event::Stopped) => break,
+            Message::System(Event::Stopped) => {
+                operation.cancel(None);
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                media.invalidate();
+                break;
+            }
+            Message::System(Event::SessionLocked) => {
+                media.invalidate();
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                if operation.cancel(None) {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
+                secrets
+                    .send(secrets::Command::Lock)
+                    .map_err(|_| Error::Stopped)?;
+                let _ = ui.try_send(Message::Escape);
+            }
+            Message::CancelSelection => {
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                if operation.selection() && operation.cancel(None) {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
+            }
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
             Message::StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
             Message::System(Event::OpenLogs) => {
@@ -526,6 +621,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 let _ = ui.try_send(Message::Error(reason));
             }
             Message::Configured(revision, next) => {
+                media.invalidate();
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                if operation.cancel(None) {
+                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                }
                 if next.preview != config.preview {
                     let _ = ui.try_send(Message::Preview(next.preview));
                 }
@@ -622,18 +722,18 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     media.save_image(id, popup);
                 }
             }
-            Message::CopyClip(id) => jobs.send(Job::Copy(id)).await.map_err(|_| Error::Stopped)?,
+
             Message::CopyOcr(id) => {
-                media.recognize(id, media::Recognition::Copy, config.sensitive_policy)
+                media.recognize_selected(id, media::Recognition::Copy, config.sensitive_policy)
             }
             Message::Ocr(id) => {
                 view.update(cx, |v, cx| v.status(t::offline_ocr().into(), cx));
-                media.recognize(id, media::Recognition::Manual, config.sensitive_policy)
+                media.recognize_selected(id, media::Recognition::Manual, config.sensitive_policy)
             }
-            Message::Recognized(id, text, how) => jobs
-                .send(Job::Index(id, text, how))
-                .await
-                .map_err(|_| Error::Stopped)?,
+            Message::Recognized(result) => {
+                writes.submit(&jobs, Job::Index(result), &ui);
+            }
+            Message::CopyOcrResult(copy) => daemon.copy(copy.into_clipboard())?,
             Message::Indexed(id, empty, how) => {
                 view.update(cx, |v, cx| v.indexed(id, cx));
                 if how != media::Recognition::Automatic
@@ -644,7 +744,17 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
             }
             Message::Copy(item) => daemon.copy(ClipboardCopy::Item(item))?,
-            Message::SecretCommand(command) => secrets.send(command).map_err(|_| Error::Stopped)?,
+            Message::SecretCommand(command) => {
+                if matches!(command, secrets::Command::Lock) {
+                    copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                    daemon.invalidate_captures();
+                    media.invalidate();
+                    if operation.cancel(None) {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
+                }
+                secrets.send(command).map_err(|_| Error::Stopped)?;
+            }
             Message::Private(secrets::Update::State(state)) => {
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| v.secrets(state, window, cx));
@@ -661,40 +771,39 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::Copied) => {
                 let _ = ui.try_send(Message::Notice(t::copied().into()));
             }
-            Message::Enqueue(ids) => jobs
-                .send(Job::Enqueue(ids))
-                .await
-                .map_err(|_| Error::Stopped)?,
+            Message::Enqueue(keys) => {
+                writes.submit(&jobs, Job::Enqueue(keys), &ui);
+            }
             Message::Queued(entries) => view.update(cx, |v, cx| v.enqueued(entries, cx)),
-            Message::Drag(id) => {
-                if popup.is_visible() && popup_action(popup.release_drag(), &ui) {
-                    jobs.send(Job::Drag(id)).await.map_err(|_| Error::Stopped)?;
+            Message::CopySelected(_) | Message::Drag(_) => {
+                if busy {
+                    let _ = ui.try_send(Message::Error(t::busy().into()));
+                    continue;
                 }
+                let copy = Action::Copy(clip_win32::clipboard_sequence());
+                let (action, source) = match message {
+                    Message::CopySelected(key) => (copy, Source::Selection(vec![key])),
+                    Message::Drag(key)
+                        if popup.is_visible() && popup_action(popup.release_drag(), &ui) =>
+                    {
+                        (Action::Drag, Source::Selection(vec![key]))
+                    }
+                    _ => continue,
+                };
+                number += 1;
+                let request = writes.request(
+                    number,
+                    source,
+                    Paste::new(PasteMode::AllFormats),
+                    String::new(),
+                );
+                operation.begin(&request, session, action);
+                loader.send(request, &ui);
             }
             Message::DropFiles(paths) => {
-                let policy = config.policy.clone();
-                let sensitive = config.sensitive_policy;
-                let ui = ui.clone();
-                let jobs = jobs.clone();
-                cx.background_spawn(async move {
-                    match clip_win32::drop_files::build(paths, &policy) {
-                        Ok(item) => match clip_core::privacy::classify(item, sensitive) {
-                            Ok(item) => {
-                                let _ = jobs.send(Job::Capture(item, policy.max_total_bytes)).await;
-                            }
-                            Err(Some(secret)) => {
-                                let _ = ui.try_send(Message::SecretCommand(
-                                    secrets::Command::Capture(secret),
-                                ));
-                            }
-                            Err(None) => {}
-                        },
-                        Err(e) => {
-                            let _ = ui.try_send(Message::Error(e.to_string()));
-                        }
-                    }
-                })
-                .detach();
+                if let Err(error) = daemon.drop_files(paths) {
+                    let _ = ui.try_send(Message::Error(error.to_string()));
+                }
             }
             Message::Detected(path) => view.update(cx, |v, cx| {
                 v.migration.candidate = path;
@@ -725,14 +834,15 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 picking = false;
                 match result {
                     Ok(Some(path)) => {
+                        if !writes.submit(&jobs, Job::Import(kind, path), &ui) {
+                            importing = false;
+                            continue;
+                        }
                         view.update(cx, |v, cx| {
                             v.migration.running = true;
                             v.migration.progress = Some(Progress::default());
                             cx.notify();
                         });
-                        jobs.send(Job::Import(kind, path))
-                            .await
-                            .map_err(|_| Error::Stopped)?;
                     }
                     other => {
                         importing = false;
@@ -766,9 +876,24 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 let _ = ui.try_send(message);
             }
             Message::Edit(edit) => {
-                jobs.send(Job::Edit(edit))
-                    .await
-                    .map_err(|_| Error::Stopped)?;
+                let affected = match &edit {
+                    Edit::Remove(id) | Edit::SaveText(id, _, false, _) => Some(Some(*id)),
+                    Edit::Delete(_) => Some(None),
+                    _ => None,
+                };
+                if writes.submit(&jobs, Job::Edit(edit), &ui)
+                    && let Some(id) = affected
+                {
+                    media.invalidate();
+                    copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                    if operation.cancel(if operation.resolving_latest() {
+                        None
+                    } else {
+                        id
+                    }) {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
+                }
             }
             Message::System(event @ (Event::Hotkey(_) | Event::Settings(_) | Event::Wake(_))) => {
                 let settings = matches!(event, Event::Settings(_));
@@ -793,6 +918,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     _ => continue,
                 };
                 idle.take();
+                if !active {
+                    trace.open(session + 1, snapshot.captured_at);
+                }
                 handle.update(cx, |_, window, cx| {
                     gpui_kit::base::apply_system_reduce_motion(cx);
                     view.update(cx, |view, cx| {
@@ -822,6 +950,14 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     continue;
                 }
                 session += 1;
+                trace.mark("visible");
+                if trace.enabled() {
+                    trace.selection(view.read_with(cx, |v, _| v.has_selection()));
+                    let frame = trace.clone();
+                    handle.update(cx, |_, window, _| {
+                        window.on_next_frame(move |_, _| frame.mark("frame"))
+                    })?;
+                }
                 last_blur = None;
                 target = Some(snapshot);
             }
@@ -829,6 +965,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 if popup.is_foreground()
                     || !view.read_with(cx, |v, _| v.should_hide_on_blur(picking)) => {}
             Message::Escape | Message::Blur => {
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
                 if target.is_none() {
                     continue;
                 }
@@ -846,7 +983,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     previous.restore();
                 }
                 session += 1;
-                if loading.take().is_some_and(|pending| pending.queued) {
+                if operation.cancel(None) {
                     view.update(cx, |v, cx| v.queue_finished(false, cx));
                 }
                 handle.update(cx, |_, window, cx| {
@@ -856,26 +993,28 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
 
             Message::System(
                 Event::ItemHotkey { .. } | Event::QueueHotkey { .. } | Event::PlainHotkey { .. },
-            ) if picking || writing.is_some() || loading.is_some() => {}
+            ) if picking || operation.busy() => {}
             Message::System(
                 event @ (Event::ItemHotkey { .. }
                 | Event::QueueHotkey { .. }
                 | Event::PlainHotkey { .. }),
             ) => {
                 let direct = !popup.is_foreground();
-                let (id, previous, sequence, queued) = match event {
+                let (source, previous, sequence, queued) = match event {
                     Event::ItemHotkey {
                         id,
                         target,
                         sequence,
-                    } => (Some(id), target, sequence, false),
-                    Event::PlainHotkey { target, sequence } => (None, target, sequence, false),
+                    } => (Source::Hotkey(id), target, sequence, false),
+                    Event::PlainHotkey { target, sequence } => {
+                        (Source::Latest, target, sequence, false)
+                    }
                     Event::QueueHotkey { target, sequence } => {
                         let Some(id) = view.update(cx, |v, _| v.queue.reserve()) else {
                             let _ = ui.try_send(Message::Notice(t::queue_empty().into()));
                             continue;
                         };
-                        (Some(id), target, sequence, true)
+                        (Source::Selection(vec![id]), target, sequence, true)
                     }
                     _ => continue,
                 };
@@ -889,95 +1028,152 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     }
                     continue;
                 };
-                loading = Some(Pending {
-                    guard,
-                    previous,
-                    direct,
-                    queued,
-                });
-                jobs.send(match id {
-                    Some(id) => Job::Load {
-                        ids: vec![id],
-                        session,
-                        paste: Paste::new(PasteMode::Original.resolve(config.plain_text)),
-                        separator: String::new(),
-                    },
-                    None => Job::PlainLatest(session),
-                })
-                .await
-                .map_err(|_| Error::Stopped)?;
+                number += 1;
+                let latest = matches!(source, Source::Latest);
+                let mode = if latest {
+                    PasteMode::PlainText
+                } else {
+                    PasteMode::Original.resolve(config.plain_text)
+                };
+                let request = writes.request(number, source, Paste::new(mode), String::new());
+                operation.begin(
+                    &request,
+                    session,
+                    Action::Paste(Pending {
+                        guard,
+                        previous,
+                        direct,
+                        queued,
+                    }),
+                );
+                if latest {
+                    let (stage, loader) = (stage.clone(), loader.clone());
+                    daemon.after_captures(move || {
+                        stage.send(Stage::Latest(loader, request)).is_ok()
+                    })?;
+                } else {
+                    loader.send(request, &ui);
+                }
             }
-            Message::Choose(ids, paste) => {
+            Message::Choose(keys, paste) => {
                 if let Some(previous) = target.clone()
-                    && loading.is_none()
-                    && writing.is_none()
+                    && !busy
                     && popup.is_foreground()
                 {
-                    loading = Some(Pending {
-                        guard: PasteGuard::selection(popup),
-                        previous,
-                        direct: false,
-                        queued: false,
-                    });
-                    jobs.send(Job::Load {
-                        ids,
+                    number += 1;
+                    trace.mark("confirm");
+                    let paste = Paste {
+                        mode: paste.mode.resolve(config.plain_text),
+                        ..paste
+                    };
+                    let request = writes.request(
+                        number,
+                        Source::Selection(keys),
+                        paste,
+                        config.separator.clone(),
+                    );
+                    operation.begin(
+                        &request,
                         session,
-                        paste: Paste {
-                            mode: paste.mode.resolve(config.plain_text),
-                            ..paste
-                        },
-                        separator: config.separator.clone(),
-                    })
-                    .await
-                    .map_err(|_| Error::Stopped)?;
+                        Action::Paste(Pending {
+                            guard: PasteGuard::selection(popup),
+                            previous,
+                            direct: false,
+                            queued: false,
+                        }),
+                    );
+                    loader.send(request, &ui);
                 }
             }
             Message::Loaded {
                 ids,
-                session: opened,
+                operation: finished,
                 mode,
                 item,
             } => {
-                if opened != session {
+                let Some(action) = operation.take(finished, session) else {
                     continue;
-                }
-                let Some(Pending {
+                };
+                let item = match item {
+                    Ok(item) => item,
+                    Err(error) => {
+                        if action.queued() {
+                            view.update(cx, |v, cx| v.queue_finished(false, cx));
+                        }
+                        let _ = ui.try_send(Message::Error(error.to_string()));
+                        continue;
+                    }
+                };
+                let Pending {
                     guard,
                     previous,
                     direct,
                     queued,
-                }) = loading.take()
-                else {
-                    continue;
-                };
-                if queued && (item.is_err() || !direct && !popup.is_foreground()) {
-                    view.update(cx, |v, cx| v.queue_finished(false, cx));
-                }
-                if !direct && !popup.is_foreground() {
-                    continue;
-                }
-                let item = match item {
-                    Ok(item) => item,
-                    Err(e) => {
-                        let _ = ui.try_send(Message::Error(e.to_string()));
+                } = match action {
+                    Action::Copy(sequence) => {
+                        copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                        copy_valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                        let valid = copy_valid.clone();
+                        daemon.copy(ClipboardCopy::Guarded(
+                            item,
+                            Box::new(move || {
+                                valid.load(std::sync::atomic::Ordering::Acquire)
+                                    && sequence != 0
+                                    && sequence == clip_win32::clipboard_sequence()
+                            }),
+                        ))?;
                         continue;
                     }
+                    Action::Drag => {
+                        if popup.is_visible() && popup.is_foreground() {
+                            let updates = ui.clone();
+                            if let Err(error) = clip_win32::drag::start(item, move |error| {
+                                let _ = updates.try_send(Message::Error(t::drag_failed(error)));
+                            }) {
+                                let _ = ui.try_send(Message::Error(t::drag_failed(error)));
+                            } else {
+                                let _ = ui.try_send(Message::Escape);
+                            }
+                        }
+                        continue;
+                    }
+                    Action::Paste(pending) => pending,
                 };
-                let actions = ui.clone();
+                if !direct && !popup.is_foreground() {
+                    if queued {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
+                    continue;
+                }
+                if !direct {
+                    trace.mark("loaded");
+                }
+                let cancel = guard.cancellation();
+                let actions = urgent.clone();
                 daemon.paste(previous, item, guard, mode, move || {
                     if direct {
                         return Ok(());
                     }
                     let (done, ack) = mpsc::channel();
                     actions
-                        .try_send(Message::HideAfterWrite(done))
+                        .try_send(Message::HideAfterWrite(finished, done))
                         .map_err(|_| Error::Stopped)?;
                     ack.recv_timeout(Duration::from_secs(2))
                         .map_err(|_| Error::Stopped)?
                 })?;
-                writing = Some((ids, queued));
+                operation = Operation::Writing {
+                    ids,
+                    queued,
+                    cancel,
+                    selection: !direct && !queued,
+                };
             }
-            Message::HideAfterWrite(done) => {
+            Message::HideAfterWrite(finished, done) => {
+                if finished != number || !matches!(operation, Operation::Writing { .. }) {
+                    let _ = done.send(Err(Error::Stopped));
+                    continue;
+                }
+                trace.mark("written");
                 if !popup.is_foreground() {
                     let _ = done.send(Err(Error::Invalid(t::focus_changed())));
                     continue;
@@ -998,7 +1194,10 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 })?;
             }
             Message::System(Event::Pasted { item, outcome, .. }) => {
-                let queued = writing.as_ref().is_some_and(|(_, queued)| *queued);
+                if operation.selection() {
+                    trace.mark("completed");
+                }
+                let queued = matches!(operation, Operation::Writing { queued: true, .. });
                 if let Some(reason) = outcome.notice() {
                     let text = if queued {
                         t::queued_failed(reason)
@@ -1009,7 +1208,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 } else if outcome == PasteOutcome::Copied {
                     let _ = ui.try_send(Message::Notice(t::copied().into()));
                 }
-                if let Some((ids, queued)) = writing.take() {
+                if let Some((ids, queued)) = operation.finish() {
                     if queued {
                         let sent = outcome == PasteOutcome::Sent;
                         let progress = view.update(cx, |v, cx| v.queue_finished(sent, cx));
@@ -1019,13 +1218,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                             continue;
                         }
                     }
-                    jobs.send(Job::Used(ids, item.last_used_at_ms))
-                        .await
-                        .map_err(|_| Error::Stopped)?;
+                    writes.submit(&jobs, Job::Used(ids, item.last_used_at_ms), &ui);
                 }
             }
             Message::System(Event::PasteFailed(error)) => {
-                if let Some((_, true)) = writing.take() {
+                if let Some((_, true)) = operation.finish() {
                     view.update(cx, |v, cx| v.queue_finished(false, cx));
                 }
                 let _ = ui.try_send(Message::Error(error.to_string()));
@@ -1040,10 +1237,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::System(_) => {}
             Message::Prune => {
                 cleanup = None;
-                if !importing && (config.max_items != 0 || config.max_days != 0) {
-                    jobs.send(Job::Prune(config.max_items, config.max_days))
-                        .await
-                        .map_err(|_| Error::Stopped)?;
+                if !importing
+                    && !operation.busy()
+                    && (config.max_items != 0 || config.max_days != 0)
+                {
+                    writes.submit(&jobs, Job::Prune(config.max_items, config.max_days), &ui);
                 }
             }
             Message::Changed | Message::Captured(..) => {
@@ -1059,6 +1257,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     }));
                 }
                 if let Message::Captured(id, image) = message {
+                    if operation.cancel(Some(id)) {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
                     view.update(cx, |v, cx| v.invalidate_clip(id, cx));
                     if image && config.ocr_enabled {
                         media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
@@ -1073,6 +1274,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::Groups(groups, enter) => {
                 view.update(cx, |view, cx| view.groups(groups, enter, cx));
             }
+            Message::Total(version, result) => {
+                view.update(cx, |v, cx| v.receive_total(version, result, cx))
+            }
             Message::Range(version, ticket, ids) => {
                 view.update(cx, |view, cx| view.range(version, ticket, ids, cx));
             }
@@ -1081,6 +1285,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     v.receive(version, result, cx);
                     v.empty_history()
                 });
+                if trace.enabled() && target.is_some() {
+                    trace.selection(view.read_with(cx, |v, _| v.has_selection()));
+                }
                 if !discovered && empty {
                     discovered = true;
                     let ui = ui.clone();
@@ -1109,9 +1316,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     }
     cx.background_spawn(async move {
         drop(watcher);
-        jobs.close();
+        stopping.store(true, std::sync::atomic::Ordering::Release);
         drop(daemon);
-        writer.join().map_err(|_| Error::Stopped)
+        drop(stage);
+        let staged = preparer.join();
+        jobs.close();
+        let stored = writer.join();
+        staged.and(stored).map_err(|_| Error::Stopped)
     })
     .await?;
     Ok(())
@@ -1122,6 +1333,38 @@ mod tests {
     use super::{
         Duration, Error, Instant, Message, TrayAction, TrayBlur, popup_action, tray_action,
     };
+
+    #[test]
+    fn lock_and_hide_acknowledgements_bypass_regular_ui_traffic() {
+        use std::task::{Context, Poll, Waker};
+        let (urgent, control) = async_channel::unbounded();
+        let (ui, events) = async_channel::unbounded();
+        for _ in 0..100 {
+            assert!(ui.try_send(Message::Changed).is_ok());
+        }
+        let (done, ack) = std::sync::mpsc::channel();
+        assert!(
+            urgent
+                .try_send(Message::System(clip_win32::Event::SessionLocked))
+                .is_ok()
+        );
+        assert!(urgent.try_send(Message::HideAfterWrite(7, done)).is_ok());
+        let next = || {
+            let mut f = std::pin::pin!(super::next_message(&control, &events));
+            f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        };
+        assert!(matches!(
+            next(),
+            Poll::Ready(Some(Message::System(clip_win32::Event::SessionLocked)))
+        ));
+        let Poll::Ready(Some(Message::HideAfterWrite(7, acknowledge))) = next() else {
+            panic!()
+        };
+        assert!(acknowledge.send(Ok(())).is_ok());
+        assert!(matches!(ack.try_recv(), Ok(Ok(()))));
+        assert_eq!(events.len(), 100);
+        assert!(matches!(next(), Poll::Ready(Some(Message::Changed))));
+    }
 
     #[test]
     fn failed_window_operation_only_reports_the_failure() {

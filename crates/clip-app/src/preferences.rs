@@ -13,6 +13,7 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::i18n::settings as t;
 
+#[derive(Clone)]
 pub enum Change {
     Text(&'static str, String),
     Toggle(&'static str, bool),
@@ -140,14 +141,13 @@ impl Change {
                 keys.as_str(),
             ),
             Self::ResetKeys => {
-                let defaults = Config::default();
                 for &action in Shortcut::ALL {
-                    bind(&mut doc, action, defaults.shortcut(action))?;
+                    bind(&mut doc, action, action.default_binding())?;
                 }
                 set(
                     section(&mut doc, fields::keymap())?,
                     "numbers",
-                    defaults.keymap.numbers.as_str(),
+                    clip_win32::NumberKeys::default().as_str(),
                 );
             }
             Self::Size(width, height) => {

@@ -198,43 +198,37 @@ schema! {
     }
 }
 
-fn default_rules() -> (CapturePolicy, BTreeMap<String, PasteRule>) {
-    let apps = [
-        "brave.exe",
-        "chrome.exe",
-        "excel.exe",
-        "firefox.exe",
-        "msedge.exe",
-        "opera.exe",
-    ];
-    let policy = CapturePolicy {
-        app_debounce: apps
-            .map(|app| (app.into(), Duration::from_millis(80)))
-            .into(),
-        ..Default::default()
-    };
+// Process, paste chord, paste delay (ms), and optional capture debounce override (ms).
+const BUILTIN_RULES: &[(&str, PasteKeys, u64, Option<u32>)] = {
     use PasteKeys::*;
-    let mut app_rules: BTreeMap<String, PasteRule> = [
-        ("windowsterminal.exe", CtrlShiftV, 0),
-        ("mintty.exe", ShiftInsert, 0),
-        ("pwsh.exe", ShiftInsert, 0),
-        ("cmd.exe", ShiftInsert, 0),
-        ("mstsc.exe", CtrlV, 100),
-        ("vmware.exe", CtrlV, 100),
+    &[
+        ("brave.exe", CtrlV, 0, Some(80)),
+        ("chrome.exe", CtrlV, 0, Some(80)),
+        ("excel.exe", CtrlV, 0, Some(80)),
+        ("firefox.exe", CtrlV, 0, Some(80)),
+        ("msedge.exe", CtrlV, 0, Some(80)),
+        ("opera.exe", CtrlV, 0, Some(80)),
+        ("windowsterminal.exe", CtrlShiftV, 0, None),
+        ("mintty.exe", ShiftInsert, 0, None),
+        ("pwsh.exe", ShiftInsert, 0, None),
+        ("cmd.exe", ShiftInsert, 0, None),
+        ("mstsc.exe", CtrlV, 100, None),
+        ("vmware.exe", CtrlV, 100, None),
     ]
-    .into_iter()
-    .map(|(app, keys, delay_ms)| (app.into(), PasteRule { keys, delay_ms }))
-    .collect();
-    for name in apps {
-        app_rules.insert(
-            name.into(),
-            PasteRule {
-                keys: CtrlV,
-                delay_ms: 0,
-            },
-        );
+};
+
+fn default_rules() -> (CapturePolicy, BTreeMap<String, PasteRule>) {
+    let mut policy = CapturePolicy::default();
+    let mut rules = BTreeMap::new();
+    for &(name, keys, delay_ms, debounce) in BUILTIN_RULES {
+        rules.insert(name.into(), PasteRule { keys, delay_ms });
+        if let Some(ms) = debounce {
+            policy
+                .app_debounce
+                .push((name.into(), Duration::from_millis(ms.into())));
+        }
     }
-    (policy, app_rules)
+    (policy, rules)
 }
 
 pub fn normalize_process(name: &str) -> Result<String> {
@@ -379,17 +373,32 @@ impl Config {
         Ok(config)
     }
 
+    /// An explicit delay stays fixed even when it equals today's global default.
+    pub fn builtin_rule_modified(&self, app: &str) -> Option<bool> {
+        let &(name, keys, delay_ms, debounce) = BUILTIN_RULES
+            .iter()
+            .find(|r| r.0.eq_ignore_ascii_case(app))?;
+        Some(
+            self.app_rules.get(name) != Some(&PasteRule { keys, delay_ms })
+                || self.debounce_override(name) != debounce,
+        )
+    }
+
     pub fn disabled_rules(&self) -> impl Iterator<Item = &str> {
         self.disabled.iter().map(String::as_str)
     }
 
-    pub fn debounce_ms(&self, app: &str) -> u32 {
+    fn debounce_override(&self, app: &str) -> Option<u32> {
         self.policy
             .app_debounce
             .iter()
             .find(|(n, _)| clip_core::policy::process_matches(n, app))
-            .map_or(self.policy.debounce, |(_, delay)| *delay)
-            .as_millis() as u32
+            .map(|(_, delay)| delay.as_millis() as u32)
+    }
+
+    pub fn debounce_ms(&self, app: &str) -> u32 {
+        self.debounce_override(app)
+            .unwrap_or(self.policy.debounce.as_millis() as u32)
     }
 
     pub fn app_rules(&self) -> impl Iterator<Item = (&str, PasteRule)> {
@@ -452,6 +461,7 @@ mod tests {
         let reset = Config::parse("[hotkeys]\nplain_latest=''\npause=''\n[keymap]")?;
         assert_eq!(reset, Config::default());
         for &action in Shortcut::ALL {
+            assert_eq!(reset.shortcut(action), action.default_binding());
             if let Some(key) = reset.shortcut(action) {
                 assert_eq!(Hotkey::chord(&key.to_string())?, key);
             }
@@ -469,6 +479,19 @@ mod tests {
             "ignore_unknown_source=true\nblocked_apps=[' PWSH.exe ']\n[app_rules.'Excel.exe']\ndisabled=true",
         )?;
         assert_eq!(c.policy.blocked_apps, ["pwsh.exe"]);
+        let inherited = Config::parse("debounce_ms=150")?;
+        for (app, _) in inherited.app_rules() {
+            assert_eq!(inherited.builtin_rule_modified(app), Some(false));
+        }
+        assert_eq!(inherited.builtin_rule_modified("custom.exe"), None);
+        assert_eq!(inherited.debounce_ms("pwsh.exe"), 150);
+        assert_eq!(inherited.debounce_ms("excel.exe"), 80);
+        let explicit = Config::parse("debounce_ms=150\n[app_rules.'pwsh.exe']\ndebounce_ms=150")?;
+        assert_eq!(
+            explicit.debounce_ms("pwsh.exe"),
+            inherited.debounce_ms("pwsh.exe")
+        );
+        assert_eq!(explicit.builtin_rule_modified("pwsh.exe"), Some(true));
         let unicode = Config::parse(
             "blocked_apps=['ÄPP.exe']\n[app_rules.'Ö.exe']\ndebounce_ms=82\nkeys='Shift+Insert'",
         )?;

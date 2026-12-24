@@ -2,7 +2,7 @@ use crate::i18n::popup as tr;
 use std::collections::HashMap;
 
 use clip_core::model::PasteTransform;
-use clip_store::{Group, Sticky};
+use clip_store::{Group, ReplayKey, Sticky};
 use clip_win32::{Config, Hotkey as Chord, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::Modifiers;
 
@@ -210,7 +210,7 @@ impl Tree {
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pub ids: Vec<i64>,
+    pub ids: Vec<ReplayKey>,
     positions: HashMap<i64, usize>,
     pub anchor: usize,
     pub ticket: u64,
@@ -222,8 +222,8 @@ impl Selection {
         self.positions.get(&id).copied()
     }
 
-    pub fn replace(&mut self, ids: Vec<i64>) {
-        self.positions = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
+    pub fn replace(&mut self, ids: Vec<ReplayKey>) {
+        self.positions = ids.iter().enumerate().map(|(n, key)| (key.id, n)).collect();
         self.ids = ids;
     }
 
@@ -234,17 +234,18 @@ impl Selection {
         self.waiting = false;
     }
 
-    pub fn toggle(&mut self, index: usize, id: i64) {
+    pub fn toggle(&mut self, index: usize, key: ReplayKey) {
+        let id = key.id;
         self.anchor = index;
         self.waiting = false;
         if let Some(position) = self.positions.remove(&id) {
             self.ids.remove(position);
             for (n, &other) in self.ids.iter().enumerate().skip(position) {
-                self.positions.insert(other, n);
+                self.positions.insert(other.id, n);
             }
         } else {
             self.positions.insert(id, self.ids.len());
-            self.ids.push(id);
+            self.ids.push(key);
         }
     }
 
@@ -375,18 +376,22 @@ mod tests {
         Ok(())
     }
 
+    fn key(id: i64) -> ReplayKey {
+        ReplayKey::default().with_id(id)
+    }
+
     #[test]
     fn range_positions_preserve_direction_and_identity_after_toggles() {
         let mut s = Selection::default();
         s.clear(101);
-        s.replace(vec![19, 33, 8]);
+        s.replace([19, 33, 8].map(key).to_vec());
         assert_eq!(s.order(8), Some(2));
         assert_eq!(s.order(33), Some(1));
         assert_eq!(s.order(77), None);
-        s.toggle(100, 33);
+        s.toggle(100, key(33));
         assert_eq!(s.order(8), Some(1));
         s.clear(0);
-        s.replace(vec![8, 19, 33]);
+        s.replace([8, 19, 33].map(key).to_vec());
         assert_eq!(s.order(33), Some(2));
         s.clear(2);
         assert_eq!(s.order(33), None);
@@ -395,9 +400,9 @@ mod tests {
     #[test]
     fn arbitrary_selection_has_one_position_per_id() {
         let mut s = Selection::default();
-        s.replace((1..=10000).rev().collect());
-        s.toggle(1, 9999);
-        s.toggle(3, 9999);
+        s.replace((1..=10000).rev().map(key).collect());
+        s.toggle(1, key(9999));
+        s.toggle(3, key(9999));
         assert_eq!(s.order(9999), Some(9999));
         assert_eq!(s.order(9998), Some(1));
         assert_eq!(s.order(0), None);
@@ -409,7 +414,7 @@ mod tests {
     fn ordered_selection_and_nested_tree_keep_identity() {
         let mut selection = Selection::default();
         for (i, id) in [(8, 7), (2, 12), (9, 17), (2, 12), (3, 18)] {
-            selection.toggle(i, id);
+            selection.toggle(i, key(id));
         }
         assert_eq!(selection.ids, [7, 17, 18]);
         assert_eq!(selection.anchor, 3);

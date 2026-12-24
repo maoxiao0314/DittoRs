@@ -12,7 +12,10 @@ mod maintenance;
 pub mod media;
 mod organize;
 pub mod profile;
+mod replay;
 mod search;
+pub use capture::PreparedCapture;
+pub use replay::{ReplayKey, ReplayMode};
 pub mod vault;
 
 use std::{
@@ -28,7 +31,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, types::ValueR
 use thiserror::Error;
 
 pub use organize::{Group, Sticky};
-pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
+pub use search::{HistoryExtent, HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -57,11 +60,13 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 const PRAGMAS: &str = include_str!("pragmas.sql");
 
 pub struct Store {
+    generation: u64,
     db: Connection,
     dir: PathBuf,
 }
 
 pub struct Reader {
+    generation: u64,
     db: Connection,
     blobs: PathBuf,
 }
@@ -98,7 +103,20 @@ impl Store {
             index::install(&tx, &dir.join("blobs"))?;
             tx.commit()?;
         }
-        Ok(Self { db, dir })
+        // Additive indexes also benefit existing v1 profiles without rewriting their history.
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
+             CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
+                 WHERE custom_hotkey IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_clips_kept ON clips(is_sticky,sticky_order,last_used_at_ms)
+                 WHERE dont_auto_delete=1;"
+        )?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Ok(Self {
+            db,
+            dir,
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        })
     }
 
     pub fn directory(&self) -> &Path {
@@ -106,17 +124,27 @@ impl Store {
     }
 
     pub fn reader(&self) -> Result<Reader> {
-        let db = Connection::open_with_flags(
-            self.dir.join("history.db"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        db.execute_batch(PRAGMAS)?;
-        organize::register_alias_fold(&db)?;
-        search::register(&db)?;
-        Ok(Reader {
-            db,
-            blobs: self.dir.join("blobs"),
-        })
+        self.reader_factory()()
+    }
+
+    /// Create the connection on its owning thread, only on first use.
+    pub fn reader_factory(&self) -> impl Fn() -> Result<Reader> + Send + use<> {
+        let dir = self.dir.clone();
+        let generation = self.generation;
+        move || {
+            let db = Connection::open_with_flags(
+                dir.join("history.db"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.execute_batch(PRAGMAS)?;
+            organize::register_alias_fold(&db)?;
+            search::register(&db)?;
+            Ok(Reader {
+                generation,
+                db,
+                blobs: dir.join("blobs"),
+            })
+        }
     }
 
     pub fn add_group(&self, group: &GroupNode) -> Result<i64> {
@@ -154,112 +182,27 @@ impl Store {
         self.read_formats(clip_id, &[])
     }
 
-    // Choose the preferred representation before touching any CAS payload. Priority
-    // orders multiple copies of the same format, not Unicode vs legacy text.
     fn read_formats(&self, id: i64, preferred: &[&str]) -> Result<Vec<ClipFormat>> {
-        let root = self.dir.join("blobs");
-        let _lease = blob::snapshot(&root)?;
-        if let Some(format) = inline_format(&self.db, id)? {
-            return Ok(vec![format]);
-        }
-        let mut stmt = self.db.prepare_cached(
-            "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
-             FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
-                AND f.raw_size=b.raw_size AND typeof(b.stored_size)='integer' AND b.stored_size>=0
-             WHERE f.clip_id=?1 AND (?2 IS NULL OR f.format_name=?2 COLLATE NOCASE)
-             ORDER BY f.priority DESC, f.id",
-        )?;
-        let read = |row: &rusqlite::Row<'_>| -> Result<ClipFormat> {
-            Ok(ClipFormat {
-                name: row.get(0)?,
-                win_format_id: row.get(1)?,
-                priority: row.get(2)?,
-                data: blob::read(
-                    &root,
-                    &row.get::<_, String>(3)?,
-                    row.get(4)?,
-                    &row.get::<_, String>(5)?,
-                )?,
-            })
-        };
-        if preferred.is_empty() {
-            return stmt
-                .query_and_then(params![id, rusqlite::types::Null], read)?
-                .collect();
-        }
-        for name in preferred {
-            if let Some(format) = stmt.query_and_then(params![id, name], read)?.next() {
-                return Ok(vec![format?]);
-            }
-        }
-        Ok(Vec::new())
+        replay::formats(&self.db, &self.dir.join("blobs"), id, preferred)
     }
 
-    /// Load only representations consumed by the merge pipeline, skipping large Office and image blobs.
     pub fn merge_source(&self, id: i64) -> Result<ClipItem> {
-        let primary_kind = self
-            .db
-            .prepare_cached("SELECT primary_kind FROM clips WHERE id=?")?
-            .query_row([id], |row| Ok(kind(&row.get::<_, String>(0)?)))?;
-        let formats = match primary_kind {
-            FormatKind::Files => self.read_formats(id, &["CF_HDROP"])?,
-            kind if kind.is_text() => self.read_formats(id, &clip_core::formats::PLAIN_TEXT)?,
-            _ => Vec::new(),
-        };
-        Ok(ClipItem {
-            primary_kind,
-            formats,
-            ..Default::default()
-        })
+        self.load_mode(id, ReplayMode::Merge)
     }
 
     pub fn load(&self, id: i64) -> Result<ClipItem> {
-        self.load_for_paste(id, false)
+        self.load_mode(id, ReplayMode::Original)
     }
 
     pub fn load_for_paste(&self, id: i64, plain: bool) -> Result<ClipItem> {
-        let mut item = self
-            .db
-            .prepare_cached(
-                "SELECT group_id, primary_kind, preview_text, ocr_text, file_paths, note,
-                    quick_paste_key, source_app, source_title, image_width, image_height,
-                    is_sticky, sticky_order, dont_auto_delete, custom_hotkey, paste_count,
-                    created_at_ms, last_used_at_ms FROM clips WHERE id = ?",
-            )?
-            .query_row([id], |row| {
-                Ok(ClipItem {
-                    group_id: row.get(0)?,
-                    primary_kind: kind(&row.get::<_, String>(1)?),
-                    preview_text: row.get(2)?,
-                    ocr_text: row.get(3)?,
-                    file_paths: row
-                        .get::<_, String>(4)?
-                        .lines()
-                        .map(str::to_owned)
-                        .collect(),
-                    note: row.get(5)?,
-                    quick_paste_key: row.get(6)?,
-                    source_app: row.get(7)?,
-                    source_title: row.get(8)?,
-                    image_width: row.get(9)?,
-                    image_height: row.get(10)?,
-                    is_sticky: row.get(11)?,
-                    sticky_order: row.get(12)?,
-                    dont_auto_delete: row.get(13)?,
-                    custom_hotkey: row.get(14)?,
-                    paste_count: row.get(15)?,
-                    created_at_ms: row.get(16)?,
-                    last_used_at_ms: row.get(17)?,
-                    formats: Vec::new(),
-                })
-            })?;
-        if plain && item.primary_kind.is_text() {
-            item.formats = self.read_formats(id, &clip_core::formats::PLAIN_TEXT)?;
-        }
-        if item.formats.is_empty() {
-            item.formats = self.formats(id)?;
-        }
-        Ok(item)
+        self.load_mode(
+            id,
+            if plain {
+                ReplayMode::Plain
+            } else {
+                ReplayMode::Original
+            },
+        )
     }
 
     pub fn delete(&self, id: i64) -> Result<bool> {
@@ -353,12 +296,15 @@ fn unicode_digest(format: &ClipFormat) -> blake3::Hash {
     )))
 }
 
+fn can_inline(text: &str, bytes: i64) -> bool {
+    (2..=4096).contains(&bytes) && !text.contains('\0') && text.chars().nth(PREVIEW_CHARS).is_none()
+}
+
 fn verified_unicode(text: &str, bytes: i64, digest: &[u8]) -> Result<ClipFormat> {
-    let format = ClipItem::text(text)
-        .formats
-        .into_iter()
-        .next()
-        .ok_or(StoreError::InvalidBlob)?;
+    if !can_inline(text, bytes) {
+        return Err(StoreError::InvalidBlob);
+    }
+    let format = ClipFormat::unicode(text);
     if format.data.len() as i64 != bytes || unicode_digest(&format).as_bytes() != digest {
         return Err(StoreError::InvalidBlob);
     }
@@ -367,12 +313,22 @@ fn verified_unicode(text: &str, bytes: i64, digest: &[u8]) -> Result<ClipFormat>
 
 fn inline_format(db: &Connection, id: i64) -> Result<Option<ClipFormat>> {
     let mut stmt = db.prepare_cached(
-        "SELECT preview_text,total_bytes,content_hash FROM clips WHERE id=? AND typeof(content_hash)='blob'"
+        "SELECT preview_text,total_bytes,content_hash,primary_kind='text' AND
+            NOT EXISTS(SELECT 1 FROM clip_formats WHERE clip_id=c.id)
+         FROM clips c WHERE id=? AND typeof(content_hash)='blob'",
     )?;
     let mut rows = stmt.query([id])?;
-    rows.next()?
-        .map(|r| verified_unicode(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, Vec<u8>>(2)?))
-        .transpose()
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    if !row.get::<_, bool>(3)? {
+        return Err(StoreError::InvalidBlob);
+    }
+    let (ValueRef::Text(text), ValueRef::Blob(hash)) = (row.get_ref(0)?, row.get_ref(2)?) else {
+        return Err(StoreError::InvalidBlob);
+    };
+    let text = std::str::from_utf8(text).map_err(|_| StoreError::InvalidBlob)?;
+    verified_unicode(text, row.get(1)?, hash).map(Some)
 }
 
 fn publish_formats(

@@ -1,5 +1,8 @@
 use std::{
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -54,7 +57,8 @@ pub(crate) enum Capture {
     Empty(Duration),
 }
 
-pub(crate) fn sequence() -> u32 {
+/// Current system clipboard sequence. Zero cannot establish identity.
+pub fn sequence() -> u32 {
     // SAFETY: The sequence query has no arguments or ownership requirements.
     unsafe { GetClipboardSequenceNumber() }
 }
@@ -325,15 +329,50 @@ enum Origin {
     Direct(Target),
 }
 
+/// Shared by the app and the worker until one claims the pending operation.
+#[derive(Clone, Default)]
+pub struct PasteCancellation(Arc<AtomicU8>);
+
+impl PasteCancellation {
+    const PENDING: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const WRITING: u8 = 2;
+
+    fn claim(&self, state: u8) -> bool {
+        self.0
+            .compare_exchange(Self::PENDING, state, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Returns true only if this call prevented publication.
+    pub fn cancel(&self) -> bool {
+        self.claim(Self::CANCELLED)
+    }
+}
+
 pub struct PasteGuard {
+    cancellation: PasteCancellation,
     expected: u32,
     origin: Origin,
 }
 
 impl PasteGuard {
+    pub fn cancellation(&self) -> PasteCancellation {
+        self.cancellation.clone()
+    }
+
+    fn begin_write(&self, current: u32) -> Result<()> {
+        self.check(current)?;
+        if !self.cancellation.claim(PasteCancellation::WRITING) {
+            return Err(Error::Invalid(i18n::cancelled()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn secret(expected: u32, permitted: Box<dyn Fn() -> bool + Send>) -> Self {
         Self {
             expected,
+            cancellation: PasteCancellation::default(),
             origin: Origin::Secret(permitted),
         }
     }
@@ -341,6 +380,7 @@ impl PasteGuard {
     pub fn replay(sequence: u32) -> Self {
         Self {
             expected: sequence,
+            cancellation: PasteCancellation::default(),
             origin: Origin::Replay,
         }
     }
@@ -348,6 +388,7 @@ impl PasteGuard {
     pub fn selection(popup: Popup) -> Self {
         Self {
             expected: sequence(),
+            cancellation: PasteCancellation::default(),
             origin: Origin::Popup(popup),
         }
     }
@@ -355,6 +396,7 @@ impl PasteGuard {
     pub fn direct(sequence: u32, target: Target) -> Self {
         Self {
             expected: sequence,
+            cancellation: PasteCancellation::default(),
             origin: Origin::Direct(target),
         }
     }
@@ -385,14 +427,37 @@ impl PasteGuard {
     }
 }
 
+fn check_payload(formats: &[ClipFormat], mut remaining: usize) -> Result<()> {
+    for format in formats {
+        remaining = remaining
+            .checked_sub(format.data.len())
+            .ok_or_else(|| Error::Invalid(i18n::paste_size()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>)>> {
-    let mut prepared = Vec::with_capacity(formats.len());
+    let mut remaining = clip_core::transform::MAX_PASTE_BYTES;
+    check_payload(formats, remaining)?;
+    let mut prepared = Vec::new();
+    prepared
+        .try_reserve_exact(formats.len())
+        .map_err(|_| Error::Invalid(i18n::paste_size()))?;
     for format in formats {
         let id = format_id(format)?;
         if prepared.iter().any(|&(previous, _)| previous == id) {
             return Err(Error::Invalid(i18n::duplicate()));
         }
-        prepared.push((id, allocate(&format.data)?));
+        let memory = allocate(&format.data)?;
+        // SAFETY: The unlocked allocation is owned locally until publication.
+        let actual = unsafe { GlobalSize(*memory) };
+        if actual < format.data.len() {
+            return Err(Error::Invalid(i18n::paste_size()));
+        }
+        remaining = remaining
+            .checked_sub(actual)
+            .ok_or_else(|| Error::Invalid(i18n::paste_size()))?;
+        prepared.push((id, memory));
     }
     Ok(prepared)
 }
@@ -412,7 +477,7 @@ pub(crate) fn write(
     if stopping.load(Ordering::Acquire) {
         return Err(Error::Stopped);
     }
-    guard.check(sequence())?;
+    guard.begin_write(sequence())?;
     // SAFETY: The guard holds an exclusive open with a non-null clipboard owner.
     unsafe { EmptyClipboard()? };
     let result = prepared.into_iter().try_for_each(|(id, mem)| {
@@ -440,6 +505,28 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_memory_budget_covers_all_formats_before_allocation() {
+        let formats = [ClipFormat::unicode("a"), ClipFormat::unicode("b")];
+        assert!(check_payload(&formats, 8).is_ok());
+        assert!(check_payload(&formats, 7).is_err());
+    }
+
+    #[test]
+    fn cancellation_and_publication_are_mutually_exclusive() {
+        let guard = PasteGuard::replay(9);
+        let cancel = guard.cancellation();
+        assert!(cancel.cancel());
+        assert!(guard.begin_write(9).is_err());
+
+        let guard = PasteGuard::replay(9);
+        let cancel = guard.cancellation();
+        assert!(guard.begin_write(8).is_err());
+        assert!(guard.begin_write(9).is_ok());
+        assert!(!cancel.cancel());
+        assert!(guard.begin_write(9).is_err());
+    }
 
     #[test]
     fn clipboard_change_during_load_or_backoff_invalidates_replay() {

@@ -1,0 +1,380 @@
+use super::*;
+use clip_store::media::OcrSource;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use zeroize::Zeroizing;
+
+const LIMIT: usize = 32;
+
+#[derive(Default)]
+struct Epoch {
+    policy: AtomicU64,
+    copy: AtomicU64,
+}
+
+struct Permit {
+    epoch: Arc<Epoch>,
+    policy: u64,
+    copy: Option<(u64, u32)>,
+}
+
+impl Permit {
+    fn active(&self) -> bool {
+        self.epoch.policy.load(Ordering::Acquire) == self.policy
+            && self
+                .copy
+                .is_none_or(|(op, _)| op == self.epoch.copy.load(Ordering::Acquire))
+    }
+
+    fn can_copy(&self) -> bool {
+        self.active()
+            && self.copy.is_some_and(|(_, sequence)| {
+                sequence != 0 && sequence == clip_win32::clipboard_sequence()
+            })
+    }
+}
+
+struct Job {
+    id: i64,
+    selected: Option<ReplayKey>,
+    how: Recognition,
+    policy: SensitivePolicy,
+    permit: Permit,
+}
+
+type Pending = Arc<Mutex<VecDeque<Job>>>;
+
+pub(super) struct Queue {
+    wake: mpsc::SyncSender<()>,
+    pending: Pending,
+    epoch: Arc<Epoch>,
+}
+
+impl Queue {
+    pub(super) fn channel() -> (Self, mpsc::Receiver<()>) {
+        let (wake, rx) = mpsc::sync_channel(1);
+        (
+            Self {
+                wake,
+                pending: Pending::default(),
+                epoch: Arc::default(),
+            },
+            rx,
+        )
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.epoch.policy.fetch_add(1, Ordering::AcqRel);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub(super) fn enqueue(
+        &self,
+        id: i64,
+        selected: Option<ReplayKey>,
+        how: Recognition,
+        policy: SensitivePolicy,
+    ) -> std::result::Result<(), &'static str> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = (how == Recognition::Copy).then(|| {
+            (
+                self.epoch
+                    .copy
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1),
+                clip_win32::clipboard_sequence(),
+            )
+        });
+        pending.retain(|j| j.permit.active());
+        if how == Recognition::Automatic
+            && pending
+                .iter()
+                .any(|j| j.id == id && j.policy == policy && j.how == Recognition::Automatic)
+        {
+            return Ok(());
+        }
+        if how == Recognition::Manual && selected.is_none() {
+            pending.retain(|j| j.id != id || j.how != Recognition::Automatic);
+        }
+        if pending.len() >= LIMIT {
+            if how != Recognition::Automatic
+                && pending
+                    .back()
+                    .is_some_and(|j| j.how == Recognition::Automatic)
+            {
+                pending.pop_back();
+            } else {
+                return Err(t::busy());
+            }
+        }
+        let permit = Permit {
+            epoch: self.epoch.clone(),
+            policy: self.epoch.policy.load(Ordering::Acquire),
+            copy,
+        };
+        let job = Job {
+            id,
+            selected,
+            how,
+            policy,
+            permit,
+        };
+        if how == Recognition::Automatic {
+            pending.push_back(job);
+        } else {
+            let i = pending.partition_point(|j| j.how != Recognition::Automatic);
+            pending.insert(i, job);
+        }
+        match self.wake.try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(())) => {
+                pending.clear();
+                Err(t::ocr_stopped())
+            }
+        }
+    }
+
+    pub(super) fn start(
+        mut images: WorkerReader,
+        updates: Sender<Message>,
+        mut log: MediaLog,
+        decoder: Arc<Mutex<()>>,
+    ) -> Result<Self> {
+        let (queue, work) = Self::channel();
+        let pending = queue.pending.clone();
+        thread::Builder::new()
+            .name("windows-ocr".into())
+            .spawn(move || {
+                let mut engine = None;
+                while recv_idle(&work, Duration::from_secs(30), || {
+                    engine = None;
+                    images.close();
+                })
+                .is_some()
+                {
+                    loop {
+                        let Some(job) = pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop_front()
+                        else {
+                            break;
+                        };
+                        if !job.permit.active() {
+                            continue;
+                        }
+                        match images
+                            .get()
+                            .map_err(Into::into)
+                            .and_then(|db| recognize(db, &mut engine, &job, &decoder))
+                        {
+                            Ok((source, text, cached)) if job.permit.active() => {
+                                let result = OcrResult {
+                                    job,
+                                    source,
+                                    text,
+                                    cached,
+                                };
+                                if updates
+                                    .try_send(Message::Recognized(Box::new(result)))
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                log.warn(error.as_ref());
+                                engine = None;
+                                if job.how != Recognition::Automatic && job.permit.active() {
+                                    let _ = updates.try_send(Message::Error(t::ocr_failed(error)));
+                                }
+                            }
+                        }
+                    }
+                }
+            })?;
+        Ok(queue)
+    }
+}
+
+fn engine_for_frame(engine: &mut Option<Engine>) -> Result<&mut Engine> {
+    Ok(match engine {
+        Some(e) => e,
+        None => engine.insert(Engine::new()?),
+    })
+}
+
+fn recognize(
+    db: &Reader,
+    engine: &mut Option<Engine>,
+    job: &Job,
+    decoder: &Mutex<()>,
+) -> Result<(OcrSource, Zeroizing<String>, bool)> {
+    let (source, picture) = {
+        let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+        db.ocr_frame_for(job.id, job.selected, |cached| -> Result<_> {
+            if job.how == Recognition::Copy && cached {
+                // Validate the decoded representation without starting WinRT.
+                return Ok(Some(1));
+            }
+            Ok(Some(engine_for_frame(engine)?.max_dimension()))
+        })?
+    };
+    if job.how == Recognition::Copy && !source.cached().is_empty() {
+        let text = Zeroizing::new(source.cached().to_owned());
+        return Ok((source, text, true));
+    }
+    let text = Zeroizing::new(engine_for_frame(engine)?.recognize(picture.pixels)?);
+    Ok((source, text, false))
+}
+
+pub struct OcrResult {
+    job: Job,
+    source: OcrSource,
+    text: Zeroizing<String>,
+    cached: bool,
+}
+
+impl OcrResult {
+    pub fn commit(self, db: &mut Store, ui: &Sender<Message>) -> Result<Option<Message>> {
+        let Self {
+            job,
+            source,
+            mut text,
+            cached,
+        } = self;
+        let Job {
+            id,
+            policy,
+            how,
+            permit,
+            ..
+        } = job;
+        let private = detect_sensitive(&text).is_some();
+        let update = (!private && !cached).then_some(text.as_str());
+        if !permit.active()
+            || !db.commit_ocr(&source, update, || permit.active())?
+            || !permit.active()
+        {
+            return Ok(None);
+        }
+        if private {
+            let _ = ui.try_send(Message::Thumbnail(RowImage::Private(id)));
+            let secret = Secret::new(std::mem::take(&mut *text), policy);
+            return Ok(Some(Message::SecretCommand(
+                secrets::Command::GuardedCapture(secret, Box::new(move || permit.active())),
+            )));
+        }
+        let empty = text.is_empty();
+        if how == Recognition::Copy && !empty {
+            let _ = ui.try_send(Message::CopyOcrResult(OcrCopy { text, permit }));
+        }
+        Ok((!cached).then_some(Message::Indexed(id, empty, how)))
+    }
+}
+
+pub struct OcrCopy {
+    text: Zeroizing<String>,
+    permit: Permit,
+}
+
+impl OcrCopy {
+    pub fn into_clipboard(self) -> clip_win32::ClipboardCopy {
+        let Self { text, permit } = self;
+        clip_win32::ClipboardCopy::Guarded(
+            Box::new(ClipItem::text(&text)),
+            Box::new(move || permit.can_copy()),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn automatic_ocr_is_bounded_coalesced_and_yields_to_manual_jobs() {
+        let (queue, _rx) = Queue::channel();
+        for id in 0..LIMIT as i64 {
+            for _ in 0..2 {
+                queue
+                    .enqueue(id, None, Recognition::Automatic, SensitivePolicy::Skip)
+                    .unwrap();
+            }
+        }
+        assert!(
+            queue
+                .enqueue(100, None, Recognition::Automatic, SensitivePolicy::Skip)
+                .is_err()
+        );
+        queue
+            .enqueue(
+                101,
+                Some(ReplayKey::default().with_id(101)),
+                Recognition::Manual,
+                SensitivePolicy::Skip,
+            )
+            .unwrap();
+        let first = queue.pending.lock().unwrap().pop_front().unwrap();
+        assert_eq!(first.id, 101);
+        queue.invalidate();
+        assert!(!first.permit.active());
+        assert!(queue.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cached_ocr_copy_is_verified_before_private_routing_or_clipboard_delivery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut item = super::super::thumbnails::tests::clip(1, 1, 20)?;
+        item.ocr_text = "password=synthetic;".into();
+        let id = db.insert_batch(&[item])?[0];
+        let reader = db.reader()?;
+        let (queue, _wake) = Queue::channel();
+        let (ui, rx) = async_channel::unbounded();
+        let cached = || -> Result<OcrResult> {
+            queue
+                .enqueue(
+                    id,
+                    Some(reader.key(id)?),
+                    Recognition::Copy,
+                    SensitivePolicy::Skip,
+                )
+                .unwrap();
+            let job = queue.pending.lock().unwrap().pop_front().unwrap();
+            let mut engine = None;
+            let (source, text, cached) = recognize(&reader, &mut engine, &job, &Mutex::new(()))?;
+            assert!(engine.is_none() && cached);
+            Ok(OcrResult {
+                job,
+                source,
+                text,
+                cached,
+            })
+        };
+        assert!(
+            matches!(cached()?.commit(&mut db,&ui)?,Some(Message::SecretCommand(secrets::Command::GuardedCapture(secret,valid))) if secret.policy==SensitivePolicy::Skip && valid())
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Message::Thumbnail(RowImage::Private(_)))
+        ));
+        let stale = cached()?;
+        assert!(db.commit_ocr(&stale.source, Some("ordinary text"), || true)?);
+        assert!(stale.commit(&mut db, &ui)?.is_none());
+        assert!(rx.is_empty());
+        cached()?.commit(&mut db, &ui)?;
+        let Message::CopyOcrResult(result) = rx.try_recv()? else {
+            panic!("expected copy")
+        };
+        assert_eq!(*result.text, "ordinary text");
+        queue.invalidate();
+        assert!(!result.permit.active());
+        Ok(())
+    }
+}

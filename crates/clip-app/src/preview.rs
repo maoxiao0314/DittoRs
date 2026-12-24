@@ -2,11 +2,7 @@ mod syntax;
 
 use std::{ops::Range, sync::Arc};
 
-use clip_core::{
-    color,
-    model::{FormatKind, PasteTransform},
-    transform,
-};
+use clip_core::{color, model::FormatKind, transform};
 use clip_store::{Reader, media::Details};
 use gpui_kit::{
     component::{ActiveTheme, highlighter::HighlightTheme, scroll::ScrollableElement},
@@ -145,15 +141,13 @@ pub fn build(
     })
 }
 
+const SYNTAX_BYTES: usize = 1024 * 1024;
+
 fn language(text: &mut String) -> Option<&'static str> {
-    let start = text.trim_start();
-    if start.starts_with(['{', '['])
-        && let Ok(pretty) = transform::apply(text, &[PasteTransform::PrettyJson])
-    {
-        *text = pretty;
+    if text.trim_start().starts_with(['{', '[']) && transform::preview_json(text, SYNTAX_BYTES) {
         return Some("json");
     }
-    snippet_language(start)
+    snippet_language(text.trim_start())
 }
 
 pub(super) use clip_core::query::snippet_language;
@@ -231,7 +225,7 @@ struct Body {
 impl Body {
     fn new(mut text: String, theme: &HighlightTheme) -> Self {
         // Bound highlighting work for large captures. All source bytes remain available to the list.
-        let language = if text.len() <= 1024 * 1024 {
+        let language = if text.len() <= SYNTAX_BYTES {
             language(&mut text)
         } else {
             None
@@ -700,6 +694,15 @@ mod tests {
             body.rows((1 << 20)..body.line_count).next(),
             Some(body.text.len()..body.text.len())
         );
+    }
+
+    #[test]
+    fn preview_keeps_original_json_when_indentation_exceeds_the_budget() {
+        let source = format!("{}{}0{}", "[".repeat(80), "0,".repeat(8000), "]".repeat(80));
+        let body = Body::new(source.clone(), &HighlightTheme::default_light());
+        assert_eq!(body.language, Some("json"));
+        assert_eq!(body.text.len(), source.len());
+        assert_eq!(body.text, source);
     }
 
     #[test]

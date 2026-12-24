@@ -3,15 +3,15 @@ use clip_store::media::Details;
 use gpui_kit::{App, RenderImage, Window};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const PREVIEW_EDGE: u32 = 720;
 const ROW_EDGE: u32 = 64;
-pub(super) const MAX_IN_FLIGHT: usize = 3;
+const MAX_IN_FLIGHT: usize = 3;
 
 #[derive(Clone)]
 pub struct Thumbnail {
@@ -21,7 +21,7 @@ pub struct Thumbnail {
 }
 
 pub enum RowImage {
-    Loaded(i64, u64, Option<Thumbnail>),
+    Loaded(i64, Weak<()>, Option<Thumbnail>),
     Private(i64),
     Stopped,
 }
@@ -92,8 +92,10 @@ pub struct Thumbnails {
     limit: usize,
     tick: u64,
     stopped: bool,
-    visible: HashSet<i64>,
-    pending: HashMap<i64, u64>,
+    // Only this view owns strong references. Removing a request revokes it
+    // both in the decoder queue and when a late result reaches the UI.
+    pending: HashMap<i64, Arc<()>>,
+    inspecting: Option<Arc<()>>,
     private: HashSet<i64>,
     // Uncacheable results and failed decodes live only for the visible row.
     transient: HashMap<i64, Option<Thumbnail>>,
@@ -107,8 +109,8 @@ impl Default for Thumbnails {
             limit: 24 * 1024 * 1024,
             tick: 0,
             stopped: false,
-            visible: HashSet::new(),
             pending: HashMap::new(),
+            inspecting: None,
             private: HashSet::new(),
             transient: HashMap::new(),
         }
@@ -169,20 +171,16 @@ impl Thumbnails {
 
     pub fn retain_rows(
         &mut self,
-        ids: impl IntoIterator<Item = i64>,
+        ids: impl AsRef<[i64]>,
         ui: &Sender<Message>,
         window: &mut Window,
         cx: &mut App,
         load: bool,
     ) {
-        if load {
-            self.request_rows(ids, ui);
-        } else {
-            self.visible.clear();
-            self.visible.extend(ids);
-        }
+        let ids = ids.as_ref();
+        self.request_rows(ids, ui, load);
         self.transient.retain(|id, entry| {
-            if self.visible.contains(id) {
+            if ids.contains(id) {
                 return true;
             }
             if let Some(thumb) = entry.take() {
@@ -192,12 +190,14 @@ impl Thumbnails {
         });
     }
 
-    fn request_rows(&mut self, ids: impl IntoIterator<Item = i64>, ui: &Sender<Message>) {
-        self.visible.clear();
-        for id in ids {
-            self.visible.insert(id);
-            if self.stopped
-                || self.touch((id, ROW_EDGE)).is_some()
+    fn request_rows(&mut self, ids: impl AsRef<[i64]>, ui: &Sender<Message>, load: bool) {
+        let ids = ids.as_ref();
+        self.pending.retain(|id, _| ids.contains(id));
+        if !load || self.stopped {
+            return;
+        }
+        for &id in ids {
+            if self.touch((id, ROW_EDGE)).is_some()
                 || self.private.contains(&id)
                 || self.transient.contains_key(&id)
                 || self.pending.len() >= MAX_IN_FLIGHT
@@ -205,13 +205,15 @@ impl Thumbnails {
             {
                 continue;
             }
-            self.tick += 1;
-            let ticket = self.tick;
+            let active = Arc::new(());
             if ui
-                .try_send(Message::Inspect(Request::Thumbnail { id, ticket }))
+                .try_send(Message::Inspect(Request::Thumbnail {
+                    id,
+                    ticket: Arc::downgrade(&active),
+                }))
                 .is_ok()
             {
-                self.pending.insert(id, ticket);
+                self.pending.insert(id, active);
             }
         }
     }
@@ -219,22 +221,20 @@ impl Thumbnails {
     fn accept(
         &mut self,
         id: i64,
-        ticket: u64,
+        ticket: Weak<()>,
         entry: Option<Thumbnail>,
         drop_image: impl FnMut(Arc<RenderImage>),
     ) -> bool {
-        if self.pending.get(&id) != Some(&ticket) {
+        if ticket.strong_count() == 0 {
             return false;
         }
         self.pending.remove(&id);
-        if self.visible.contains(&id)
-            && !entry
-                .as_ref()
-                .is_some_and(|thumb| self.insert((id, ROW_EDGE), thumb.clone(), drop_image))
+        if !entry
+            .as_ref()
+            .is_some_and(|thumb| self.insert((id, ROW_EDGE), thumb.clone(), drop_image))
         {
             self.transient.insert(id, entry);
         }
-        // Refill the bounded queue even if the viewport moved during decode.
         true
     }
 
@@ -256,6 +256,10 @@ impl Thumbnails {
         }
     }
 
+    pub fn cancel_preview(&mut self) {
+        self.inspecting = None;
+    }
+
     pub fn inspect(
         &mut self,
         ticket: u64,
@@ -269,7 +273,9 @@ impl Thumbnails {
         } else {
             self.touch((id, PREVIEW_EDGE)).map(Arc::downgrade)
         };
+        let active = self.inspecting.insert(Arc::new(()));
         ui.try_send(Message::Inspect(Request::Inspect {
+            active: Arc::downgrade(active),
             ticket,
             id,
             original,
@@ -314,8 +320,8 @@ impl Thumbnails {
         for entry in self.transient.drain().filter_map(|(_, entry)| entry) {
             drop_image(entry.image);
         }
+        self.cancel_preview();
         self.bytes = 0;
         self.pending.clear();
-        self.visible.clear();
     }
 }

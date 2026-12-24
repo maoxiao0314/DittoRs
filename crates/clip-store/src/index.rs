@@ -25,24 +25,29 @@ fn body(name: &str, bytes: &[u8]) -> String {
     }
 }
 
-fn searchable(text: String, preview: &str) -> Option<String> {
+fn searchable(mut text: String, preview: &str) -> Option<String> {
     if detect_sensitive(&text).is_some() || text != preview && detect_sensitive(preview).is_some() {
-        Some(String::new())
-    } else if text.chars().nth(PREVIEW_CHARS).is_some() {
-        Some(text)
-    } else {
-        None
+        return Some(String::new());
     }
+    // Match the exact summary kept by insert_row. Ditto titles can differ from
+    // even very short bodies, or start with the entire body and continue.
+    let visible = preview
+        .char_indices()
+        .nth(PREVIEW_CHARS)
+        .map_or(preview, |(i, _)| &preview[..i]);
+    if visible.contains(&text) {
+        return None;
+    }
+    if !text.contains(visible) {
+        text.push('\n');
+        text.push_str(visible);
+    }
+    Some(text)
 }
 
 pub(super) fn index_text(item: &ClipItem) -> Option<String> {
     let preview = &item.preview_text;
-    let payload = PLAIN_TEXT.iter().find_map(|name| {
-        item.formats
-            .iter()
-            .find(|f| f.name.eq_ignore_ascii_case(name))
-    });
-    if let Some(f) = payload.filter(|f| f.data.len() > PREVIEW_CHARS) {
+    if let Some(f) = item.preferred_text() {
         return searchable(body(&f.name, &f.data), preview);
     }
     if preview.chars().nth(PREVIEW_CHARS).is_some() {
@@ -58,7 +63,6 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
         && let Some(f) = PLAIN_TEXT
             .iter()
             .find_map(|name| pending.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
-        && f.raw_size > PREVIEW_CHARS
     {
         let bytes = f.text_prefix()?;
         return Ok(searchable(body(&f.name, &bytes), &item.preview_text));
@@ -139,24 +143,32 @@ pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
 fn backfill(db: &Connection, root: &Path) -> Result<()> {
     let mut stmt = db.prepare(
         "SELECT c.id,c.preview_text,f.format_name,b.hash,b.compression
-         FROM clips c JOIN clip_formats f ON f.id=(
+         FROM clips c LEFT JOIN clip_formats f ON f.id=(
              SELECT id FROM clip_formats WHERE clip_id=c.id AND
              upper(format_name) IN ('CF_UNICODETEXT','CF_TEXT','CF_OEMTEXT')
-             ORDER BY upper(format_name)='CF_UNICODETEXT' DESC,priority LIMIT 1)
-         JOIN blobs b ON b.hash=f.blob_hash WHERE f.raw_size>?",
+             ORDER BY upper(format_name)='CF_UNICODETEXT' DESC,
+                      upper(format_name)='CF_TEXT' DESC,priority DESC,id LIMIT 1)
+         LEFT JOIN blobs b ON b.hash=f.blob_hash",
     )?;
-    let mut rows = stmt.query([PREVIEW_CHARS as i64])?;
+    let mut rows = stmt.query([])?;
     let mut update = db.prepare("UPDATE clips SET index_text=? WHERE id=?")?;
     while let Some(row) = rows.next()? {
         let preview: String = row.get(1)?;
-        let name: String = row.get(2)?;
-        let hash: String = row.get(3)?;
-        let codec: String = row.get(4)?;
-        if codec == "zstd"
-            && let Ok(key) = blake3::Hash::from_hex(&hash)
-            && let Ok(bytes) = blob::text_prefix(&blob::path(root, &key, &codec))
-            && let Some(text) = searchable(body(&name, &bytes), &preview)
-        {
+        let indexed = if let Some(name) = row.get::<_, Option<String>>(2)? {
+            // A damaged object must not expose its title or prevent access to
+            // unrelated clips. Doctor still checks the original reference.
+            if row.get::<_, Option<String>>(4)?.as_deref() == Some("zstd")
+                && let Ok(hash) = blake3::Hash::from_hex(row.get::<_, String>(3)?)
+                && let Ok(bytes) = blob::text_prefix(&blob::path(root, &hash, "zstd"))
+            {
+                searchable(body(&name, &bytes), &preview)
+            } else {
+                Some(String::new())
+            }
+        } else {
+            detect_sensitive(&preview).map(|_| String::new())
+        };
+        if let Some(text) = indexed {
             update.execute(params![text, row.get::<_, i64>(0)?])?;
         }
     }

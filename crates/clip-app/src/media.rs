@@ -1,4 +1,6 @@
+mod recognition;
 mod thumbnails;
+pub use recognition::{OcrCopy, OcrResult};
 
 use crate::i18n as t;
 use std::{
@@ -6,11 +8,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Once,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Once, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -24,11 +22,15 @@ use clip_core::{
     policy::detect_sensitive,
     privacy::{Secret, SensitivePolicy},
 };
-use clip_store::{Reader, Store};
+use clip_store::{Reader, ReplayKey, Store};
 use clip_win32::ocr::Engine;
 use gpui_kit::{Result, component::highlighter::HighlightTheme};
 
-use crate::{Message, history::recv_idle, preview, secrets};
+use crate::{
+    Message,
+    history::{WorkerReader, recv_idle},
+    preview, secrets,
+};
 
 pub enum Request {
     Inspect {
@@ -36,13 +38,14 @@ pub enum Request {
         id: i64,
         original: bool,
         theme: Arc<HighlightTheme>,
-        cached: Option<std::sync::Weak<Thumbnail>>,
+        cached: Option<Weak<Thumbnail>>,
+        active: Weak<()>,
     },
     Thumbnail {
         id: i64,
-        ticket: u64,
+        ticket: Weak<()>,
     },
-    Pin(i64),
+    Pin(ReplayKey),
     Export(i64, PathBuf),
 }
 
@@ -57,27 +60,28 @@ pub struct Media {
     ui: Sender<Message>,
     render: mpsc::Sender<Request>,
     row_failure: Once,
-    latest: Arc<AtomicU64>,
-    ocr: mpsc::Sender<(i64, Recognition, SensitivePolicy)>,
+    ocr: recognition::Queue,
 }
 
 // Keep a single decoder and give direct actions priority between row decodes.
 fn next_request(
     requests: &mpsc::Receiver<Request>,
-    rows: &mut VecDeque<(i64, u64)>,
-    ui: &Sender<Message>,
-    release: impl Fn(),
+    rows: &mut VecDeque<(i64, Weak<()>)>,
+    mut release: impl FnMut(),
 ) -> Option<Request> {
     loop {
         let request = if rows.is_empty() {
-            recv_idle(requests, Duration::from_secs(4), &release)?
+            recv_idle(requests, Duration::from_secs(4), &mut release)?
         } else {
             match requests.try_recv() {
                 Ok(request) => request,
                 Err(mpsc::TryRecvError::Empty) => {
-                    return rows
-                        .pop_front()
-                        .map(|(id, ticket)| Request::Thumbnail { id, ticket });
+                    if let Some((id, ticket)) = rows.pop_front()
+                        && ticket.strong_count() != 0
+                    {
+                        return Some(Request::Thumbnail { id, ticket });
+                    }
+                    continue;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return None,
             }
@@ -85,32 +89,35 @@ fn next_request(
         let Request::Thumbnail { id, ticket } = request else {
             return Some(request);
         };
-        if rows.len() == thumbnails::MAX_IN_FLIGHT
-            && let Some((old, ticket)) = rows.pop_front()
-        {
-            let _ = ui.try_send(Message::Thumbnail(RowImage::Loaded(old, ticket, None)));
+        // The view owns at most MAX_IN_FLIGHT live rows. Don't let cancelled
+        // work from a previous viewport displace one of them.
+        if ticket.strong_count() != 0 {
+            rows.retain(|(_, queued)| queued.strong_count() != 0);
+            rows.push_back((id, ticket));
         }
-        rows.push_back((id, ticket));
     }
 }
 
 impl Media {
     pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
-        let previews = store.reader()?;
-        let images = store.reader()?;
-        let mut log = MediaLog::new(store.directory().join("ocr.log"));
+        let mut previews = WorkerReader::new(store);
+        let images = WorkerReader::new(store);
+        let log = MediaLog::new(store.directory().join("ocr.log"));
+        let decoder = Arc::new(std::sync::Mutex::new(()));
+        let ocr = recognition::Queue::start(images, ui.clone(), log, decoder.clone())?;
         let mut row_log = MediaLog::new(store.directory().join("thumbnail.log"));
-        let latest = Arc::new(AtomicU64::new(0));
-        let current = Arc::clone(&latest);
         let updates = ui.clone();
         let (render, requests) = mpsc::channel();
         thread::Builder::new()
             .name("history-preview".into())
             .spawn(move || {
                 let mut rows = VecDeque::new();
-                while let Some(request) = next_request(&requests, &mut rows, &updates, || {
-                    let _ = previews.release_memory();
-                }) {
+                while let Some(request) = next_request(&requests, &mut rows, || previews.close()) {
+                    let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(&request,Request::Thumbnail{ticket,..} if ticket.strong_count()==0)
+                    {
+                        continue;
+                    }
                     let message = match request {
                         Request::Inspect {
                             ticket,
@@ -118,14 +125,18 @@ impl Media {
                             original,
                             theme,
                             cached,
+                            active,
                         } => {
-                            if ticket != current.load(Ordering::Relaxed) {
+                            if active.strong_count() == 0 {
                                 continue;
                             }
                             let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
-                            let result = preview::build(&previews, id, original, &theme, cached)
+                            let result = previews
+                                .get()
+                                .map_err(Into::into)
+                                .and_then(|db| preview::build(db, id, original, &theme, cached))
                                 .map(Box::new);
-                            if ticket != current.load(Ordering::Relaxed) {
+                            if active.strong_count() == 0 {
                                 continue;
                             }
                             Message::Inspected(ticket, result)
@@ -133,11 +144,12 @@ impl Media {
                         Request::Thumbnail { id, ticket } => Message::Thumbnail(RowImage::Loaded(
                             id,
                             ticket,
-                            row_log.row(&previews, id),
+                            row_log.row(previews.get(), id),
                         )),
                         Request::Export(id, path) => {
                             match previews
-                                .picture(id, None)
+                                .get()
+                                .and_then(|db| db.picture(id, None))
                                 .map_err(Into::into)
                                 .and_then(|picture| write_image(&path, &picture.pixels))
                             {
@@ -145,8 +157,11 @@ impl Media {
                                 Err(_) => Message::Error(t::editor::export_failed().into()),
                             }
                         }
-                        Request::Pin(id) => match previews.picture(id, None) {
-                            Ok(image) => Message::Pinned(id, preview::render_image(image.pixels)),
+                        Request::Pin(key) => match previews
+                            .get()
+                            .and_then(|db| db.selected_picture(key))
+                        {
+                            Ok(image) => Message::Pinned(key, preview::render_image(image.pixels)),
                             Err(e) => Message::Error(e.to_string()),
                         },
                     };
@@ -155,50 +170,15 @@ impl Media {
                     }
                 }
             })?;
-        let updates = ui.clone();
-        let (ocr, work) = mpsc::channel();
-        thread::Builder::new()
-            .name("windows-ocr".into())
-            .spawn(move || {
-                let mut engine = None;
-                while let Some((id, how, policy)) =
-                    recv_idle(&work, Duration::from_secs(30), || {
-                        engine = None;
-                        let _ = images.release_memory();
-                    })
-                {
-                    match recognize(&images, &mut engine, id, how, policy) {
-                        Ok(message) => {
-                            if matches!(&message, Message::SecretCommand(_)) {
-                                let _ = updates.try_send(Message::Thumbnail(RowImage::Private(id)));
-                            }
-                            if updates.try_send(message).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            log.warn(error.as_ref());
-                            engine = None;
-                            if how != Recognition::Automatic {
-                                let _ = updates.try_send(Message::Error(t::ocr_failed(error)));
-                            }
-                        }
-                    }
-                }
-            })?;
         Ok(Self {
             ui,
             render,
             row_failure: Once::new(),
-            latest,
             ocr,
         })
     }
 
     pub fn request(&self, request: Request) {
-        if let Request::Inspect { ticket, .. } = &request {
-            self.latest.store(*ticket, Ordering::Relaxed);
-        }
         if let Err(mpsc::SendError(request)) = self.render.send(request) {
             let error = clip_win32::Error::Invalid(t::media_stopped());
             let message = match request {
@@ -241,9 +221,21 @@ impl Media {
         }
     }
 
+    pub fn invalidate(&self) {
+        self.ocr.invalidate();
+    }
+
+    pub fn recognize_selected(&self, key: ReplayKey, how: Recognition, policy: SensitivePolicy) {
+        if let Err(e) = self.ocr.enqueue(key.id, Some(key), how, policy) {
+            let _ = self.ui.try_send(Message::Error(e.into()));
+        }
+    }
+
     pub fn recognize(&self, id: i64, how: Recognition, policy: SensitivePolicy) {
-        if self.ocr.send((id, how, policy)).is_err() && how != Recognition::Automatic {
-            let _ = self.ui.try_send(Message::Error(t::ocr_stopped().into()));
+        if let Err(e) = self.ocr.enqueue(id, None, how, policy)
+            && how != Recognition::Automatic
+        {
+            let _ = self.ui.try_send(Message::Error(e.into()));
         }
     }
 }
@@ -289,8 +281,8 @@ impl MediaLog {
         self.record("ocr", reason);
     }
 
-    fn row(&mut self, db: &Reader, id: i64) -> Option<Thumbnail> {
-        match row_image(db, id) {
+    fn row(&mut self, db: clip_store::Result<&Reader>, id: i64) -> Option<Thumbnail> {
+        match db.and_then(|reader| row_image(reader, id)) {
             Ok(entry) => entry,
             Err(_) => {
                 self.record("thumbnail", "cannot read source image");
@@ -326,40 +318,6 @@ impl MediaLog {
     }
 }
 
-fn recognize(
-    db: &Reader,
-    engine: &mut Option<Engine>,
-    id: i64,
-    how: Recognition,
-    policy: SensitivePolicy,
-) -> Result<Message> {
-    let cached = if how == Recognition::Copy {
-        db.details(id)?.ocr_text
-    } else {
-        String::new()
-    };
-    let from_cache = !cached.is_empty();
-    let text = if from_cache {
-        cached
-    } else {
-        let recognizer = match engine {
-            Some(engine) => engine,
-            None => engine.insert(Engine::new()?),
-        };
-        let picture = db.picture(id, Some(recognizer.max_dimension()))?;
-        recognizer.recognize(&picture.pixels)?
-    };
-    if detect_sensitive(&text).is_some() {
-        return Ok(Message::SecretCommand(secrets::Command::Capture(
-            Secret::new(text, policy),
-        )));
-    }
-    if from_cache {
-        return Ok(Message::Copy(Box::new(ClipItem::text(&text))));
-    }
-    Ok(Message::Recognized(id, text, how))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,34 +336,6 @@ mod tests {
         fs::write(&path, b"keep")?;
         assert!(write_image(&path, &pixels).is_err());
         assert_eq!(fs::read(path)?, b"keep");
-        Ok(())
-    }
-
-    #[test]
-    fn cached_ocr_copy_obeys_the_current_privacy_policy() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut db = Store::open(dir.path())?;
-        let mut item = ClipItem::text("image");
-        item.primary_kind = clip_core::model::FormatKind::Image;
-        item.ocr_text = "password=synthetic;".into();
-        let id = db.insert_batch(&[item])?[0];
-        let reader = db.reader()?;
-        let copy = || {
-            recognize(
-                &reader,
-                &mut None,
-                id,
-                Recognition::Copy,
-                SensitivePolicy::Skip,
-            )
-        };
-        assert!(matches!(
-            copy()?,
-            Message::SecretCommand(secrets::Command::Capture(secret))
-                if secret.policy == SensitivePolicy::Skip
-        ));
-        db.set_ocr(id, "ordinary text")?;
-        assert!(matches!(copy()?, Message::Copy(item) if item.preview_text == "ordinary text"));
         Ok(())
     }
 
@@ -432,22 +362,37 @@ mod tests {
     #[test]
     fn interactive_work_overtakes_queued_row_decodes() {
         let (tx, rx) = mpsc::channel();
-        let (ui, events) = async_channel::unbounded();
         let mut pending = VecDeque::new();
+        let active = Arc::new(());
         for id in 0..3 {
-            assert!(tx.send(Request::Thumbnail { id, ticket: 1 }).is_ok());
+            assert!(
+                tx.send(Request::Thumbnail {
+                    id,
+                    ticket: Arc::downgrade(&active)
+                })
+                .is_ok()
+            );
         }
-        assert!(tx.send(Request::Pin(42)).is_ok());
+        let pin = ReplayKey::default().with_id(42);
+        assert!(tx.send(Request::Pin(pin)).is_ok());
+        assert!(
+            tx.send(Request::Thumbnail {
+                id: 99,
+                ticket: Weak::new()
+            })
+            .is_ok()
+        );
         assert!(matches!(
-            next_request(&rx, &mut pending, &ui, || {}),
-            Some(Request::Pin(42))
+            next_request(&rx, &mut pending, || {}),
+            Some(Request::Pin(key)) if key == pin
         ));
         for expected in 0..3 {
             assert!(
-                matches!(next_request(&rx, &mut pending, &ui, || {}), Some(Request::Thumbnail { id,.. }) if id == expected)
+                matches!(next_request(&rx, &mut pending, || {}), Some(Request::Thumbnail { id,.. }) if id == expected)
             );
         }
-        assert!(events.is_empty());
+        drop(tx);
+        assert!(next_request(&rx, &mut pending, || {}).is_none());
     }
 
     #[test]
@@ -457,11 +402,11 @@ mod tests {
             ui,
             render: mpsc::channel().0,
             row_failure: Once::new(),
-            ocr: mpsc::channel().0,
-            latest: Arc::default(),
+            ocr: recognition::Queue::channel().0,
         };
         media.request(Request::Inspect {
             ticket: 7,
+            active: Weak::new(),
             id: 21,
             original: false,
             theme: HighlightTheme::default_dark(),
@@ -471,8 +416,11 @@ mod tests {
             events.try_recv(),
             Ok(Message::Inspected(7, Err(_)))
         ));
-        for ticket in 0..3 {
-            media.request(Request::Thumbnail { id: 21, ticket });
+        for _ in 0..3 {
+            media.request(Request::Thumbnail {
+                id: 21,
+                ticket: Weak::new(),
+            });
         }
         assert!(matches!(
             events.try_recv(),
@@ -482,13 +430,17 @@ mod tests {
             matches!(events.try_recv(), Ok(Message::Error(text)) if text == t::media_stopped())
         );
         assert!(events.is_empty());
-        media.request(Request::Pin(21));
+        media.request(Request::Pin(ReplayKey::default().with_id(21)));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.request(Request::Export(21, PathBuf::from("unused.png")));
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
         media.recognize(21, Recognition::Automatic, SensitivePolicy::Skip);
         assert!(events.is_empty());
-        media.recognize(21, Recognition::Manual, SensitivePolicy::Skip);
+        media.recognize_selected(
+            ReplayKey::default().with_id(21),
+            Recognition::Manual,
+            SensitivePolicy::Skip,
+        );
         assert!(matches!(events.try_recv(), Ok(Message::Error(_))));
     }
 }

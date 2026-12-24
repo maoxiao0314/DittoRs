@@ -640,6 +640,18 @@ impl Windows {
             if message == WM_QUIT {
                 return Ok(());
             }
+            if message == WM_WTSSESSION_CHANGE
+                && let Mode::App(gate, ..) = &mode
+            {
+                match msg.wParam.0 as u32 {
+                    WTS_SESSION_LOCK => {
+                        gate.set_locked(true);
+                        let _ = events.send(Event::SessionLocked);
+                    }
+                    WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => gate.set_locked(false),
+                    _ => {}
+                }
+            }
             if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
                 self.repair(true)?;
                 if self.listening && self.tray && self.session {
@@ -683,6 +695,9 @@ impl Windows {
                                 )
                             })
                             .and_then(|()| {
+                                if let Mode::App(gate, ..) = &mode {
+                                    gate.configure(&config);
+                                }
                                 commands
                                     .send(Work::Reload(config))
                                     .map_err(|_| Error::Stopped)

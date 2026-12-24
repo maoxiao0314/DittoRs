@@ -199,7 +199,9 @@ const RULES: &[(SensitiveKind, &str)] = &[
         SensitiveKind::ConnectionString,
         concat!(
             r"(?i)(?:[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|",
-            r"(?:\b|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*[^;\s]+|",
+            // These keys begin with a word character. Consuming the left boundary
+            // keeps Unicode word semantics without a slow Unicode look-around.
+            r"(?:^|\W|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*[^;\s]+|",
             r#""(?:pwd|password|accountkey)"\s*:\s*"[^"]+)"#,
         ),
     ),
@@ -221,12 +223,12 @@ pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
     let mut variable = false;
     text.split_inclusive(separator)
         .any(|part| {
-            let token = part.trim_end_matches(separator);
             let shell = variable;
             variable = part.ends_with('$');
-            if token.len() < 32 {
+            if part.len() < 32 {
                 return false;
             }
+            let token = part.trim_end_matches(separator);
             // Slash is also Base64. Require path context before testing components separately.
             let path = (shell && token.contains('/'))
                 || ["/mnt/", "/usr/", "/home/", "/opt/", "/var/"]
@@ -490,6 +492,19 @@ mod tests {
         }
         assert_eq!(detect_sensitive("reset_password_button=true"), None);
         assert_eq!(detect_sensitive("password: help"), None);
+    }
+
+    #[test]
+    fn assignment_boundaries_keep_unicode_word_semantics() {
+        for prefix in ["", "_", "中_", "。", "\n", "😀", "字 "] {
+            assert_eq!(
+                detect_sensitive(&format!("{prefix}Pwd=x")),
+                Some(SensitiveKind::ConnectionString)
+            );
+        }
+        for prefix in ["中", "a", "1", "\u{301}", "Ω"] {
+            assert_eq!(detect_sensitive(&format!("{prefix}Pwd=x")), None);
+        }
     }
 
     #[test]

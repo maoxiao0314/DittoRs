@@ -6,11 +6,13 @@ param(
     [string]$PackageCache,
     [switch]$ProfileDittoRs,
     [switch]$AtInputIdle,
+    # Additional independent 10k profiles per scenario. Zero preserves the original benchmark.
+    [ValidateRange(0,20)][int]$InteractionTrials = 0,
     [ValidateRange(3,60)][int]$IdleSeconds = 5,
     [ValidateRange(3,60)][int]$CpuSeconds = 5
 )
 $ErrorActionPreference = 'Stop'
-$profileRun = $ProfileDittoRs -or $AtInputIdle
+$profileRun = $ProfileDittoRs -or $AtInputIdle -or $InteractionTrials -gt 0
 if (!$IsWindows -or !(Get-Command wsb.exe -ErrorAction Ignore)) { throw 'Windows Sandbox CLI required.' }
 $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Report)
 if (Test-Path -LiteralPath $reportPath) { throw 'Choose a new report path.' }
@@ -59,7 +61,7 @@ function Get-Product([string]$Name, [string]$Repo, [string]$Pattern) {
 
 try {
     Copy-Item -LiteralPath $zip.FullName -Destination $inputDir
-    Copy-Item -LiteralPath "$PSScriptRoot\sandbox\Guest.ps1","$PSScriptRoot\sandbox\Corpus.py","$PSScriptRoot\sandbox\Desktop.cs" -Destination $inputDir
+    Copy-Item -LiteralPath "$PSScriptRoot\sandbox\Interactions.ps1","$PSScriptRoot\sandbox\Guest.ps1","$PSScriptRoot\sandbox\Corpus.py","$PSScriptRoot\sandbox\Desktop.cs" -Destination $inputDir
     $products = @(
         [ordered]@{name='DittoRs'; version=$version; file=$zip.Name; digest="sha256:$((Get-FileHash $zip.FullName).Hash.ToLowerInvariant())"}
         if (!$profileRun) {
@@ -70,7 +72,7 @@ try {
         }
     )
     Get-Package python-3.13.12-embed-amd64.zip https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip 'sha256:76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0'
-    @{products=$products; profile=$profileRun; early=$AtInputIdle.IsPresent; idle=$IdleSeconds; cpu=$CpuSeconds} | ConvertTo-Json -Depth 4 |
+    @{products=$products; trials=$InteractionTrials; profile=$profileRun; early=$AtInputIdle.IsPresent; idle=$IdleSeconds; cpu=$CpuSeconds} | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath "$inputDir\plan.json" -Encoding utf8NoBOM
     $xml = @"
 <Configuration>
@@ -111,6 +113,14 @@ try {
     if ($data.error) { throw $data.error }
     $data.rows | Format-Table name,version,ready_ms,package_bytes,install_bytes,data_bytes,error
     Write-Host "Report saved to $reportPath"
+    if ($InteractionTrials) {
+        foreach ($case in 'input_idle','settled','reopen') {
+            $stats = $data.interactions.summary.$case
+            if ($stats.attempts -ne $InteractionTrials) { throw "Missing $case samples" }
+            Write-Host "$case $($stats | ConvertTo-Json -Compress)"
+            if ($stats.failed) { Write-Warning "$case has $($stats.failed) failed trial(s)" }
+        }
+    }
     if (!$data.blank.popup_visible -or $data.blank.error -or $data.blank.doctor_exit -ne 0) {
         throw "Clean start check failed. $($data.blank.error)"
     }

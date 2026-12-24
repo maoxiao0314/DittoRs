@@ -14,6 +14,8 @@ impl QuickPasteWindow {
             && self.preview_open
             && self.wheel.is_none()
             && self.burst.is_none()
+            && self.pending_choice.is_none()
+            && self.deferred_cursor.is_none()
             && !self.interacting()
     }
 
@@ -78,6 +80,7 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn clear_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.thumbs.cancel_preview();
         self.preview_ticket += 1;
         self.preview_failed = false;
         self.inspecting = None;
@@ -88,15 +91,17 @@ impl QuickPasteWindow {
         }
     }
 
+    fn preview_visible(&self) -> bool {
+        self.active
+            && self.preview_open
+            && self.text_edit.is_none()
+            && !self.private.open
+            && self.settings.focus.is_none()
+    }
+
     fn preview_id(&self) -> Option<i64> {
         self.get(self.selected)
-            .filter(|_| {
-                self.active
-                    && self.preview_open
-                    && self.text_edit.is_none()
-                    && !self.private.open
-                    && self.settings.focus.is_none()
-            })
+            .filter(|_| self.preview_visible())
             .map(|r| r.id)
     }
 
@@ -104,13 +109,7 @@ impl QuickPasteWindow {
         if !self.can_hover() {
             self.hover_task = None;
         }
-        if self.replacing()
-            && self.active
-            && self.preview_open
-            && self.text_edit.is_none()
-            && !self.private.open
-            && self.settings.focus.is_none()
-        {
+        if self.replacing() && self.preview_visible() {
             return;
         }
         let selected = self.preview_id();
@@ -320,7 +319,11 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    pub fn enqueued(&mut self, entries: Vec<(i64, ClipLabel)>, cx: &mut Context<Self>) {
+    pub fn enqueued(
+        &mut self,
+        entries: Vec<(clip_store::ReplayKey, ClipLabel)>,
+        cx: &mut Context<Self>,
+    ) {
         let added = entries.len();
         self.queue.extend(entries);
         self.regions.chrome(cx);

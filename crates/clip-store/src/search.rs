@@ -6,7 +6,7 @@ use clip_core::{
 };
 use rusqlite::{Connection, functions::FunctionFlags, params_from_iter, types::Value};
 
-use crate::{Reader, Result, StoreError, kind};
+use crate::{Reader, ReplayKey, Result, StoreError, kind};
 
 pub(super) fn register(db: &Connection) -> Result<()> {
     for (name, classify) in [
@@ -59,8 +59,15 @@ pub struct Scope {
     pub alias: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryExtent {
+    Exact(usize),
+    AtLeast(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryRow {
+    pub replay: crate::ReplayKey,
     pub id: i64,
     pub kind: FormatKind,
     pub preview: ClipLabel,
@@ -85,12 +92,21 @@ pub struct SearchResult {
     pub hits: Vec<SearchHit>,
 }
 
-fn like_pattern(text: &str) -> String {
-    let literal = text
-        .replace('!', "!!")
-        .replace('%', "!%")
-        .replace('_', "!_");
-    format!("%{literal}%")
+// Bind once even when a short term searches all six fields. A literal '!'
+// only needs doubling when the pattern actually uses an escape character.
+fn bind_like(values: &mut Vec<Value>, text: &str) -> String {
+    let n = values.len() + 1;
+    if text.contains(['%', '_']) {
+        let literal = text
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        values.push(format!("%{literal}%").into());
+        format!("LIKE ?{n} ESCAPE '!'")
+    } else {
+        values.push(format!("%{text}%").into());
+        format!("LIKE ?{n}")
+    }
 }
 
 fn page_params(offset: usize, limit: usize) -> [Value; 2] {
@@ -98,14 +114,23 @@ fn page_params(offset: usize, limit: usize) -> [Value; 2] {
 }
 
 impl Reader {
-    /// Use a short WAL snapshot per request. Reusing offsets across commits could
-    /// select clips the user never saw. Never pin a transaction while the UI is idle.
+    /// Protect external objects before opening a snapshot that can read payloads.
     pub fn snapshot<T>(
         &self,
         revision: &mut Option<i64>,
         read: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let _lease = crate::blob::snapshot(&self.blobs)?;
+        self.read_at(revision, read)
+    }
+
+    // SQL-only operations need the WAL revision, but must not wait on a CAS sweep.
+    // Keep the unleased callback private so callers cannot read payloads through it.
+    fn read_at<T>(
+        &self,
+        revision: &mut Option<i64>,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;
         let current = tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
         if revision.is_some_and(|v| v != current) {
@@ -117,9 +142,86 @@ impl Reader {
         Ok(result)
     }
 
+    /// Probe one extra row. Only a nonempty terminal page or the first page
+    /// proves its end is the exact count. A deep empty page may overshoot it.
+    pub fn history_page(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+        offset: usize,
+        limit: usize,
+        exact: bool,
+    ) -> Result<(HistoryExtent, Vec<HistoryRow>)> {
+        self.read_at(revision, || {
+            let mut rows = self.history_in(query, scope, offset, limit.saturating_add(1))?;
+            let end = offset.saturating_add(rows.len());
+            let extent = if rows.len() <= limit && (offset == 0 || !rows.is_empty()) {
+                HistoryExtent::Exact(end)
+            } else if exact || rows.is_empty() {
+                HistoryExtent::Exact(self.count_in(query, scope)?)
+            } else {
+                HistoryExtent::AtLeast(end)
+            };
+            rows.truncate(limit);
+            Ok((extent, rows))
+        })
+    }
+
+    pub fn history_count(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+    ) -> Result<usize> {
+        self.read_at(revision, || self.count_in(query, scope))
+    }
+
+    /// Both endpoints are inclusive, in selection order.
+    pub fn history_range(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<ReplayKey>> {
+        let mut ids = self.read_at(revision, || {
+            self.replay_in(
+                query,
+                scope,
+                from.min(to),
+                from.abs_diff(to).saturating_add(1),
+            )
+        })?;
+        if from > to {
+            ids.reverse();
+        }
+        Ok(ids)
+    }
+
     pub fn cancel_search(&self) -> impl Fn() + Send + Sync + use<> {
         let handle = self.db.get_interrupt_handle();
         move || handle.interrupt()
+    }
+
+    // Sample the posting list only to choose a plan. A sparse filter should
+    // not pay for two FTS walks, even when the phrase itself is common.
+    fn frequent(&self, filters: &[String], values: &[Value]) -> Result<bool> {
+        let sql = if filters.is_empty() {
+            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023".into()
+        } else {
+            format!(
+                "SELECT 1 FROM clips c WHERE {} AND c.id IN (
+                    SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT 16 OFFSET 1023
+                 )",
+                filters.join(" AND ")
+            )
+        };
+        Ok(self
+            .db
+            .prepare_cached(&sql)?
+            .exists(params_from_iter(values))?)
     }
 
     fn select(
@@ -172,10 +274,10 @@ impl Reader {
                     continue;
                 }
                 Term::Group(group) => {
-                    conditions.push(
-                        "c.group_id IN (SELECT id FROM groups WHERE name LIKE ? ESCAPE '!')".into(),
-                    );
-                    values.push(like_pattern(group).into());
+                    let op = bind_like(&mut values, group);
+                    conditions.push(format!(
+                        "c.group_id IN (SELECT id FROM groups WHERE name {op})"
+                    ));
                     like = true;
                     continue;
                 }
@@ -194,13 +296,24 @@ impl Reader {
                 });
             } else {
                 like = true;
-                values.push(like_pattern(text).into());
-                let n = values.len();
-                let fields = column.as_slice();
-                let columns = if fields.is_empty() { COLUMNS } else { fields };
-                let predicate = columns
+                let op = bind_like(&mut values, text);
+                let fields = if column.is_some() {
+                    column.as_slice()
+                } else {
+                    COLUMNS
+                };
+                let predicate = fields
                     .iter()
-                    .map(|col| format!("c.{col} LIKE ?{n} ESCAPE '!'"))
+                    .map(|&col| match col {
+                        // Also makes the existing partial index eligible for alias counts.
+                        "quick_paste_key" => format!("(c.{col} IS NOT NULL AND c.{col} {op})"),
+                        "ocr_text" | "file_paths" | "note"
+                            if !text.is_empty() && !text.starts_with('\0') =>
+                        {
+                            format!("(c.{col} <> '' AND c.{col} {op})")
+                        }
+                        _ => format!("c.{col} {op}"),
+                    })
                     .collect::<Vec<_>>()
                     .join(" OR ");
                 conditions.push(format!("({predicate})"));
@@ -214,46 +327,55 @@ impl Reader {
             (false, false) => SearchPlan::Filter,
         };
         let mut source = "clips c";
+        let mut prefix = String::new();
         if !phrases.is_empty() {
             values.push(phrases.join(" AND ").into());
-            if let Some((offset, limit)) = page {
-                let needed = offset.saturating_add(limit);
-                if conditions.is_empty()
-                    && (1..=512).contains(&needed)
-                    && self
-                        .db
-                        .prepare_cached(
-                            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023",
-                        )?
-                        .exists(params_from_iter(&values))?
-                {
-                    // Imports can assign the largest IDs to the oldest records. Check
-                    // the display order instead. CROSS JOIN checks the page size
-                    // before opening a second FTS cursor for the fallback.
-                    conditions.push(format!(
-                        "c.id IN (
-                            WITH recent AS MATERIALIZED (
-                                SELECT id FROM (
-                                    SELECT id, is_sticky, sticky_order, last_used_at_ms
-                                    FROM clips c ORDER BY {RANK} LIMIT 2048
-                                ) c
-                                WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?1)
-                                ORDER BY {RANK} LIMIT ?2
-                            )
-                            SELECT id FROM recent
-                            UNION ALL
-                            SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?2)
-                            CROSS JOIN clips_fts WHERE clips_fts MATCH ?1
-                        )"
-                    ));
-                    values.push((needed as i64).into());
+            let n = values.len();
+            let needed = page.map(|(offset, limit)| offset.saturating_add(limit));
+            // Indexed filters can drive their own search, even for a common phrase.
+            if let Some(end @ 1..=512) = needed
+                && scope.group.is_none()
+                && scope.alias.is_none()
+                && !query
+                    .terms
+                    .iter()
+                    .any(|t| matches!(t, Term::Pin(_) | Term::Keep(_) | Term::Group(_)))
+                && self.frequent(&conditions, &values)?
+            {
+                // Only a full page *after filtering* proves later ranks are irrelevant.
+                // Limit the ordered index walk even for imports whose newest IDs are oldest.
+                let check = if conditions.is_empty() {
+                    prefix.push_str("WITH ");
+                    ""
                 } else {
-                    conditions.push(
-                        "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into(),
+                    prefix = format!(
+                        "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
+                        conditions.join(" AND ")
                     );
-                }
+                    source = "eligible c";
+                    "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
+                };
+                prefix.push_str(&format!(
+                    "recent AS MATERIALIZED (
+                       SELECT id FROM (
+                          SELECT id,is_sticky,sticky_order,last_used_at_ms
+                          FROM clips c ORDER BY {RANK} LIMIT 2048
+                       ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
+                       {check} ORDER BY {RANK} LIMIT ?
+                     ) "
+                ));
+                let required = n + 1;
+                conditions = vec![format!(
+                    "c.id IN (SELECT id FROM recent UNION ALL
+                     SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
+                     CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
+                )];
+                values.push((end as i64).into());
+            } else if page.is_some() {
+                conditions
+                    .push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
             } else {
-                // Counts don't need display order, or even the clip table for pure FTS.
+                // Counts don't require ranking or the clips table for pure FTS.
                 source = if conditions.is_empty() {
                     "clips_fts"
                 } else {
@@ -262,7 +384,7 @@ impl Reader {
                 conditions.push("clips_fts MATCH ?".into());
             }
         }
-        let mut sql = format!("SELECT {columns} FROM {source}");
+        let mut sql = format!("{prefix}SELECT {columns} FROM {source}");
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
@@ -291,6 +413,11 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<(SearchPlan, usize)> {
+        // SQLite can count an entire index without stepping through every row.
+        if query.terms.is_empty() && offset.saturating_add(limit) >= 4096 {
+            let total = self.count_in(query, &Scope::default())?;
+            return Ok((SearchPlan::Filter, total.saturating_sub(offset).min(limit)));
+        }
         let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
         values.extend(page_params(offset, limit));
         let count = self
@@ -322,6 +449,12 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
+        if self.db.is_autocommit() {
+            let tx = self.db.unchecked_transaction()?;
+            let rows = self.history_in(query, scope, offset, limit)?;
+            tx.commit()?;
+            return Ok(rows);
+        }
         let (sql, values, _) = self.select(
             query,
             scope,
@@ -330,7 +463,7 @@ impl Reader {
              c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
             Some((offset, limit)),
         )?;
-        let rows = self
+        let mut rows: Vec<HistoryRow> = self
             .db
             .prepare_cached(&sql)?
             .query_map(params_from_iter(values), |row| {
@@ -356,6 +489,7 @@ impl Reader {
                     }
                 };
                 Ok(HistoryRow {
+                    replay: Default::default(),
                     id: row.get(0)?,
                     kind,
                     preview,
@@ -369,6 +503,10 @@ impl Reader {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
+            row.replay = key;
+        }
         Ok(rows)
     }
 
@@ -431,6 +569,130 @@ mod tests {
         }
         let q = Query::parse("type:link 中文").unwrap();
         assert_eq!(reader.ids_in(&q, &scope, 0, 4)?, [ids[0]]);
+        Ok(())
+    }
+
+    #[test]
+    fn short_literals_match_all_fields_without_crossing_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,
+                               preview_text,ocr_text,file_paths,note,quick_paste_key,source_app)
+             VALUES ('a','text',0,0,'中文','A%','_!','中','文','xY'),
+                    ('b','text',0,0,'中','文','','',NULL,NULL),
+                    ('c','text',0,0,'','中文','中文','中文','中文','中文');
+             INSERT INTO groups(name,created_at_ms) VALUES ('!%',0),('!!',0);
+             UPDATE clips SET group_id=id WHERE id<=2;
+             UPDATE clips SET note='隐藏' || char(0) || '中文' WHERE id=2",
+        )?;
+        let reader = store.reader()?;
+        for (input, expected) in [
+            ("中文", &[3, 1][..]),
+            ("a%", &[1]),
+            ("_!", &[1]),
+            ("!", &[1]),
+            ("xy", &[1]),
+            ("group:!%", &[1]),
+            ("group:!!", &[2]),
+            ("ocr:中文", &[3]),
+            ("file:中文", &[3]),
+            ("note:中文", &[3]),
+            ("alias:中文", &[3]),
+            ("app:中文", &[3]),
+        ] {
+            let q = Query::parse(input).unwrap();
+            let scope = Scope::default();
+            assert_eq!(reader.ids_in(&q, &scope, 0, 3)?, expected, "{input}");
+            assert_eq!(reader.count_in(&q, &scope)?, expected.len(), "{input}");
+            assert_eq!(reader.count_page(&q, 1, 3)?.1, expected.len() - 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_alias_count_skips_rows_without_an_alias() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,quick_paste_key)
+             SELECT 'hash','text',0,x,CASE x WHEN 2 THEN 'a!%' WHEN 4 THEN 'b!' END FROM n",
+        )?;
+        let reader = store.reader()?;
+        for input in ["alias:!%", "alias:A!"] {
+            let q = Query::parse(input).unwrap();
+            let scope = Scope::default();
+            assert_eq!(reader.ids_in(&q, &scope, 0, 1)?, [2]);
+            assert_eq!(reader.count_page(&q, 0, usize::MAX)?.1, 1);
+            let (sql, values, _) = reader.select(&q, &scope, "count(*)", None)?;
+            let mut stmt = reader.db.prepare(&sql)?;
+            let count: i64 = stmt.query_row(params_from_iter(values), |row| row.get(0))?;
+            assert_eq!(count, 1);
+            let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 500, "{input} took {steps} VM steps");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dense_pages_apply_all_filters_before_deciding_the_prefix_is_full() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,preview_text,source_app,created_at_ms,last_used_at_ms)
+             SELECT 'hash','text',CASE WHEN x<2000 OR x>4092 THEN '中文' ELSE 'other' END,
+                    'Code.exe', x, x FROM n",
+        )?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for (q, offset, expected) in [
+            ("app:code 中文", 1, [4095, 4094, 4093]),
+            ("app:code 中文", 3, [4093, 1999, 1998]),
+            ("type:text app:code", 510, [3586, 3585, 3584]),
+        ] {
+            let query = Query::parse(q).unwrap();
+            assert_eq!(reader.ids_in(&query, &scope, offset, 3)?, expected);
+            assert_eq!(reader.count_page(&query, offset, 3)?.1, 3);
+        }
+        assert_eq!(reader.count_page(&Query::default(), usize::MAX, 1)?.1, 0);
+        assert_eq!(reader.count_page(&Query::default(), 4095, usize::MAX)?.1, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_indexes_install_on_reopen_and_keep_rank_and_binding_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "DROP INDEX idx_clips_created; DROP INDEX IF EXISTS idx_clips_hotkey; DROP INDEX IF EXISTS idx_clips_kept;
+             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms)
+             SELECT 'hash','text',1,1 FROM n",
+        )?;
+        drop(store);
+        let mut store = crate::Store::open(dir.path())?;
+        assert_eq!(store.prune(0, 1, 1)?, 0);
+        for (id, key) in [(2, "Ctrl+Z"), (7, "Ctrl+A")] {
+            store.set_keep(id, true)?;
+            store.set_hotkey(id, Some(key))?;
+        }
+        assert_eq!(
+            store.hotkeys()?,
+            [(2, "Ctrl+Z".into()), (7, "Ctrl+A".into())]
+        );
+        let reader = store.reader()?;
+        let query = Query::parse("keep:true").unwrap();
+        assert_eq!(reader.ids_in(&query, &Scope::default(), 0, 20)?, [7, 2]);
+        let (sql, values, _) = reader.select(&query, &Scope::default(), "c.id", Some((0, 20)))?;
+        let mut stmt = reader.db.prepare(&sql)?;
+        assert_eq!(
+            stmt.query_map(params_from_iter(values), |_| Ok(()))?
+                .count(),
+            2
+        );
+        assert!(stmt.get_status(rusqlite::StatementStatus::FullscanStep) < 10);
         Ok(())
     }
 

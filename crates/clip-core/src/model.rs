@@ -49,6 +49,21 @@ pub struct ClipFormat {
     pub priority: i32,
 }
 
+impl ClipFormat {
+    pub fn unicode(text: &str) -> Self {
+        Self {
+            name: "CF_UNICODETEXT".into(),
+            win_format_id: Some(13),
+            data: text
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+            priority: 0,
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipItem {
@@ -75,20 +90,19 @@ pub struct ClipItem {
 }
 
 impl ClipItem {
+    /// Prefer Unicode over legacy text regardless of the source's enumeration order.
+    pub fn preferred_text(&self) -> Option<&ClipFormat> {
+        crate::formats::PLAIN_TEXT.iter().find_map(|name| {
+            self.formats
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(name))
+        })
+    }
+
     pub fn text(text: &str) -> Self {
         let now = Timestamp::now().as_millisecond();
-        let data = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
         Self {
-            formats: vec![ClipFormat {
-                name: "CF_UNICODETEXT".into(),
-                win_format_id: Some(13),
-                data,
-                priority: 0,
-            }],
+            formats: vec![ClipFormat::unicode(text)],
             preview_text: text.chars().take(PREVIEW_CHARS).collect(),
             created_at_ms: now,
             last_used_at_ms: now,

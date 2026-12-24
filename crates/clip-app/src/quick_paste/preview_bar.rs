@@ -60,16 +60,21 @@ impl QuickPasteWindow {
             .ml(px(-8.))
             .child(
                 Self::preview_button(id, t::popup::copy(), cx, move |v, _, _| {
-                    let _ = v.ui.try_send(Message::CopyClip(id));
+                    if let Some(row) = v.get(v.selected) {
+                        v.send_selection(Message::CopySelected(row.replay));
+                    }
                 })
                 .child(t::popup::copy()),
             )
             .when(kind.is_text(), |d| {
                 d.child(
                     Self::preview_button(id, t::popup::plain(), cx, move |v, _, _| {
-                        let _ = v
-                            .ui
-                            .try_send(Message::Choose(vec![id], Paste::new(PasteMode::PlainText)));
+                        if let Some(row) = v.get(v.selected) {
+                            v.send_selection(Message::Choose(
+                                vec![row.replay],
+                                Paste::new(PasteMode::PlainText),
+                            ));
+                        }
                     })
                     .child(t::popup::plain()),
                 )

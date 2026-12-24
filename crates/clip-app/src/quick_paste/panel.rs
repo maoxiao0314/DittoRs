@@ -314,7 +314,7 @@ impl QuickPasteWindow {
                         Edit::MoveGroup(id, parent)
                     }
                     (MenuKind::MoveItems, Command::Open(parent)) => {
-                        let ids = self.ids();
+                        let ids = self.ids().into_iter().map(|key| key.id).collect();
                         self.selection.clear(self.selected);
                         Edit::MoveClips(ids, parent)
                     }

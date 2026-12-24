@@ -111,19 +111,27 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut removed = 0;
+        // Prefer creation order over scanning ordinary rows in last-used order. A history
+        // dominated by old pins can cost more, but no-expiry sweeps need only a seek.
         if max_days != 0 {
             let cutoff = now_ms.saturating_sub(i64::from(max_days) * 86_400_000);
             removed += tx.execute(
-                "DELETE FROM clips WHERE is_sticky=0 AND dont_auto_delete=0 AND created_at_ms<?",
+                "DELETE FROM clips INDEXED BY idx_clips_created
+                 WHERE is_sticky=0 AND dont_auto_delete=0 AND created_at_ms<?",
                 [cutoff],
             )?;
         }
-        if max_items != 0 {
+        // The unfiltered count is an upper bound. SQLite can count index pages without
+        // visiting every clip or sorting the unprotected rows when already under budget.
+        if max_items != 0
+            && let Ok(max_items) = i64::try_from(max_items)
+            && tx.query_row("SELECT count(*) FROM clips", [], |r| r.get::<_, i64>(0))? > max_items
+        {
             removed += tx.execute(
                 "DELETE FROM clips WHERE id IN (
-                SELECT id FROM clips WHERE is_sticky=0 AND dont_auto_delete=0
+                SELECT id FROM clips INDEXED BY idx_clips_created WHERE is_sticky=0 AND dont_auto_delete=0
                 ORDER BY created_at_ms DESC,id DESC LIMIT -1 OFFSET ?)",
-                [i64::try_from(max_items).unwrap_or(i64::MAX)],
+                [max_items],
             )?;
         }
         tx.commit()?;
