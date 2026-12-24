@@ -11,6 +11,7 @@ param(
     [switch]$RecordDemo,
     [switch]$WithPaste,
     [switch]$CheckDrag,
+    [switch]$CheckCorners,
     [string]$BinDir = "$PSScriptRoot\..\target\release",
     [string]$SampleExe = "$PSScriptRoot\..\target\debug\examples\screenshot.exe",
     [string]$OutputDir = "$PSScriptRoot\..\target\verification\screenshots-$([guid]::NewGuid())"
@@ -19,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run on an unlocked Windows desktop.' }
 if ($RecordDemo) {
-    if (!$WithPaste -or $CheckDrag -or $IncludePanels -or $NarrowData) { throw 'Record with -RecordDemo -WithPaste only.' }
+    if (!$WithPaste -or $CheckCorners -or $CheckDrag -or $IncludePanels -or $NarrowData) { throw 'Record with -RecordDemo -WithPaste only.' }
     if (Get-Process -Name dittors -ErrorAction SilentlyContinue) { throw 'Exit DittoRs before recording.' }
     $null = Get-Command ffmpeg -CommandType Application
     Add-Type -AssemblyName System.Windows.Forms
@@ -29,6 +30,7 @@ $sample = (Get-Item -LiteralPath $SampleExe).FullName
 $dest = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)).FullName
 if (Get-ChildItem -LiteralPath $dest -Force) { throw 'Choose an empty screenshot directory.' }
 
+if ($CheckCorners) { Add-Type -AssemblyName System.Windows.Forms }
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
@@ -73,6 +75,17 @@ public static class DittoRsCapture {
         if (SendMessageTimeout(h,0x84,IntPtr.Zero,new IntPtr(point),2,1500,out var hit)==IntPtr.Zero)
             throw new Exception("Hit testing timed out");
         return hit.ToInt32();
+    }
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, [Out] int[] r, int size);
+    [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, int flags);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long point);
+    public static void VerifyTile(IntPtr popup, int pid, IntPtr mat, int x, int y) {
+        if (!Owns(popup, pid)) throw new Exception("Lost synthetic popup");
+        for (int j=y;j<y+48;j++) for (int i=x;i<x+48;i++) {
+            var hit = WindowFromPoint(((long)j << 32) | (uint)i);
+            if (hit != popup && hit != mat) throw new Exception("Corner obscured by another window");
+        }
     }
     public static void Capture(IntPtr h, int id, IntPtr dc) {
         // PW_CLIENTONLY | PW_RENDERFULLCONTENT. Never fall back to copying the desktop.
@@ -122,6 +135,37 @@ function Send-TestKey([int]$Key, [int]$ScanCode) {
     }
 }
 
+function Save-CompositedCorners([string]$Suffix) {
+    $r = [int[]]::new(4)
+    if ([DittoRsCapture]::DwmGetWindowAttribute($popup, 9, $r, 16)) { throw 'No composited bounds.' }
+    $mat = [Windows.Forms.Form]::new()
+    $image = [Drawing.Bitmap]::new(96, 96)
+    $g = [Drawing.Graphics]::FromImage($image)
+    try {
+        $mat.FormBorderStyle = 'None'
+        $mat.ShowInTaskbar = $false
+        $mat.StartPosition = 'Manual'
+        $mat.Bounds = [Drawing.Rectangle]::FromLTRB(($r[0]-32), ($r[1]-32), ($r[2]+32), ($r[3]+32))
+        foreach ($background in 'F7F7F7', '191919') {
+            $mat.BackColor = [Drawing.ColorTranslator]::FromHtml("#$background")
+            # Show without activation and keep the solid mat just below the test popup.
+            if (![DittoRsCapture]::SetWindowPos($mat.Handle, $popup, 0, 0, 0, 0, 0x53)) { throw 'No backdrop.' }
+            $mat.Refresh()
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 300
+            if ([DittoRsCapture]::DwmFlush()) { throw 'DWM unavailable.' }
+            for ($n=0; $n -lt 4; ++$n) {
+                $x = if ($n % 2) { $r[2]-40 } else { $r[0]-8 }
+                $y = if ($n -ge 2) { $r[3]-40 } else { $r[1]-8 }
+                [DittoRsCapture]::VerifyTile($popup, $app.Id, $mat.Handle, $x, $y)
+                $g.CopyFromScreen($x, $y, (($n%2)*48), (($n -shr 1)*48), [Drawing.Size]::new(48,48))
+                [DittoRsCapture]::VerifyTile($popup, $app.Id, $mat.Handle, $x, $y)
+            }
+            $image.Save((Join-Path $dest "corners$Suffix-$background.png"), [Drawing.Imaging.ImageFormat]::Png)
+        }
+    } finally { $g.Dispose(); $image.Dispose(); $mat.Dispose() }
+}
+
 function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
     $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
     $px = [int]($X * $scale)
@@ -131,6 +175,21 @@ function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
     $hit = [DittoRsCapture]::HitTest($popup, $app.Id, $px, $py)
     Write-Host "hit_test=$Name value=$hit expected_drag=$Expected"
     if (($hit -eq 2) -ne $Expected) { throw "Unexpected hit area for $Name" }
+}
+
+function Test-ResizeEdges([string]$Name) {
+    $r = [int[]]::new(4)
+    if (![DittoRsCapture]::GetClientRect($popup, $r)) { throw 'No test popup.' }
+    $dx = [int]([DittoRsCapture]::GetDpiForWindow($popup) / 32)
+    $x = [int]($r[2]/2); $y = [int]($r[3]/2)
+    $right = $r[2]-$dx; $bottom = $r[3]-$dx
+    $hits = @( @($dx,$y), @($right,$y), @($x,$dx), @($dx,$dx),
+               @($right,$dx), @($x,$bottom), @($dx,$bottom), @($right,$bottom) )
+    for ($n=0; $n -lt 8; ++$n) {
+        $code = [DittoRsCapture]::HitTest($popup, $app.Id, $hits[$n][0], $hits[$n][1])
+        if ($code -ne (10+$n)) { throw "Resize hit in $Name direction $n returned $code" }
+    }
+    Write-Host "resize=$Name hits=8/8"
 }
 
 function Select-PinnedSample {
@@ -302,17 +361,24 @@ settings = "F8"
                 $rect[3] - $rect[1] -ne [Math]::Round(360 * $scale)) { throw 'Unexpected minimum window size.' }
             Send-TestKey 0x77 0x42 # F8 opens General
             Start-Sleep -Milliseconds 350
-            Send-TestKey 0x25 0x14B # Left wraps to Data
+            Send-TestKey 0x25 0x14B # General -> About -> Data
+            Start-Sleep -Milliseconds 100
+            Send-TestKey 0x25 0x14B
             Start-Sleep -Milliseconds 600
             Save-TestWindow $popup $app.Id "data$suffix-$Theme.png"
             return
         }
+        # Keep the synthetic pointer off list rows while the hotkey selection settles.
+        if (![DittoRsCapture]::Post($popup, $app.Id, 0x200, 0, 112 -bor (24 -shl 16))) { throw 'Missing popup.' }
+        Start-Sleep -Milliseconds 180
         # Move back to the pinned row even if the pointer crossed a result on startup.
         Select-PinnedSample
-        Start-Sleep -Milliseconds 700
+        Start-Sleep -Milliseconds 450
         if ($RecordDemo) { Write-Demo $dest; return }
         Save-TestWindow $popup $app.Id "quick-paste$suffix-$Theme.png"
+        if ($CheckCorners) { Save-CompositedCorners "$suffix-$Theme" }
         if ($CheckDrag) {
+            Test-ResizeEdges history
             Test-Drag title 16 24 $true
             Test-Drag search 112 24 $false
             $rect = [int[]]::new(4)
@@ -326,15 +392,16 @@ settings = "F8"
             Send-TestKey 0x71 0x3C # F2
             Start-Sleep -Milliseconds 600
             Save-TestWindow $popup $app.Id "editor$suffix-$Theme.png"
-            if ($CheckDrag) { Test-Drag editor 72 24 $true }
+            if ($CheckDrag) { Test-ResizeEdges editor; Test-Drag editor 72 24 $true }
             Send-TestKey 0x1B 1 # Escape
             Start-Sleep -Milliseconds 200
             Send-TestKey 0x77 0x42 # F8 in this profile
-            foreach ($tab in 'general', 'shortcuts', 'paste', 'privacy', 'data') {
+            foreach ($tab in 'general', 'shortcuts', 'paste', 'privacy', 'data', 'about') {
                 if ($tab -ne 'general') { Send-TestKey 0x27 0x14D }
                 Start-Sleep -Milliseconds 450
                 Save-TestWindow $popup $app.Id "$tab$suffix-$Theme.png"
                 if ($CheckDrag) {
+                    Test-ResizeEdges $tab
                     Test-Drag $tab 80 24 $true
                     Test-Drag tabs ($width/2) 24 $false
                 }

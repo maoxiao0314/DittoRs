@@ -2,11 +2,11 @@
 
 ## Source of truth
 
-Active · 2026-12-23 · Windows 11 desktop. Use the [keyboard guide](README.md#find-and-paste), [architecture](docs/ARCHITECTURE.md), [app icon](assets/dittors.svg), [Windows checks](docs/WINDOWS_PITFALLS.md) and [captured screens](assets/screenshots/) when changing the popup.
+Windows 10/11 · Linux on X11 and Wayland · macOS 13+. Use the [keyboard guide](README.md#find-and-paste), [architecture](docs/ARCHITECTURE.md), [app icon](assets/dittors.svg), [Windows checks](docs/WINDOWS_PITFALLS.md) and [captured screens](assets/screenshots/) when changing the popup.
 
 ## Brand
 
-A quiet, precise tool that belongs beside a Windows editor. Use the blue of the clipboard mark sparingly. Avoid decorative gradients, heavy outlines and repetitive boxed labels. Protect the user's clipboard when demonstrating the app.
+A quiet, precise tool that belongs beside the active editor. Use the blue of the clipboard mark sparingly. Avoid decorative gradients, heavy outlines and repetitive boxed labels. Protect the user's clipboard when demonstrating the app.
 
 ## Product goals
 
@@ -18,9 +18,9 @@ Frequent keyboard users recall text by fragment and source. Developers check cod
 
 ## Information architecture
 
-The 48 px search row holds the input and global tools. The 40 px scope row shows All, Text, Image, Files, Links and Code at the top level. A group uses this row for breadcrumbs and keeps the type controls on the filter strip. Reserve 36 px for the strip only when needed. A single common type lights its button. Uncommon and multiple types stay individually removable. Preserve quoted text and other terms when switching type.
+The 56 px search row holds the input and global tools. The 40 px scope row shows All, Text, Image, Files, Links and Code at the top level. A group uses this row for breadcrumbs and keeps the type controls on the filter strip. Reserve 36 px for the strip only when needed. A single common type lights its button. Uncommon and multiple types stay individually removable. Preserve quoted text and other terms when switching type.
 
-Keep the list and inspector side by side. The inspector takes at most 360 px or 44% of the popup. Leave 16 px below its scrolling content. Show only actions that apply to the selected content. Settings, editing and the vault replace history within the same window. The 34 px footer drops the least important hints first.
+Keep the list and inspector side by side. The inspector takes at most 360 px or 44% of the popup. Leave 16 px below its scrolling content. Show only actions that apply to the selected content. Settings, editing and the vault replace history within the same window. The 32 px footer drops the least important hints first.
 
 ## Design principles
 
@@ -28,25 +28,31 @@ Give content the strongest contrast. Put related metadata together. Keep selecti
 
 ## Visual language
 
-Use neutral porcelain and charcoal surfaces, a blue accent, one-pixel separators and soft 6–12 px corners. Use Segoe UI Variable with Microsoft YaHei UI fallback, and monospace for code and keys. Work in 4 px increments. Use small line icons on tinted grounds to identify content. Use the Windows compositor for the outer frame and reserve local shadows for raised controls and overlays.
+Use neutral porcelain and charcoal surfaces, a blue accent, one-pixel separators and soft 6–12 px corners. Choose local UI fonts with CJK fallback. Use tabular numbers and monospace for code and keys. Work in 4 px increments. Use small line icons on tinted grounds to identify content. Let the desktop compositor own the frame and reserve local shadows for raised controls and overlays.
 
 | Token | Light | Dark |
 | --- | --- | --- |
-| History and search | `#FCFCFD` | `#1C1E22` |
-| Recessed inspector and footer | `#F3F5F8` | `#16181B` |
-| Raised content and menus | `#FFFFFF` | `#292C31` |
-| Divider | `#E2E5EB` | `#33373E` |
-| Focus and selection accent | `#215CB3` | `#94BDFF` |
+| History and search | `#FDFDFE` | `#212225` |
+| Recessed inspector and footer | `#F4F6F9` | `#1A1B1E` |
+| Raised content and menus | `#FFFFFF` | `#2B2D31` |
+| Divider | 9% foreground | 9% foreground |
+| Focus and selection accent | `#205BB0` | `#9AC5FF` |
 
 ## Components
 
 [Theme tokens](crates/clip-app/src/design.rs) own type, surfaces and contrast. The [popup](crates/clip-app/src/quick_paste.rs) owns selection. Use a clear search affordance, quiet toolbar icons, concise section headings, a restrained selection stripe and compact shortcut caps. Settings use segmented choices and labeled switches.
 
-History rows are 50 px or 40 px tall. Reserve a 32 px or 28 px square for the icon, thumbnail or swatch before any image is ready. Indicate transparency on a subtle checkerboard. Use a quiet blue background behind matched text. Keep the selection stripe visible when the pointer moves. Replace the number hint with row actions on hover. A delete confirmation always names one target. Color values can be copied as HEX, RGB or HSL with alpha preserved.
+History rows are 52 px or 40 px tall. Reserve a 32 px or 28 px square for the icon, thumbnail or swatch before any image is ready. Indicate transparency on a subtle checkerboard. Use a quiet blue background behind matched text. Keep the selection stripe visible when the pointer moves. Replace the number hint with row actions on hover. A delete confirmation always names one target. Color values can be copied as HEX, RGB or HSL with alpha preserved.
 
 ## Accessibility
 
 Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigation, visible focus, named controls and touch-friendly hit areas. The selection stripe, row controls, thumbnail, inspector and settings content ease out over 105 ms. An isolated wheel notch glides for 110 ms. A second notch within 72 ms or a larger wheel delta applies the accumulated distance immediately. Reversing discards the old target. Leave pixel scrolling to GPUI. During a burst, keep existing thumbnails visible and resume decoding for the current viewport after 72 ms of quiet. Honor the Windows animation setting on each open. Reduced motion draws the final state directly. Never gate input on an animation.
+
+## Window edges
+
+On Windows 11, paint the base surface to the edge and let DWM clip the 8 px corners and draw the outside line. An extra GPUI stroke or inset would leave a second contour. Keep Windows 10 square. Use native resizing on macOS and the Linux window manager or compositor. Keep the edge clear of scrollbars, buttons and field hit areas. Check all four edges and four corners on every full-window page.
+
+The [corner comparison](assets/screenshots/corners-150.png) shows the same four corners at 150% display scale, magnified 8× with nearest-neighbor sampling. The top row is v0.8.0 and the bottom row is v0.9.0. Each theme appears against light and dark backdrops.
 
 ## Responsive behavior
 
@@ -62,7 +68,7 @@ Use short action verbs, sentence case and paired English and Simplified Chinese 
 
 ## Implementation constraints
 
-Use GPUI Kit with a virtualized list and native Windows integration. Background workers own storage, image processing and OCR. Finish animations in a bounded interval and leave idle windows asleep. Verify the [synthetic profile](docs/TESTING.md#bilingual-screenshots) in both themes and languages.
+Use GPUI Kit with a virtualized list and the selected native backend. Background workers own storage, image processing and OCR. Finish animations in a bounded interval and leave idle windows asleep. Verify the [synthetic profile](docs/TESTING.md#bilingual-screenshots) in both themes and languages.
 
 ## Render and resource ownership
 
