@@ -1,4 +1,4 @@
-use super::{Message, QuickPasteWindow};
+use super::{Cx, Message, QuickPasteWindow};
 use crate::preferences::Change;
 use crate::ui::ActiveTheme;
 use clip_platform::PopupWindow as _;
@@ -39,7 +39,7 @@ impl Drag {
 }
 
 impl QuickPasteWindow {
-    pub(super) fn resize_handle(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn resize_handle(&self, cx: &Cx) -> Div {
         let motion = cx.listener(|this, event: &MouseMoveEvent, _, _| {
             if let Some(drag) = &mut this.resizing
                 && event.dragging()
@@ -116,7 +116,7 @@ impl QuickPasteWindow {
             )
     }
 
-    fn finish_resize(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn finish_resize(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Cx) {
         if let Some(drag) = self.resizing.take() {
             let _ = self
                 .ui

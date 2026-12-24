@@ -102,6 +102,13 @@ impl CaptureGate {
             !s.locked && s.session == session
         })
     }
+    pub fn admit(&self) -> crate::Result<(CapturePermit, Arc<Config>)> {
+        let (generation, config) = self.snapshot().ok_or(crate::Error::Busy)?;
+        let permit = self
+            .reserve(config.policy.max_total_bytes, generation)
+            .ok_or(crate::Error::Busy)?;
+        Ok((permit, config))
+    }
     pub fn reserve(&self, bytes: usize, generation: u32) -> Option<CapturePermit> {
         if self.generation() != Some(generation) {
             return None;

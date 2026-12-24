@@ -1,4 +1,5 @@
 use clip_platform::PopupWindow as _;
+use gpui_kit::base::{h_flex, v_flex};
 mod actions;
 mod chrome;
 mod editor;
@@ -10,6 +11,7 @@ mod regions;
 mod resize;
 mod rows;
 mod search;
+mod selection;
 mod settings;
 mod wheel;
 #[cfg(all(test, windows))]
@@ -47,6 +49,8 @@ use panel::{Field, MenuKind, Panel};
 use rows::clip_icon;
 use search::Cursor;
 
+type Cx<'a> = Context<'a, QuickPasteWindow>;
+
 enum ButtonStyle {
     Normal,
     Primary,
@@ -75,21 +79,23 @@ fn step_cursor(cursor: usize, len: usize, delta: isize) -> usize {
         .min(len.saturating_sub(1))
 }
 
+fn truncated_label() -> Div {
+    div().flex_1().min_w_0().truncate()
+}
+
 fn close_button(id: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
-    div()
+    h_flex()
         .id(id)
         .occlude()
         .cursor_pointer()
         .rounded(px(design::SMALL))
         .size(px(28.))
         .flex_none()
-        .flex()
-        .items_center()
         .justify_center()
         .text_color(t.muted_foreground)
         .hover(|s| s.bg(t.list_active).text_color(t.primary))
-        .tooltip(move |w, cx| crate::ui::tooltip::Tooltip::new(tooltip).build(w, cx))
+        .tooltip(crate::ui::tooltip::Tooltip::text(tooltip))
         .child(Icon::new(IconName::Close).with_size(px(15.)))
 }
 
@@ -194,7 +200,7 @@ impl QuickPasteWindow {
         ui: Sender<Message>,
         config: clip_platform::Config,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Cx,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
         let editor = cx.new(|cx| InputState::new(window, cx));
@@ -269,7 +275,7 @@ impl QuickPasteWindow {
         input: &Entity<InputState>,
         ui: &Sender<Message>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Cx,
     ) -> Vec<Subscription> {
         let change = cx.subscribe_in(input, window, |this, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -345,7 +351,7 @@ impl QuickPasteWindow {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn remount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn remount(&mut self, window: &mut Window, cx: &mut Cx) {
         self.input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
         self.editor = cx.new(|cx| InputState::new(window, cx));
         self.remount_text_edit(window, cx);
@@ -353,7 +359,7 @@ impl QuickPasteWindow {
         self.regions.all(cx);
     }
 
-    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Cx) {
         self.active = true;
         self.regions.all(cx);
         if self.settings.focus.is_none() && self.text_edit.is_some() {
@@ -375,7 +381,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Cx) {
         self.active = false;
         self.selection_dispatched = false;
         self.drag_dispatched = false;
@@ -413,7 +419,7 @@ impl QuickPasteWindow {
         &mut self,
         language: clip_core::i18n::Language,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Cx,
     ) {
         clip_core::i18n::set_language(language);
         window.set_window_title(t::popup_title());
@@ -430,7 +436,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub fn theme_changed(&mut self, cx: &mut Context<Self>) {
+    pub fn theme_changed(&mut self, cx: &mut Cx) {
         self.inspecting = None;
         self.regions.all(cx);
         cx.notify();
@@ -445,7 +451,7 @@ impl QuickPasteWindow {
             && self.filter.query.terms.is_empty()
     }
 
-    pub fn status(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn status(&mut self, text: String, cx: &mut Cx) {
         self.error = None;
         self.notice = Some(text);
         self.expire_toast(cx);
@@ -457,7 +463,7 @@ impl QuickPasteWindow {
         self.toast_timeout = None;
     }
 
-    fn expire_toast(&mut self, cx: &mut Context<Self>) {
+    fn expire_toast(&mut self, cx: &mut Cx) {
         let duration = crate::overlay::duration(self.error.is_some());
         let delay = cx.background_executor().timer(duration);
         self.toast_timeout = Some(cx.spawn(async move |view, cx| {
@@ -487,7 +493,7 @@ impl QuickPasteWindow {
         self.panel_open() || self.selection.waiting || !self.selection.ids.is_empty()
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Cx) {
         if self.debounce.task.is_some() {
             return;
         }
@@ -506,7 +512,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub fn groups(&mut self, groups: Vec<Group>, enter: Option<i64>, cx: &mut Context<Self>) {
+    pub fn groups(&mut self, groups: Vec<Group>, enter: Option<i64>, cx: &mut Cx) {
         let current = self.group;
         let parent = self.tree.get(current).and_then(|g| g.parent_id);
         self.tree = Tree::new(groups);
@@ -529,17 +535,17 @@ impl QuickPasteWindow {
         }
     }
 
-    pub fn preferences_changed(&self, cx: &mut Context<Self>) {
+    pub fn preferences_changed(&self, cx: &mut Cx) {
         self.regions.all(cx);
     }
 
-    pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Context<Self>) {
+    pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Cx) {
         if self.thumbs.receive(result, cx) {
             self.regions.list(cx);
         }
     }
 
-    pub fn removed(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub fn removed(&mut self, id: i64, cx: &mut Cx) {
         self.queue_cursor -= self
             .queue
             .entries()
@@ -559,189 +565,16 @@ impl QuickPasteWindow {
         self.refresh(cx);
     }
 
-    pub fn pause(&mut self, paused: bool, cx: &mut Context<Self>) {
+    pub fn pause(&mut self, paused: bool, cx: &mut Cx) {
         self.paused = paused;
         self.regions.footer(cx);
         cx.notify();
     }
 
-    pub fn warn(&mut self, error: String, cx: &mut Context<Self>) {
+    pub fn warn(&mut self, error: String, cx: &mut Cx) {
         self.notice = None;
         self.error = Some(error);
         self.expire_toast(cx);
-    }
-
-    pub fn has_selection(&self) -> bool {
-        !self.replacing()
-            && !self.selection.waiting
-            && self.deferred_cursor.is_none()
-            && (!self.selection.ids.is_empty() || self.get(self.selected).is_some())
-    }
-
-    fn send_selection(&mut self, action: Message) {
-        self.selection_dispatched = self.ui.try_send(action).is_ok();
-    }
-
-    fn cancel_selection(&mut self) {
-        self.cancel_drag();
-        if std::mem::take(&mut self.selection_dispatched) {
-            let _ = self.ui.try_send(Message::CancelSelection);
-        }
-    }
-
-    fn cancel_drag(&mut self) {
-        if std::mem::take(&mut self.drag_dispatched) {
-            let _ = self.ui.try_send(Message::CancelDrag);
-        }
-    }
-
-    fn ids(&self) -> Vec<ReplayKey> {
-        if self.selection.ids.is_empty() {
-            self.get(self.selected)
-                .map(|row| vec![row.replay])
-                .unwrap_or_default()
-        } else {
-            self.selection.ids.clone()
-        }
-    }
-
-    fn cancel_actions(&mut self) {
-        if matches!(self.deferred_cursor.take(), Some((Cursor::FromEnd(_), _))) {
-            self.search.prioritize_total(self.version, false);
-        }
-        self.pending_choice = None;
-    }
-
-    fn choose(&mut self, choice: Choice) {
-        if self.replacing() || self.selection.waiting || self.deferred_cursor.is_some() {
-            self.pending_choice = Some(choice);
-            return;
-        }
-        let index = match choice {
-            Choice::Paste(Some(index), _) => index,
-            _ => self.selected,
-        };
-        let ids = if !self.selection.ids.is_empty() {
-            self.selection.ids.clone()
-        } else if let Some(item) = self.get(index) {
-            vec![item.replay]
-        } else {
-            if index < self.total {
-                self.pending_choice = Some(choice);
-                self.request(index / PAGE * PAGE);
-            }
-            return;
-        };
-        match choice {
-            Choice::Paste(_, paste) => self.send_selection(Message::Choose(ids, paste)),
-            Choice::Enqueue => {
-                let _ = self.ui.try_send(Message::Enqueue(ids));
-            }
-        }
-    }
-
-    fn resume_choice(&mut self) {
-        if let Some(choice) = self.pending_choice.take()
-            && !self.panel_open()
-        {
-            self.choose(choice);
-        }
-    }
-
-    fn extend(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected = index;
-        self.regions.selection(cx);
-        let ticket = self.selection.range();
-        if !self.search.request(
-            self.version,
-            &self.filter,
-            Read::Range {
-                ticket,
-                from: self.selection.anchor,
-                to: index,
-            },
-        ) {
-            self.selection.waiting = false;
-            self.cancel_actions();
-            self.warn(t::search_stopped().into(), cx);
-        }
-        cx.notify();
-    }
-
-    pub fn range(
-        &mut self,
-        version: u64,
-        ticket: u64,
-        ids: clip_store::Result<Vec<ReplayKey>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.version != version || !self.selection.waiting || self.selection.ticket != ticket {
-            return;
-        }
-        self.selection.waiting = false;
-        self.regions.selection(cx);
-        match ids {
-            Ok(ids) if ids.len() == self.selection.anchor.abs_diff(self.selected) + 1 => {
-                self.selection.replace(ids);
-                self.resume_choice();
-            }
-            Err(e) if !matches!(e, clip_store::StoreError::HistoryChanged) => {
-                self.selection.clear(self.selected);
-                self.pending_choice = None;
-                self.warn(e.to_string(), cx);
-            }
-            _ => self.history_changed(cx),
-        }
-        cx.notify();
-    }
-
-    fn click(&mut self, index: usize, id: i64, m: Modifiers, count: usize, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .get(index)
-            .filter(|row| row.id == id)
-            .map(|row| row.replay)
-        else {
-            return;
-        };
-        self.cancel_selection();
-        self.cancel_actions();
-        self.selected = index;
-        self.regions.selection(cx);
-        if m.shift {
-            self.extend(index, cx);
-        } else if design::primary_modifier(m) {
-            self.selection.toggle(index, key);
-        } else {
-            self.selection.clear(index);
-            if (self.config.single_click && count == 1) || (!self.config.single_click && count == 2)
-            {
-                self.choose(Choice::Paste(Some(index), Paste::new(PasteMode::Original)));
-            }
-        }
-        cx.notify();
-    }
-
-    fn middle_click(&mut self, index: usize, id: i64) {
-        let Some(row) = self.get(index).filter(|row| row.id == id) else {
-            return;
-        };
-        let action = match self.config.middle_click {
-            MiddleClick::Off => return,
-            MiddleClick::PlainText => {
-                Message::Choose(vec![row.replay], Paste::new(PasteMode::PlainText))
-            }
-            MiddleClick::Pin => Message::Edit(Edit::Pin(
-                id,
-                if row.sticky { Sticky::Off } else { Sticky::Top },
-            )),
-        };
-        self.cancel_actions();
-        self.hover_task = None;
-        if matches!(action, Message::Choose(..)) {
-            self.send_selection(action);
-        } else {
-            let _ = self.ui.try_send(action);
-        }
     }
 
     fn row_height(&self) -> f32 {
@@ -758,7 +591,7 @@ impl QuickPasteWindow {
             .unwrap_or_default()
     }
 
-    fn switch(&mut self, group: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch(&mut self, group: Option<i64>, window: &mut Window, cx: &mut Cx) {
         if group != self.group {
             self.previous = self.group;
             self.group = group;
@@ -766,14 +599,14 @@ impl QuickPasteWindow {
         self.set_query(String::new(), window, cx);
     }
 
-    fn set_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_query(&mut self, query: String, window: &mut Window, cx: &mut Cx) {
         self.input
             .update(cx, |input, cx| input.set_value(query, window, cx));
         self.reload(cx);
         self.focus(window, cx);
     }
 
-    fn execute(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn execute(&mut self, command: Command, window: &mut Window, cx: &mut Cx) {
         use Command::*;
         self.wheel = None;
         self.hover_task = None;
@@ -1003,7 +836,7 @@ impl QuickPasteWindow {
         let _ = self.ui.try_send(Message::Edit(edit));
     }
 
-    fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Cx) {
         let key = &event.keystroke;
         if self.settings.focus.is_none() && self.text_edit.is_some() {
             return self.text_edit_key(key, window, cx);
@@ -1038,16 +871,14 @@ impl QuickPasteWindow {
 }
 
 impl Render for QuickPasteWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
         if self.refresh_pending && self.retry.is_none() && !self.interacting() && !self.replacing()
         {
             self.refresh(cx);
         }
         self.sync_preview(window, cx);
         let theme = cx.theme();
-        let root = div()
-            .flex()
-            .flex_col()
+        let root = v_flex()
             .size_full()
             .overflow_hidden()
             .bg(theme.background)

@@ -164,10 +164,6 @@ impl PopupWindow for Popup {
     fn is_foreground(&self) -> bool {
         self.action(Action::Focused, Frame::default(), 0)
     }
-    fn trim_if_hidden(&self) {}
-    fn release_drag(&self) -> Result<()> {
-        Ok(())
-    }
     fn resize_frame(&self, preview: bool, preferred: Option<(u32, u32)>) -> Result<ResizeFrame> {
         let g = self.geometry(false)?;
         Ok(ResizeFrame::new(

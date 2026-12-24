@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::v_flex;
 
 // Each region owns its GPUI frame cache. Selection, focus and command dispatch
 // stay on the popup, so no child needs a synchronized copy of a history page.
@@ -30,10 +31,8 @@ impl Render for Region {
         self.owner
             .update(cx, |v, cx| match self.section {
                 Section::Header => v.header(window, cx).into_any_element(),
-                Section::Scope => div()
+                Section::Scope => v_flex()
                     .size_full()
-                    .flex()
-                    .flex_col()
                     .children(v.filters(cx))
                     .child(v.breadcrumbs(cx))
                     .into_any_element(),
@@ -60,7 +59,7 @@ impl Render for Region {
 }
 
 impl Regions {
-    pub fn new(cx: &mut Context<QuickPasteWindow>) -> Self {
+    pub fn new(cx: &mut Cx) -> Self {
         let owner = cx.weak_entity();
         let mut make = |section| {
             cx.new(|_| Region {
@@ -109,7 +108,7 @@ impl Regions {
         self.preview(cx);
     }
 
-    pub fn compose(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {
+    pub fn compose(&self, v: &QuickPasteWindow, root: Div, cx: &Cx) -> Div {
         let shell = if v.text_edit.is_some() || v.private.open || v.settings.focus.is_some() {
             root.child(self.secondary.clone())
         } else {
@@ -121,7 +120,7 @@ impl Regions {
         )
     }
 
-    fn history(&self, v: &QuickPasteWindow, root: Div, cx: &Context<QuickPasteWindow>) -> Div {
+    fn history(&self, v: &QuickPasteWindow, root: Div, cx: &Cx) -> Div {
         let band = |height| {
             StyleRefinement::default()
                 .w_full()
@@ -147,7 +146,7 @@ impl Regions {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(
+                .child(v_flex().flex_1().min_w_0().h_full().child(
                     if v.wheel.is_some() || v.total == 0 {
                         self.list.clone().into_any_element()
                     } else {

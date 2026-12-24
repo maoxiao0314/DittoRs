@@ -18,64 +18,40 @@ pub fn configured_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn portable_dir() -> Result<Option<PathBuf>> {
-    let exe = env::current_exe()?;
-    Ok(exe
-        .with_file_name("portable.flag")
-        .try_exists()?
-        .then(|| exe.with_file_name("data")))
-}
-
-#[cfg(windows)]
 pub fn default_root() -> Result<PathBuf> {
-    if let Some(dir) = portable_dir()? {
-        return Ok(dir);
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let exe = env::current_exe()?;
+        if exe.with_file_name("portable.flag").try_exists()? {
+            return Ok(exe.with_file_name("data"));
+        }
     }
-    env::var_os("LOCALAPPDATA")
+    #[cfg(windows)]
+    return env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("DittoRS"))
-        .ok_or(Integrity(i18n::local_app_data()))
-}
-
-#[cfg(target_os = "linux")]
-pub fn default_root() -> Result<PathBuf> {
-    if let Some(dir) = portable_dir()? {
-        return Ok(dir);
-    }
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
+        .ok_or(Integrity(i18n::local_app_data()));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let absolute = |key| {
+            env::var_os(key)
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/share"))
-        })
-        .ok_or_else(|| {
-            std::io::Error::new(
-                ErrorKind::NotFound,
-                "Set HOME or XDG_DATA_HOME to select a data directory.",
-            )
-        })?;
-    Ok(base.join("dittors"))
-}
-
-#[cfg(target_os = "macos")]
-pub fn default_root() -> Result<PathBuf> {
-    if let Some(dir) = portable_dir()? {
-        return Ok(dir);
+        };
+        #[cfg(target_os = "linux")]
+        let (dir, help) = (
+            absolute("XDG_DATA_HOME")
+                .or_else(|| absolute("HOME").map(|p| p.join(".local/share")))
+                .map(|p| p.join("dittors")),
+            "Set HOME or XDG_DATA_HOME to select a data directory.",
+        );
+        #[cfg(target_os = "macos")]
+        let (dir, help) = (
+            absolute("HOME").map(|p| p.join("Library/Application Support/DittoRs")),
+            "Set HOME to select a data directory.",
+        );
+        Ok(dir.ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, help))?)
     }
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| {
-            std::io::Error::new(ErrorKind::NotFound, "Set HOME to select a data directory.")
-        })?;
-    Ok(home.join("Library/Application Support/DittoRs"))
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn default_root() -> Result<PathBuf> {
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Ok(".dittors".into())
 }
 

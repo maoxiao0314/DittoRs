@@ -2,7 +2,7 @@ use std::{io::Cursor, path::PathBuf};
 
 use clip_core::{
     formats,
-    model::{ClipFormat, ClipItem, FormatKind, PREVIEW_CHARS},
+    model::{ClipFormat, ClipItem},
 };
 use clip_platform::{Config, Error, Permit as _, Result, engine::CapturePermit};
 use image::{ImageFormat, ImageReader};
@@ -66,13 +66,7 @@ fn read(
     {
         return Ok(None);
     }
-    let now = jiff::Timestamp::now().as_millisecond();
-    let mut clip = ClipItem {
-        created_at_ms: now,
-        last_used_at_ms: now,
-        source_app: (!source.is_empty()).then(|| source.to_owned()),
-        ..ClipItem::default()
-    };
+    let mut clip = ClipItem::captured(source.to_owned());
     let policy = &config.policy;
     let allowed = |uti: &str| {
         !policy
@@ -138,15 +132,7 @@ fn read(
         clip_core::privacy::wipe(&mut clip);
         return Err(Error::ClipboardChanged);
     }
-    if clip.preview_text.is_empty()
-        && clip.primary_kind == FormatKind::Html
-        && let Some(html) = clip.formats.iter().find(|f| f.name == "HTML Format")
-    {
-        clip.preview_text = String::from_utf8_lossy(&html.data)
-            .chars()
-            .take(PREVIEW_CHARS)
-            .collect();
-    }
+    clip.fill_html_preview();
     Ok((!clip.formats.is_empty()).then_some(clip))
 }
 
@@ -163,20 +149,7 @@ pub(crate) fn dropped(paths: Vec<PathBuf>, config: &Config) -> Result<ClipItem> 
     let limit = policy.max_format_bytes.min(policy.max_total_bytes);
     let (data, file_paths) =
         file_list(paths.into_iter().map(Some), limit).ok_or(Error::Unsupported)?;
-    let now = jiff::Timestamp::now().as_millisecond();
-    Ok(ClipItem {
-        created_at_ms: now,
-        last_used_at_ms: now,
-        primary_kind: FormatKind::Files,
-        file_paths,
-        formats: vec![ClipFormat {
-            name: "CF_HDROP".into(),
-            win_format_id: Some(15),
-            priority: 1,
-            data,
-        }],
-        ..ClipItem::default()
-    })
+    Ok(ClipItem::dropped(data, file_paths, 1))
 }
 
 fn file_list(
@@ -315,6 +288,7 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clip_core::model::FormatKind;
     use image::RgbaImage;
     use objc2::rc::Retained;
 

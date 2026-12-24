@@ -1,15 +1,16 @@
-use super::{Command, FormatKind, Message, Paste, PasteMode, QuickPasteWindow};
+use super::{Command, Cx, FormatKind, Message, Paste, PasteMode, QuickPasteWindow};
 use crate::ui::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
 use crate::{design, i18n as t};
 use clip_core::{color, model::ClipItem};
+use gpui_kit::base::v_flex;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 impl QuickPasteWindow {
     fn preview_button(
         id: i64,
         label: &'static str,
-        cx: &Context<Self>,
-        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Cx,
+        run: impl Fn(&mut Self, &mut Window, &mut Cx) + 'static,
     ) -> Stateful<Div> {
         let theme = cx.theme();
         div()
@@ -39,7 +40,7 @@ impl QuickPasteWindow {
         kind: FormatKind,
         original: Option<bool>,
         has_ocr: bool,
-        cx: &Context<Self>,
+        cx: &Cx,
     ) -> Stateful<Div> {
         let caps = crate::capabilities();
         let button = |label, action: Command| {
@@ -99,11 +100,9 @@ impl QuickPasteWindow {
             })
     }
 
-    pub(crate) fn color_actions(id: i64, value: u32, cx: &Context<Self>) -> Stateful<Div> {
-        div()
+    pub(crate) fn color_actions(id: i64, value: u32, cx: &Cx) -> Stateful<Div> {
+        v_flex()
             .id(("copy-color", id as u64))
-            .flex()
-            .flex_col()
             .font(design::mono())
             .line_height(px(20.))
             .children(
@@ -126,9 +125,9 @@ impl QuickPasteWindow {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(format!("{} · {format}", t::popup::copy())).build(window, cx)
-                    })
+                    .tooltip(Tooltip::lazy(move || {
+                        format!("{} · {format}", t::popup::copy())
+                    }))
                     .child(div().flex_1().min_w_0().child(display))
                     .child(
                         Icon::new(IconName::Copy)

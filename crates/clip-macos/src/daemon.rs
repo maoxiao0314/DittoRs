@@ -5,19 +5,17 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use clip_core::{model::ClipItem, privacy};
+use clip_platform::engine::{WorkerThread, dispatch, paste_event};
 use clip_platform::{
     Captured, Clipboard, ClipboardCopy, Config, Error, Foreground, Hotkey, PasteGuard, PasteMode,
     PasteOutcome, Permit as _, Result, Status,
     engine::{CaptureGate, CapturePermit, Engine, OsEffect, OsEvent},
-    execute_paste,
     unix::Instance,
 };
-use futures_lite::{StreamExt, future};
 
 use crate::{
     Event, MacOS, Target, desktop, hotkeys,
@@ -25,7 +23,7 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(180);
-type Capture = Box<dyn Fn(Captured<MacOS>) -> bool + Send>;
+type Capture = clip_platform::CaptureSink<MacOS>;
 type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
 
 // Wipe guarded payloads even when the queue disconnects before running the task.
@@ -157,7 +155,7 @@ impl Worker {
     }
 
     fn send(&self, event: Event) -> Result<()> {
-        self.events.send(event).map_err(|_| Error::Stopped)
+        dispatch(&self.events, event)
     }
 
     fn deliver(
@@ -171,13 +169,8 @@ impl Worker {
         if permit.is_oversize() {
             self.send(Event::CaptureOversize)?;
         }
-        let snapshot = clip_platform::CaptureSnapshot {
-            item: Box::new(item),
-            permit,
-            sequence,
-            max_total_bytes: config.policy.max_total_bytes,
-            policy: config.sensitive_policy,
-        };
+        let snapshot =
+            clip_platform::CaptureSnapshot::new(permit, sequence, Box::new(item), config);
         if snapshot.deliver(&self.capture, &self.events, || false, "credential_policy") {
             Ok(())
         } else {
@@ -213,9 +206,7 @@ impl Controls {
         hotkeys::refresh(self.gate.capture.paused());
     }
     fn submit(&self, task: impl FnOnce(&Worker) -> Result<()> + Send + 'static) -> Result<()> {
-        self.work
-            .send(Some(Box::new(task)))
-            .map_err(|_| Error::Stopped)
+        dispatch(&self.work, Some(Box::new(task)))
     }
 }
 
@@ -254,9 +245,7 @@ impl clip_platform::Controls for Controls {
 pub struct Daemon {
     status: Status,
     controls: Controls,
-    events: Option<Receiver<Event>>,
-    signals: Option<async_channel::Sender<()>>,
-    worker: Option<JoinHandle<()>>,
+    worker: WorkerThread<MacOS>,
     _registration: hotkeys::Registration,
     _instance: Option<Instance>,
 }
@@ -287,9 +276,7 @@ impl Daemon {
             events: tx.clone(),
             capture,
         };
-        let worker = thread::Builder::new()
-            .name("NSPasteboard".into())
-            .spawn(move || state.run(rx))?;
+        let worker = WorkerThread::spawn("NSPasteboard", events, move || state.run(rx))?;
         Ok(Self {
             status,
             controls: Controls {
@@ -298,9 +285,7 @@ impl Daemon {
                 work,
                 registry,
             },
-            events: Some(events),
-            signals: None,
-            worker: Some(worker),
+            worker,
             _registration: registration,
             _instance: instance,
         })
@@ -323,7 +308,7 @@ impl Clipboard<MacOS> for Daemon {
         &mut self.status
     }
     fn take_events(&mut self) -> Result<Receiver<Event>> {
-        self.events.take().ok_or(Error::Stopped)
+        self.worker.take_events()
     }
     fn invalidate_captures(&self) {
         self.controls.gate.capture.invalidate();
@@ -348,10 +333,7 @@ impl Clipboard<MacOS> for Daemon {
     }
     fn drop_files(&self, paths: Vec<PathBuf>) -> Result<()> {
         let gate = &self.controls.gate.capture;
-        let (generation, config) = gate.snapshot().ok_or(Error::Busy)?;
-        let permit = gate
-            .reserve(config.policy.max_total_bytes, generation)
-            .ok_or(Error::Busy)?;
+        let (permit, config) = gate.admit()?;
         self.controls.submit(move |w| {
             if !permit.is_current() {
                 return Ok(());
@@ -393,7 +375,7 @@ impl Clipboard<MacOS> for Daemon {
     fn paste(
         &self,
         target: Target,
-        mut item: Box<ClipItem>,
+        item: Box<ClipItem>,
         guard: PasteGuard<MacOS>,
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
@@ -407,11 +389,12 @@ impl Clipboard<MacOS> for Daemon {
                 let config = w.gate.capture.config();
                 let mode = mode.resolve(config.plain_text);
                 let current = || !w.gate.stopping.load(Ordering::Acquire) && allowed();
-                let (sequence, outcome) = execute_paste(
+                paste_event(
+                    item,
                     mode == PasteMode::CopyOnly || !desktop::trusted(),
-                    || {
+                    |item| {
                         w.write(
-                            Content::Clip(&item, mode == PasteMode::PlainText),
+                            Content::Clip(item, mode == PasteMode::PlainText),
                             |sequence| {
                                 if !current() {
                                     return Err(Error::Stopped);
@@ -427,52 +410,27 @@ impl Clipboard<MacOS> for Daemon {
                         }
                         desktop::send_paste(&target, &config, sequence, current)
                     },
-                )?;
-                item.last_used_at_ms = jiff::Timestamp::now().as_millisecond();
-                item.paste_count = item.paste_count.saturating_add(1);
-                Ok(Event::Pasted {
-                    sequence,
-                    item,
-                    outcome,
-                })
+                )
             };
             w.send(write().unwrap_or_else(Event::PasteFailed))
         })
     }
     fn stop_on_ctrl_c(&mut self) -> Result<()> {
-        let mut signals = async_signal::Signals::new([async_signal::Signal::Int])?;
-        let (tx, rx) = async_channel::bounded::<()>(1);
-        let events = self.controls.events.clone();
-        thread::Builder::new()
-            .name("clipboard-stop".into())
-            .spawn(move || {
-                future::block_on(future::race(
-                    async {
-                        if signals.next().await.is_some() {
-                            let _ = events.send(Event::Stopped);
-                        }
-                    },
-                    async {
-                        let _ = rx.recv().await;
-                    },
-                ))
-            })?;
-        self.signals = Some(tx);
-        Ok(())
+        self.worker.stop_on_ctrl_c(self.controls.events.clone())
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.controls.gate.stopping.store(true, Ordering::Release);
-        self.signals.take();
-        let _ = self.controls.work.send(None);
-        if let Some(worker) = self.worker.take() {
-            // Pump the main runloop if dropping on the main thread so an in-flight
-            // worker dispatch_sync(main_queue) completes instead of deadlocking join().
-            while !worker.is_finished() && desktop::drain_main_once() {}
-            let _ = worker.join();
-        }
+        // Pump the main runloop if dropping on the main thread so an in-flight
+        // worker dispatch_sync(main_queue) completes instead of deadlocking join().
+        self.worker.stop(
+            || {
+                let _ = self.controls.work.send(None);
+            },
+            desktop::drain_main_once,
+        );
     }
 }
 

@@ -1,15 +1,14 @@
 //! XFixes ownership notifications and ICCCM selection transfers on a single X connection.
 use std::{
     collections::BTreeMap,
-    io::Read,
     os::unix::net::UnixStream,
     sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
 use crate::daemon::{Publication, Transport, WriteRequest};
+use crate::x11::{Ready, wait};
 use clip_platform::{Error, Result};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use x11rb::{
     NONE,
     connection::Connection,
@@ -145,7 +144,7 @@ impl Server {
         })
     }
 
-    fn run(&mut self, mut reader: UnixStream, jobs: Receiver<WriteRequest>) -> Result<()> {
+    fn run(&mut self, reader: UnixStream, jobs: Receiver<WriteRequest>) -> Result<()> {
         loop {
             while let Some(event) = self.conn.poll_for_event().map_err(native)? {
                 if let Err(e) = self.event(event) {
@@ -164,27 +163,17 @@ impl Server {
                 self.sink.ignored("selection_timeout");
             }
             self.conn.flush().map_err(native)?;
-            let mut fds = [
-                PollFd::new(self.conn.stream(), PollFlags::IN),
-                PollFd::new(&reader, PollFlags::IN),
-            ];
-            let interval = Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            };
-            let timeout =
-                (self.download.is_some() || !self.uploads.is_empty()).then_some(&interval);
-            match poll(&mut fds, timeout) {
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(native(e)),
-                Ok(_) => {}
-            }
-            if !fds[1].revents().is_empty() {
-                if reader.read(&mut [0])? == 0 {
-                    return Ok(());
+            match wait(
+                &self.conn,
+                &reader,
+                self.download.is_some() || !self.uploads.is_empty(),
+            )? {
+                Ready::Events => continue,
+                Ready::Closed => return Ok(()),
+                Ready::Request => {
+                    let (formats, publication, done) = jobs.recv().map_err(|_| Error::Stopped)?;
+                    let _ = done.send(self.claim(formats, publication));
                 }
-                let (formats, publication, done) = jobs.recv().map_err(|_| Error::Stopped)?;
-                let _ = done.send(self.claim(formats, publication));
             }
         }
     }

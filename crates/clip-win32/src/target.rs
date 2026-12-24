@@ -86,37 +86,31 @@ fn process(pid: u32) -> Result<Owned<HANDLE>> {
 
 fn app_name(pid: u32) -> Result<String> {
     let process = process(pid)?;
+    let query = |buf: &mut [u16]| {
+        let mut len = buf.len() as u32;
+        // SAFETY: The handle stays open and len is the writable UTF-16 capacity
+        // for both the stack buffer and the optional long-path heap allocation.
+        unsafe {
+            QueryFullProcessImageNameW(
+                *process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .map(|()| len as usize)
+    };
     // Stack fast path avoids a 64 KiB heap allocation on every clipboard event / hotkey snapshot.
     let mut stack = [0u16; 512];
-    let mut len = stack.len() as u32;
-    // SAFETY: The handle remains open and len is the writable UTF-16 buffer capacity.
-    let res = unsafe {
-        QueryFullProcessImageNameW(
-            *process,
-            PROCESS_NAME_WIN32,
-            PWSTR(stack.as_mut_ptr()),
-            &mut len,
-        )
-    };
-    let mut heap = Vec::new();
-    let slice: &[u16] = match res {
-        Ok(()) => &stack[..len as usize],
+    let mut heap;
+    let slice = match query(&mut stack) {
+        Ok(len) => &stack[..len],
         Err(err)
             if err.code() == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult() =>
         {
-            heap.resize(32768, 0u16);
-            len = heap.len() as u32;
-            // SAFETY: The handle remains open and len is the writable heap capacity.
-            unsafe {
-                QueryFullProcessImageNameW(
-                    *process,
-                    PROCESS_NAME_WIN32,
-                    PWSTR(heap.as_mut_ptr()),
-                    &mut len,
-                )
-                .map_err(crate::native)?
-            };
-            &heap[..len as usize]
+            heap = vec![0u16; 32768];
+            let len = query(&mut heap).map_err(crate::native)?;
+            &heap[..len]
         }
         Err(err) => return Err(crate::native(err)),
     };

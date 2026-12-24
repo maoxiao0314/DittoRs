@@ -15,10 +15,7 @@ use ashpd::desktop::{
     ResponseError,
     file_chooser::{FileFilter, SelectedFiles},
 };
-use clip_core::{
-    i18n::{Language, Locale},
-    model::ClipItem,
-};
+use clip_core::i18n::{Language, Locale};
 use clip_platform::{Desktop, Error, OcrEngine, Result};
 
 clip_core::messages! {
@@ -159,35 +156,14 @@ impl Desktop for Linux {
     type Permit = daemon::Permit;
     type SecretPermit = daemon::Permit;
     type Ocr = NoOcr;
-    fn enable_dpi() -> Result<()> {
-        Ok(())
-    }
     fn resolve_language(locale: Locale) -> Language {
         let tag = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .find_map(|key| env::var(key).ok().filter(|s| !s.is_empty()));
         locale.resolve_tag(tag.as_deref())
     }
-    fn show_error(message: &str) {
-        let _ = writeln!(io::stderr(), "DittoRs: {message}");
-    }
-    fn taskbar_foreground() -> bool {
-        false
-    }
     fn clipboard_sequence() -> u32 {
         SEQUENCE.load(Ordering::Acquire)
-    }
-    fn process_permissions() -> Result<(bool, u32)> {
-        Err(Error::Unsupported)
-    }
-    fn installed_languages() -> Result<Vec<String>> {
-        Err(Error::Unsupported)
-    }
-    fn start_drag(
-        _item: Box<ClipItem>,
-        _on_error: impl FnOnce(Error) + Send + 'static,
-    ) -> Result<()> {
-        Err(Error::Unsupported)
     }
     fn open_logs(path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)?;

@@ -7,6 +7,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::ActiveTheme;
 
+mod ime;
+mod view;
+
 /// Use the same font IDs as the window, without its SharedString layout cache.
 pub(crate) struct PrivateText(pub std::sync::Arc<dyn PlatformTextSystem>);
 impl Global for PrivateText {}
@@ -32,9 +35,13 @@ impl Cursor {
     }
 
     fn at(position: usize) -> Self {
+        Self::select(position..position)
+    }
+
+    fn select(range: Range<usize>) -> Self {
         Self {
-            anchor: position,
-            head: position,
+            anchor: range.start,
+            head: range.end,
         }
     }
 }
@@ -61,11 +68,10 @@ fn units(text: &str, r: Range<usize>) -> Range<usize> {
 }
 
 fn prev(text: &str, pos: usize) -> usize {
-    let p = text.floor_char_boundary(pos.saturating_sub(1));
-    if p > 0 && text[p..pos].starts_with('\n') && text.as_bytes()[p - 1] == b'\r' {
-        p - 1
+    if text[..pos].ends_with("\r\n") {
+        pos - 2
     } else {
-        p
+        text.floor_char_boundary(pos.saturating_sub(1))
     }
 }
 
@@ -223,16 +229,10 @@ impl Document {
             self.redo = History::default();
         }
         self.marked = (composing && !insert.is_empty()).then_some(start..end);
-        self.cursor = selection.map_or_else(
-            || Cursor::at(end),
-            |r| {
-                let r = bytes(insert, r);
-                Cursor {
-                    anchor: start + r.start,
-                    head: start + r.end,
-                }
-            },
-        );
+        self.cursor = selection.map_or(Cursor::at(end), |r| {
+            let r = bytes(insert, r);
+            Cursor::select(start + r.start..start + r.end)
+        });
     }
 
     fn copy(&self) -> Option<String> {
@@ -449,10 +449,7 @@ impl Field {
         self.text()
     }
     pub fn select_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.doc.cursor = Cursor {
-            anchor: 0,
-            head: self.doc.text.len(),
-        };
+        self.doc.cursor = Cursor::select(0..self.doc.text.len());
         self.selection_changed(w, cx);
     }
     pub fn set_value(&mut self, v: impl Into<String>, w: &mut Window, cx: &mut Context<Self>) {
@@ -524,15 +521,10 @@ impl Field {
         }
         let k = &event.keystroke;
         let m = k.modifiers;
-        let primary = if cfg!(target_os = "macos") {
-            m.platform
+        let (primary, word_key) = if cfg!(target_os = "macos") {
+            (m.platform, m.alt)
         } else {
-            m.control
-        };
-        let word_key = if cfg!(target_os = "macos") {
-            m.alt
-        } else {
-            m.control
+            (m.control, m.control)
         };
         // AltGr supplies printable characters on many Windows layouts.
         if m.control && m.alt {
@@ -543,6 +535,12 @@ impl Field {
         let text = &self.doc.text;
         let range = cursor.range();
         let here = cursor.head;
+        let forward = matches!(key, "right" | "delete" | "end");
+        let step = || match (word_key, forward) {
+            (true, _) => word(text, here, forward),
+            (false, true) => next(text, here),
+            (false, false) => prev(text, here),
+        };
         match key {
             "a" if primary => self.select_all(w, cx),
             "c" | "x" | "insert" if primary => {
@@ -564,69 +562,29 @@ impl Field {
                 }
             }
             "backspace" | "delete" => {
-                let span = if !range.is_empty() {
-                    range
-                } else if key == "backspace" {
-                    (if word_key {
-                        word(text, here, false)
-                    } else {
-                        prev(text, here)
-                    })..here
+                let span = if range.is_empty() {
+                    let edge = step();
+                    here.min(edge)..here.max(edge)
                 } else {
-                    here..if word_key {
-                        word(text, here, true)
-                    } else {
-                        next(text, here)
-                    }
+                    range
                 };
                 if !span.is_empty() {
                     self.replace(Some(span), "", false, None, w, cx);
                 }
             }
             "enter" | "tab" if self.options.multiline && !primary && !m.alt => {
-                self.replace(
-                    None,
-                    if key == "enter" { "\n" } else { "\t" },
-                    false,
-                    None,
-                    w,
-                    cx,
-                );
+                let insert = if key == "enter" { "\n" } else { "\t" };
+                self.replace(None, insert, false, None, w, cx);
             }
             _ => {
-                let current = self.view.range(text, self.view.row(here));
+                let edge = |r: Range<usize>| if forward { r.end } else { r.start };
+                let line = || self.view.range(text, self.view.row(here));
                 let pos = match key {
-                    "left" | "right" if !m.shift && !range.is_empty() => {
-                        if key == "left" {
-                            range.start
-                        } else {
-                            range.end
-                        }
-                    }
-                    "left" | "right" if primary && cfg!(target_os = "macos") => {
-                        if key == "left" {
-                            current.start
-                        } else {
-                            current.end
-                        }
-                    }
-                    "left" | "right" if word_key => word(text, here, key == "right"),
-                    "left" => prev(text, here),
-                    "right" => next(text, here),
-                    "home" => {
-                        if primary {
-                            0
-                        } else {
-                            current.start
-                        }
-                    }
-                    "end" => {
-                        if primary {
-                            text.len()
-                        } else {
-                            current.end
-                        }
-                    }
+                    "left" | "right" if !m.shift && !range.is_empty() => edge(range),
+                    "left" | "right" if primary && cfg!(target_os = "macos") => edge(line()),
+                    "left" | "right" => step(),
+                    "home" | "end" if primary => edge(0..text.len()),
+                    "home" | "end" => edge(line()),
                     "up" | "down" | "pageup" | "pagedown" if self.options.multiline => {
                         let n = if key.starts_with("page") {
                             (self.view.bounds.size.height / self.view.height.max(px(1.)))
@@ -654,16 +612,10 @@ impl Field {
         self.focus(w, cx);
         if let Some(i) = self.view.hit(&self.doc, e.position) {
             if e.click_count >= 3 {
-                let line = self.view.range(&self.doc.text, self.view.row(i));
-                self.doc.cursor = Cursor {
-                    anchor: line.start,
-                    head: line.end,
-                };
+                self.doc.cursor = Cursor::select(self.view.range(&self.doc.text, self.view.row(i)));
             } else if e.click_count == 2 {
-                self.doc.cursor = Cursor {
-                    anchor: word(&self.doc.text, i, false),
-                    head: word(&self.doc.text, i, true),
-                };
+                let text = &self.doc.text;
+                self.doc.cursor = Cursor::select(word(text, i, false)..word(text, i, true));
             } else {
                 self.doc.move_to(i, e.modifiers.shift);
             }
@@ -699,383 +651,7 @@ impl Field {
     }
 }
 
-impl EntityInputHandler for Field {
-    fn text_for_range(
-        &mut self,
-        r: Range<usize>,
-        adjusted: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let span = bytes(self.text(), r);
-        let actual = units(self.text(), span.clone());
-        *adjusted = Some(actual.clone());
-        Some(if self.doc.masked {
-            "•".repeat(actual.len())
-        } else {
-            self.text()[span].to_owned()
-        })
-    }
-
-    fn selected_text_range(
-        &mut self,
-        ignore_disabled: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let c = self.doc.cursor;
-        (!self.options.disabled || ignore_disabled).then(|| UTF16Selection {
-            range: units(self.text(), c.range()),
-            reversed: c.head < c.anchor,
-        })
-    }
-    fn set_selected_text_range(&mut self, r: Range<usize>, w: &mut Window, cx: &mut Context<Self>) {
-        let span = bytes(self.text(), r);
-        self.doc.cursor = Cursor {
-            anchor: span.start,
-            head: span.end,
-        };
-        self.selection_changed(w, cx);
-    }
-    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.text().encode_utf16().count())
-    }
-    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        !self.options.disabled
-    }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.doc.marked.clone().map(|r| units(self.text(), r))
-    }
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.doc.marked = None;
-        cx.notify();
-    }
-    fn paste(&mut self, item: ClipboardItem, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(value) = item.text() {
-            self.replace(None, &Zeroizing::new(value), false, None, w, cx);
-        }
-    }
-    fn replace_text_in_range(
-        &mut self,
-        r: Option<Range<usize>>,
-        text: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace(r.map(|r| bytes(self.text(), r)), text, false, None, w, cx);
-    }
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        r: Option<Range<usize>>,
-        text: &str,
-        selected: Option<Range<usize>>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.replace(
-            r.map(|r| bytes(self.text(), r)),
-            text,
-            true,
-            selected,
-            w,
-            cx,
-        );
-    }
-    fn bounds_for_range(
-        &mut self,
-        r: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let span = bytes(self.text(), r);
-        Some(
-            self.view
-                .lines
-                .iter()
-                .find(|l| l.start <= span.start && l.end >= span.start)
-                .map_or(bounds, |l| l.bounds(&self.doc, span, self.view.height)),
-        )
-    }
-    fn selection_bounds_for_range(
-        &mut self,
-        r: Range<usize>,
-        _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Vec<Bounds<Pixels>> {
-        let span = bytes(self.text(), r);
-        self.view
-            .lines
-            .iter()
-            .filter(|l| span.start <= l.end && span.end >= l.start)
-            .map(|l| l.bounds(&self.doc, span.clone(), self.view.height))
-            .collect()
-    }
-    fn character_index_for_point(
-        &mut self,
-        p: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        let i = self.view.hit(&self.doc, p)?;
-        Some(self.text()[..i].encode_utf16().count())
-    }
-}
-
-impl Field {
-    fn paint(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        style: TextStyle,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.options.disabled {
-            w.handle_input(
-                &self.focus,
-                ElementInputHandler::new(bounds, cx.entity()),
-                cx,
-            );
-        }
-        let focused = self.focus.is_focused(w) && !self.options.disabled;
-        let theme = cx.theme();
-        let (hint_color, selection_color, caret_color) =
-            (theme.muted_foreground, theme.selection, theme.caret);
-        let doc = &self.doc;
-        let view = &mut self.view;
-        view.bounds = bounds;
-        view.lines.clear();
-        let height = style.line_height_in_pixels(w.rem_size()).max(px(1.));
-        view.height = height;
-        let active = view.row(doc.cursor.head);
-        if view.reveal {
-            let top = height * active as f32;
-            view.offset.y = view
-                .offset
-                .y
-                .min(top)
-                .max(top + height - bounds.size.height);
-        }
-        view.offset.y = view
-            .offset
-            .y
-            .min(height * (view.starts.len() as f32) - bounds.size.height)
-            .max(px(0.));
-        let first = (view.offset.y / height).floor() as usize;
-        view.max_x = px(0.);
-        let count = (bounds.size.height / height).ceil() as usize + 1;
-        for row in first..(first + count).min(view.starts.len().max(1)) {
-            let span = doc.displayed_range(view.range(&doc.text, row), row == active);
-            let hint = doc.text.is_empty();
-            let text: SharedString = if hint {
-                self.placeholder.clone()
-            } else {
-                doc.visible(span.clone()).into()
-            };
-            let run = TextRun {
-                len: text.len(),
-                font: style.font(),
-                color: if hint { hint_color } else { style.color },
-                ..Default::default()
-            };
-            let shape = w.text_system().shape_line(
-                text,
-                style.font_size.to_pixels(w.rem_size()),
-                &[run],
-                None,
-            );
-            view.max_x = view.max_x.max(shape.width() + px(2.) - bounds.size.width);
-            let y = if self.options.multiline {
-                height * row as f32 - view.offset.y
-            } else {
-                (bounds.size.height - height) * 0.5
-            };
-            let mut line = Line {
-                start: span.start,
-                end: span.end,
-                origin: point(bounds.origin.x, bounds.origin.y + y),
-                shape,
-            };
-            if view.reveal && active == row {
-                let x = line.x(doc, doc.cursor.head) - bounds.origin.x;
-                view.offset.x = view
-                    .offset
-                    .x
-                    .min(x)
-                    .max(x + px(2.) - bounds.size.width)
-                    .max(px(0.));
-            }
-            if style.text_align == TextAlign::Right && line.shape.width() < bounds.size.width {
-                line.origin.x += bounds.size.width - line.shape.width() - px(1.);
-            } else {
-                line.origin.x -= view.offset.x;
-            }
-            let selection = doc.cursor.range();
-            if focused
-                && !selection.is_empty()
-                && selection.start < span.end
-                && selection.end > span.start
-            {
-                w.paint_quad(fill(line.bounds(doc, selection, height), selection_color));
-            }
-            let _ = line
-                .shape
-                .paint(line.origin, height, TextAlign::Left, None, w, cx);
-            if let Some(preedit) = &doc.marked
-                && preedit.start < span.end
-                && preedit.end > span.start
-            {
-                let mut rect = line.bounds(doc, preedit.clone(), height);
-                rect.origin.y += height - px(1.);
-                rect.size.height = px(1.);
-                w.paint_quad(fill(rect, caret_color));
-            }
-            if focused && row == active {
-                let x = line.x(doc, doc.cursor.head);
-                w.paint_quad(fill(
-                    Bounds::new(point(x, line.origin.y), size(px(1.5), height)),
-                    caret_color,
-                ));
-            }
-            view.lines.push(line);
-        }
-        view.offset.x = view.offset.x.min(view.max_x);
-        view.reveal = false;
-    }
-}
-
-impl Render for Field {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
-        let t = cx.theme();
-        let entity = cx.entity();
-        let mut root = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .gap(px(4.));
-        if self.options.appearance {
-            root = root
-                .bg(t.popover)
-                .rounded(px(6.))
-                .px(px(8.))
-                .border_1()
-                .border_color(if focused { t.ring } else { t.input });
-        }
-        if self.options.disabled {
-            root = root.opacity(0.55);
-        }
-        let mut row = root.track_focus(&self.focus).child(
-            div().flex_1().min_w_0().h_full().overflow_hidden().child(
-                canvas(
-                    |_, w, _| w.text_style(),
-                    move |b, style, w, cx| {
-                        w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
-                            entity.update(cx, |this, cx| this.paint(b, style, w, cx))
-                        });
-                    },
-                )
-                .size_full(),
-            ),
-        );
-        if self.options.disabled {
-            return row;
-        }
-        row = row
-            .cursor(CursorStyle::IBeam)
-            .on_key_down(cx.listener(Self::key))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
-            .on_mouse_move(cx.listener(Self::drag))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.view.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.view.dragging = false),
-            )
-            .on_scroll(cx.listener(Self::scroll));
-        if self.options.cleanable && !self.doc.text.is_empty() {
-            row = row.child(
-                div()
-                    .id("clear")
-                    .cursor_pointer()
-                    .text_color(t.muted_foreground)
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .hover(|s| s.bg(t.list_active).text_color(t.foreground))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, w, cx| {
-                            this.focus(w, cx);
-                            this.replace(Some(0..this.doc.text.len()), "", false, None, w, cx);
-                            cx.stop_propagation();
-                            w.prevent_default();
-                        }),
-                    )
-                    .child("×"),
-            );
-        }
-        row
-    }
-}
-
-#[derive(IntoElement)]
-pub struct FieldView<const M: bool> {
-    field: Entity<Field>,
-    style: StyleRefinement,
-    options: Options,
-}
-impl<const M: bool> Styled for FieldView<M> {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-impl<const M: bool> FieldView<M> {
-    pub fn new(field: &Entity<Field>) -> Self {
-        Self {
-            field: field.clone(),
-            style: Default::default(),
-            options: Options {
-                appearance: true,
-                multiline: M,
-                ..Options::default()
-            },
-        }
-    }
-    pub fn cleanable(mut self, v: bool) -> Self {
-        self.options.cleanable = v;
-        self
-    }
-    pub fn appearance(mut self, v: bool) -> Self {
-        self.options.appearance = v;
-        self
-    }
-    pub fn disabled(mut self, v: bool) -> Self {
-        self.options.disabled = v;
-        self
-    }
-    pub fn small(self) -> Self {
-        self.text_sm()
-    }
-    pub fn large(self) -> Self {
-        self.text_lg()
-    }
-}
-impl<const M: bool> RenderOnce for FieldView<M> {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.field
-            .update(cx, |field, _| field.options = self.options);
-        let mut root = div().w_full().min_w_0().h(px(32.));
-        root.style().refine(&self.style);
-        root.child(self.field)
-    }
-}
+pub use view::FieldView;
 
 #[cfg(test)]
 mod tests {

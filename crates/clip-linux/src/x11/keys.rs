@@ -1,17 +1,17 @@
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
     os::unix::net::UnixStream,
     sync::mpsc::{self, Sender},
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
+use super::{Ready, wait};
 use clip_platform::{
     Config, Desktop, Error, Event, Foreground, Hotkey, Key, Modifier, PasteKeys, PasteOutcome,
-    PasteRule, Result, Shortcut, engine::HotkeyTransaction,
+    PasteRule, Result, Shortcut,
+    engine::{HotkeyAction as Action, HotkeyTransaction, dispatch},
 };
-use rustix::event::{PollFd, PollFlags, poll};
 use x11rb::{
     CURRENT_TIME,
     connection::Connection,
@@ -21,7 +21,7 @@ use x11rb::{
 use xkeysym::key;
 
 use super::{Target, display};
-use crate::{Linux, native};
+use crate::{Linux, daemon::RequestQueue, native};
 
 clip_core::messages! {
     conflict(key: Hotkey) => "X11 cannot grab {key}. Another application may be using it.", "X11 无法注册 {key}，该快捷键可能已被其他应用占用。";
@@ -99,29 +99,6 @@ impl Layout {
             }
         }
         Ok((self.code(symbol(key.key())?)?, mask))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Global(Shortcut),
-    Item(i64),
-}
-impl Action {
-    fn event(self) -> Event<Linux> {
-        let sequence = Linux::clipboard_sequence();
-        let target = Target::snapshot().unwrap_or_else(|_| Target::detached());
-        match self {
-            Self::Item(id) => Event::ItemHotkey {
-                id,
-                target,
-                sequence,
-            },
-            Self::Global(Shortcut::Pause) => Event::PauseHotkey,
-            Self::Global(Shortcut::Queue) => Event::QueueHotkey { target, sequence },
-            Self::Global(Shortcut::PlainLatest) => Event::PlainHotkey { target, sequence },
-            Self::Global(_) => Event::Hotkey(target),
-        }
     }
 }
 
@@ -280,7 +257,7 @@ impl Registry {
 
     fn run(
         &mut self,
-        mut wake: UnixStream,
+        wake: UnixStream,
         jobs: mpsc::Receiver<Job>,
         tx: &Sender<Event<Linux>>,
     ) -> Result<()> {
@@ -290,36 +267,26 @@ impl Registry {
                     let mods =
                         u16::from(event.state) & 0xff & !u16::from(ModMask::LOCK | ModMask::M2);
                     if let Some((action, _)) = self.active.get(&(event.detail, mods)) {
-                        tx.send(action.event()).map_err(|_| Error::Stopped)?;
+                        let sequence = Linux::clipboard_sequence();
+                        let target = Target::snapshot().unwrap_or_else(|_| Target::detached());
+                        dispatch(tx, action.event(target, sequence))?;
                     }
                 }
             }
-            let mut fds = [
-                PollFd::new(self.conn.stream(), PollFlags::IN),
-                PollFd::new(&wake, PollFlags::IN),
-            ];
-            match poll(&mut fds, None) {
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(native(e)),
-                Ok(_) => (),
-            }
-            if !fds[1].revents().is_empty() {
-                if wake.read(&mut [0])? == 0 {
-                    return Ok(());
+            match wait(&self.conn, &wake, false)? {
+                Ready::Events => continue,
+                Ready::Closed => return Ok(()),
+                Ready::Request => {
+                    let (change, answer) = jobs.recv().map_err(|_| Error::Stopped)?;
+                    let _ = answer.send(self.update(change));
                 }
-                let (change, answer) = jobs.recv().map_err(|_| Error::Stopped)?;
-                let _ = answer.send(self.update(change));
             }
         }
     }
 }
 
 type Job = (Change, Sender<Result<()>>);
-pub(crate) struct Hotkeys {
-    jobs: Sender<Job>,
-    wake: UnixStream,
-    thread: Option<JoinHandle<()>>,
-}
+pub(crate) struct Hotkeys(RequestQueue<Job>);
 impl Hotkeys {
     pub(crate) fn start(
         config: &Config,
@@ -329,23 +296,12 @@ impl Hotkeys {
         let errors = registry.initial(config);
         let warning =
             (!errors.is_empty()).then(|| errors.into_values().collect::<Vec<_>>().join("\n"));
-        let (jobs, rx) = mpsc::channel();
-        let (wake, reader) = UnixStream::pair()?;
-        let thread = thread::Builder::new()
-            .name("x11-hotkeys".into())
-            .spawn(move || {
-                if let Err(error) = registry.run(reader, rx, &tx) {
-                    let _ = tx.send(Event::Warning(error));
-                }
-            })?;
-        Ok((
-            Self {
-                jobs,
-                wake,
-                thread: Some(thread),
-            },
-            warning,
-        ))
+        let queue = RequestQueue::start("x11-hotkeys", move |reader, rx| {
+            if let Err(error) = registry.run(reader, rx, &tx) {
+                let _ = tx.send(Event::Warning(error));
+            }
+        })?;
+        Ok((Self(queue), warning))
     }
 
     pub(crate) fn probe(config: &Config) -> Result<BTreeMap<Shortcut, String>> {
@@ -353,26 +309,13 @@ impl Hotkeys {
     }
 
     fn request(&self, change: Change) -> Result<()> {
-        let (answer, rx) = mpsc::channel();
-        self.jobs
-            .send((change, answer))
-            .map_err(|_| Error::Stopped)?;
-        (&self.wake).write_all(&[1])?;
-        rx.recv().map_err(|_| Error::Stopped)?
+        self.0.request(|reply| (change, reply))
     }
     pub(crate) fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
         self.request(Change::Bind(id, key))
     }
     pub(crate) fn reload(&self, config: &Config) -> Result<()> {
         self.request(Change::Reload(Box::new(config.clone())))
-    }
-}
-impl Drop for Hotkeys {
-    fn drop(&mut self) {
-        let _ = self.wake.shutdown(std::net::Shutdown::Write);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 

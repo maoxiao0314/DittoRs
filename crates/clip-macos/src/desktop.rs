@@ -9,10 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clip_core::{
-    i18n::{Language, Locale},
-    model::ClipItem,
-};
+use clip_core::i18n::{Language, Locale};
 use clip_platform::{
     Config, Desktop, Error, Foreground, PasteKeys, PasteOutcome, Placement, Result, await_paste,
     engine::CapturePermit,
@@ -244,9 +241,6 @@ impl Desktop for MacOS {
     type SecretPermit = CapturePermit;
     type Ocr = ocr::Ocr;
 
-    fn enable_dpi() -> Result<()> {
-        Ok(())
-    }
     fn resolve_language(locale: Locale) -> Language {
         // SAFETY: NSLocale is queried synchronously under a local autorelease pool.
         let chinese = unsafe { dt_prefer_chinese() };
@@ -256,26 +250,11 @@ impl Desktop for MacOS {
             _ => Language::En,
         }
     }
-    fn show_error(message: &str) {
-        let _ = writeln!(io::stderr(), "DittoRs: {message}");
-    }
-    fn taskbar_foreground() -> bool {
-        false
-    }
     fn clipboard_sequence() -> u32 {
         pasteboard::sequence()
     }
-    fn process_permissions() -> Result<(bool, u32)> {
-        Err(Error::Unsupported)
-    }
     fn installed_languages() -> Result<Vec<String>> {
         ocr::installed_languages()
-    }
-    fn start_drag(
-        _item: Box<ClipItem>,
-        _on_error: impl FnOnce(Error) + Send + 'static,
-    ) -> Result<()> {
-        Err(Error::Unsupported)
     }
     fn open_logs(path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)?;

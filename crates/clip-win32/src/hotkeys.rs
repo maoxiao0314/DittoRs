@@ -46,14 +46,7 @@ pub(crate) fn native_chord(key: Hotkey) -> (u32, u32) {
     (modifiers, u32::from(vk.0))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Binding {
-    Main,
-    Queue,
-    Plain,
-    Pause,
-    Item(i64),
-}
+pub(crate) use clip_platform::engine::HotkeyAction as Binding;
 
 #[derive(Default)]
 pub(crate) struct Bindings {
@@ -92,11 +85,12 @@ impl Bindings {
 
     pub fn globals(config: &Config) -> [(Binding, Option<Hotkey>); 4] {
         [
-            (Binding::Main, Some(config.hotkey)),
-            (Binding::Queue, Some(config.queue_hotkey)),
-            (Binding::Plain, config.plain_hotkey),
-            (Binding::Pause, config.pause_hotkey),
+            Shortcut::History,
+            Shortcut::Queue,
+            Shortcut::PlainLatest,
+            Shortcut::Pause,
         ]
+        .map(|action| (Binding::Global(action), config.shortcut(action)))
     }
 
     pub fn reload(&mut self, hwnd: HWND, config: &Config) -> Result<()> {
@@ -120,10 +114,9 @@ impl Bindings {
                 old.insert(registered, (id, binding));
             } else if changes.iter().any(|&(_, key)| key == Some(registered)) {
                 let name = match binding {
-                    Binding::Main => i18n::popup().into(),
-                    Binding::Plain => Shortcut::PlainLatest.label().into(),
-                    Binding::Pause => Shortcut::Pause.label().into(),
-                    Binding::Queue => i18n::queue().into(),
+                    Binding::Global(Shortcut::History) => i18n::popup().into(),
+                    Binding::Global(Shortcut::Queue) => i18n::queue().into(),
+                    Binding::Global(action) => action.label().into(),
                     Binding::Item(id) => i18n::item(id),
                 };
                 return Err(Error::bound(registered, &name));
@@ -225,9 +218,14 @@ mod tests {
             let key: Hotkey = name.parse()?;
             assert_eq!(native_chord(key), (modifiers.0, u32::from(code.0)));
             let mut bindings = Bindings::default();
-            bindings.entries.insert(1, (Binding::Main, key));
+            bindings
+                .entries
+                .insert(1, (Binding::Global(Shortcut::History), key));
             let chord = (u32::from(code.0) << 16) | modifiers.0 | MOD_NOREPEAT.0;
-            assert_eq!(bindings.lookup(1, chord as isize), Some(Binding::Main));
+            assert_eq!(
+                bindings.lookup(1, chord as isize),
+                Some(Binding::Global(Shortcut::History))
+            );
         }
         Ok(())
     }

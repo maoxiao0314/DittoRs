@@ -1129,13 +1129,10 @@ name = "clip-linux"
 version = "0.8.0"
 dependencies = [
  "ashpd 0.13.13",
- "async-channel",
- "async-signal",
  "clip-core",
  "clip-platform",
  "futures-lite",
  "image",
- "jiff 1.1.1",
  "raw-window-handle",
  "rustix",
  "tempfile",
@@ -1153,14 +1150,10 @@ dependencies = [
 name = "clip-macos"
 version = "0.8.0"
 dependencies = [
- "async-channel",
- "async-signal",
  "cc",
  "clip-core",
  "clip-platform",
- "futures-lite",
  "image",
- "jiff 1.1.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -1195,8 +1188,11 @@ dependencies = [
 name = "clip-platform"
 version = "0.8.0"
 dependencies = [
+ "async-channel",
+ "async-signal",
  "blake3",
  "clip-core",
+ "futures-lite",
  "jiff 1.1.1",
  "raw-window-handle",
  "rustix",
@@ -1235,7 +1231,6 @@ dependencies = [
  "clip-core",
  "clip-platform",
  "image",
- "jiff 1.1.1",
  "raw-window-handle",
  "tempfile",
  "windows 0.101.0",

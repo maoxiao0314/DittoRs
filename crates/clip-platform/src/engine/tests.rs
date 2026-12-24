@@ -418,3 +418,36 @@ fn hotkey_rollback_attempts_every_inverse_even_if_one_fails() {
         ]
     );
 }
+
+#[test]
+fn admission_freezes_policy_and_releases_quota_after_revocation() -> crate::Result<()> {
+    let mut config = Config::default();
+    config.policy.max_total_bytes = CAPTURE_BYTES;
+    let gate = CaptureGate::new(config.clone());
+    let (permit, frozen) = gate.admit()?;
+    assert!(matches!(gate.admit(), Err(crate::Error::Busy)));
+    config.policy.max_total_bytes = 4096;
+    gate.configure(&config);
+    assert!(!permit.is_current());
+    assert_eq!(frozen.policy.max_total_bytes, CAPTURE_BYTES);
+    drop(permit);
+    gate.set_locked(true);
+    assert!(matches!(gate.admit(), Err(crate::Error::Busy)));
+    gate.set_locked(false);
+    let (permit, current) = gate.admit()?;
+    assert_eq!(permit.bytes(), 4096);
+    assert_eq!(current.policy.max_total_bytes, 4096);
+    assert!(permit.is_current());
+    Ok(())
+}
+
+#[test]
+fn closed_worker_returns_stopped_and_releases_queued_payload() -> crate::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(rx);
+    let gate = CaptureGate::default();
+    let permit = gate.reserve(CAPTURE_BYTES, 0).ok_or(crate::Error::Busy)?;
+    assert!(matches!(dispatch(&tx, permit), Err(crate::Error::Stopped)));
+    assert!(gate.admit().is_ok());
+    Ok(())
+}

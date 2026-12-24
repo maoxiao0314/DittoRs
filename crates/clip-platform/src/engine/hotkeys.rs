@@ -1,4 +1,28 @@
+use crate::{Desktop, Event, Shortcut};
 use std::collections::BTreeMap;
+
+/// Registration and foreground capture stay on the native message thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyAction {
+    Global(Shortcut),
+    Item(i64),
+}
+
+impl HotkeyAction {
+    pub fn event<H: Desktop>(self, target: H::Target, sequence: u32) -> Event<H> {
+        match self {
+            Self::Item(id) => Event::ItemHotkey {
+                id,
+                target,
+                sequence,
+            },
+            Self::Global(Shortcut::Pause) => Event::PauseHotkey,
+            Self::Global(Shortcut::Queue) => Event::QueueHotkey { target, sequence },
+            Self::Global(Shortcut::PlainLatest) => Event::PlainHotkey { target, sequence },
+            Self::Global(_) => Event::Hotkey(target),
+        }
+    }
+}
 
 /// Stage additions first. Chords that merely change owners stay registered throughout.
 pub struct HotkeyTransaction<K, V> {

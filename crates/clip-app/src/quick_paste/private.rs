@@ -1,4 +1,4 @@
-use super::{ButtonStyle, QuickPasteWindow, action_button};
+use super::{ButtonStyle, Cx, QuickPasteWindow, action_button};
 use crate::i18n::private as t;
 use crate::ui::{
     ActiveTheme,
@@ -8,6 +8,7 @@ use crate::{
     Message, design,
     secrets::{Command, Permit, State},
 };
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 #[derive(Default)]
@@ -160,13 +161,13 @@ impl QuickPasteWindow {
         let _ = self.ui.try_send(Message::SecretCommand(command));
     }
 
-    fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_password(&mut self, window: &mut Window, cx: &mut Cx) {
         if let Some(password) = self.private.password.take() {
             password.update(cx, |p, cx| p.clear_secret(window, cx));
         }
     }
 
-    fn password_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn password_field(&mut self, window: &mut Window, cx: &mut Cx) {
         self.private.password = Some(cx.new(|cx| {
             let input = InputState::new(window, cx)
                 .masked(true)
@@ -176,7 +177,7 @@ impl QuickPasteWindow {
         }));
     }
 
-    pub(super) fn open_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_private(&mut self, window: &mut Window, cx: &mut Cx) {
         self.panel = None;
         self.clear_toast();
         self.clear_images(window, cx);
@@ -188,7 +189,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn lock_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn lock_private(&mut self, window: &mut Window, cx: &mut Cx) {
         self.clear_images(window, cx);
         self.private.state.permit.revoke();
         self.private.state.permit.generation += 1;
@@ -203,7 +204,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn close_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_private(&mut self, window: &mut Window, cx: &mut Cx) {
         if self.private.open {
             self.private.open = false;
             self.lock_private(window, cx);
@@ -211,7 +212,7 @@ impl QuickPasteWindow {
         }
     }
 
-    fn dismiss_private(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_private(&mut self, window: &mut Window, cx: &mut Cx) {
         self.close_private(window, cx);
         self.focus(window, cx);
     }
@@ -227,7 +228,7 @@ impl QuickPasteWindow {
         self.private.receive(state);
     }
 
-    pub fn secrets(&mut self, state: State, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn secrets(&mut self, state: State, window: &mut Window, cx: &mut Cx) {
         let previous = self.private.state.permit.generation;
         self.private.receive(state);
         if self.private.open && !self.private.state.unlocked {
@@ -248,7 +249,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn unlock(&mut self, window: &mut Window, cx: &mut Cx) {
         let Some(field) = self.private.password.take() else {
             return;
         };
@@ -269,7 +270,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn select_private(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn select_private(&mut self, index: usize, cx: &mut Cx) {
         self.private.cursor = index;
         self.private
             .scroll
@@ -282,7 +283,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn access_private(&mut self, copy: bool, cx: &mut Context<Self>) {
+    fn access_private(&mut self, copy: bool, cx: &mut Cx) {
         let Some(&id) = self.private.state.ids.get(self.private.cursor) else {
             return;
         };
@@ -304,12 +305,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn private_key(
-        &mut self,
-        key: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn private_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Cx) {
         let primary = design::primary_modifier(key.modifiers);
         let k = key.key.as_str();
         let lock = primary && k == "l";
@@ -349,7 +345,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn private_panel(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn private_panel(&self, cx: &Cx) -> AnyElement {
         let theme = cx.theme();
         let private = &self.private;
         let state = &private.state;
@@ -368,34 +364,24 @@ impl QuickPasteWindow {
                             t::vault(id)
                         };
                         Some(
-                            div()
-                                .id(("secret", i))
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(design::CORNER))
-                                .h(px(design::ROW))
-                                .px(px(12.))
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .when(i == this.private.cursor, |el| {
-                                    el.bg(theme.list_active).text_color(theme.primary)
-                                })
-                                .when(i != this.private.cursor, |el| {
-                                    el.hover(|s| s.bg(theme.list_hover))
-                                })
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.select_private(i, cx)),
-                                )
-                                .active(|s| s.bg(theme.list_active))
-                                .child(div().flex_1().min_w_0().truncate().child(label))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child("••••••"),
-                                ),
+                            super::panel::list_entry(
+                                ("secret", i),
+                                design::ROW,
+                                i == this.private.cursor,
+                                cx,
+                            )
+                            .justify_between()
+                            .px(px(12.))
+                            .when(i == this.private.cursor, |el| el.text_color(theme.primary))
+                            .on_click(cx.listener(move |this, _, _, cx| this.select_private(i, cx)))
+                            .active(|s| s.bg(theme.list_active))
+                            .child(super::truncated_label().child(label))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted_foreground)
+                                    .child("••••••"),
+                            ),
                         )
                     })
                     .collect()
@@ -469,18 +455,14 @@ impl QuickPasteWindow {
         } else {
             t::create()
         };
-        let prompt = div()
-            .flex()
-            .flex_col()
+        let prompt = v_flex()
             .gap(px(8.))
             .when(!state.initialized, |el| {
                 el.child(div().text_color(theme.muted_foreground).child(t::warning()))
             })
             .map(|el| match &private.password {
                 Some(field) => el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    h_flex()
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().child(Input::new(field)))
                         .child(
@@ -507,19 +489,15 @@ impl QuickPasteWindow {
         if state.ids.is_empty() {
             return panel
                 .child(
-                    div()
+                    h_flex()
                         .flex_1()
                         .bg(theme.muted)
-                        .flex()
-                        .items_center()
                         .justify_center()
                         .p(px(16.))
                         .child(
-                            div()
+                            v_flex()
                                 .w_full()
                                 .max_w(px(416.))
-                                .flex()
-                                .flex_col()
                                 .gap(px(12.))
                                 .p(px(24.))
                                 .rounded(px(design::CORNER))
@@ -527,9 +505,7 @@ impl QuickPasteWindow {
                                 .border_1()
                                 .border_color(theme.border)
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
+                                    h_flex()
                                         .gap(px(12.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(16.))
@@ -644,29 +620,18 @@ impl QuickPasteWindow {
             .flex_1()
             .min_h_0()
             .gap(px(12.))
+            .child(v_flex().w(px(200.)).max_w(relative(0.38)).child(list))
             .child(
-                div()
-                    .w(px(200.))
-                    .max_w(relative(0.38))
-                    .flex()
-                    .flex_col()
-                    .child(list),
-            )
-            .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .gap(px(12.))
                     .child(preview)
                     .when(state.unlocked || temporary, |el| el.child(actions)),
             );
         panel
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .flex_1()
                     .min_h_0()
                     .p(px(16.))

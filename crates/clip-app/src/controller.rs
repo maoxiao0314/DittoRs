@@ -1,0 +1,614 @@
+//! The foreground task owns the popup and serializes user intent and backend replies.
+mod playback;
+mod visibility;
+
+use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct Controller {
+    paths: Paths,
+    config: Config,
+    daemon: Daemon,
+    watcher: config::SettingsWatcher,
+    secrets: mpsc::Sender<secrets::Command>,
+    ui: Sender<Message>,
+    urgent: Sender<Message>,
+    jobs: Sender<Job>,
+    stage: mpsc::SyncSender<Stage>,
+    loader: replay::Loader,
+    media: media::Media,
+    view: Entity<QuickPasteWindow>,
+    handle: AnyWindowHandle,
+    popup: Popup,
+    preview: bool,
+    base_size: (u32, u32),
+    idle: Option<Task<()>>,
+    cleanup: Option<Task<()>>,
+    trace: startup::Interaction,
+    copy_valid: Arc<AtomicBool>,
+
+    #[cfg(target_os = "linux")]
+    unmounted: bool,
+    last_blur: Option<(Instant, Option<Task<Instant>>)>,
+    target: Option<Target>,
+    session: u64,
+    operation: Operation,
+    number: u64,
+    writes: Writes,
+    hud: overlay::Hud,
+    importing: bool,
+    archiving: bool,
+    picking: bool,
+    discovered: bool,
+    pending_open: Option<bool>,
+}
+
+pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
+    let Backend {
+        paths,
+        config,
+        mut daemon,
+        watcher,
+        secrets,
+        history:
+            History {
+                search,
+                groups,
+                writer,
+                stopping,
+                loader,
+                media,
+            },
+        ui,
+        messages,
+        stage,
+        preparer,
+        jobs,
+    } = backend.await?;
+    cx.update(|cx| {
+        design::apply(&config, cx.window_appearance(), cx);
+    });
+    startup::mark("theme");
+    let preview = config.preview;
+    let base_size = config.popup_size();
+    let (width, height) = logical_size(base_size, preview);
+    let options = overlay::popup_options(width as f32, height as f32);
+    let actions = ui.clone();
+    let initial = config.clone();
+    let (handle, view) = cx
+        .update(|cx| {
+            // Kit places the content entity under its base::Root.
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                // GPUI maps the X11 window even when show is false. Hide it before building the view.
+                #[cfg(target_os = "linux")]
+                if !Host::wayland()
+                    && let Ok(popup) = native_popup(window)
+                {
+                    let _ = popup.hide();
+                }
+                window.set_window_title(t::popup_title());
+                startup::mark("window");
+                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
+            })
+        })
+        .await?;
+    startup::mark("view");
+    let popup = handle.update(cx, |_, window, _| native_popup(window))??;
+    // Visibility/size changes dispatch Win32 messages synchronously. Leave GPUI's update first.
+    popup.set_frame_theme(cx.update(|cx| cx.theme().is_dark()));
+    popup.prepare((width, height))?;
+    // Lay out and shape the first frame while hidden, without presenting or activating it.
+    handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
+    startup::mark("first_frame");
+    if let Some(reason) = daemon.status().hotkey_error.take() {
+        let _ = ui.try_send(Message::Error(reason));
+    }
+
+    let (urgent, control) = async_channel::unbounded();
+    bridge(
+        &mut daemon,
+        ui.clone(),
+        urgent.clone(),
+        paths.current.join("capture.log"),
+    )?;
+    // Let the first search and hidden frame finish before the first retention sweep.
+    let cleanup = Some(schedule_prune(Duration::from_secs(2), &ui, cx));
+    let _age_check = {
+        let ui = ui.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(900))
+                    .await;
+                if ui.try_send(Message::Prune).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    startup::finish();
+
+    let mut app = Controller {
+        idle: Some(trim_after_idle(popup, &jobs, cx)),
+        preview,
+        base_size,
+        popup,
+        handle,
+        view,
+        ui,
+        jobs,
+        urgent,
+        config,
+        daemon,
+        stage,
+        loader,
+        media,
+        watcher,
+        secrets,
+        paths,
+        cleanup,
+        trace: startup::Interaction::new(),
+        copy_valid: Arc::new(AtomicBool::new(true)),
+        #[cfg(target_os = "linux")]
+        unmounted: false,
+        last_blur: None,
+        target: None,
+        session: 0,
+        operation: Operation::Idle,
+        number: 0,
+        writes: Writes::default(),
+        hud: overlay::Hud::default(),
+        importing: false,
+        archiving: false,
+        picking: false,
+        discovered: false,
+        pending_open: None,
+    };
+    while let Some(message) = app.receive(&control, &messages).await {
+        if !app.dispatch(message, cx).await? {
+            break;
+        }
+    }
+    cx.background_spawn(async move {
+        drop(app.watcher);
+        stopping.store(true, Ordering::Release);
+        drop(app.daemon);
+        drop(app.stage);
+        let staged = preparer.join();
+        app.jobs.close();
+        let stored = writer.join();
+        staged.and(stored).map_err(|_| Error::Stopped)
+    })
+    .await?;
+    Ok(())
+}
+
+impl Controller {
+    fn post(&self, message: Message) {
+        let _ = self.ui.try_send(message);
+    }
+
+    fn error(&self, error: impl ToString) {
+        self.post(Message::Error(error.to_string()));
+    }
+
+    fn submit(&mut self, job: Job) -> bool {
+        self.writes.submit(&self.jobs, job, &self.ui)
+    }
+
+    fn busy(&self) -> bool {
+        self.picking || self.operation.busy()
+    }
+
+    fn data_busy(&self) -> bool {
+        self.picking || self.importing || self.archiving
+    }
+
+    async fn receive(
+        &mut self,
+        control: &async_channel::Receiver<Message>,
+        messages: &async_channel::Receiver<Message>,
+    ) -> Option<Message> {
+        loop {
+            let message = if let Ok(message) = control.try_recv() {
+                message
+            } else if !self.busy()
+                && let Some(settings) = self.pending_open.take()
+            {
+                let target = Target::snapshot();
+                Message::System(if settings {
+                    Event::Settings(target)
+                } else {
+                    Event::Wake(target)
+                })
+            } else {
+                next_message(control, messages).await?
+            };
+            let Message::System(Event::TrayToggle {
+                target,
+                shell_press,
+            }) = message
+            else {
+                return Some(message);
+            };
+            let blur = match self.last_blur.take() {
+                Some((since, Some(watch))) => Some(TrayBlur::Shell {
+                    since,
+                    left: if watch.is_ready() {
+                        Some(watch.await)
+                    } else {
+                        None
+                    },
+                }),
+                Some((at, None)) => Some(TrayBlur::Other(at.elapsed())),
+                None => None,
+            };
+            match tray_action(self.popup.is_visible(), blur, shell_press) {
+                TrayAction::Show => return Some(Message::System(Event::Wake(target))),
+                TrayAction::Hide => return Some(Message::Escape),
+                TrayAction::Ignore => continue,
+            }
+        }
+    }
+
+    async fn dispatch(&mut self, message: Message, cx: &mut AsyncApp) -> Result<bool> {
+        use Message::*;
+        let view = &self.view;
+        let notice = matches!(message, Notice(_));
+        let retain = !self.importing && (self.config.max_items != 0 || self.config.max_days != 0);
+        if let System(
+            event @ (Event::Hotkey(_)
+            | Event::ItemHotkey { .. }
+            | Event::QueueHotkey { .. }
+            | Event::PlainHotkey { .. }
+            | Event::PauseHotkey),
+        ) = &message
+            && view.read_with(cx, |v, _| v.recording())
+        {
+            view.update(cx, |v, cx| v.record_registered(event, cx));
+            return Ok(true);
+        }
+        match message {
+            Copy(_) | CopyOcr(_) | CopySelected(_) | Choose(..)
+                if !capabilities().clipboard_monitoring =>
+            {
+                self.error(t::settings::no_data_control())
+            }
+            System(Event::Stopped) => {
+                self.operation.cancel(None);
+                self.revoke();
+                return Ok(false);
+            }
+            System(Event::SessionLocked) => {
+                self.invalidate(None, cx);
+                if self.secrets.send(secrets::Command::Lock).is_err() {
+                    return Ok(false);
+                }
+                self.post(Escape);
+            }
+            CancelDrag => self.operation.cancel_drag(),
+            CancelSelection => {
+                self.copy_valid.store(false, Ordering::Release);
+                if self.operation.selection() {
+                    self.cancel(None, cx);
+                }
+            }
+            Startup(change) => self.paths.startup(change, self.ui.clone(), cx),
+            StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
+            System(Event::OpenLogs) => {
+                let path = self.paths.current.clone();
+                let ui = self.ui.clone();
+                cx.background_spawn(async move {
+                    if let Err(e) = Host::open_logs(&path) {
+                        let _ = ui.try_send(Error(t::settings::logs_failed(e)));
+                    }
+                })
+                .detach();
+            }
+            RevealConfig => cx.update(|cx| cx.reveal_path(&self.paths.current.join("config.toml"))),
+            Archive(_) | SaveImage(_) if self.data_busy() => {
+                view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx))
+            }
+            Archive(action) => {
+                self.archiving = true;
+                self.picking = true;
+                view.update(cx, |v, cx| v.archiving(Some(action), cx));
+                self.paths.archive(action, self.ui.clone(), cx);
+            }
+            DialogClosed => self.picking = false,
+            Archived(result) => {
+                self.picking = false;
+                self.archiving = false;
+                view.update(cx, |v, cx| v.archiving(None, cx));
+                match result {
+                    Ok(Completed::Restart) => return Ok(false),
+                    Ok(Completed::Cancelled) => {}
+                    Ok(Completed::Exported(text)) => self.post(Notice(text)),
+                    Err(e) => self.error(t::archive_failed(e)),
+                }
+            }
+            Change(id, change) => {
+                if let Err(e) = self.watcher.change(id, change) {
+                    self.post(PreferenceFailed(id, e.to_string()));
+                }
+            }
+            PreferenceFailed(id, reason) => {
+                view.update(cx, |v, cx| v.preference_failed(id, cx));
+                self.post(Error(reason));
+            }
+            System(Event::Configured(revision, next)) => self.configure(revision, *next, cx)?,
+            Resize(resize, finished) => {
+                if self.popup.is_visible() && self.report(self.popup.apply_drag(resize)) {
+                    self.base_size = resize.logical;
+                    if finished {
+                        view.update(cx, |v, _| v.remember_size(self.base_size));
+                    }
+                }
+            }
+            Preview(enabled) => self.preview(enabled, cx),
+            Thumbnail(result) => view.update(cx, |v, cx| v.thumbnail(result, cx)),
+            Removed(id) => view.update(cx, |v, cx| v.removed(id, cx)),
+            Inspect(request) => self.media.request(request),
+            Inspected(ticket, result) => view.update(cx, |v, cx| v.inspected(ticket, result, cx)),
+            ToggleZoom => view.update(cx, |v, cx| v.toggle_zoom(cx)),
+            Pin(id) => self.media.request(media::Request::Pin(id)),
+            Pinned(id, image) => {
+                if let Err(e) = overlay::pin(id, image, self.ui.clone(), cx).await {
+                    self.error(e);
+                }
+            }
+            SaveImage(id) => {
+                self.picking = true;
+                self.media.save_image(id, self.popup);
+            }
+            CopyOcr(id) | Ocr(id) => {
+                let how = if matches!(message, Ocr(_)) {
+                    view.update(cx, |v, cx| v.status(t::offline_ocr().into(), cx));
+                    media::Recognition::Manual
+                } else {
+                    media::Recognition::Copy
+                };
+                self.media
+                    .recognize_selected(id, how, self.config.sensitive_policy)
+            }
+            Recognized(result) => {
+                self.submit(Job::Index(result));
+            }
+            CopyOcrResult(copy) => self.copy(copy.into_clipboard()),
+            Indexed(id, empty, how) => {
+                view.update(cx, |v, cx| v.indexed(id, cx));
+                if how != media::Recognition::Automatic
+                    && (empty || how == media::Recognition::Manual)
+                {
+                    let text = if empty { t::no_text() } else { t::indexed() };
+                    self.post(Notice(text.into()));
+                }
+            }
+            Copy(item) => self.copy(ClipboardCopy::Item(item)),
+            SecretCommand(command) => {
+                if matches!(command, secrets::Command::Lock) {
+                    self.copy_valid.store(false, Ordering::Release);
+                    self.daemon.invalidate_captures();
+                    self.media.invalidate();
+                    self.cancel(None, cx);
+                }
+                self.secret(command);
+            }
+            Private(secrets::Update::State(state)) => {
+                #[cfg(target_os = "linux")]
+                if self.unmounted {
+                    view.update(cx, |v, _| v.hidden_secrets(state));
+                    return Ok(true);
+                }
+                self.window(cx, |v, w, cx| v.secrets(state, w, cx))?;
+            }
+            Private(secrets::Update::Copy(permit, text)) => {
+                if view.read_with(cx, |v, _| v.accepts(&permit)) {
+                    self.copy(ClipboardCopy::Secret(
+                        text,
+                        Box::new(move || permit.valid()),
+                    ));
+                }
+            }
+            System(Event::Copied) => self.post(Notice(t::copied().into())),
+            Enqueue(keys) => {
+                self.submit(Job::Enqueue(keys));
+            }
+            Queued(entries) => view.update(cx, |v, cx| v.enqueued(entries, cx)),
+            CopySelected(key) | Drag(key) => {
+                if self.busy() {
+                    self.error(t::busy());
+                } else if matches!(message, CopySelected(_)) {
+                    self.load_selection(key, Action::Copy(Host::clipboard_sequence()));
+                } else if self.popup.is_visible() && self.report(self.popup.release_drag()) {
+                    self.load_selection(key, Action::Drag);
+                }
+            }
+            DropFiles(paths) => {
+                self.report(self.daemon.drop_files(paths));
+            }
+            Detected(path) => view.update(cx, |v, cx| {
+                v.migration.candidate = path;
+                cx.notify();
+            }),
+            System(Event::ImportDitto) | Import(_) | ImportCopyQFolder | ImportDetected(_) => {
+                if self.data_busy() {
+                    self.error(t::data_busy());
+                } else {
+                    self.importing = true;
+                    if let ImportDetected(path) = message {
+                        self.post(Picked(ImportKind::Ditto, Ok(Some(path))));
+                    } else {
+                        self.picking = true;
+                        let (kind, folder) = match message {
+                            Import(kind) => (kind, false),
+                            ImportCopyQFolder => (ImportKind::CopyQ, true),
+                            _ => (ImportKind::Ditto, false),
+                        };
+                        pick_history(kind, folder, self.ui.clone(), cx);
+                    }
+                }
+            }
+            Picked(kind, result) => {
+                self.picking = false;
+                self.importing = match result {
+                    Ok(Some(path)) => self.submit(Job::Import(kind, path)),
+                    Ok(None) => false,
+                    Err(e) => {
+                        self.error(e);
+                        false
+                    }
+                };
+                if self.importing {
+                    self.progress(Some(Progress::default()), cx);
+                }
+            }
+            ImportProgress(p) => view.update(cx, |v, cx| {
+                v.migration.progress = Some(p);
+                cx.notify();
+            }),
+            Imported(result) => {
+                self.importing = false;
+                self.post(Prune);
+                self.progress(result.as_ref().ok().copied(), cx);
+                match result {
+                    Ok(p) => self.post(Notice(t::imported(
+                        p.imported,
+                        p.skipped + p.skipped_groups,
+                    ))),
+                    Err(ImportError::PendingWal | ImportError::PendingJournal) => {
+                        self.error(t::offline_only())
+                    }
+                    Err(e) => self.error(t::import_failed(e)),
+                }
+            }
+            Edit(edit) => self.edit(edit, cx),
+            System(event @ (Event::Hotkey(_) | Event::Settings(_) | Event::Wake(_))) => {
+                self.show(event, cx).await?
+            }
+            Blur if self.popup.is_foreground()
+                || !view.read_with(cx, |v, _| v.should_hide_on_blur(self.picking)) => {}
+            Escape | Blur => self.hide(matches!(message, Blur), cx)?,
+            System(
+                event @ (Event::ItemHotkey { .. }
+                | Event::QueueHotkey { .. }
+                | Event::PlainHotkey { .. }),
+            ) => {
+                if !self.busy() {
+                    self.hotkey(event, cx);
+                }
+            }
+            Choose(keys, paste) => self.choose(keys, paste),
+            Loaded {
+                ids,
+                operation,
+                mode,
+                item,
+            } => self.loaded(ids, operation, mode, item, cx),
+            HideAfterWrite(finished, done) => self.hide_after_write(finished, done, cx)?,
+            System(Event::Pasted { item, outcome, .. }) => {
+                self.pasted(item.last_used_at_ms, outcome, cx)
+            }
+            System(Event::PasteFailed(error)) => {
+                let queued = matches!(self.operation.finish(), Some((_, true)));
+                self.release_queue(queued, cx);
+                self.error(error);
+            }
+            System(Event::Warning(error)) => self.error(error),
+            System(Event::PauseHotkey) => self.daemon.controls().toggle_pause(),
+            System(Event::Paused(paused)) => view.update(cx, |v, cx| v.pause(paused, cx)),
+            System(_) => {}
+            Prune => {
+                self.cleanup = None;
+                if retain {
+                    if self.operation.busy() {
+                        self.schedule_cleanup(cx);
+                    } else {
+                        self.submit(Job::Prune(self.config.max_items, self.config.max_days));
+                    }
+                }
+            }
+            Changed | Captured(..) => {
+                if retain && self.cleanup.is_none() {
+                    self.schedule_cleanup(cx);
+                }
+                if let Captured(id, image) = message {
+                    self.cancel(Some(id), cx);
+                    self.view.update(cx, |v, cx| v.invalidate_clip(id, cx));
+                    if capabilities().offline_ocr && image && self.config.ocr_enabled {
+                        self.media.recognize(
+                            id,
+                            media::Recognition::Automatic,
+                            self.config.sensitive_policy,
+                        );
+                    }
+                }
+                if self.target.is_none() {
+                    self.arm_idle(cx);
+                }
+                self.view.update(cx, |v, cx| v.refresh(cx));
+            }
+            Groups(groups, enter) => view.update(cx, |v, cx| v.groups(groups, enter, cx)),
+            Total(version, result) => view.update(cx, |v, cx| v.receive_total(version, result, cx)),
+            Range(version, ticket, ids) => {
+                view.update(cx, |v, cx| v.range(version, ticket, ids, cx))
+            }
+            Page(version, result) => {
+                let empty = view.update(cx, |v, cx| {
+                    v.receive(version, result, cx);
+                    v.empty_history()
+                });
+                if self.trace.enabled() && self.target.is_some() {
+                    self.trace
+                        .selection(view.read_with(cx, |v, _| v.has_selection()));
+                }
+                if !self.discovered && empty {
+                    self.discovered = true;
+                    let ui = self.ui.clone();
+                    cx.background_spawn(async move {
+                        let _ = ui.try_send(Detected(onboarding::discover()));
+                    })
+                    .detach();
+                }
+            }
+            Notice(text) | Error(text) | Private(secrets::Update::Error(text)) => {
+                if self.popup.is_visible() && self.popup.is_foreground() {
+                    view.update(cx, |v, cx| {
+                        if notice {
+                            v.status(text, cx)
+                        } else {
+                            v.warn(text, cx)
+                        }
+                    });
+                } else if (cfg!(target_os = "linux") && !capabilities().auto_paste)
+                    || self.hud.show(text.clone(), !notice, cx).await.is_err()
+                {
+                    self.daemon.controls().notify(&text);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn report(&self, result: clip_platform::Result<()>) -> bool {
+        popup_action(result, &self.ui)
+    }
+
+    fn secret(&self, command: secrets::Command) {
+        if self.secrets.send(command).is_err() {
+            self.error(Error::Stopped);
+        }
+    }
+
+    fn progress(&self, progress: Option<Progress>, cx: &mut AsyncApp) {
+        self.view.update(cx, |v, cx| {
+            v.migration.running = self.importing;
+            v.migration.progress = progress;
+            cx.notify();
+        });
+    }
+
+    fn schedule_cleanup(&mut self, cx: &AsyncApp) {
+        self.cleanup = Some(schedule_prune(Duration::from_millis(750), &self.ui, cx));
+    }
+}

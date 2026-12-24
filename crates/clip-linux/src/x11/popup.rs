@@ -102,6 +102,19 @@ impl Popup {
         self
     }
 
+    fn x11(&self) -> Result<&'static Display> {
+        if self.window == NONE {
+            return Err(Error::Unsupported);
+        }
+        display()
+    }
+
+    fn frame(&self) -> Result<(Rect, Rect)> {
+        let d = self.x11()?;
+        let bounds = d.bounds(self.window).map_err(native)?;
+        Ok((bounds, d.work(bounds.center()).map_err(native)?))
+    }
+
     fn apply(&self, bounds: Placement, show: bool) -> Result<()> {
         let conn = &display()?.conn;
         let config = ConfigureWindowAux::new()
@@ -124,6 +137,8 @@ impl Popup {
     }
 }
 
+// Use the default release_drag. The pointer grab belongs to GPUI's X client
+// and ends on ButtonRelease.
 impl PopupWindow for Popup {
     type Target = Target;
 
@@ -210,24 +225,9 @@ impl PopupWindow for Popup {
         }
         display().is_ok_and(|d| d.focus().ok() == Some(self.window))
     }
-    fn trim_if_hidden(&self) {}
-    fn release_drag(&self) -> Result<()> {
-        // The pointer grab belongs to GPUI's X client and ends on ButtonRelease.
-        Ok(())
-    }
     fn resize_frame(&self, preview: bool, preferred: Option<(u32, u32)>) -> Result<ResizeFrame> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
-        let r = d.bounds(self.window).map_err(native)?;
-        Ok(ResizeFrame::new(
-            r,
-            d.work(r.center()).map_err(native)?,
-            self.dpi,
-            preview,
-            preferred,
-        ))
+        let (r, work) = self.frame()?;
+        Ok(ResizeFrame::new(r, work, self.dpi, preview, preferred))
     }
     fn apply_drag(&self, resize: NativeResize) -> Result<()> {
         if self.window == NONE {
@@ -239,9 +239,7 @@ impl PopupWindow for Popup {
         if self.window == NONE {
             return Ok(());
         }
-        let d = display()?;
-        let r = d.bounds(self.window).map_err(native)?;
-        let work = d.work(r.center()).map_err(native)?;
+        let (r, work) = self.frame()?;
         self.apply(
             geometry::placement(
                 work,
@@ -256,10 +254,7 @@ impl PopupWindow for Popup {
         )
     }
     fn show_pin(&self, width: u32, height: u32) -> Result<()> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
+        let d = self.x11()?;
         let p = d.pointer().map_err(native)?;
         self.apply(
             geometry::pin_bounds(p, d.work(p).map_err(native)?, width, height)?,
@@ -267,29 +262,17 @@ impl PopupWindow for Popup {
         )
     }
     fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
-        let p = d.bounds(self.window).map_err(native)?.center();
-        geometry::pin_scale_limit(d.work(p).map_err(native)?, width, height)
+        geometry::pin_scale_limit(self.frame()?.1, width, height)
     }
     fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
-        let p = d.bounds(self.window).map_err(native)?.center();
+        let (r, work) = self.frame()?;
         self.apply(
-            geometry::pin_bounds(p, d.work(p).map_err(native)?, width, height)?,
+            geometry::pin_bounds(r.center(), work, width, height)?,
             false,
         )
     }
     fn set_opacity(&self, alpha: u8) -> Result<()> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
+        let d = self.x11()?;
         d.conn
             .change_property32(
                 PropMode::REPLACE,
@@ -303,10 +286,7 @@ impl PopupWindow for Popup {
             .map_err(native)
     }
     fn show_hud(&self, width: u32, height: u32, _dark: bool) -> Result<()> {
-        if self.window == NONE {
-            return Err(Error::Unsupported);
-        }
-        let d = display()?;
+        let d = self.x11()?;
         let work = d.work(d.pointer().map_err(native)?).map_err(native)?;
         self.apply(geometry::hud_bounds(work, self.dpi, width, height)?, true)
     }

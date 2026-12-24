@@ -5,6 +5,7 @@ use crate::{
     history::{RowMeta, TextMark, classify_text},
     i18n::popup as tr,
 };
+use gpui_kit::base::{h_flex, v_flex};
 
 pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &AppTheme) -> (Icon, Hsla) {
     match kind {
@@ -44,23 +45,16 @@ enum RowTool {
 }
 
 impl QuickPasteWindow {
-    fn row_tools(
-        &self,
-        index: usize,
-        row: &HistoryRow,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn row_tools(&self, index: usize, row: &HistoryRow, cx: &Cx) -> impl IntoElement + use<> {
         use RowTool::*;
         let theme = cx.theme();
         let id = row.id;
         let key = row.replay;
         let tool = |action, label: &'static str, icon: Icon| {
-            div()
+            h_flex()
                 .id(label)
                 .size(px(28.))
                 .flex_none()
-                .flex()
-                .items_center()
                 .justify_center()
                 .rounded(px(design::SMALL))
                 .text_color(theme.muted_foreground)
@@ -71,7 +65,7 @@ impl QuickPasteWindow {
                         theme.primary
                     })
                 })
-                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                .tooltip(Tooltip::text(label))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -97,9 +91,7 @@ impl QuickPasteWindow {
                 }))
                 .child(icon.with_size(px(16.)))
         };
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .flex_none()
             .child(tool(
                 Pin,
@@ -128,7 +120,7 @@ impl QuickPasteWindow {
             })
     }
 
-    fn row(&self, index: usize, now: i64, compact: bool, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, now: i64, compact: bool, cx: &Cx) -> AnyElement {
         let theme = cx.theme();
         let base = div()
             .w_full()
@@ -146,9 +138,7 @@ impl QuickPasteWindow {
                 .items_center()
                 .child(div().size(px(32.)).rounded(px(design::CORNER)).bg(ghost))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .gap(px(8.))
                         .flex_1()
                         .child(
@@ -297,11 +287,9 @@ impl QuickPasteWindow {
                 }),
             )
             .child(
-                div()
+                h_flex()
                     .flex_none()
                     .size(px(size))
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .overflow_hidden()
                     .rounded(px(design::CORNER))
@@ -336,11 +324,9 @@ impl QuickPasteWindow {
                     }),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .justify_center()
                     .gap(px(1.))
                     .child(
@@ -355,9 +341,7 @@ impl QuickPasteWindow {
                             .child(text),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .gap(px(7.))
                             .w_full()
                             .overflow_hidden()
@@ -478,7 +462,7 @@ impl QuickPasteWindow {
         base.child(line).into_any_element()
     }
 
-    pub(super) fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list(&mut self, window: &mut Window, cx: &mut Cx) -> AnyElement {
         if self.total == 0 {
             self.thumbs.retain_rows([], &self.ui, window, cx, false);
             if self.pending.contains(&0) {
@@ -533,11 +517,9 @@ impl QuickPasteWindow {
         .flex_1()
         .min_h_0()
         .w_full();
-        div()
+        v_flex()
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
             .min_h_0()
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.wheel = None;

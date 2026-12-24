@@ -2,7 +2,7 @@
 //! referenced payload follows the 53-byte header (magic, raw, stored, codec, BLAKE3).
 use crate::{Result, StoreError, blob};
 use blake3::Hash;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -53,21 +53,6 @@ pub(crate) fn pack_id(name: &str) -> Option<u64> {
         .parse()
         .ok()?;
     (id > 0 && id <= i64::MAX as u64 && path(Path::new(""), id) == Path::new(name)).then_some(id)
-}
-
-fn header(hash: &Hash, codec: &str, raw: usize, stored: u64) -> Result<[u8; HEADER as usize]> {
-    let mut bytes = [0; HEADER as usize];
-    bytes[..4].copy_from_slice(MAGIC);
-    bytes[4..12].copy_from_slice(&(raw as u64).to_le_bytes());
-    bytes[12..20].copy_from_slice(&stored.to_le_bytes());
-    bytes[20] = match codec {
-        "raw" if raw as u64 == stored => 0,
-        "zstd" => 1,
-        "webp" => 2,
-        _ => return Err(StoreError::InvalidBlob),
-    };
-    bytes[21..].copy_from_slice(hash.as_bytes());
-    Ok(bytes)
 }
 
 // A per-thread MRU avoids a global lock on replay and thumbnail workers. Never reuse
@@ -205,7 +190,13 @@ impl Location {
         };
         let mut bytes = [0; HEADER as usize];
         segment.read_exact(&mut bytes)?;
-        if bytes != header(hash, codec, raw, self.stored)? {
+        let record = Record {
+            hash,
+            codec,
+            raw,
+            stored: self.stored,
+        };
+        if bytes != record.header()? {
             return Err(StoreError::InvalidBlob);
         }
         Ok(segment)
@@ -229,20 +220,16 @@ pub(crate) struct Writer {
 
 impl Writer {
     fn start(&mut self, db: &Connection, root: &Path, size: u64) -> Result<()> {
-        let last=db.prepare_cached(
-            "SELECT pack_id,pack_offset,stored_size FROM blobs WHERE pack_id IS NOT NULL ORDER BY pack_id DESC,pack_offset DESC LIMIT 1")?
-            .query_row([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).optional()?;
+        let mut stmt = db.prepare_cached(
+            "SELECT pack_id,pack_offset,stored_size FROM blobs WHERE pack_id IS NOT NULL
+             ORDER BY pack_id DESC,pack_offset DESC LIMIT 1",
+        )?;
         let mut next = 1;
-        if let Some((id, offset, stored)) = last {
-            if id <= 0 || offset < 0 || stored < 0 {
-                return Err(StoreError::InvalidBlob);
-            }
-            next = id as u64 + 1;
-            let end = (offset as u64)
-                .checked_add(HEADER)
-                .and_then(|n| n.checked_add(stored as u64))
-                .ok_or(StoreError::InvalidBlob)?;
-            let p = path(root, id as u64);
+        if let Some(row) = stmt.query([])?.next()? {
+            let loc = Location::from_row(row, 0)?.ok_or(StoreError::InvalidBlob)?;
+            next = loc.id + 1;
+            let end = loc.end()?;
+            let p = path(root, loc.id);
             if let Ok(meta) = fs::symlink_metadata(&p)
                 && meta.is_file()
                 && meta.len() >= end
@@ -251,7 +238,7 @@ impl Writer {
                 let file = File::options().append(true).open(&p)?;
                 self.starts.push((p, meta.len()));
                 self.active = Some(Output {
-                    id: id as u64,
+                    id: loc.id,
                     len: meta.len(),
                     file,
                 });
@@ -301,12 +288,7 @@ impl Writer {
             offset: out.len,
             stored: record.stored,
         };
-        out.file.write_all(&header(
-            record.hash,
-            record.codec,
-            record.raw,
-            record.stored,
-        )?)?;
+        out.file.write_all(&record.header()?)?;
         if write(&mut out.file)? != record.stored {
             return Err(StoreError::InvalidBlob);
         }
@@ -351,6 +333,23 @@ pub(crate) struct Record<'a> {
     pub stored: u64,
 }
 
+impl Record<'_> {
+    fn header(&self) -> Result<[u8; HEADER as usize]> {
+        let mut bytes = [0; HEADER as usize];
+        bytes[..4].copy_from_slice(MAGIC);
+        bytes[4..12].copy_from_slice(&(self.raw as u64).to_le_bytes());
+        bytes[12..20].copy_from_slice(&self.stored.to_le_bytes());
+        bytes[20] = match self.codec {
+            "raw" if self.raw as u64 == self.stored => 0,
+            "zstd" => 1,
+            "webp" => 2,
+            _ => return Err(StoreError::InvalidBlob),
+        };
+        bytes[21..].copy_from_slice(self.hash.as_bytes());
+        Ok(bytes)
+    }
+}
+
 pub(crate) fn supported(db: &Connection) -> Result<bool> {
     Ok(db
         .prepare("SELECT 1 FROM pragma_table_info('blobs') WHERE name='pack_id'")?
@@ -385,14 +384,8 @@ pub(crate) fn slabs(db: &Connection) -> Result<Vec<Slab>> {
         if loc.offset < slab.end {
             return Err(StoreError::InvalidBlob);
         }
-        let size = HEADER
-            .checked_add(loc.stored)
-            .ok_or(StoreError::InvalidBlob)?;
-        slab.end = loc
-            .offset
-            .checked_add(size)
-            .ok_or(StoreError::InvalidBlob)?;
-        slab.live += size;
+        slab.end = loc.end()?;
+        slab.live += slab.end - loc.offset;
         if slab.end > LIMIT && loc.offset != 0 {
             return Err(StoreError::InvalidBlob);
         }

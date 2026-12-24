@@ -87,7 +87,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn typed(&mut self, cx: &mut Cx) {
         self.cancel_selection();
         self.invalidations = 0;
         let value = self.input.read(cx).value();
@@ -115,19 +115,19 @@ impl QuickPasteWindow {
         }
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, cx: &mut Cx) {
         self.cancel_selection();
         self.invalidations = 0;
         self.reload_background(cx);
     }
 
-    pub(super) fn reload_background(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_background(&mut self, cx: &mut Cx) {
         self.debounce.cancel();
         self.cancel_reads();
         self.submit_search(cx);
     }
 
-    fn submit_search(&mut self, cx: &mut Context<Self>) {
+    fn submit_search(&mut self, cx: &mut Cx) {
         match Filter::parse(self.input.read(cx).value(), self.group) {
             Ok(filter) => {
                 self.filter = Arc::new(filter);
@@ -165,7 +165,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn move_to(&mut self, target: Cursor, extend: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_to(&mut self, target: Cursor, extend: bool, cx: &mut Cx) {
         let Some(index) = target.resolve(self.total, self.exact) else {
             // The final slot is a loading indicator, never an actionable offset.
             let from_end = matches!(target, Cursor::FromEnd(_));
@@ -195,14 +195,14 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn resume_navigation(&mut self, cx: &mut Context<Self>) {
+    fn resume_navigation(&mut self, cx: &mut Cx) {
         if let Some((target, extend)) = self.deferred_cursor.take() {
             self.move_to(target, extend, cx);
         }
         self.resume_choice();
     }
 
-    pub(super) fn history_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn history_changed(&mut self, cx: &mut Cx) {
         self.pending.clear();
         self.cancel_actions();
         self.selection.waiting = false;
@@ -228,12 +228,7 @@ impl QuickPasteWindow {
         }));
     }
 
-    pub fn receive_total(
-        &mut self,
-        version: u64,
-        result: clip_store::Result<usize>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn receive_total(&mut self, version: u64, result: clip_store::Result<usize>, cx: &mut Cx) {
         if self.version != version || self.exact || self.retry.is_some() {
             return;
         }
@@ -258,12 +253,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub fn receive(
-        &mut self,
-        version: u64,
-        result: clip_store::Result<Page>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn receive(&mut self, version: u64, result: clip_store::Result<Page>, cx: &mut Cx) {
         if self.version != version || self.retry.is_some() {
             return;
         }

@@ -1,11 +1,7 @@
 //! Translate selections once, at the boundary with the shared history format.
 use std::path::PathBuf;
 
-use clip_core::{
-    formats,
-    model::{ClipItem, FormatKind, PREVIEW_CHARS},
-    policy::CapturePolicy,
-};
+use clip_core::{formats, model::ClipItem, policy::CapturePolicy};
 use clip_platform::{Error, PasteMode, Result};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -36,13 +32,7 @@ fn paths(data: &[u8]) -> Option<Vec<String>> {
 }
 
 pub fn decode(mut offer: Offer, app: String, policy: &CapturePolicy) -> Option<Box<ClipItem>> {
-    let now = jiff::Timestamp::now().as_millisecond();
-    let mut item = Box::new(ClipItem {
-        created_at_ms: now,
-        last_used_at_ms: now,
-        source_app: (!app.is_empty()).then_some(app),
-        ..ClipItem::default()
-    });
+    let mut item = Box::new(ClipItem::captured(app));
     let mut formats = Vec::new();
     let mut payloads = Vec::new();
     let mut plain = false;
@@ -98,15 +88,7 @@ pub fn decode(mut offer: Offer, app: String, policy: &CapturePolicy) -> Option<B
         let (_, bytes) = payloads.iter_mut().find(|(key, _)| *key == id)?;
         (bytes.len() <= limit).then(|| std::mem::take(&mut **bytes))
     });
-    if item.preview_text.is_empty()
-        && item.primary_kind == FormatKind::Html
-        && let Some(html) = item.formats.iter().find(|f| f.name == "HTML Format")
-    {
-        item.preview_text = String::from_utf8_lossy(&html.data)
-            .chars()
-            .take(PREVIEW_CHARS)
-            .collect();
-    }
+    item.fill_html_preview();
     (!item.formats.is_empty()).then_some(item)
 }
 
@@ -177,6 +159,7 @@ pub fn encode(item: &ClipItem, mode: PasteMode) -> Result<Offer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clip_core::model::FormatKind;
 
     #[test]
     fn linux_selections_use_searchable_and_replayable_formats() -> Result<()> {

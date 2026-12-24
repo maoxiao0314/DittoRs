@@ -1,3 +1,4 @@
+use gpui_kit::base::v_flex;
 mod syntax;
 
 use std::{ops::Range, sync::Arc};
@@ -372,10 +373,8 @@ impl Preview {
                 .border_color(theme.border)
                 .overflow_hidden()
         };
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .gap(px(12.))
             .px(px(16.))
             .pb(px(4.))
@@ -485,10 +484,8 @@ impl Preview {
                     })),
             )
             .child(
-                div()
+                v_flex()
                     .flex_none()
-                    .flex()
-                    .flex_col()
                     .border_t_1()
                     .border_color(theme.border)
                     .pt(px(12.))

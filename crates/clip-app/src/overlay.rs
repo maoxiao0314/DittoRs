@@ -1,5 +1,6 @@
 use crate::i18n as t;
 use clip_platform::PopupWindow as _;
+use gpui_kit::base::h_flex;
 use std::{sync::Arc, time::Duration};
 
 use crate::ui::{ActiveTheme, Icon, IconName, tooltip::Tooltip};
@@ -194,14 +195,13 @@ impl Render for PinOverlayWindow {
         }
         div()
             .id("pin")
-            .tooltip(|window, cx| {
-                Tooltip::new(if crate::capabilities().offline_ocr {
+            .tooltip(Tooltip::lazy(|| {
+                if crate::capabilities().offline_ocr {
                     t::pin_hint()
                 } else {
                     t::pin_hint_no_ocr()
-                })
-                .build(window, cx)
-            })
+                }
+            }))
             .size_full()
             .bg(cx.theme().background)
             .track_focus(&self.focus)
@@ -300,9 +300,7 @@ pub fn toast(text: &str, warning: bool, cx: &App) -> Div {
     } else {
         (IconName::CircleCheck, theme.success)
     };
-    div()
-        .flex()
-        .items_center()
+    h_flex()
         .gap(px(8.))
         .px(px(12.))
         .py(px(8.))

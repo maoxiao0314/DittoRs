@@ -165,11 +165,7 @@ impl Reader {
                 HistoryExtent::AtLeast(end)
             };
             rows.truncate(limit);
-            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-            for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
-                row.replay = key;
-            }
-            Ok((extent, rows))
+            Ok((extent, self.attach_replay_keys(rows)?))
         })
     }
 
@@ -268,14 +264,13 @@ impl Reader {
                     ));
                     continue;
                 }
-                Term::Pin(pin) => {
-                    conditions.push("c.is_sticky = ?".to_owned());
-                    values.push(i64::from(*pin).into());
-                    continue;
-                }
-                Term::Keep(keep) => {
-                    conditions.push("c.dont_auto_delete = ?".to_owned());
-                    values.push(i64::from(*keep).into());
+                Term::Pin(value) | Term::Keep(value) => {
+                    let filter = match term {
+                        Term::Pin(_) => "c.is_sticky = ?",
+                        _ => "c.dont_auto_delete = ?",
+                    };
+                    conditions.push(filter.to_owned());
+                    values.push(i64::from(*value).into());
                     continue;
                 }
                 Term::Group(group) => {
@@ -302,11 +297,7 @@ impl Reader {
             } else {
                 like = true;
                 let op = bind_like(&mut values, text);
-                let fields = if column.is_some() {
-                    column.as_slice()
-                } else {
-                    COLUMNS
-                };
+                let fields = column.as_ref().map_or(COLUMNS, std::slice::from_ref);
                 let predicate = fields
                     .iter()
                     .map(|&col| match col {
@@ -445,11 +436,7 @@ impl Reader {
                 return Ok(total);
             }
             let (sql, values, _) = self.select(query, scope, "count(*)", None)?;
-            Ok(self
-                .db
-                .prepare_cached(&sql)?
-                .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?
-                as usize)
+            self.read_count(&sql, values)
         })
     }
 
@@ -471,12 +458,28 @@ impl Reader {
             }
             let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
             values.extend(page_params(offset, limit));
-            let count = self
-                .db
-                .prepare_cached(&format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)"))?
-                .query_row(params_from_iter(values), |row| row.get::<_, i64>(0))?;
-            Ok((plan, count as usize))
+            let sql = format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)");
+            Ok((plan, self.read_count(&sql, values)?))
         })
+    }
+
+    fn read_count(&self, sql: &str, values: Vec<Value>) -> Result<usize> {
+        let mut stmt = self.db.prepare_cached(sql)?;
+        Ok(stmt.query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    fn ranked<T>(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        page: (usize, usize),
+        columns: &str,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<(SearchPlan, Vec<T>)> {
+        let (sql, values, plan) = self.select(query, scope, columns, Some(page))?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), map)?;
+        Ok((plan, rows.collect::<rusqlite::Result<_>>()?))
     }
 
     pub fn ids_in(
@@ -487,12 +490,8 @@ impl Reader {
         limit: usize,
     ) -> Result<Vec<i64>> {
         crate::in_read_tx(&self.db, || {
-            let (sql, values, _) = self.select(query, scope, "c.id", Some((offset, limit)))?;
-            Ok(self
-                .db
-                .prepare_cached(&sql)?
-                .query_map(params_from_iter(values), |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
+            self.ranked(query, scope, (offset, limit), "c.id", |row| row.get(0))
+                .map(|(_, ids)| ids)
         })
     }
 
@@ -504,13 +503,16 @@ impl Reader {
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
         crate::in_read_tx(&self.db, || {
-            let mut rows = self.history_rows_in(query, scope, offset, limit)?;
-            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-            for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
-                row.replay = key;
-            }
-            Ok(rows)
+            self.attach_replay_keys(self.history_rows_in(query, scope, offset, limit)?)
         })
+    }
+
+    fn attach_replay_keys(&self, mut rows: Vec<HistoryRow>) -> Result<Vec<HistoryRow>> {
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+        for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
+            row.replay = key;
+        }
+        Ok(rows)
     }
 
     fn history_rows_in(
@@ -520,27 +522,21 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
-        let (sql, values, _) = self.select(
+        self.ranked(
             query,
             scope,
+            (offset, limit),
             "c.id, c.primary_kind, substr(c.preview_text,1,160), c.source_app, c.is_sticky,
              c.last_used_at_ms, c.image_width, c.image_height, substr(c.file_paths,1,160),
              c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
-            Some((offset, limit)),
-        )?;
-        let rows: Vec<HistoryRow> = self
-            .db
-            .prepare_cached(&sql)?
-            .query_map(params_from_iter(values), |row| {
+            |row| {
                 let kind = kind(&row.get::<_, String>(1)?);
                 let text: String = row.get(2)?;
                 let preview = match (kind, text.trim()) {
-                    (FormatKind::Image, "") => {
-                        match (row.get::<_, Option<u32>>(6)?, row.get::<_, Option<u32>>(7)?) {
-                            (Some(w), Some(h)) => ClipLabel::Image(w, h),
-                            _ => ClipLabel::Kind(kind),
-                        }
-                    }
+                    (FormatKind::Image, "") => row
+                        .get::<_, Option<u32>>(6)?
+                        .zip(row.get(7)?)
+                        .map_or(ClipLabel::Kind(kind), |(w, h)| ClipLabel::Image(w, h)),
                     (FormatKind::Files, "") => row
                         .get::<_, String>(8)?
                         .lines()
@@ -573,9 +569,9 @@ impl Reader {
                     dont_auto_delete: row.get(12)?,
                     last_used_at_ms: row.get(5)?,
                 })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+            },
+        )
+        .map(|(_, rows)| rows)
     }
 
     pub fn search(&self, query: &Query, limit: usize) -> Result<SearchResult> {
@@ -584,22 +580,18 @@ impl Reader {
 
     pub fn search_page(&self, query: &Query, offset: usize, limit: usize) -> Result<SearchResult> {
         crate::in_read_tx(&self.db, || {
-            let (sql, values, plan) = self.select(
+            let (plan, hits) = self.ranked(
                 query,
                 &Scope::default(),
+                (offset, limit),
                 "c.id, c.preview_text",
-                Some((offset, limit)),
-            )?;
-            let hits = self
-                .db
-                .prepare_cached(&sql)?
-                .query_map(params_from_iter(values), |row| {
+                |row| {
                     Ok(SearchHit {
                         id: row.get(0)?,
                         preview_text: row.get(1)?,
                     })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+                },
+            )?;
             Ok(SearchResult { plan, hits })
         })
     }

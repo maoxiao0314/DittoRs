@@ -1,7 +1,8 @@
 mod keys;
 mod popup;
 
-use std::{fs, sync::OnceLock, time::Instant};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{fs, io::Read, os::unix::net::UnixStream, sync::OnceLock, time::Instant};
 
 use clip_platform::{
     Foreground, Placement, Result,
@@ -15,6 +16,32 @@ use x11rb::{
 use crate::native;
 pub(crate) use keys::{Hotkeys, send};
 pub use popup::Popup;
+
+pub(super) enum Ready {
+    Events,
+    Request,
+    Closed,
+}
+
+// Keep the X connection and its command queue on one thread. In-flight
+// transfers need periodic expiry checks, otherwise both can sleep indefinitely.
+pub(super) fn wait(conn: &RustConnection, mut wake: &UnixStream, expiring: bool) -> Result<Ready> {
+    let mut fds = [
+        PollFd::new(conn.stream(), PollFlags::IN),
+        PollFd::new(&wake, PollFlags::IN),
+    ];
+    let interval = Timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    };
+    match poll(&mut fds, expiring.then_some(&interval)) {
+        Err(rustix::io::Errno::INTR) => Ok(Ready::Events),
+        Err(e) => Err(native(e)),
+        Ok(_) if fds[1].revents().is_empty() => Ok(Ready::Events),
+        Ok(_) if wake.read(&mut [0])? == 0 => Ok(Ready::Closed),
+        Ok(_) => Ok(Ready::Request),
+    }
+}
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {

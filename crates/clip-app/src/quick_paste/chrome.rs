@@ -1,4 +1,4 @@
-use super::{ButtonStyle, Command, Message, Panel, QuickPasteWindow, action_button};
+use super::{ButtonStyle, Command, Cx, Message, Panel, QuickPasteWindow, action_button};
 use crate::design::{self, AppIcon, CORNER, FOOTER, GRID, SMALL};
 use crate::i18n::popup as tr;
 use crate::ui::{ActiveTheme, Icon, IconName, input::Input, tooltip::Tooltip};
@@ -7,6 +7,7 @@ use clip_core::{
     query::{Query, Term},
 };
 use clip_platform::Shortcut;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 enum HintKey {
@@ -58,20 +59,18 @@ fn switch_type(value: &str, name: &str) -> Result<String, clip_core::query::Quer
 }
 
 impl QuickPasteWindow {
-    pub(super) fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn header(&self, window: &Window, cx: &Cx) -> Div {
         let t = cx.theme();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let tool = |action: Shortcut, icon: Icon, selected: bool| {
             let command = super::actions::command(action, self.config.plain_text);
             let key = self.key_label(action);
             let label = action.label();
-            div()
+            h_flex()
                 .id(label)
                 .occlude()
                 .size(px(32.))
                 .flex_none()
-                .flex()
-                .items_center()
                 .justify_center()
                 .rounded(px(CORNER))
                 .cursor_pointer()
@@ -80,9 +79,7 @@ impl QuickPasteWindow {
                 .hover(|s| s.bg(t.list_hover).text_color(t.primary))
                 .active(|s| s.bg(t.list_active))
                 .when(self.panel.is_none() && !self.queue_panel, |d| {
-                    d.tooltip(move |window, cx| {
-                        Tooltip::new(format!("{label}   {key}")).build(window, cx)
-                    })
+                    d.tooltip(Tooltip::lazy(move || format!("{label}   {key}")))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(command) = command {
@@ -104,9 +101,7 @@ impl QuickPasteWindow {
             .border_b_1()
             .border_color(if focused { t.ring } else { t.border })
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .flex_1()
                     .min_w_0()
                     .h(px(40.))
@@ -130,12 +125,10 @@ impl QuickPasteWindow {
                     ),
             )
             .child(
-                div()
+                h_flex()
                     .flex_none()
                     .px(px(8.))
                     .h_full()
-                    .flex()
-                    .items_center()
                     .child(div().w(px(1.)).h(px(22.)).bg(t.border))
                     .window_control_area(WindowControlArea::Drag),
             )
@@ -199,7 +192,7 @@ impl QuickPasteWindow {
             ))
     }
 
-    pub(super) fn type_filters(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn type_filters(&self, cx: &Cx) -> Div {
         let selected = active_type(&self.filter.query);
         let t = cx.theme();
         let types = [
@@ -210,18 +203,14 @@ impl QuickPasteWindow {
             ("link", tr::type_link()),
             ("code", tr::type_code()),
         ];
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .flex_none()
             .text_size(px(12.))
             .gap(px(GRID))
             .children(types.into_iter().enumerate().map(|(index, (name, label))| {
                 let active = selected == Some(name);
-                div()
+                h_flex()
                     .id(("quick-type", index))
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .flex_none()
                     .rounded_full()
@@ -262,7 +251,7 @@ impl QuickPasteWindow {
             })
     }
 
-    pub(super) fn filters(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn filters(&self, cx: &Cx) -> Option<AnyElement> {
         let show_types = self.filter.scope.alias.is_none() && self.search_error.is_none();
         let in_group = show_types && self.group.is_some();
         let quick_type = show_types && active_type(&self.filter.query).is_some();
@@ -281,12 +270,10 @@ impl QuickPasteWindow {
         let t = cx.theme();
         let version = self.version;
         Some(
-            div()
+            h_flex()
                 .id("active-filters")
                 .w_full()
                 .flex_none()
-                .flex()
-                .items_center()
                 .gap(px(GRID))
                 .px(px(12.))
                 .h(px(36.))
@@ -296,10 +283,7 @@ impl QuickPasteWindow {
                 .children(terms.map(|(index, label)| {
                     div()
                         .id(("filter", index))
-                        .tooltip({
-                            let label = label.clone();
-                            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-                        })
+                        .tooltip(Tooltip::text(label.clone()))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -420,7 +404,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn footer(&self, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn footer(&self, window: &Window, cx: &Cx) -> Div {
         let t = cx.theme();
         let status: String = if self.paused {
             tr::paused().into()
@@ -456,9 +440,7 @@ impl QuickPasteWindow {
         // Outer padding, border, status dot and gap. Each hint reserves its own leading gap.
         let mut available =
             window.viewport_size().width - px(60.) - measure(status.clone(), design::mono());
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .flex_none()
             .h(px(FOOTER))
             .px(px(12.))
@@ -471,11 +453,9 @@ impl QuickPasteWindow {
             .line_height(px(16.))
             .window_control_area(WindowControlArea::Drag)
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
                     .gap(px(8.))
                     .child(
                         div()
@@ -518,9 +498,7 @@ impl QuickPasteWindow {
                         true
                     })
                     .map(|(key, label)| {
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .flex_none()
                             .gap(px(GRID))
                             .child(
@@ -539,7 +517,7 @@ impl QuickPasteWindow {
             )
     }
 
-    pub(super) fn import_progress(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn import_progress(&self, cx: &Cx) -> Option<AnyElement> {
         let summary = self.migration.summary()?;
         let t = cx.theme();
         Some(
@@ -585,13 +563,11 @@ impl QuickPasteWindow {
         )
     }
 
-    pub(super) fn empty(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn empty(&self, cx: &Cx) -> AnyElement {
         let t = cx.theme();
-        let shell = div()
+        let shell = v_flex()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
             .items_center()
             .justify_center()
             .p(px(20.))
@@ -625,9 +601,7 @@ impl QuickPasteWindow {
         let button = |label| action_button(label, ButtonStyle::Normal, cx);
         shell
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .items_center()
                     .w_full()
                     .max_w(px(448.))
@@ -640,10 +614,8 @@ impl QuickPasteWindow {
                             .bg(t.popover)
                     })
                     .child(
-                        div()
+                        h_flex()
                             .size(px(56.))
-                            .flex()
-                            .items_center()
                             .justify_center()
                             .rounded(px(16.))
                             .bg(t.list_active)
@@ -664,8 +636,7 @@ impl QuickPasteWindow {
                             .child(detail.to_owned()),
                     )
                     .when_some(candidate, |d, path| {
-                        let path = path.clone();
-                        let label = path.display().to_string();
+                        let label = SharedString::from(path.display().to_string());
                         d.child(
                             div()
                                 .id("database-location")
@@ -673,17 +644,13 @@ impl QuickPasteWindow {
                                 .truncate()
                                 .text_size(px(12.))
                                 .font(design::mono())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(label.clone()).build(window, cx)
-                                })
-                                .child(path.display().to_string()),
+                                .tooltip(Tooltip::text(label.clone()))
+                                .child(label),
                         )
                     })
                     .when(!self.migration.running || !fresh, |d| {
                         d.child(
-                            div()
-                                .flex()
-                                .items_center()
+                            h_flex()
                                 .max_w_full()
                                 .flex_wrap()
                                 .justify_center()

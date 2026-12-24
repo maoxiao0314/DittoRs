@@ -1,0 +1,263 @@
+//! Keep the lifetime of a reserved queue entry tied to its load and write.
+use super::*;
+
+impl Controller {
+    pub(super) fn revoke(&self) {
+        self.copy_valid.store(false, Ordering::Release);
+        self.media.invalidate();
+    }
+
+    pub(super) fn invalidate(&mut self, id: Option<i64>, cx: &mut AsyncApp) {
+        self.revoke();
+        self.cancel(id, cx);
+    }
+
+    pub(super) fn cancel(&mut self, id: Option<i64>, cx: &mut AsyncApp) {
+        let queued = self.operation.cancel(id);
+        self.release_queue(queued, cx);
+    }
+
+    pub(super) fn release_queue(&self, queued: bool, cx: &mut AsyncApp) {
+        if queued {
+            self.view.update(cx, |v, cx| v.queue_finished(false, cx));
+        }
+    }
+
+    pub(super) fn copy(&self, content: ClipboardCopy) {
+        self.report(self.daemon.copy(content));
+    }
+
+    pub(super) fn edit(&mut self, edit: Edit, cx: &mut AsyncApp) {
+        let affected = match &edit {
+            Edit::Remove(id) | Edit::SaveText(id, _, false, _) => Some(Some(*id)),
+            Edit::Delete(_) => Some(None),
+            _ => None,
+        };
+        if self.submit(Job::Edit(edit))
+            && let Some(id) = affected
+        {
+            self.invalidate(
+                if self.operation.resolving_latest() {
+                    None
+                } else {
+                    id
+                },
+                cx,
+            );
+        }
+    }
+
+    fn load(&mut self, source: Source, paste: Paste, separator: String, action: Action) {
+        self.number += 1;
+        let latest = matches!(source, Source::Latest);
+        let request = self.writes.request(self.number, source, paste, separator);
+        self.operation.begin(&request, self.session, action);
+        if !latest {
+            return self.loader.send(request, &self.ui);
+        }
+        let (stage, loader, ui) = (self.stage.clone(), self.loader.clone(), self.ui.clone());
+        if let Err(e) = self.daemon.after_captures(move |result| match result {
+            Ok(()) => stage.send(Stage::Latest(loader, request)).is_ok(),
+            Err(error) => ui.try_send(request.failure(error)).is_ok(),
+        }) {
+            self.operation.cancel(None);
+            self.error(e);
+        }
+    }
+
+    pub(super) fn load_selection(&mut self, key: ReplayKey, action: Action) {
+        self.load(
+            Source::Selection(vec![key]),
+            Paste::new(PasteMode::AllFormats),
+            String::new(),
+            action,
+        );
+    }
+
+    pub(super) fn choose(&mut self, keys: Vec<ReplayKey>, mut paste: Paste) {
+        if let Some(previous) = self.target.clone()
+            && !self.busy()
+            && self.popup.is_foreground()
+        {
+            self.trace.mark("confirm");
+            paste.mode = paste.mode.resolve(self.config.plain_text);
+            let pending = Pending {
+                guard: PasteGuard::selection(self.popup),
+                previous,
+                direct: false,
+                queued: false,
+            };
+            self.load(
+                Source::Selection(keys),
+                paste,
+                self.config.separator.clone(),
+                Action::Paste(pending),
+            );
+        }
+    }
+
+    pub(super) fn hotkey(&mut self, event: Event, cx: &mut AsyncApp) {
+        let direct = !self.popup.is_foreground();
+        let (source, previous, sequence, queued) = match event {
+            Event::ItemHotkey {
+                id,
+                target,
+                sequence,
+            } => (Source::Hotkey(id), target, sequence, false),
+            Event::PlainHotkey { target, sequence } => (Source::Latest, target, sequence, false),
+            Event::QueueHotkey { target, sequence } => {
+                let Some(id) = self.view.update(cx, |v, _| v.queue.reserve()) else {
+                    return self.post(Message::Notice(t::queue_empty().into()));
+                };
+                (Source::Selection(vec![id]), target, sequence, true)
+            }
+            _ => return,
+        };
+        let (previous, guard) = if direct {
+            (previous.clone(), PasteGuard::direct(sequence, previous))
+        } else if let Some(original) = self.target.clone() {
+            (original, PasteGuard::selection(self.popup))
+        } else {
+            return self.release_queue(queued, cx);
+        };
+        let mode = if matches!(source, Source::Latest) {
+            PasteMode::PlainText
+        } else {
+            PasteMode::Original.resolve(self.config.plain_text)
+        };
+        let pending = Pending {
+            previous,
+            guard,
+            direct,
+            queued,
+        };
+        self.load(
+            source,
+            Paste::new(mode),
+            String::new(),
+            Action::Paste(pending),
+        );
+    }
+
+    pub(super) fn loaded(
+        &mut self,
+        ids: Vec<i64>,
+        finished: u64,
+        mode: PasteMode,
+        item: Result<Box<ClipItem>>,
+        cx: &mut AsyncApp,
+    ) {
+        let Some(action) = self.operation.take(finished, self.session) else {
+            return;
+        };
+        let item = match item {
+            Ok(item) => item,
+            Err(error) => {
+                let reason = if action.queued() {
+                    self.view
+                        .update(cx, |v, cx| v.queue_load_failed(error.as_ref(), cx))
+                } else {
+                    error.to_string()
+                };
+                return self.post(Message::Error(reason));
+            }
+        };
+        let Pending {
+            guard,
+            previous,
+            direct,
+            queued,
+        } = match action {
+            Action::Copy(sequence) => {
+                self.copy_valid.store(false, Ordering::Release);
+                self.copy_valid = Arc::new(AtomicBool::new(true));
+                let valid = self.copy_valid.clone();
+                return self.copy(ClipboardCopy::Guarded(
+                    item,
+                    Box::new(move || {
+                        valid.load(Ordering::Acquire)
+                            && sequence != 0
+                            && sequence == Host::clipboard_sequence()
+                    }),
+                ));
+            }
+            Action::Drag => {
+                if self.popup.is_visible() && self.popup.is_foreground() {
+                    let ui = self.ui.clone();
+                    let report = move |error| {
+                        let _ = ui.try_send(Message::Error(t::drag_failed(error)));
+                    };
+                    match Host::start_drag(item, report.clone()) {
+                        Err(error) => report(error),
+                        Ok(()) => self.post(Message::Escape),
+                    }
+                }
+                return;
+            }
+            Action::Paste(pending) => pending,
+        };
+        if !direct {
+            if !self.popup.is_foreground() {
+                return self.release_queue(queued, cx);
+            }
+            self.trace.mark("loaded");
+        }
+        let cancel = guard.cancellation();
+        let actions = self.urgent.clone();
+        if let Err(e) = self.daemon.paste(previous, item, guard, mode, move || {
+            if direct {
+                return Ok(());
+            }
+            let (done, ack) = mpsc::channel();
+            actions
+                .try_send(Message::HideAfterWrite(finished, done))
+                .map_err(|_| Error::Stopped)?;
+            ack.recv_timeout(Duration::from_secs(2))
+                .map_err(|_| Error::Stopped)?
+        }) {
+            self.release_queue(queued, cx);
+            return self.error(e);
+        }
+        self.operation = Operation::Writing {
+            ids,
+            queued,
+            cancel,
+            selection: !direct && !queued,
+        };
+    }
+
+    pub(super) fn pasted(&mut self, at: i64, outcome: PasteOutcome, cx: &mut AsyncApp) {
+        if self.operation.selection() {
+            self.trace.mark("completed");
+        }
+        let written = self.operation.finish();
+        if let Some(reason) = outcome.notice() {
+            self.post(Message::Error(if matches!(written, Some((_, true))) {
+                t::queued_failed(reason)
+            } else {
+                reason.into()
+            }));
+        } else if outcome == PasteOutcome::Copied {
+            let text = if capabilities().auto_paste {
+                t::copied()
+            } else {
+                t::paste_manually()
+            };
+            self.post(Message::Notice(text.into()));
+        }
+        if let Some((ids, queued)) = written {
+            if queued {
+                // On copy-only hosts (e.g. Wayland without auto-paste), a clean
+                // copy completes the queued step so the queue does not wedge on item 0.
+                let sent = outcome == PasteOutcome::Sent
+                    || (!capabilities().auto_paste && outcome == PasteOutcome::Copied);
+                let Some((done, total)) = self.view.update(cx, |v, cx| v.queue_finished(sent, cx))
+                else {
+                    return;
+                };
+                self.post(Message::Notice(t::queue_progress(done, total)));
+            }
+            self.submit(Job::Used(ids, at));
+        }
+    }
+}

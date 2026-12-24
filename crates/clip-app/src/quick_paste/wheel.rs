@@ -1,5 +1,5 @@
-use super::QuickPasteWindow;
-use gpui_kit::{App, Context, Pixels, ScrollDelta, ScrollEvent, Task, Window, px};
+use super::{Cx, QuickPasteWindow};
+use gpui_kit::{App, Pixels, ScrollDelta, ScrollEvent, Task, Window, px};
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(110);
@@ -34,7 +34,7 @@ impl Glide {
 
 impl QuickPasteWindow {
     // One sleeper per gesture, independent of the device report rate.
-    fn track_burst(&mut self, now: Instant, cx: &mut Context<Self>) {
+    fn track_burst(&mut self, now: Instant, cx: &mut Cx) {
         if let Some(burst) = &mut self.burst {
             burst.last = now;
             return;
@@ -63,12 +63,7 @@ impl QuickPasteWindow {
         });
     }
 
-    pub(super) fn wheel_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn wheel_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Cx) {
         self.hover_task = None;
         self.hovered = None;
         self.pointer = Some(event.position);

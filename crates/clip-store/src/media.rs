@@ -6,7 +6,7 @@ mod html;
 use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 
 use clip_core::{
-    formats::{decode_text, image_order, is_dib},
+    formats::{PLAIN_TEXT, decode_text, image_order, is_dib},
     model::FormatKind,
 };
 use html::html_text;
@@ -116,7 +116,7 @@ impl Reader {
     // has no backing blob or invalid Windows replay metadata.
     fn formats(&self, id: i64) -> Result<Vec<FormatInfo>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT f.format_name,f.raw_size,b.stored_size,b.compression,f.blob_hash,b.pack_id,b.pack_offset,b.stored_size
+            "SELECT f.format_name,f.blob_hash,b.compression,f.raw_size,b.pack_id,b.pack_offset,b.stored_size
              FROM clip_formats f JOIN blobs b ON b.hash=f.blob_hash
              WHERE f.clip_id=? AND f.raw_size=b.raw_size AND f.raw_size>=0
                 AND typeof(b.stored_size)='integer' AND b.stored_size>=0
@@ -125,13 +125,14 @@ impl Reader {
         let mut rows = stmt.query([id])?;
         let mut formats = Vec::new();
         while let Some(row) = rows.next()? {
+            let meta = blob::Metadata::from_row(row, 2)?;
             formats.push(FormatInfo {
                 name: row.get(0)?,
-                raw_bytes: row.get::<_, i64>(1)? as u64,
-                stored_bytes: row.get::<_, i64>(2)? as u64,
-                compression: row.get(3)?,
-                hash: row.get(4)?,
-                location: crate::pack::Location::from_row(row, 5)?,
+                hash: row.get(1)?,
+                raw_bytes: meta.raw as u64,
+                stored_bytes: meta.stored,
+                compression: meta.codec,
+                location: meta.location,
             });
         }
         Ok(formats)
@@ -190,34 +191,28 @@ impl Reader {
                 location: None,
             });
         } else if details.kind.is_text() {
-            for name in [
-                "CF_UNICODETEXT",
-                "CF_TEXT",
-                "CF_OEMTEXT",
-                "HTML Format",
-                "text/html",
-                "Rich Text Format",
-                "text/rtf",
-            ] {
-                if let Some(format) = details
+            let rich = ["HTML Format", "text/html", "Rich Text Format", "text/rtf"];
+            for name in PLAIN_TEXT.into_iter().chain(rich) {
+                let Some(format) = details
                     .formats
                     .iter()
                     .find(|f| f.name.eq_ignore_ascii_case(name))
-                {
-                    // A damaged descriptor must not hide the remaining metadata.
-                    // Try the next representation, retaining the SQLite preview if
-                    // none is intact. Replay still requires full integrity checks.
-                    let bytes = match self.read_format(format) {
-                        Err(StoreError::InvalidBlob) => continue,
-                        result => result?,
-                    };
-                    details.text = if matches!(name, "HTML Format" | "text/html") {
-                        html_text(&bytes)
-                    } else {
-                        decode_text(name, &bytes, None)
-                    };
-                    break;
-                }
+                else {
+                    continue;
+                };
+                // A damaged descriptor must not hide the remaining metadata.
+                // Try the next representation, retaining the SQLite preview if
+                // none is intact. Replay still requires full integrity checks.
+                let bytes = match self.read_format(format) {
+                    Err(StoreError::InvalidBlob) => continue,
+                    result => result?,
+                };
+                details.text = if matches!(name, "HTML Format" | "text/html") {
+                    html_text(&bytes)
+                } else {
+                    decode_text(name, &bytes, None)
+                };
+                break;
             }
         }
         Ok(details)
@@ -327,25 +322,9 @@ struct PrefixedSlice<'a> {
 
 impl Read for PrefixedSlice<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut written = 0;
-        if self.pos < self.prefix.len() {
-            let avail = &self.prefix[self.pos..];
-            let n = avail.len().min(buf.len());
-            buf[..n].copy_from_slice(&avail[..n]);
-            self.pos += n;
-            written += n;
-        }
-        if written < buf.len() {
-            let tail_pos = self.pos - self.prefix.len();
-            if tail_pos < self.tail.len() {
-                let avail = &self.tail[tail_pos..];
-                let n = avail.len().min(buf.len() - written);
-                buf[written..written + n].copy_from_slice(&avail[..n]);
-                self.pos += n;
-                written += n;
-            }
-        }
-        Ok(written)
+        let n = self.fill_buf()?.read(buf)?;
+        self.pos += n;
+        Ok(n)
     }
 }
 
@@ -368,15 +347,16 @@ impl BufRead for PrefixedSlice<'_> {
 impl Seek for PrefixedSlice<'_> {
     fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
         let total = self.prefix.len() + self.tail.len();
-        let next = match style {
-            SeekFrom::Start(n) => i64::try_from(n).ok(),
-            SeekFrom::End(off) => i64::try_from(total).ok().and_then(|t| t.checked_add(off)),
-            SeekFrom::Current(off) => i64::try_from(self.pos)
-                .ok()
-                .and_then(|p| p.checked_add(off)),
-        }
-        .and_then(|v| usize::try_from(v).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?;
+        let (base, delta) = match style {
+            SeekFrom::Start(n) => (n, 0),
+            SeekFrom::End(off) => (total as u64, off),
+            SeekFrom::Current(off) => (self.pos as u64, off),
+        };
+        let next = i64::try_from(base)
+            .ok()
+            .and_then(|n| n.checked_add(delta))
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?;
         self.pos = next;
         Ok(next as u64)
     }

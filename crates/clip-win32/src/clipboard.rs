@@ -10,7 +10,6 @@ use clip_core::{
     policy::{CapturePolicy, HISTORY_FORMAT, excludes_capture},
 };
 use clip_platform::engine::{DebounceRetry, Engine, SelfWriteGuard};
-use jiff::Timestamp;
 use windows::{
     Win32::{
         Foundation::{ERROR_SUCCESS, GetLastError, HANDLE, HGLOBAL, HWND, SetLastError},
@@ -222,13 +221,9 @@ fn collect(
         }
     }
 
-    let now = Timestamp::now().as_millisecond();
     let mut item = ClipItem {
         primary_kind: FormatKind::Custom,
-        created_at_ms: now,
-        last_used_at_ms: now,
-        source_app: (!app.is_empty()).then(|| app.to_owned()),
-        ..Default::default()
+        ..ClipItem::captured(app.to_owned())
     };
     policy.capture_formats(&mut item, formats, read);
     if !item.formats.is_empty() {

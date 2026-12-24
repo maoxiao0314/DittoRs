@@ -20,34 +20,24 @@ impl Modifier {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Key {
-    Unbound,
-    Alphanumeric(u8),
-    Function(u8),
-    Enter,
-    Space,
-    Delete,
-    Up,
-    Down,
-    Left,
-    Right,
-    PageUp,
-    PageDown,
-    Home,
-    End,
-    Insert,
-    Backquote,
-    Comma,
-    Period,
-    Minus,
-    Equal,
-    Slash,
-    Semicolon,
-    BracketLeft,
-    BracketRight,
-    Quote,
-    Backslash,
+// Each named key must round-trip through the configuration and the recorder.
+macro_rules! named_keys {
+    ($($key:ident => $name:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Key { Unbound, Alphanumeric(u8), Function(u8), $($key,)+ }
+        const SPECIAL: &[(&str, Key)] = &[$(($name, Key::$key),)+];
+    }
+}
+
+named_keys! {
+    Enter => "Enter", Space => "Space", Delete => "Delete",
+    Up => "Up", Down => "Down", Left => "Left", Right => "Right",
+    PageUp => "PageUp", PageDown => "PageDown",
+    Home => "Home", End => "End", Insert => "Insert",
+    Backquote => "`", Comma => ",", Period => ".",
+    Minus => "-", Equal => "=", Slash => "/",
+    Semicolon => ";", BracketLeft => "[", BracketRight => "]",
+    Quote => "'", Backslash => "\\",
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,32 +69,6 @@ const MODIFIERS: [(&str, u8); 4] = [
         META,
     ),
 ];
-const SPECIAL: &[(&str, Key)] = &[
-    ("Enter", Key::Enter),
-    ("Space", Key::Space),
-    ("Delete", Key::Delete),
-    ("Up", Key::Up),
-    ("Down", Key::Down),
-    ("Left", Key::Left),
-    ("Right", Key::Right),
-    ("PageUp", Key::PageUp),
-    ("PageDown", Key::PageDown),
-    ("Home", Key::Home),
-    ("End", Key::End),
-    ("Insert", Key::Insert),
-    ("`", Key::Backquote),
-    (",", Key::Comma),
-    (".", Key::Period),
-    ("-", Key::Minus),
-    ("=", Key::Equal),
-    ("/", Key::Slash),
-    (";", Key::Semicolon),
-    ("[", Key::BracketLeft),
-    ("]", Key::BracketRight),
-    ("'", Key::Quote),
-    ("\\", Key::Backslash),
-];
-
 fn invalid() -> Error {
     Error::Config(i18n::bad_hotkey().into())
 }

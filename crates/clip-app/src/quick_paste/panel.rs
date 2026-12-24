@@ -1,9 +1,11 @@
 use super::{
-    ButtonStyle, Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky, action_button,
+    ButtonStyle, Command, Cx, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky,
+    action_button,
     actions::{TRANSFORMS, special},
 };
 use crate::ui::{ActiveTheme, Icon, IconName, input::Input, scroll::Scrollbar, tooltip::Tooltip};
 use crate::{design::AppIcon, i18n::popup as tr};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,24 @@ impl Field {
     }
 }
 
+pub(super) fn list_entry(
+    id: (&'static str, usize),
+    height: f32,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(px(height))
+        .gap(px(8.))
+        .rounded(px(crate::design::CORNER))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme.list_active))
+        .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+}
+
 impl QuickPasteWindow {
     fn choices(&self, kind: MenuKind) -> Vec<Choice> {
         use Command::*;
@@ -241,7 +261,7 @@ impl QuickPasteWindow {
         rows
     }
 
-    pub(super) fn menu(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn menu(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Cx) {
         let choices = self.choices(kind);
         let cursor = if kind == MenuKind::Browse {
             choices
@@ -270,7 +290,7 @@ impl QuickPasteWindow {
         field: Field,
         initial: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Cx,
     ) {
         self.cancel_actions();
         if field.deleting() {
@@ -287,12 +307,12 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Cx) {
         self.panel = None;
         self.focus(window, cx);
     }
 
-    fn submit(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Cx) {
         let Some(panel) = self.panel.take() else {
             return;
         };
@@ -321,12 +341,7 @@ impl QuickPasteWindow {
         let _ = self.ui.try_send(Message::Edit(edit));
     }
 
-    pub(super) fn panel_key(
-        &mut self,
-        key: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn panel_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Cx) {
         let key = key.key.as_str();
         if let Some(Panel::Form(field, _)) = &self.panel
             && !field.deleting()
@@ -376,23 +391,16 @@ impl QuickPasteWindow {
         }
     }
 
-    fn button(
-        &self,
-        label: &'static str,
-        command: Command,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn button(&self, label: &'static str, command: Command, cx: &Cx) -> impl IntoElement + use<> {
         let icon_only = matches!(
             command,
             Command::Menu | Command::Groups | Command::Special | Command::Preview | Command::New
         );
         let t = cx.theme();
-        div()
+        h_flex()
             .id(label)
             .cursor_pointer()
             .flex_none()
-            .flex()
-            .items_center()
             .gap(px(6.))
             .h(px(28.))
             .px(px(8.))
@@ -412,22 +420,20 @@ impl QuickPasteWindow {
             .active(|s| s.bg(t.list_active))
             .when(
                 self.panel.is_none() && !self.queue_panel && icon_only,
-                |d| d.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)),
+                |d| d.tooltip(Tooltip::text(label)),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.execute(command, window, cx)))
             .child(command_icon(command).with_size(px(16.)))
             .when(!icon_only, |d| d.child(label))
     }
 
-    pub(super) fn breadcrumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn breadcrumbs(&self, cx: &Cx) -> impl IntoElement + use<> {
         let trail = self.tree.trail(self.group);
         let show_types = self.group.is_none()
             && self.filter.scope.alias.is_none()
             && self.search_error.is_none();
         let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
+        h_flex()
             .w_full()
             .h(px(40.))
             .flex_none()
@@ -485,7 +491,7 @@ impl QuickPasteWindow {
             .child(self.button(tr::actions_menu(), Command::Menu, cx))
     }
 
-    fn menu_content(&self, menu: &Menu, cx: &Context<Self>) -> AnyElement {
+    fn menu_content(&self, menu: &Menu, cx: &Cx) -> AnyElement {
         let title = match menu.kind {
             MenuKind::Browse => tr::switch_group(),
             MenuKind::MoveItems => tr::move_selection(),
@@ -511,21 +517,10 @@ impl QuickPasteWindow {
                             String::new()
                         };
                         Some(
-                            div()
-                                .id(("choice", i))
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .h(px(36.))
+                            list_entry(("choice", i), 36., i == menu.cursor, cx)
                                 .pl(px(12. + 12. * choice.depth.min(8) as f32))
                                 .pr(px(20.))
-                                .gap(px(8.))
-                                .rounded(px(crate::design::CORNER))
-                                .cursor_pointer()
-                                .when(i == menu.cursor, |el| {
-                                    el.bg(theme.list_active).text_color(theme.blue)
-                                })
-                                .when(i != menu.cursor, |el| el.hover(|s| s.bg(theme.list_hover)))
+                                .when(i == menu.cursor, |el| el.text_color(theme.blue))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.submit(Some(i), window, cx)
                                 }))
@@ -541,10 +536,7 @@ impl QuickPasteWindow {
                                     )
                                 })
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
+                                    super::truncated_label()
                                         .child(format!("{prefix}{}", choice.label.text())),
                                 )
                                 .child(
@@ -563,14 +555,10 @@ impl QuickPasteWindow {
         .track_scroll(&menu.scroll)
         .w_full()
         .h(px((menu.choices.len().min(9) * 36) as f32));
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap(px(4.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_between()
                     .window_control_area(WindowControlArea::Drag)
                     .gap(px(8.))
@@ -603,7 +591,7 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    fn form_content(&self, field: Field, initial: &str, cx: &Context<Self>) -> AnyElement {
+    fn form_content(&self, field: Field, initial: &str, cx: &Cx) -> AnyElement {
         let theme = cx.theme();
         let deleting = field.deleting();
         let hint = match field {
@@ -613,9 +601,7 @@ impl QuickPasteWindow {
             Field::Alias(_) => tr::alias_help().into(),
             Field::Hotkey(_) => tr::hotkey_help().into(),
         };
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap(px(12.))
             .p(px(8.))
             .child(
@@ -659,44 +645,57 @@ impl QuickPasteWindow {
             .into_any_element()
     }
 
-    pub(super) fn overlay(&self, panel: &Panel, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn overlay(&self, panel: &Panel, cx: &Cx) -> AnyElement {
         let content = match panel {
             Panel::Menu(menu) => self.menu_content(menu, cx),
             Panel::Form(field, initial) => self.form_content(*field, initial, cx),
         };
+        self.modal_view(div().w(px(424.)).p(px(8.)).child(content), false, cx)
+    }
+
+    pub(super) fn dismiss_queue(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.queue_panel = false;
+        self.focus(window, cx);
+    }
+
+    pub(super) fn modal_view(&self, card: Div, queue: bool, cx: &Cx) -> AnyElement {
         let theme = cx.theme();
-        div()
+        let (id, shade) = if queue {
+            ("queue-panel", 0.22)
+        } else {
+            ("command-menu", 0.24)
+        };
+        let body = card
+            .max_w_full()
+            .max_h_full()
+            .rounded(px(12.))
+            .shadow_lg()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(move |this, event, window, cx| {
+                if super::resize::in_grip(event, window) {
+                    return;
+                }
+                if queue {
+                    this.dismiss_queue(window, cx);
+                } else {
+                    this.close_panel(window, cx);
+                }
+            }));
+        h_flex()
             .absolute()
             .inset_0()
             .occlude()
             .track_focus(&self.modal)
-            .flex()
-            .items_center()
             .justify_center()
-            .bg(black().opacity(0.24))
-            .child(
-                div()
-                    .w(px(424.))
-                    .max_w_full()
-                    .max_h_full()
-                    .p(px(8.))
-                    .rounded(px(12.))
-                    .shadow_lg()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_size(px(13.))
-                    .on_mouse_down_out(cx.listener(|this, event, window, cx| {
-                        if !super::resize::in_grip(event, window) {
-                            this.close_panel(window, cx);
-                        }
-                    }))
-                    .child(content),
-            )
-            .with_animation(
-                "command-menu",
-                crate::design::transition(),
-                |d, progress| d.opacity(0.65 + 0.35 * progress),
-            )
+            .when(queue, |d| d.p(px(16.)))
+            .bg(black().opacity(shade))
+            .child(body)
+            .with_animation(id, crate::design::transition(), |d, progress| {
+                d.opacity(0.65 + 0.35 * progress)
+            })
+            .into_any_element()
     }
 }

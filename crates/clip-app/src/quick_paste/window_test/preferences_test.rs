@@ -1,0 +1,182 @@
+use super::*;
+
+pub(super) fn exercise(
+    handle: AnyWindowHandle,
+    view: &Entity<QuickPasteWindow>,
+    events: &async_channel::Receiver<Message>,
+    popup: crate::Popup,
+    press: impl Fn(&'static str, &mut AsyncApp) -> Result<()>,
+    check_grip: impl Fn(bool, &mut AsyncApp) -> Result<()>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    press("ctrl-,", cx)?;
+    assert!(matches!(events.try_recv()?, Message::Startup(None)));
+    view.update(cx, |v, cx| v.startup_status(Ok(false), cx));
+    press("right", cx)?;
+    {
+        use crate::preferences::Change;
+        use clip_platform::Shortcut;
+        let start = |action, cx: &mut AsyncApp| -> Result<()> {
+            handle.update(cx, |_, w, cx| {
+                view.update(cx, |v, cx| v.start_recording(action, w, cx));
+                w.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        };
+        start(Shortcut::Edit, cx)?;
+        press("f3", cx)?;
+        assert!(events.is_empty());
+        assert!(view.read_with(cx, |v, _| v.recording() && v.error.is_some()));
+        press("escape", cx)?;
+        assert!(view.read_with(cx, |v, _| !v.recording() && v.settings.focus.is_some()));
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.type_shortcut(Shortcut::Edit, w, cx));
+            w.draw(cx).clear(cx);
+        })?;
+        press("enter", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::Edit, Some(key))) = events.try_recv()?
+        else {
+            return Err(io::Error::other("expected manual shortcut validation").into());
+        };
+        assert_eq!(key.to_string(), "F2");
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.preference_saved(id, w, cx))
+        })?;
+        start(Shortcut::Pause, cx)?;
+        view.update(cx, |v, cx| {
+            v.record_registered(&crate::Event::PauseHotkey, cx)
+        });
+        assert!(view.read_with(cx, |v, _| !v.recording()));
+        start(Shortcut::PlainLatest, cx)?;
+        press("backspace", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::PlainLatest, None)) =
+            events.try_recv()?
+        else {
+            return Err(io::Error::other("optional binding was not cleared").into());
+        };
+        handle.update(cx, |_, w, cx| {
+            view.update(cx, |v, cx| v.preference_saved(id, w, cx))
+        })?;
+        start(Shortcut::Edit, cx)?;
+        press("ctrl-alt-f8", cx)?;
+        let Message::Change(id, Change::Binding(Shortcut::Edit, Some(key))) = events.try_recv()?
+        else {
+            return Err(io::Error::other("expected a new binding").into());
+        };
+        assert_eq!(key.to_string(), "Ctrl+Alt+F8");
+        view.update(cx, |v, cx| v.preference_failed(id, cx));
+        assert!(view.read_with(cx, |v, _| v.recording()
+            && v.key_label(Shortcut::Edit) == "F2"));
+        press("escape", cx)?;
+    }
+    press("left", cx)?;
+    assert!(events.is_empty());
+    for dpi in [96, 120, 144] {
+        // Native resizes can re-enter GPUI, so issue them outside the update.
+        let (width, height) = crate::Host::simulate_dpi(popup, dpi, false)?;
+        for mode in ["light", "dark"] {
+            let config = clip_platform::Config::parse(&format!("theme = '{mode}'"))?;
+            for (language, placeholder, fallback) in [
+                (Language::ZhCn, "搜索剪贴板历史", "图片 · 640 × 480"),
+                (
+                    Language::En,
+                    "Search clipboard history",
+                    "Image · 640 × 480",
+                ),
+            ] {
+                handle.update(cx, |_, window, cx| {
+                    crate::design::apply(&config, window.appearance(), cx);
+                    view.update(cx, |v, cx| {
+                        let before = (v.group, v.selected, v.version);
+                        v.apply_language(language, window, cx);
+                        assert_eq!(v.input.read(cx).placeholder_text(), placeholder);
+                        assert_eq!(crate::i18n::label(&ClipLabel::Image(640, 480)), fallback);
+                        assert_eq!(crate::i18n::label(&ClipLabel::Text("图片".into())), "图片");
+                        assert_eq!((v.group, v.selected, v.version), before);
+                        assert!(v.settings.focus.is_some());
+                        assert!(!v.should_hide_on_blur(false));
+                    });
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.scale_factor(), f32::from(dpi) / 96.);
+                    let client = window.viewport_size();
+                    assert!(
+                        (f32::from(client.width) * window.scale_factor() - width as f32).abs() < 1.
+                    );
+                    assert!(
+                        (f32::from(client.height) * window.scale_factor() - height as f32).abs()
+                            < 1.
+                    );
+                    crate::design::check_contrast(cx);
+                })?;
+                for tab in 0..5 {
+                    press("right", cx)?;
+                    check_grip(true, cx)?;
+                    if tab == 0 {
+                        handle.update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.start_recording(clip_platform::Shortcut::Edit, w, cx)
+                            });
+                            w.draw(cx).clear(cx);
+                            assert!(view.read(cx).recording());
+                        })?;
+                        press("escape", cx)?;
+                    }
+                    handle.update(cx, |_, window, cx| {
+                        for lines in [-3., 3.] {
+                            window.dispatch_event(
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position: point(px(200.), px(240.)),
+                                    delta: ScrollDelta::Lines(point(0., lines)),
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            window.draw(cx).clear(cx);
+                        }
+                        assert!(
+                            view.read(cx).settings.focus.is_some() && view.read(cx).wheel.is_none()
+                        );
+                    })?;
+                }
+            }
+        }
+    }
+    assert!(!popup.is_visible());
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| v.exercise_inline_limits(w, cx))
+    })?;
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Message::Change(
+            _,
+            crate::preferences::Change::Limits {
+                items: 250,
+                days: 30,
+                total: 26214400,
+                format: 5242880
+            }
+        ))
+    ));
+    press("r", cx)?;
+    assert!(events.is_empty());
+    press("escape", cx)?;
+    press("b", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::Archive(crate::Archive::Export)
+    ));
+    press("r", cx)?;
+    press("enter", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::Archive(crate::Archive::Restore)
+    ));
+    view.update(cx, |v, cx| v.archiving(None, cx));
+    press("escape", cx)?;
+    handle.update(cx, |_, window, cx| {
+        let v = view.read(cx);
+        assert!(v.settings.focus.is_none());
+        assert!(v.input.read(cx).focus_handle(cx).is_focused(window));
+    })?;
+    Ok(())
+}

@@ -114,6 +114,16 @@ pub struct CaptureSnapshot {
 pub type CaptureSink<H> = Box<dyn Fn(Captured<H>) -> bool + Send>;
 
 impl CaptureSnapshot {
+    pub fn new(permit: CapturePermit, sequence: u32, item: Box<ClipItem>, config: &Config) -> Self {
+        Self {
+            permit,
+            sequence,
+            item,
+            policy: config.sensitive_policy,
+            max_total_bytes: config.policy.max_total_bytes,
+        }
+    }
+
     pub fn deliver<H: Desktop<Permit = CapturePermit, SecretPermit = CapturePermit>>(
         mut self,
         sink: &Option<CaptureSink<H>>,

@@ -22,7 +22,6 @@ clip-platform.workspace = true
 image.workspace = true
 raw-window-handle.workspace = true
 zeroize.workspace = true
-jiff.workspace = true
 windows = { workspace = true, features = [
     "Media_Ocr",
     "Graphics_Imaging",

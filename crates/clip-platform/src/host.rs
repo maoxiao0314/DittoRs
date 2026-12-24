@@ -104,15 +104,30 @@ pub trait Desktop: Platform<Daemon: Clipboard<Self>> {
     type SecretPermit: Permit;
     type Ocr: OcrEngine;
 
-    fn enable_dpi() -> Result<()>;
+    fn enable_dpi() -> Result<()> {
+        Ok(())
+    }
     fn resolve_language(locale: Locale) -> Language;
-    fn show_error(message: &str);
-    fn taskbar_foreground() -> bool;
+    fn show_error(message: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "DittoRs: {message}");
+    }
+    fn taskbar_foreground() -> bool {
+        false
+    }
     fn clipboard_sequence() -> u32;
-    fn process_permissions() -> Result<(bool, u32)>;
-    fn installed_languages() -> Result<Vec<String>>;
-    fn start_drag(item: Box<ClipItem>, on_error: impl FnOnce(Error) + Send + 'static)
-    -> Result<()>;
+    fn process_permissions() -> Result<(bool, u32)> {
+        Err(Error::Unsupported)
+    }
+    fn installed_languages() -> Result<Vec<String>> {
+        Err(Error::Unsupported)
+    }
+    fn start_drag(
+        _item: Box<ClipItem>,
+        _on_error: impl FnOnce(Error) + Send + 'static,
+    ) -> Result<()> {
+        Err(Error::Unsupported)
+    }
     fn open_logs(path: &Path) -> std::io::Result<()>;
     fn startup_enabled(dir: Option<&Path>) -> Result<bool>;
     fn set_startup(value: bool, dir: Option<&Path>) -> Result<()>;
@@ -146,8 +161,10 @@ pub trait PopupWindow: Copy + Send + 'static {
     fn hide(&self) -> Result<()>;
     fn is_visible(&self) -> bool;
     fn is_foreground(&self) -> bool;
-    fn trim_if_hidden(&self);
-    fn release_drag(&self) -> Result<()>;
+    fn trim_if_hidden(&self) {}
+    fn release_drag(&self) -> Result<()> {
+        Ok(())
+    }
     fn resize_frame(&self, preview: bool, preferred: Option<(u32, u32)>) -> Result<ResizeFrame>;
     fn apply_drag(&self, resize: NativeResize) -> Result<()>;
     fn resize(&self, size: (u32, u32)) -> Result<()>;

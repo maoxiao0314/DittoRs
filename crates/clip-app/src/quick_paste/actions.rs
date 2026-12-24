@@ -8,44 +8,53 @@ use gpui_kit::Modifiers;
 
 use crate::history::Paste;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Command {
+// Shortcut names that map directly to a command are declared once. Navigation
+// and replay carry extra data, and are resolved before the command is dispatched.
+macro_rules! commands {
+    ($($key:ident),+ ; $($local:tt)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Command {
+            $($key,)+
+            $($local)*
+        }
+
+        pub(super) fn command(action: Shortcut, plain_default: bool) -> Option<Command> {
+            use Command::*;
+            use Shortcut as S;
+            if !crate::capabilities().supports_shortcut(action) {
+                return None;
+            }
+            Some(match action {
+                $(S::$key => $key,)+
+                S::History | S::Queue | S::PlainLatest | S::Pause => return None,
+                S::Next => Move(1, false),
+                S::Prev => Move(-1, false),
+                S::PinUp => ShiftPin(Sticky::Up),
+                S::PinDown => ShiftPin(Sticky::Down),
+                S::Edit => EditText,
+                S::Paste => paste(PasteMode::Original),
+                S::Plain if plain_default => paste(PasteMode::AllFormats),
+                S::Plain => paste(PasteMode::PlainText),
+                S::Copy => paste(PasteMode::CopyOnly),
+                S::AllFormats => paste(PasteMode::AllFormats),
+                S::Reverse => Choose(None, Paste { reverse: true, ..Paste::new(PasteMode::Original) }),
+            })
+        }
+    };
+}
+
+commands! {
+    Select, Menu, Special, Groups, Parent, Previous, New, Rename, MoveGroup,
+    Delete, MoveItems, Pin, PinnedOnly, Keep, Alias, AliasSearch, Hotkey, Import,
+    KeepOpen, Preview, Zoom, PinImage, Ocr, CopyOcr, QueueAdd, QueuePanel, Vault, Settings;
     Move(isize, bool),
     PageBy(isize, bool),
-    Select,
     Choose(Option<usize>, Paste),
-    Menu,
-    Special,
-    Groups,
     Open(Option<i64>),
-    Previous,
-    Parent,
     Jump(usize),
-    New,
-    Rename,
     EditText,
     SaveImage,
-    MoveGroup,
-    Delete,
-    MoveItems,
-    Pin,
-    PinnedOnly,
     ShiftPin(Sticky),
-    Keep,
-    Alias,
-    AliasSearch,
-    Hotkey,
-    Import,
-    KeepOpen,
-    Preview,
-    Zoom,
-    PinImage,
-    Ocr,
-    CopyOcr,
-    QueueAdd,
-    QueuePanel,
-    Vault,
-    Settings,
     Escape,
 }
 
@@ -85,66 +94,8 @@ pub(super) fn shortcut(config: &Config, key: &str, m: Modifiers) -> Option<Comma
     Some(navigation)
 }
 
-pub(super) fn command(action: Shortcut, plain_default: bool) -> Option<Command> {
-    use Command::*;
-    use Shortcut as S;
-    if !crate::capabilities().supports_shortcut(action) {
-        return None;
-    }
-    Some(match action {
-        S::History | S::Queue | S::PlainLatest | S::Pause => return None,
-        S::Next => Move(1, false),
-        S::Prev => Move(-1, false),
-        S::Paste => Choose(None, Paste::new(PasteMode::Original)),
-        S::Plain => Choose(
-            None,
-            Paste::new(if plain_default {
-                PasteMode::AllFormats
-            } else {
-                PasteMode::PlainText
-            }),
-        ),
-        S::Copy => Choose(None, Paste::new(PasteMode::CopyOnly)),
-        S::AllFormats => Choose(None, Paste::new(PasteMode::AllFormats)),
-        S::Reverse => Choose(
-            None,
-            Paste {
-                reverse: true,
-                ..Paste::new(PasteMode::Original)
-            },
-        ),
-        S::PinUp => ShiftPin(Sticky::Up),
-        S::PinDown => ShiftPin(Sticky::Down),
-        S::Edit => EditText,
-        S::Select => Select,
-        S::Menu => Menu,
-        S::Special => Special,
-        S::Groups => Groups,
-        S::Parent => Parent,
-        S::Previous => Previous,
-        S::New => New,
-        S::Rename => Rename,
-        S::MoveGroup => MoveGroup,
-        S::Delete => Delete,
-        S::MoveItems => MoveItems,
-        S::Pin => Pin,
-        S::PinnedOnly => PinnedOnly,
-        S::Keep => Keep,
-        S::Alias => Alias,
-        S::AliasSearch => AliasSearch,
-        S::Hotkey => Hotkey,
-        S::Import => Import,
-        S::KeepOpen => KeepOpen,
-        S::Preview => Preview,
-        S::Zoom => Zoom,
-        S::PinImage => PinImage,
-        S::Ocr => Ocr,
-        S::CopyOcr => CopyOcr,
-        S::QueueAdd => QueueAdd,
-        S::QueuePanel => QueuePanel,
-        S::Vault => Vault,
-        S::Settings => Settings,
-    })
+fn paste(mode: PasteMode) -> Command {
+    Command::Choose(None, Paste::new(mode))
 }
 
 type Transform = (fn() -> &'static str, PasteTransform);

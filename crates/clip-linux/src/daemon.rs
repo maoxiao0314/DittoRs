@@ -19,12 +19,13 @@ use crate::{
 };
 use clip_core::privacy;
 pub use clip_platform::engine::CapturePermit as Permit;
-use clip_platform::engine::{CaptureGate, Engine, OsEffect, OsEvent};
+use clip_platform::engine::{
+    CaptureGate, Engine, OsEffect, OsEvent, WorkerThread, dispatch, paste_event,
+};
 use clip_platform::{
     Captured, Clipboard, ClipboardCopy, Config, Desktop, Error, Foreground, Hotkey, PasteGuard,
     PasteMode, PasteOutcome, Permit as _, Platform, Result, Status,
 };
-use futures_lite::{StreamExt, future};
 
 type Capture = clip_platform::CaptureSink<Linux>;
 type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
@@ -45,10 +46,7 @@ struct Source {
 
 impl Source {
     fn new(gate: &CaptureGate, app: String) -> Result<Self> {
-        let (generation, config) = gate.snapshot().ok_or(Error::Busy)?;
-        let permit = gate
-            .reserve(config.policy.max_total_bytes, generation)
-            .ok_or(Error::Busy)?;
+        let (permit, config) = gate.admit()?;
         Ok(Self {
             permit,
             config,
@@ -224,50 +222,58 @@ impl Publication {
 
 pub(super) type WriteRequest = (Payload, Publication, Sender<Result<u32>>);
 
-pub(super) struct Transport {
-    writes: Sender<WriteRequest>,
+/// Wake a blocking native event loop after enqueueing a request. Both the
+/// selection and hotkey owners acknowledge a request before its caller returns.
+pub(super) struct RequestQueue<J> {
+    jobs: Sender<J>,
     wake: UnixStream,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Transport {
+impl<J: Send + 'static> RequestQueue<J> {
     pub(super) fn start(
         name: &str,
-        run: impl FnOnce(UnixStream, Receiver<WriteRequest>) + Send + 'static,
+        run: impl FnOnce(UnixStream, Receiver<J>) + Send + 'static,
     ) -> Result<Self> {
-        let (writes, jobs) = mpsc::channel();
+        let (jobs, rx) = mpsc::channel();
         let (wake, reader) = UnixStream::pair()?;
         let thread = thread::Builder::new()
             .name(name.into())
-            .spawn(move || run(reader, jobs))?;
+            .spawn(move || run(reader, rx))?;
         Ok(Self {
-            writes,
+            jobs,
             wake,
             thread: Some(thread),
         })
     }
 
+    pub(super) fn request<R>(&self, build: impl FnOnce(Sender<Result<R>>) -> J) -> Result<R> {
+        let (tx, rx) = mpsc::channel();
+        dispatch(&self.jobs, build(tx))?;
+        (&self.wake).write_all(&[1])?;
+        rx.recv().map_err(|_| Error::Stopped)?
+    }
+}
+
+impl<J> Drop for RequestQueue<J> {
+    fn drop(&mut self) {
+        let _ = self.wake.shutdown(std::net::Shutdown::Write);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(super) type Transport = RequestQueue<WriteRequest>;
+
+impl Transport {
     #[cfg(test)]
     pub(super) fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
         self.send(Payload(formats), expected, PasteGuard::replay(expected))
     }
 
     fn send(&self, formats: Payload, expected: u32, guard: PasteGuard<Linux>) -> Result<u32> {
-        let (tx, rx) = mpsc::channel();
-        self.writes
-            .send((formats, Publication { expected, guard }, tx))
-            .map_err(|_| Error::Stopped)?;
-        (&self.wake).write_all(&[1])?;
-        rx.recv().map_err(|_| Error::Stopped)?
-    }
-}
-
-impl Drop for Transport {
-    fn drop(&mut self) {
-        let _ = self.wake.shutdown(std::net::Shutdown::Write);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.request(|tx| (formats, Publication { expected, guard }, tx))
     }
 }
 
@@ -319,7 +325,6 @@ impl Worker {
         if !permit.is_current() {
             return true;
         }
-        let limit = config.policy.max_total_bytes;
         let Some(item) = mime::decode(std::mem::take(&mut offer.0), app, &config.policy) else {
             return self.events.send(Event::Ignored("format_or_size")).is_ok();
         };
@@ -327,14 +332,12 @@ impl Worker {
         if permit.is_oversize() {
             let _ = self.events.send(Event::CaptureOversize);
         }
-        clip_platform::CaptureSnapshot {
-            item,
-            permit,
-            sequence,
-            max_total_bytes: limit,
-            policy: config.sensitive_policy,
-        }
-        .deliver(&self.capture, &self.events, || false, "credential_policy")
+        clip_platform::CaptureSnapshot::new(permit, sequence, item, &config).deliver(
+            &self.capture,
+            &self.events,
+            || false,
+            "credential_policy",
+        )
     }
 }
 
@@ -348,9 +351,7 @@ pub struct Controls {
 
 impl Controls {
     fn submit(&self, task: impl FnOnce(&Worker) -> Result<()> + Send + 'static) -> Result<()> {
-        self.work
-            .send(Job::Task(Box::new(task)))
-            .map_err(|_| Error::Stopped)
+        dispatch(&self.work, Job::Task(Box::new(task)))
     }
     fn refresh(&self) {
         let _ = self.submit(|w| {
@@ -403,9 +404,7 @@ impl clip_platform::Controls for Controls {
 pub struct Daemon {
     controls: Controls,
     status: Status,
-    events: Option<Receiver<Event>>,
-    worker: Option<JoinHandle<()>>,
-    signals: Option<async_channel::Sender<()>>,
+    worker: WorkerThread<Linux>,
     _keys: Option<Arc<Hotkeys>>,
     _instance: Option<Instance>,
 }
@@ -474,15 +473,11 @@ impl Daemon {
             capture,
             tray,
         };
-        let worker = thread::Builder::new()
-            .name("clipboard-worker".into())
-            .spawn(move || worker.run(rx))?;
+        let worker = WorkerThread::spawn("clipboard-worker", events, move || worker.run(rx))?;
         Ok(Self {
             controls,
             status,
-            events: Some(events),
-            worker: Some(worker),
-            signals: None,
+            worker,
             _keys: keys,
             _instance: instance,
         })
@@ -505,7 +500,7 @@ impl Clipboard<Linux> for Daemon {
         &mut self.status
     }
     fn take_events(&mut self) -> Result<Receiver<Event>> {
-        self.events.take().ok_or(Error::Stopped)
+        self.worker.take_events()
     }
     fn invalidate_captures(&self) {
         self.controls.gate.capture.invalidate();
@@ -580,71 +575,50 @@ impl Clipboard<Linux> for Daemon {
     fn paste(
         &self,
         target: Target,
-        mut item: Box<clip_core::model::ClipItem>,
+        item: Box<clip_core::model::ClipItem>,
         guard: PasteGuard<Linux>,
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
         self.controls.submit(move |w| {
-            let write = || {
-                let config = w.gate.capture.config();
-                let mode = mode.resolve(config.plain_text);
-                let offer = mime::encode(&item, mode)?;
-                let expected = Linux::clipboard_sequence();
-                let direct = guard.is_direct();
-                let (sequence, outcome) = clip_platform::execute_paste(
-                    mode == PasteMode::CopyOnly || !Linux::capabilities().auto_paste,
-                    || w.publish(offer, expected, guard),
-                    hide,
-                    |sequence| {
-                        if direct && !target.is_foreground() {
-                            return Ok(PasteOutcome::FocusLost);
-                        }
-                        x11::send(&target, config.rule(target.app()), sequence)
-                    },
-                )?;
-                item.last_used_at_ms = jiff::Timestamp::now().as_millisecond();
-                item.paste_count = item.paste_count.saturating_add(1);
-                Ok(Event::Pasted {
-                    sequence,
-                    item,
-                    outcome,
-                })
-            };
-            let _ = w.events.send(write().unwrap_or_else(Event::PasteFailed));
+            let config = w.gate.capture.config();
+            let mode = mode.resolve(config.plain_text);
+            let direct = guard.is_direct();
+            let result = paste_event(
+                item,
+                mode == PasteMode::CopyOnly || !Linux::capabilities().auto_paste,
+                |item| {
+                    w.publish(
+                        mime::encode(item, mode)?,
+                        Linux::clipboard_sequence(),
+                        guard,
+                    )
+                },
+                hide,
+                |sequence| {
+                    if direct && !target.is_foreground() {
+                        return Ok(PasteOutcome::FocusLost);
+                    }
+                    x11::send(&target, config.rule(target.app()), sequence)
+                },
+            );
+            let _ = w.events.send(result.unwrap_or_else(Event::PasteFailed));
             Ok(())
         })
     }
     fn stop_on_ctrl_c(&mut self) -> Result<()> {
-        let mut signals = async_signal::Signals::new([async_signal::Signal::Int])?;
-        let (tx, rx) = async_channel::bounded::<()>(1);
-        let events = self.controls.events.clone();
-        thread::Builder::new()
-            .name("clipboard-stop".into())
-            .spawn(move || {
-                future::block_on(future::race(
-                    async {
-                        if signals.next().await.is_some() {
-                            let _ = events.send(Event::Stopped);
-                        }
-                    },
-                    async {
-                        let _ = rx.recv().await;
-                    },
-                ))
-            })?;
-        self.signals = Some(tx);
-        Ok(())
+        self.worker.stop_on_ctrl_c(self.controls.events.clone())
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        self.signals.take();
-        let _ = self.controls.work.send(Job::Stop);
-        if let Some(thread) = self.worker.take() {
-            let _ = thread.join();
-        }
+        self.worker.stop(
+            || {
+                let _ = self.controls.work.send(Job::Stop);
+            },
+            || false,
+        );
     }
 }
 

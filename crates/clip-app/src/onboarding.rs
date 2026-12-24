@@ -74,47 +74,44 @@ fn find_database(
     local: Option<&Path>,
     portable: Option<&Path>,
 ) -> Option<PathBuf> {
-    for dir in [roaming, local].into_iter().flatten() {
-        let file = dir.join("Ditto/Ditto.db");
-        if file.is_file() {
-            return Some(file);
-        }
-    }
-    if let Some(dir) = portable {
-        for file in [
+    let installed = [roaming, local]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("Ditto/Ditto.db"));
+    let portable = portable.into_iter().flat_map(|dir| {
+        [
             "Ditto.db",
             "Ditto/Ditto.db",
             "DittoPortable/Data/Ditto.db",
             "DittoPortable/Data/Settings/Ditto.db",
-        ] {
-            let file = dir.join(file);
-            if file.is_file() {
-                return Some(file);
-            }
-        }
+        ]
+        .map(|file| dir.join(file))
+    });
+    if let Some(file) = installed.chain(portable).find(|file| file.is_file()) {
+        return Some(file);
     }
-    let packages = fs::read_dir(local?.join("Packages")).ok()?;
-    for entry in packages.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("ditto")
-        {
-            continue;
-        }
-        for file in [
-            "LocalCache/Roaming/Ditto/Ditto.db",
-            "LocalState/Ditto.db",
-            "LocalState/Ditto/Ditto.db",
-        ] {
-            let file = entry.path().join(file);
-            if file.is_file() {
-                return Some(file);
-            }
-        }
-    }
-    None
+
+    let candidates = fs::read_dir(local?.join("Packages")).ok()?;
+    candidates
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("ditto")
+        })
+        .find_map(|entry| {
+            let dir = entry.path();
+            [
+                "LocalCache/Roaming/Ditto/Ditto.db",
+                "LocalState/Ditto.db",
+                "LocalState/Ditto/Ditto.db",
+            ]
+            .into_iter()
+            .map(|file| dir.join(file))
+            .find(|file| file.is_file())
+        })
 }
 
 #[cfg(test)]

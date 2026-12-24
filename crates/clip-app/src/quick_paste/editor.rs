@@ -1,4 +1,4 @@
-use super::{ButtonStyle, Edit, FormatKind, Message, QuickPasteWindow, action_button};
+use super::{ButtonStyle, Cx, Edit, FormatKind, Message, QuickPasteWindow, action_button};
 use crate::ui::{
     ActiveTheme,
     input::{Textarea, TextareaState},
@@ -7,6 +7,7 @@ use crate::{
     design,
     i18n::{self as t, editor as tr},
 };
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::*;
 use zeroize::Zeroizing;
 
@@ -41,7 +42,7 @@ fn edit_key(key: &Keystroke, composing: bool) -> Option<Action> {
 }
 
 impl QuickPasteWindow {
-    pub(super) fn save_image(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_image(&mut self, cx: &mut Cx) {
         if let Some(row) = self
             .get(self.selected)
             .filter(|r| r.kind == FormatKind::Image)
@@ -52,7 +53,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn edit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_text(&mut self, window: &mut Window, cx: &mut Cx) {
         let Some(id) = self
             .get(self.selected)
             .filter(|r| self.selection.ids.len() < 2 && r.kind.is_text())
@@ -114,7 +115,7 @@ impl QuickPasteWindow {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn remount_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remount_text_edit(&mut self, window: &mut Window, cx: &mut Cx) {
         if let Some(edit) = &mut self.text_edit
             && let Some(old) = &edit.input
         {
@@ -126,7 +127,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn focus_text_edit(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_text_edit(&self, window: &mut Window, cx: &mut Cx) {
         if let Some(input) = self.text_edit.as_ref().and_then(|edit| edit.input.as_ref()) {
             input.update(cx, |state, cx| state.focus(window, cx));
         } else {
@@ -135,12 +136,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn text_edit_key(
-        &mut self,
-        key: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn text_edit_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Cx) {
         let composing = self
             .text_edit
             .as_ref()
@@ -153,7 +149,7 @@ impl QuickPasteWindow {
         }
     }
 
-    fn finish_edit(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_edit(&mut self, action: Action, window: &mut Window, cx: &mut Cx) {
         let Some(edit) = &mut self.text_edit else {
             return;
         };
@@ -213,41 +209,23 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn text_edit_panel(
-        &self,
-        edit: &TextEdit,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn text_edit_panel(&self, edit: &TextEdit, window: &Window, cx: &Cx) -> AnyElement {
         let button = |label, style, action| {
             action_button(label, style, cx).on_click(cx.listener(move |this, _, window, cx| {
                 this.finish_edit(action, window, cx);
             }))
         };
         let busy = edit.pending.is_some();
-        let mut footer = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(8.))
-            .flex_wrap();
+        let mut footer = h_flex().flex_none().justify_end().gap(px(8.)).flex_wrap();
         if busy && edit.input.is_some() {
             footer = footer.child(tr::saving());
         } else {
-            footer = footer.child(button(
-                if edit.confirm.is_some() {
-                    tr::discard()
-                } else {
-                    t::popup::cancel()
-                },
-                if edit.confirm.is_some() {
-                    ButtonStyle::Danger
-                } else {
-                    ButtonStyle::Normal
-                },
-                Action::Cancel,
-            ));
+            let (cancel, style) = if edit.confirm.is_some() {
+                (tr::discard(), ButtonStyle::Danger)
+            } else {
+                (t::popup::cancel(), ButtonStyle::Normal)
+            };
+            footer = footer.child(button(cancel, style, Action::Cancel));
             if !busy {
                 footer = footer
                     .child(button(tr::save_as(), ButtonStyle::Normal, Action::SaveAs))
@@ -261,10 +239,8 @@ impl QuickPasteWindow {
             .w_full()
             .overflow_hidden()
             .font(design::mono());
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .px(px(16.))
             .pb(px(16.))
             .gap(px(12.))

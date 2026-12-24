@@ -4,12 +4,14 @@ mod budget;
 mod capture;
 mod hotkeys;
 mod paste;
+mod runtime;
 
 use crate::{Config, PasteOutcome};
 pub use budget::*;
 pub use capture::*;
 pub use hotkeys::*;
 pub use paste::*;
+pub use runtime::*;
 use std::time::Duration;
 
 pub enum OsEvent {

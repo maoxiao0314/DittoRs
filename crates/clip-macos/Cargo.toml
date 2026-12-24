@@ -13,13 +13,9 @@ keywords.workspace = true
 categories.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-async-channel.workspace = true
-async-signal.workspace = true
 clip-core.workspace = true
 clip-platform.workspace = true
-futures-lite.workspace = true
 image = { workspace = true, features = ["tiff"] }
-jiff.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["std", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication"] }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSString", "NSEnumerator", "NSObject"] }

@@ -118,14 +118,47 @@ impl ClipItem {
         })
     }
 
-    pub fn text(text: &str) -> Self {
+    pub fn captured(source: String) -> Self {
         let now = Timestamp::now().as_millisecond();
+        Self {
+            created_at_ms: now,
+            last_used_at_ms: now,
+            source_app: (!source.is_empty()).then_some(source),
+            ..Self::default()
+        }
+    }
+
+    pub fn text(text: &str) -> Self {
         Self {
             formats: vec![ClipFormat::unicode(text)],
             preview_text: truncate_preview(text).to_owned(),
-            created_at_ms: now,
-            last_used_at_ms: now,
-            ..Self::default()
+            ..Self::captured(String::new())
+        }
+    }
+
+    pub fn dropped(data: Vec<u8>, file_paths: Vec<String>, priority: i32) -> Self {
+        let name = "CF_HDROP";
+        Self {
+            primary_kind: FormatKind::Files,
+            file_paths,
+            formats: vec![ClipFormat {
+                name: name.into(),
+                win_format_id: crate::formats::standard_id(name),
+                data,
+                priority,
+            }],
+            ..Self::captured(String::new())
+        }
+    }
+
+    /// Unix sources may offer HTML without a plain-text fallback. Preserve the
+    /// source prefix used for capture classification, separate from rendering.
+    pub fn fill_html_preview(&mut self) {
+        if self.preview_text.is_empty()
+            && self.primary_kind == FormatKind::Html
+            && let Some(html) = self.formats.iter().find(|f| f.name == "HTML Format")
+        {
+            self.preview_text = truncate_preview(&String::from_utf8_lossy(&html.data)).to_owned();
         }
     }
 }

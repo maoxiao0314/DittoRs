@@ -4,12 +4,15 @@ use gpui_kit::*;
 pub struct Tooltip(SharedString);
 
 impl Tooltip {
-    pub fn new(value: impl Into<SharedString>) -> Self {
-        Self(value.into())
+    pub fn text(value: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        let text = value.into();
+        Self::lazy(move || text.clone())
     }
 
-    pub fn build(self, _: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| self).into()
+    pub fn lazy<T: Into<SharedString>>(
+        text: impl Fn() -> T,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        move |_, cx| cx.new(|_| Self(text().into())).into()
     }
 }
 

@@ -6,7 +6,8 @@ use std::{
 
 use clip_platform::{
     Config, Diagnostics, Error, Foreground, Hotkey, Key, Modifier, Result, Shortcut, Status,
-    engine::HotkeyTransaction, i18n::tray,
+    engine::{HotkeyAction, HotkeyTransaction},
+    i18n::tray,
 };
 
 use crate::{Event, MacOS, Target, pasteboard};
@@ -146,26 +147,20 @@ extern "C" fn dispatch(action: i64) {
         -15 => Event::ImportDitto,
         -16 => Event::Stopped,
         -17 => Event::SessionLocked,
-        id => match Target::snapshot() {
-            Err(e) => Event::Warning(e),
-            Ok(target) => match id {
-                -1 => Event::Hotkey(target),
-                -2 => Event::QueueHotkey {
-                    target,
-                    sequence: pasteboard::sequence(),
-                },
-                -3 => Event::PlainHotkey {
-                    target,
-                    sequence: pasteboard::sequence(),
-                },
-                1.. => Event::ItemHotkey {
-                    id,
-                    target,
-                    sequence: pasteboard::sequence(),
-                },
-                _ => return,
-            },
-        },
+        id => {
+            let action = if id > 0 {
+                HotkeyAction::Item(id)
+            } else {
+                let Some(&(key, _)) = GLOBALS.iter().find(|(_, value)| *value == id) else {
+                    return;
+                };
+                HotkeyAction::Global(key)
+            };
+            Target::snapshot().map_or_else(Event::Warning, |target| {
+                let sequence = if id == -1 { 0 } else { pasteboard::sequence() };
+                action.event(target, sequence)
+            })
+        }
     };
     let _ = tx.send(event);
 }

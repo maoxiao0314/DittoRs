@@ -1,11 +1,9 @@
 use std::{os::windows::ffi::OsStrExt, path::PathBuf};
 
 use clip_core::{
-    formats::standard_id,
-    model::{ClipFormat, ClipItem, FormatKind},
+    model::{ClipItem, FormatKind},
     policy::CapturePolicy,
 };
-use jiff::Timestamp;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Error, Result, i18n};
@@ -76,20 +74,11 @@ pub(crate) fn build(paths: Paths, policy: &CapturePolicy) -> Result<Box<ClipItem
         file_paths.push(name.into_owned());
     }
     data.extend_from_slice(&[0, 0]);
-    let now = Timestamp::now().as_millisecond();
-    Ok(Box::new(ClipItem {
-        primary_kind: FormatKind::Files,
-        file_paths: std::mem::take(&mut *file_paths),
-        formats: vec![ClipFormat {
-            name: FORMAT.into(),
-            win_format_id: standard_id(FORMAT),
-            data: std::mem::take(&mut *data),
-            priority: 0,
-        }],
-        created_at_ms: now,
-        last_used_at_ms: now,
-        ..Default::default()
-    }))
+    Ok(Box::new(ClipItem::dropped(
+        std::mem::take(&mut *data),
+        std::mem::take(&mut *file_paths),
+        0,
+    )))
 }
 
 #[cfg(test)]

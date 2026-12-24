@@ -27,14 +27,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
-    thread::{self, JoinHandle},
 };
 
 use clip_core::{
     i18n::{Language, Locale},
     model::ClipItem,
 };
-use clip_platform::engine::{CaptureGate, CapturePermit};
+use clip_platform::engine::{CaptureGate, CapturePermit, WorkerThread, dispatch};
 use clip_platform::{
     Anchor, Clipboard, ClipboardCopy, Config, Controls as _, Desktop, Diagnostics, Error, Hotkey,
     InstanceResult, Keymap, NativeResize, PasteKeys, PasteMode, PasteOutcome, PasteRule, Placement,
@@ -165,12 +164,11 @@ impl Desktop for Windows {
 }
 
 pub struct Daemon {
-    events: Option<Receiver<Event>>,
     status: Status,
     commands: Sender<Work>,
     gate: CaptureGate,
     stopping: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: WorkerThread<Windows>,
     pump: pump::Thread,
     _instance: Option<Arc<Instance>>,
 }
@@ -193,18 +191,15 @@ impl Daemon {
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopping);
         let worker_gate = gate.clone();
-        let worker = thread::Builder::new()
-            .name("clipboard-io".into())
-            .spawn(move || {
-                worker::run(owner, config, rx, events_tx, &cancel, worker_gate, capture)
-            })?;
+        let worker = WorkerThread::spawn("clipboard-io", events, move || {
+            worker::run(owner, config, rx, events_tx, &cancel, worker_gate, capture)
+        })?;
         Ok(Self {
-            events: Some(events),
             status,
             commands,
             gate,
             stopping,
-            worker: Some(worker),
+            worker,
             pump,
             _instance: instance,
         })
@@ -233,7 +228,7 @@ impl Clipboard<Windows> for Daemon {
     }
 
     fn take_events(&mut self) -> Result<Receiver<Event>> {
-        self.events.take().ok_or(Error::Stopped)
+        self.worker.take_events()
     }
 
     /// Discard in-flight captures on private lock, preserving the pause state.
@@ -248,9 +243,7 @@ impl Clipboard<Windows> for Daemon {
         &self,
         submit: impl FnOnce(Result<()>) -> bool + Send + 'static,
     ) -> Result<()> {
-        self.commands
-            .send(Work::AfterCaptures(Box::new(submit)))
-            .map_err(|_| Error::Stopped)
+        dispatch(&self.commands, Work::AfterCaptures(Box::new(submit)))
     }
 
     /// Reserve capture capacity now. Build and classify the file list off the UI thread.
@@ -259,9 +252,7 @@ impl Clipboard<Windows> for Daemon {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::Stopped);
         }
-        self.commands
-            .send(Work::DropFiles(files))
-            .map_err(|_| Error::Stopped)
+        dispatch(&self.commands, Work::DropFiles(files))
     }
 
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
@@ -274,12 +265,13 @@ impl Clipboard<Windows> for Daemon {
             }
             item => item,
         };
-        self.commands
-            .send(Work::Copy {
+        dispatch(
+            &self.commands,
+            Work::Copy {
                 content,
                 sequence: clipboard::sequence(),
-            })
-            .map_err(|_| Error::Stopped)
+            },
+        )
     }
 
     fn stop_on_ctrl_c(&mut self) -> Result<()> {
@@ -295,15 +287,16 @@ impl Clipboard<Windows> for Daemon {
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        self.commands
-            .send(Work::Paste {
+        dispatch(
+            &self.commands,
+            Work::Paste {
                 target,
                 item,
                 guard,
                 mode,
                 hide: Box::new(hide),
-            })
-            .map_err(|_| Error::Stopped)
+            },
+        )
     }
 }
 
@@ -311,10 +304,12 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         // Keep the owner and its message loop alive until the last clipboard guard is closed.
         self.stopping.store(true, Ordering::Release);
-        let _ = self.commands.send(Work::Stop);
-        if let Some(thread) = self.worker.take() {
-            let _ = thread.join();
-        }
+        self.worker.stop(
+            || {
+                let _ = self.commands.send(Work::Stop);
+            },
+            || false,
+        );
     }
 }
 
