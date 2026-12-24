@@ -106,6 +106,8 @@ Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an ali
 | Ctrl+Shift+L / Ctrl+L | Open the vault / lock it while inside |
 | Ctrl+O / Ctrl+, | Import from Ditto / open settings |
 
+After Ctrl+End or Ctrl+Shift+End, Enter and Ctrl+Q wait for the last clip or the full selection to load. If you press both while waiting, only the last command runs. Wait for the selection before pinning or editing.
+
 Drag the title or empty space in the header to move the window. Settings, the editor, forms and menus stay open when you switch apps. The vault locks on focus loss.
 
 Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag the lower-right corner to resize. Plain-text mode leaves images and files intact.

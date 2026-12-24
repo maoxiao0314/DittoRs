@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After jumping to the end of a search, paste and queue commands wait for the intended clips. Pinning or editing during that jump can no longer affect the previous row.
+- Short alias counts can use the existing alias index. History pages and counts remain available during attachment cleanup.
 - New Ditto imports store short Unicode text inline when the original bytes can be reproduced exactly. Search can match both the title and the body. Import handles legacy tables with a column named `rowid`.
 - Large histories spend less time refreshing custom shortcuts, checking retention limits and applying filters to common search phrases. Privacy checks process long multilingual text faster.
 - Preview skips cancelled work and keeps the original JSON when indentation would exceed the preview limit. Per-app delay rules can be reset to follow the global setting.
