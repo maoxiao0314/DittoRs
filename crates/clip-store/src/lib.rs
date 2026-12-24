@@ -31,7 +31,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, types::ValueR
 use thiserror::Error;
 
 pub use organize::{Group, Sticky};
-pub use search::{HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
+pub use search::{HistoryExtent, HistoryRow, Scope, SearchHit, SearchPlan, SearchResult};
 
 #[derive(Debug, Error)]
 pub enum StoreError {

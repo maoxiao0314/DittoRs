@@ -1,17 +1,12 @@
 use super::{Filter, Message, PAGE, highlights, recv_idle};
 use async_channel::Sender;
+pub use clip_store::HistoryExtent as Extent;
 use clip_store::{HistoryRow, Reader};
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Extent {
-    Exact(usize),
-    AtLeast(usize),
-}
 
 pub struct Page {
     pub first: bool,
@@ -45,19 +40,14 @@ impl Request {
                 };
                 let first = revision.is_none() && offset == 0;
                 let page = db
-                    .snapshot(revision, || {
-                        let mut rows = db.history_in(query, scope, offset, PAGE + 1)?;
-                        let end = offset.saturating_add(rows.len());
-                        let extent = if rows.len() <= PAGE {
-                            Extent::Exact(end)
-                        } else if matches!(self.read, Read::ConsistentFirst) {
-                            Extent::Exact(db.count_in(query, scope)?)
-                        } else {
-                            Extent::AtLeast(end)
-                        };
-                        rows.truncate(PAGE);
-                        Ok((extent, rows))
-                    })
+                    .history_page(
+                        revision,
+                        query,
+                        scope,
+                        offset,
+                        PAGE,
+                        matches!(self.read, Read::ConsistentFirst),
+                    )
                     .map(|(extent, rows)| Page {
                         first,
                         offset,
@@ -68,18 +58,7 @@ impl Request {
                 Message::Page(self.version, page)
             }
             Read::Range { ticket, from, to } => {
-                let ids = db.snapshot(revision, || {
-                    let mut ids = db.replay_in(
-                        query,
-                        scope,
-                        from.min(to),
-                        from.abs_diff(to).saturating_add(1),
-                    )?;
-                    if from > to {
-                        ids.reverse();
-                    }
-                    Ok(ids)
-                });
+                let ids = db.history_range(revision, query, scope, from, to);
                 Message::Range(self.version, ticket, ids)
             }
         }
@@ -178,9 +157,7 @@ fn run(
             } else {
                 state.counting = Some(task.version);
                 drop(state);
-                let total = db.snapshot(&mut revision, || {
-                    db.count_in(&task.filter.query, &task.filter.scope)
-                });
+                let total = db.history_count(&mut revision, &task.filter.query, &task.filter.scope);
                 let mut state = schedule.lock().unwrap_or_else(|e| e.into_inner());
                 if state.counting.take() != Some(task.version) {
                     continue;
@@ -406,8 +383,7 @@ mod tests {
             if expected > PAGE {
                 store.insert_batch(&[ClipItem::text("concurrent capture")])?;
                 assert!(matches!(
-                    reader.snapshot(&mut revision, || reader
-                        .count_in(&filter.query, &filter.scope)),
+                    reader.history_count(&mut revision, &filter.query, &filter.scope),
                     Err(clip_store::StoreError::HistoryChanged)
                 ));
             } else {

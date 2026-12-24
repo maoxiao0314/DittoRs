@@ -901,6 +901,45 @@ fn retention_exempts_keep_and_pinned_and_observes_cutoff_and_id_ties() -> Result
 }
 
 #[test]
+fn history_metadata_stays_available_during_blob_collection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.insert_batch(&[ClipItem::text("中文 1"), ClipItem::text("中文 2")])?;
+    let mut reader = store.reader()?;
+    let exclusive = blob::try_collect(&reader.blobs)?.unwrap();
+    let mut revision = None;
+    let q = Query::parse("中文").unwrap();
+    let scope = Scope::default();
+    let (done, rx) = std::sync::mpsc::channel();
+    let ready = std::thread::scope(|threads| -> Result<_> {
+        let (db, rev, query, filter) = (&mut reader, &mut revision, &q, &scope);
+        let task = threads.spawn(move || -> Result<()> {
+            let (extent, rows) = db.history_page(rev, query, filter, 0, 1, false)?;
+            assert_eq!(extent, HistoryExtent::AtLeast(2));
+            assert_eq!(db.history_count(rev, query, filter)?, 2);
+            let ids = db.history_range(rev, query, filter, 1, 0)?;
+            assert_eq!(ids[1], rows[0].replay);
+            let _ = done.send(());
+            Ok(())
+        });
+        let ready = rx.recv_timeout(std::time::Duration::from_secs(2));
+        drop(exclusive);
+        task.join().unwrap()?;
+        Ok(ready)
+    })?;
+    assert!(ready.is_ok(), "metadata read blocked on the blob lease");
+    let (extent, rows) = reader.history_page(&mut revision, &q, &scope, 99, 2, false)?;
+    assert!(rows.is_empty());
+    assert_eq!(extent, HistoryExtent::Exact(2));
+    store.insert_batch(&[ClipItem::text("中文 3")])?;
+    assert!(matches!(
+        reader.history_range(&mut revision, &q, &scope, 0, 1),
+        Err(StoreError::HistoryChanged)
+    ));
+    Ok(())
+}
+
+#[test]
 fn pruning_and_gc_defer_shared_blob_deletion_until_snapshot_ends() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

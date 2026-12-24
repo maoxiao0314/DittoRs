@@ -6,7 +6,7 @@ use clip_core::{
 };
 use rusqlite::{Connection, functions::FunctionFlags, params_from_iter, types::Value};
 
-use crate::{Reader, Result, StoreError, kind};
+use crate::{Reader, ReplayKey, Result, StoreError, kind};
 
 pub(super) fn register(db: &Connection) -> Result<()> {
     for (name, classify) in [
@@ -59,6 +59,12 @@ pub struct Scope {
     pub alias: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryExtent {
+    Exact(usize),
+    AtLeast(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryRow {
     pub replay: crate::ReplayKey,
@@ -108,14 +114,23 @@ fn page_params(offset: usize, limit: usize) -> [Value; 2] {
 }
 
 impl Reader {
-    /// Use a short WAL snapshot per request. Reusing offsets across commits could
-    /// select clips the user never saw. Never pin a transaction while the UI is idle.
+    /// Protect external objects before opening a snapshot that can read payloads.
     pub fn snapshot<T>(
         &self,
         revision: &mut Option<i64>,
         read: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let _lease = crate::blob::snapshot(&self.blobs)?;
+        self.read_at(revision, read)
+    }
+
+    // SQL-only operations need the WAL revision, but must not wait on a CAS sweep.
+    // Keep the unleased callback private so callers cannot read payloads through it.
+    fn read_at<T>(
+        &self,
+        revision: &mut Option<i64>,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let tx = self.db.unchecked_transaction()?;
         let current = tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?;
         if revision.is_some_and(|v| v != current) {
@@ -125,6 +140,64 @@ impl Reader {
         tx.commit()?;
         *revision = Some(current);
         Ok(result)
+    }
+
+    /// Probe one extra row. Only a nonempty terminal page or the first page
+    /// proves its end is the exact count. A deep empty page may overshoot it.
+    pub fn history_page(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+        offset: usize,
+        limit: usize,
+        exact: bool,
+    ) -> Result<(HistoryExtent, Vec<HistoryRow>)> {
+        self.read_at(revision, || {
+            let mut rows = self.history_in(query, scope, offset, limit.saturating_add(1))?;
+            let end = offset.saturating_add(rows.len());
+            let extent = if rows.len() <= limit && (offset == 0 || !rows.is_empty()) {
+                HistoryExtent::Exact(end)
+            } else if exact || rows.is_empty() {
+                HistoryExtent::Exact(self.count_in(query, scope)?)
+            } else {
+                HistoryExtent::AtLeast(end)
+            };
+            rows.truncate(limit);
+            Ok((extent, rows))
+        })
+    }
+
+    pub fn history_count(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+    ) -> Result<usize> {
+        self.read_at(revision, || self.count_in(query, scope))
+    }
+
+    /// Both endpoints are inclusive, in selection order.
+    pub fn history_range(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<ReplayKey>> {
+        let mut ids = self.read_at(revision, || {
+            self.replay_in(
+                query,
+                scope,
+                from.min(to),
+                from.abs_diff(to).saturating_add(1),
+            )
+        })?;
+        if from > to {
+            ids.reverse();
+        }
+        Ok(ids)
     }
 
     pub fn cancel_search(&self) -> impl Fn() + Send + Sync + use<> {
