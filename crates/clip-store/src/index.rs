@@ -58,7 +58,7 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
 pub(super) fn current(db: &Connection) -> Result<bool> {
     match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
         0 | 1 => Ok(false),
-        2 => Ok(true),
+        2 => crate::cjk_index::installed(db),
         _ => Err(crate::StoreError::Integrity(crate::i18n::future_schema())),
     }
 }
@@ -68,9 +68,13 @@ pub(super) fn install(db: &Connection, root: &Path) -> Result<()> {
     if current(db)? {
         return Ok(());
     }
+    let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+    if version == 2 {
+        return crate::cjk_index::install(db);
+    }
     // v1 already has the compact source mapping and the complete external FTS index.
     // Never run the legacy table rewrite on an existing v1 profile.
-    let v1 = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1;
+    let v1 = version == 1;
     if db
         .prepare("SELECT 1 FROM pragma_table_info('blobs') WHERE name='hash'")?
         .exists([])?

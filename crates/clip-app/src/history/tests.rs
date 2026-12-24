@@ -287,6 +287,32 @@ fn pruning_unbinds_deleted_items_and_latest_ignores_pins() -> Result<()> {
 }
 
 #[test]
+fn worker_exit_reconciles_item_keys_and_pruning_releases_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let ids = db.insert_batch(&[ClipItem::text("bound"), ClipItem::text("cancelled")])?;
+    db.set_hotkey(ids[0], Some("Ctrl+F5"))?;
+    let (ui, _) = async_channel::unbounded();
+    let (tx, rx) = mpsc::channel();
+    let mut writer = Writer {
+        capture_failed: false,
+        ui,
+        active: HashMap::new(),
+        bind: Box::new(move |id, key| {
+            tx.send((id, key)).unwrap();
+            Ok(())
+        }),
+    };
+    writer.sync_bindings(&db, ids.iter().copied().collect())?;
+    assert_eq!(rx.try_recv()?, (ids[0], Some("Ctrl+F5".parse()?)));
+    assert_eq!(rx.try_recv()?, (ids[1], None));
+    writer.prune(&mut db, 1, 0)?;
+    assert_eq!(rx.try_recv()?, (ids[0], None));
+    assert!(writer.active.is_empty());
+    Ok(())
+}
+
+#[test]
 fn restoring_invalid_shortcuts_does_not_echo_the_stored_value() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;

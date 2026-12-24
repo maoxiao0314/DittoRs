@@ -19,6 +19,12 @@ impl PartialEq<i64> for ReplayKey {
 }
 
 impl ReplayKey {
+    /// Compare a selection across processes without trusting a foreign
+    /// connection generation or accepting a replacement with the same row id.
+    pub fn content_digest(self) -> [u8; 32] {
+        self.digest
+    }
+
     pub fn with_id(self, id: i64) -> Self {
         Self { id, ..self }
     }

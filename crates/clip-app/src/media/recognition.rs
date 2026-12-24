@@ -14,18 +14,23 @@ const LIMIT: usize = 32;
 #[derive(Default)]
 struct Epoch {
     policy: AtomicU64,
+    interactive: AtomicU64,
     copy: AtomicU64,
 }
 
 struct Permit {
     epoch: Arc<Epoch>,
     policy: u64,
+    interactive: Option<u64>,
     copy: Option<(u64, u32)>,
 }
 
 impl Permit {
     fn active(&self) -> bool {
         self.epoch.policy.load(Ordering::Acquire) == self.policy
+            && self
+                .interactive
+                .is_none_or(|id| id == self.epoch.interactive.load(Ordering::Acquire))
             && self
                 .copy
                 .is_none_or(|(op, _)| op == self.epoch.copy.load(Ordering::Acquire))
@@ -66,6 +71,16 @@ impl Queue {
             },
             rx,
         )
+    }
+
+    // Retiring a popup cancels only its selections. Automatic capture has
+    // its own lifetime and must still complete sensitive-content routing.
+    pub(super) fn retire_ui(&self) {
+        self.epoch.interactive.fetch_add(1, Ordering::AcqRel);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|job| job.permit.active());
     }
 
     pub(super) fn invalidate(&self) {
@@ -118,6 +133,8 @@ impl Queue {
         let permit = Permit {
             epoch: self.epoch.clone(),
             policy: self.epoch.policy.load(Ordering::Acquire),
+            interactive: (how != Recognition::Automatic)
+                .then(|| self.epoch.interactive.load(Ordering::Acquire)),
             copy,
         };
         let job = Job {
@@ -338,6 +355,32 @@ mod tests {
         queue.invalidate();
         assert!(!first.permit.active());
         assert!(queue.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ui_exit_preserves_automatic_ocr_but_revokes_interactive_work() {
+        let (queue, _rx) = Queue::channel();
+        for (id, how) in [
+            (1, Recognition::Automatic),
+            (2, Recognition::Manual),
+            (3, Recognition::Automatic),
+            (4, Recognition::Copy),
+        ] {
+            queue.enqueue(id, None, how, SensitivePolicy::Skip).unwrap();
+        }
+        let mut jobs = queue.pending.lock().unwrap();
+        let manual = jobs.pop_front().unwrap();
+        let automatic = jobs.pop_back().unwrap();
+        drop(jobs);
+        queue.retire_ui();
+        assert!(!manual.permit.active());
+        assert!(automatic.permit.active());
+        let pending = queue.pending.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].how == Recognition::Automatic && pending[0].permit.active());
+        drop(pending);
+        queue.invalidate();
+        assert!(!automatic.permit.active());
     }
 
     #[test]

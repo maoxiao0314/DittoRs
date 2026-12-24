@@ -233,6 +233,10 @@ impl Media {
         }
     }
 
+    pub fn retire_ui(&self) {
+        self.ocr.retire_ui();
+    }
+
     pub fn invalidate(&self) {
         self.ocr.invalidate();
     }

@@ -78,7 +78,7 @@ impl Controller {
                 if language_changed {
                     v.apply_language(next_language, window, cx);
                     #[cfg(target_os = "macos")]
-                    self.daemon.controls().refresh_menu();
+                    self.daemon.refresh_menu();
                 }
                 if palette_changed {
                     v.theme_changed(cx);
@@ -115,8 +115,9 @@ impl Controller {
     pub(super) async fn show(&mut self, event: Event, cx: &mut AsyncApp) -> Result<()> {
         let settings = matches!(event, Event::Settings(_));
         if self.busy() {
-            if !matches!(event, Event::Hotkey(_)) {
-                self.pending_open = Some(settings || self.pending_open == Some(true));
+            if let Event::Settings(target) | Event::Wake(target) = event {
+                let preferences = settings || matches!(self.pending_open, Some((true, _)));
+                self.pending_open = Some((preferences, target));
             }
             return Ok(());
         }
@@ -134,6 +135,7 @@ impl Controller {
             }
             _ => return Ok(()),
         };
+        self.hidden_since = None;
         self.idle.take();
         let size = logical_size(self.config.popup_size(), self.preview);
         // Wayland has no portable unminimize request. Recreate only the surface,

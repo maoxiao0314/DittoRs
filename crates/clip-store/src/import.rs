@@ -241,7 +241,8 @@ impl ImportBatch<'_> {
             [],
         )?;
         self.packs.into_inner().sync()?;
-        Ok(self.tx.commit()?)
+        let dir = self.root.parent().ok_or(StoreError::InvalidBlob)?;
+        crate::cjk_index::commit(self.tx, dir)
     }
 }
 

@@ -43,8 +43,9 @@ pub enum Command {
 }
 
 // A clipboard write may still be waiting for OpenClipboard when the worker locks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Permit {
+    entry: Option<i64>,
     pub generation: u64,
     revoked: Arc<AtomicBool>,
     deadline: Option<Instant>,
@@ -52,6 +53,25 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// The private UI can mirror a deadline and local revocations. Clipboard
+    /// writes always require the original process-bound permit in the daemon.
+    pub fn display(generation: u64, revoked: Arc<AtomicBool>, deadline: Option<Instant>) -> Self {
+        Self {
+            generation,
+            revoked,
+            deadline,
+            ..Self::default()
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub fn entry(&self) -> Option<i64> {
+        self.entry
+    }
+
     pub fn valid(&self) -> bool {
         self.process
             .as_ref()
@@ -197,6 +217,7 @@ impl<F: Fn(Update)> Worker<F> {
             _ => self.deadline(),
         };
         Permit {
+            entry: id,
             generation: self.generation,
             revoked: self.revoked.clone(),
             deadline,

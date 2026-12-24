@@ -130,7 +130,7 @@ impl Store {
         if !index::current(&db)? {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             index::install(&tx, &dir.join("blobs"))?;
-            tx.commit()?;
+            cjk_index::commit(tx, &dir)?;
         }
         // Additive indexes also benefit existing v1 profiles without rewriting their history.
         db.execute_batch(
@@ -209,7 +209,7 @@ impl Store {
             ids.push(insert(&tx, &root, item, formats, &mut packs)?);
         }
         packs.sync()?;
-        tx.commit()?;
+        cjk_index::commit(tx, &self.dir)?;
         Ok(ids)
     }
 
@@ -241,7 +241,10 @@ impl Store {
     }
 
     pub fn delete(&self, id: i64) -> Result<bool> {
-        Ok(self.db.execute("DELETE FROM clips WHERE id = ?", [id])? != 0)
+        let tx = self.db.unchecked_transaction()?;
+        let deleted = tx.execute("DELETE FROM clips WHERE id = ?", [id])? != 0;
+        cjk_index::commit(tx, &self.dir)?;
+        Ok(deleted)
     }
 }
 

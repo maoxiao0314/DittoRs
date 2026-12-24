@@ -1,4 +1,4 @@
-mod parent;
+pub(crate) mod parent;
 
 use crate::native::broker;
 use clip_store::vault::{KeySlot, ipc::Stream};
@@ -32,15 +32,20 @@ pub fn connect() -> io::Result<(PathBuf, Stream)> {
     if args.next().is_some() {
         return Err(invalid());
     }
+    Ok((dir, connect_peer(&path, pid)?))
+}
+
+pub(crate) fn connect_peer(path: &Path, pid: u32) -> io::Result<Stream> {
     #[cfg(windows)]
-    let stream = broker::connect(&path, pid)?;
+    {
+        broker::connect(path, pid)
+    }
     #[cfg(unix)]
-    let stream = {
+    {
         let stream = Stream::connect(path)?;
         broker::verify_peer(&stream, pid)?;
-        stream
-    };
-    Ok((dir, stream))
+        Ok(stream)
+    }
 }
 
 pub fn protect(key: &KeySlot) -> io::Result<()> {

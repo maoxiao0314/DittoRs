@@ -224,6 +224,7 @@ impl Loader {
 }
 
 pub enum Stage {
+    Barrier(mpsc::Sender<bool>),
     Capture(Box<ClipItem>, usize, Option<CapturePermit>),
     Latest(Loader, Request),
 }
@@ -249,6 +250,7 @@ pub fn stager(
                         };
                         Job::Capture(result.map(Box::new), permit)
                     }
+                    Stage::Barrier(done) => Job::Barrier(done),
                     Stage::Latest(loader, request) => Job::Latest(loader, request),
                 };
                 if jobs.send_blocking(job).is_err() {

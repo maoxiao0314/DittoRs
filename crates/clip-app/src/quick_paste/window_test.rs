@@ -621,6 +621,7 @@ async fn exercise(
             assert!(!v.pending.contains(&history::PAGE));
             assert!(v.page(history::PAGE).is_none());
             v.focus(window, cx);
+            assert!(v.retains_session());
             assert_eq!(v.text_edit.as_ref().unwrap().input.as_ref(), Some(&input));
             assert_eq!(input.read(cx).value(), "unsaved");
             assert!(input.read(cx).focus_handle(cx).is_focused(window));

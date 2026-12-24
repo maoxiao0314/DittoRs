@@ -313,11 +313,15 @@ impl Store {
             [id],
         )?;
         packs.sync()?;
+        let image = crate::cjk_index::prepare(&tx, &self.dir)?;
         if !current() {
             packs.revoke()?;
             return Err(StoreError::HistoryChanged);
         }
         tx.commit()?;
+        if let Some(image) = image {
+            image.publish(&self.dir);
+        }
         Ok(id)
     }
 }

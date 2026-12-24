@@ -117,7 +117,7 @@ impl Store {
             id
         };
         packs.sync()?;
-        tx.commit()?;
+        crate::cjk_index::commit(tx, &self.dir)?;
         Ok(saved)
     }
 
@@ -157,7 +157,7 @@ impl Store {
                 [max_items],
             )?;
         }
-        tx.commit()?;
+        crate::cjk_index::commit(tx, &self.dir)?;
         // Commit reference changes before unlinking. Rolling back a failed sweep must
         // never resurrect clips whose files have already been removed.
         self.collect(false)?;

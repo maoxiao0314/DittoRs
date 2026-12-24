@@ -237,6 +237,9 @@ impl Foreground for Target {
     fn captured_at(&self) -> Instant {
         self.captured_at
     }
+    fn window_identity(&self) -> [u64; 3] {
+        [self.window.into(), self.focus.into(), self.pid.into()]
+    }
     fn pid(&self) -> u32 {
         self.pid
     }

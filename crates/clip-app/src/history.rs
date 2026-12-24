@@ -90,6 +90,8 @@ pub enum Edit {
 }
 
 pub enum Job {
+    Barrier(mpsc::Sender<bool>),
+    SyncBindings(std::collections::BTreeSet<i64>),
     Capture(
         clip_store::Result<Box<PreparedCapture>>,
         Option<crate::CapturePermit>,
@@ -110,6 +112,7 @@ pub enum Job {
 }
 
 pub struct History {
+    pub recheck: WorkerReader,
     pub search: Search,
     pub media: Media,
     pub loader: Loader,
@@ -144,6 +147,33 @@ impl Writer {
                     .ui
                     .try_send(Message::Error(t::binding_failed(id, error)));
             }
+        }
+        Ok(())
+    }
+
+    fn sync_bindings(
+        &mut self,
+        db: &Store,
+        mut touched: std::collections::BTreeSet<i64>,
+    ) -> Result<()> {
+        for (id, text) in db.hotkeys()? {
+            if touched.contains(&id)
+                && let Ok(key) = text.parse::<Hotkey>()
+            {
+                touched.remove(&id);
+                match (self.bind)(id, Some(key)) {
+                    Ok(()) => {
+                        self.active.insert(id, key);
+                    }
+                    Err(e) => {
+                        let _ = self.ui.try_send(Message::Error(t::binding_failed(id, e)));
+                    }
+                }
+            }
+        }
+        for id in touched {
+            (self.bind)(id, None)?;
+            self.active.remove(&id);
         }
         Ok(())
     }
@@ -242,6 +272,14 @@ impl Writer {
         let save = matches!(&job, Job::Edit(Edit::SaveText(..)));
         let result: Result<Option<Message>> = (|| {
             Ok(Some(match job {
+                Job::SyncBindings(ids) => {
+                    self.sync_bindings(db, ids)?;
+                    return Ok(None);
+                }
+                Job::Barrier(done) => {
+                    let _ = done.send(!self.capture_failed);
+                    return Ok(None);
+                }
                 Job::Reclaim(popup) => {
                     if !popup.is_visible() {
                         db.release_memory()?;
@@ -390,6 +428,7 @@ pub fn open(
 ) -> Result<History> {
     let store = Store::open(dir)?;
     crate::startup::mark("database");
+    let recheck = WorkerReader::new(&store);
     let media = Media::start(&store, ui.clone())?;
     let loader = Loader::start(&store, ui.clone())?;
     let db = store.reader()?;
@@ -410,6 +449,7 @@ pub fn open(
         .name("history-store".into())
         .spawn(move || service.run(store, jobs, &stop))?;
     Ok(History {
+        recheck,
         stopping,
         loader,
         media,

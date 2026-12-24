@@ -442,6 +442,11 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
+    /// Drafts and queued pastes survive hiding. They have no disk copy.
+    pub fn retains_session(&self) -> bool {
+        self.text_edit.is_some() || !self.queue.entries().is_empty()
+    }
+
     pub fn empty_history(&self) -> bool {
         self.total == 0
             && self.pending.is_empty()

@@ -5,6 +5,7 @@
 mod broker_transport;
 mod config;
 mod controller;
+mod daemon_mode;
 mod design;
 mod history;
 mod i18n;
@@ -106,6 +107,9 @@ enum Message {
     Indexed(i64, bool, media::Recognition),
     SecretCommand(secrets::Command),
     Private(secrets::Update),
+    PrivateCopy(secrets::Permit, i64, u64),
+    WorkerIdle,
+    WorkerTicket(u64),
     Enqueue(Vec<ReplayKey>),
     Queued(Vec<(ReplayKey, ClipLabel)>),
     Drag(ReplayKey),
@@ -320,6 +324,13 @@ fn main() {
         }
         return;
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ui-worker")) {
+        if let Err(e) = launch_worker() {
+            eprintln!("UI worker startup failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     startup::begin();
     set_language(Host::resolve_language(Locale::Auto));
     if let Err(err) = launch() {
@@ -347,6 +358,26 @@ fn launch() -> Result<()> {
     startup::mark("mutex");
     #[cfg(target_os = "linux")]
     Host::check_display()?;
+    let settings = config::settings(&paths.current)?;
+    let split = paths.daemon || settings.active.idle_unload_ui_secs != 0;
+    let backend = move || start_backend(paths, instance, settings);
+    if split {
+        return daemon_mode::service::run(backend()?);
+    }
+    run_ui(backend)
+}
+
+fn launch_worker() -> Result<()> {
+    let (paths, link) = daemon_mode::supervisor::connect()?;
+    Host::enable_dpi()?;
+    #[cfg(target_os = "linux")]
+    Host::check_display()?;
+    startup::begin();
+    set_language(Host::resolve_language(Locale::Auto));
+    run_ui(move || daemon_mode::proxy::backend(paths, link))
+}
+
+fn run_ui(backend: impl FnOnce() -> Result<Backend> + Send + 'static) -> Result<()> {
     let (app, private_text) = application_with_private_text();
     #[cfg(target_os = "macos")]
     let app = app
@@ -368,9 +399,7 @@ fn launch() -> Result<()> {
     startup::mark("assets");
     // Start watching only after acquiring the profile lock. GPU setup and the
     // store can proceed independently, and the daemon queues early hotkeys.
-    let backend = app
-        .background_executor()
-        .spawn(async move { start_backend(paths, instance) });
+    let backend = app.background_executor().spawn(async move { backend() });
     app.run(move |cx| {
         startup::mark("graphics");
         cx.set_global(private_text);
@@ -390,7 +419,7 @@ fn launch() -> Result<()> {
 struct Backend {
     paths: Paths,
     config: Config,
-    daemon: Daemon,
+    daemon: daemon_mode::proxy::BackendDaemon,
     watcher: config::SettingsWatcher,
     secrets: mpsc::Sender<secrets::Command>,
     history: History,
@@ -401,11 +430,12 @@ struct Backend {
     preparer: thread::JoinHandle<()>,
 }
 
-fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
+fn start_backend(paths: Paths, instance: Instance, settings: config::Settings) -> Result<Backend> {
     let (ui, messages) = async_channel::unbounded();
     // Queue the initial launch before IPC can deliver a second --toggle during warmup.
     #[cfg(target_os = "linux")]
-    let show = paths.show.is_some() || Host::wayland();
+    let show = paths.show.is_some()
+        || (Host::wayland() && !paths.daemon && settings.active.idle_unload_ui_secs == 0);
     #[cfg(target_os = "macos")]
     let show = paths.show.is_some();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -416,7 +446,6 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let dir = paths.current.clone();
     let (stage, preparer) = replay::stager(dir.clone(), jobs.clone())?;
     let capture = stage.clone();
-    let settings = config::settings(&dir)?;
     startup::mark("config");
     let config = settings.active.clone();
     set_language(Host::resolve_language(config.language));
@@ -462,7 +491,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     Ok(Backend {
         paths,
         config,
-        daemon,
+        daemon: daemon_mode::proxy::BackendDaemon::Local(daemon),
         watcher,
         secrets,
         history,

@@ -147,6 +147,11 @@ pub trait Foreground: Clone + Send + 'static {
     fn captured_at(&self) -> Instant;
     fn app(&self) -> &str;
     fn pid(&self) -> u32;
+    /// Compare the foreground before and after a cold UI launch. Only an
+    /// owner-issued ticket can select a target for the actual native paste.
+    fn window_identity(&self) -> [u64; 3] {
+        [u64::from(self.pid()), 0, 0]
+    }
     fn placement(&self, width: i32, height: i32) -> Result<Placement>;
     fn is_foreground(&self) -> bool;
     fn restore(&self) -> bool;

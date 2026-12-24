@@ -3,7 +3,10 @@ use std::{
     fs,
     io::{self, Write},
     path::Path,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::Duration,
 };
@@ -13,7 +16,12 @@ use clip_platform::Config;
 use gpui_kit::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{Event, Message, preferences::Change};
+use crate::{
+    Event, Message,
+    daemon_mode::wire,
+    preferences::{self, Change},
+};
+use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/macos-config.example.toml");
@@ -41,28 +49,100 @@ pub fn settings(dir: &Path) -> Result<Settings> {
     })
 }
 
+enum Edit {
+    Local(Change),
+    Proposal {
+        expected: Zeroizing<String>,
+        next: String,
+    },
+}
+
+type Request = Option<(u64, Edit)>;
+
+enum Authority {
+    Owner {
+        _watcher: Box<RecommendedWatcher>,
+        requests: mpsc::Sender<Request>,
+    },
+    Worker(wire::Tx),
+}
+
 pub struct SettingsWatcher {
-    _watcher: RecommendedWatcher,
-    requests: mpsc::Sender<Option<(u64, Change)>>,
+    accepted: Arc<Mutex<String>>,
+    authority: Authority,
 }
 
 impl SettingsWatcher {
-    pub fn change(&self, id: u64, change: Change) -> Result<()> {
-        self.requests
-            .send(Some((id, change)))
+    pub fn source(&self) -> String {
+        self.accepted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn mirror(&self) -> Arc<Mutex<String>> {
+        self.accepted.clone()
+    }
+
+    pub fn remote(source: String, tx: wire::Tx) -> Self {
+        Self {
+            accepted: Arc::new(Mutex::new(source)),
+            authority: Authority::Worker(tx),
+        }
+    }
+
+    pub fn propose(&self, id: u64, expected: String, next: String) -> Result<()> {
+        let Authority::Owner { requests, .. } = &self.authority else {
+            return Err(clip_platform::Error::Unsupported.into());
+        };
+        requests
+            .send(Some((
+                id,
+                Edit::Proposal {
+                    expected: Zeroizing::new(expected),
+                    next,
+                },
+            )))
             .map_err(|_| clip_platform::Error::Stopped)?;
+        Ok(())
+    }
+
+    pub fn change(&self, id: u64, change: Change) -> Result<()> {
+        match &self.authority {
+            Authority::Owner { requests, .. } => requests
+                .send(Some((id, Edit::Local(change))))
+                .map_err(|_| clip_platform::Error::Stopped)?,
+            Authority::Worker(tx) => {
+                // Leave the mirror untouched until the owner's acknowledgement.
+                let expected = Zeroizing::new(self.source());
+                let next = Zeroizing::new(change.edit(&expected)?);
+                let size = expected.len().saturating_add(next.len()).saturating_add(24);
+                if size >= 128 * 1024 * 1024 {
+                    return Err(clip_platform::Error::Busy.into());
+                }
+                let mut frame = wire::frame(wire::RELOAD);
+                frame.try_reserve_exact(size).map_err(io::Error::other)?;
+                wire::number(&mut frame, id);
+                wire::bytes(&mut frame, expected.as_bytes());
+                wire::bytes(&mut frame, next.as_bytes());
+                wire::send(tx, frame)?;
+            }
+        }
         Ok(())
     }
 }
 
 pub fn watch(
     dir: &Path,
-    mut settings: Settings,
+    settings: Settings,
     apply: impl Fn(Config) -> clip_platform::Result<()> + Send + 'static,
     ui: Sender<Message>,
 ) -> Result<SettingsWatcher> {
+    let Settings { mut active, disk } = settings;
+    let accepted = Arc::new(Mutex::new(disk));
+    let mirror = accepted.clone();
     let path = dir.join("config.toml");
-    let (requests, rx) = mpsc::channel::<Option<(u64, Change)>>();
+    let (requests, rx) = mpsc::channel::<Request>();
     let tx = requests.clone();
     let errors = ui.clone();
     let mut watcher =
@@ -110,17 +190,23 @@ pub fn watch(
                 let revision = change.as_ref().map(|(id, _)| *id);
                 let reload = || -> Result<Option<(Config, String)>> {
                     let source = fs::read_to_string(&path)?;
+                    let current = *mirror.lock().unwrap_or_else(|p| p.into_inner()) == source;
                     if let Some((_, edit)) = change {
-                        if settings.disk != source {
-                            return Err(
-                                clip_platform::Error::Invalid(t::settings::external_edit()).into(),
-                            );
+                        // A rejected external revision on disk must never become
+                        // the basis for a worker edit, even if it is valid TOML.
+                        let conflict =
+                            || clip_platform::Error::Invalid(t::settings::external_edit());
+                        if !current {
+                            return Err(conflict().into());
                         }
-                        return edit
-                            .save(&path, &source, &settings.active, &apply)
-                            .map(Some);
+                        let next = match edit {
+                            Edit::Local(change) => change.edit(&source)?,
+                            Edit::Proposal { expected, next } if *expected == source => next,
+                            Edit::Proposal { .. } => return Err(conflict().into()),
+                        };
+                        return preferences::save(&path, &source, next, &active, &apply).map(Some);
                     }
-                    if settings.disk == source {
+                    if current {
                         return Ok(None);
                     }
                     let config = Config::parse(&source)?;
@@ -129,10 +215,8 @@ pub fn watch(
                 };
                 let message = match reload() {
                     Ok(Some((config, text))) => {
-                        settings = Settings {
-                            active: config.clone(),
-                            disk: text,
-                        };
+                        active = config.clone();
+                        *mirror.lock().unwrap_or_else(|p| p.into_inner()) = text;
                         Message::System(Event::Configured(revision, Box::new(config)))
                     }
                     Ok(None) => continue,
@@ -151,14 +235,106 @@ pub fn watch(
             }
         })?;
     Ok(SettingsWatcher {
-        _watcher: watcher,
-        requests,
+        accepted,
+        authority: Authority::Owner {
+            _watcher: Box::new(watcher),
+            requests,
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notification(rx: &async_channel::Receiver<Message>) -> Result<Message> {
+        let start = std::time::Instant::now();
+        loop {
+            if let Ok(message) = rx.try_recv() {
+                return Ok(message);
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn worker_uses_last_accepted_revision_and_cannot_overwrite_rejected_disk_edit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("config.toml");
+        let original = "# keep\npreview = false\n";
+        fs::write(&file, original)?;
+        let state = settings(dir.path())?;
+        let invalid = "theme='invalid'";
+        fs::write(&file, invalid)?;
+        let (ui, events) = async_channel::unbounded();
+        let owner = watch(dir.path(), state, |_| Ok(()), ui)?;
+        assert!(matches!(notification(&events)?, Message::Error(_)));
+        let (tx, frames) = mpsc::sync_channel(1);
+        let worker = SettingsWatcher::remote(owner.source(), tx);
+        worker.change(42, Change::Toggle("preview", true))?;
+        let frame = frames.recv_timeout(Duration::from_secs(1))?;
+        let mut input = frame.as_slice();
+        assert_eq!(wire::byte(&mut input)?, wire::RELOAD);
+        let id = wire::take(&mut input)?;
+        let expected = wire::string(&mut input)?;
+        let next = wire::string(&mut input)?;
+        wire::end(input)?;
+        assert_eq!(expected, original);
+        assert!(next.contains("# keep") && Config::parse(&next)?.preview);
+        owner.propose(id, expected, next)?;
+        assert!(matches!(
+            notification(&events)?,
+            Message::PreferenceFailed(42, _)
+        ));
+        assert_eq!(owner.source(), original);
+        assert_eq!(worker.source(), original);
+        assert_eq!(fs::read_to_string(&file)?, invalid);
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_accepted_current_proposal_advances_the_mirror() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (ui, events) = async_channel::unbounded();
+        let owner = watch(
+            dir.path(),
+            settings(dir.path())?,
+            |config| {
+                if config.hotkey.to_string() == "Ctrl+F6" {
+                    return Err(clip_platform::Error::Invalid("busy"));
+                }
+                Ok(())
+            },
+            ui,
+        )?;
+        let base = owner.source();
+        let (tx, _frames) = mpsc::sync_channel(1);
+        let worker = SettingsWatcher::remote(base.clone(), tx);
+        for (id, text) in [(1, "theme='invalid'"), (2, "hotkey='Ctrl+F6'")] {
+            owner.propose(id, base.clone(), text.into())?;
+            assert!(matches!(notification(&events)?, Message::PreferenceFailed(n, _) if n == id));
+            assert_eq!(owner.source(), base);
+        }
+        let next = "preview=true # updated";
+        owner.propose(3, base.clone(), next.into())?;
+        assert!(
+            matches!(notification(&events)?, Message::System(Event::Configured(Some(3), cfg)) if cfg.preview)
+        );
+        assert_eq!(worker.source(), base);
+        *worker.mirror().lock().unwrap_or_else(|p| p.into_inner()) = owner.source();
+        assert_eq!(worker.source(), next);
+        owner.propose(4, base, "preview=false".into())?;
+        assert!(matches!(
+            notification(&events)?,
+            Message::PreferenceFailed(4, _)
+        ));
+        assert_eq!(fs::read_to_string(dir.path().join("config.toml"))?, next);
+        assert_eq!(owner.source(), next);
+        Ok(())
+    }
 
     #[test]
     fn first_launch_creates_config_and_never_overwrites_the_users_file() -> Result<()> {

@@ -240,6 +240,13 @@ impl clip_platform::Foreground for Target {
     fn app(&self) -> &str {
         &self.app
     }
+    fn window_identity(&self) -> [u64; 3] {
+        [
+            self.window as u64,
+            self.focus.unwrap_or_default() as u64,
+            (u64::from(self.pid) << 32) | u64::from(self.tid),
+        ]
+    }
     fn pid(&self) -> u32 {
         self.pid
     }

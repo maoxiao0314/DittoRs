@@ -226,7 +226,8 @@ impl Store {
 
     pub fn set_alias(&self, id: i64, value: Option<&str>) -> Result<()> {
         let value = value.map(name).transpose()?;
-        let rows = self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        let rows = tx.execute(
             "UPDATE clips SET quick_paste_key=?1 WHERE id=?2 AND NOT EXISTS (
                 SELECT 1 FROM clips WHERE id<>?2 AND quick_paste_key IS NOT NULL
                   AND alias_fold(quick_paste_key)=alias_fold(?1)
@@ -236,7 +237,7 @@ impl Store {
         if rows == 0 {
             return Err(StoreError::Edit(i18n::alias_taken()));
         }
-        Ok(())
+        crate::cjk_index::commit(tx, &self.dir)
     }
 
     pub fn set_hotkey(&self, id: i64, value: Option<&str>) -> Result<()> {

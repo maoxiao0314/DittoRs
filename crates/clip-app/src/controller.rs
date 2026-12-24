@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct Controller {
     paths: Paths,
     config: Config,
-    daemon: Daemon,
+    daemon: daemon_mode::proxy::BackendDaemon,
+    hidden_since: Option<Instant>,
     watcher: config::SettingsWatcher,
     secrets: mpsc::Sender<secrets::Command>,
     ui: Sender<Message>,
@@ -40,7 +41,9 @@ struct Controller {
     archiving: bool,
     picking: bool,
     discovered: bool,
-    pending_open: Option<bool>,
+    pending_open: Option<(bool, clip_platform::Result<Target>)>,
+    activation: u64,
+    ack_pending: bool,
 }
 
 pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
@@ -58,6 +61,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
                 stopping,
                 loader,
                 media,
+                ..
             },
         ui,
         messages,
@@ -100,17 +104,25 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     // Lay out and shape the first frame while hidden, without presenting or activating it.
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
     startup::mark("first_frame");
-    if let Some(reason) = daemon.status().hotkey_error.take() {
-        let _ = ui.try_send(Message::Error(reason));
-    }
-
     let (urgent, control) = async_channel::unbounded();
-    bridge(
-        &mut daemon,
+    daemon.attach(
         ui.clone(),
         urgent.clone(),
         paths.current.join("capture.log"),
     )?;
+    let _idle_poll = daemon.is_worker().then(|| {
+        let ui = ui.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                if ui.try_send(Message::WorkerIdle).is_err() {
+                    break;
+                }
+            }
+        })
+    });
     // Let the first search and hidden frame finish before the first retention sweep.
     let cleanup = Some(schedule_prune(Duration::from_secs(2), &ui, cx));
     let _age_check = {
@@ -129,6 +141,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     startup::finish();
 
     let mut app = Controller {
+        hidden_since: None,
         idle: Some(trim_after_idle(popup, &jobs, cx)),
         preview,
         base_size,
@@ -163,6 +176,8 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
         picking: false,
         discovered: false,
         pending_open: None,
+        activation: 0,
+        ack_pending: false,
     };
     while let Some(message) = app.receive(&control, &messages).await {
         if !app.dispatch(message, cx).await? {
@@ -213,9 +228,8 @@ impl Controller {
             let message = if let Ok(message) = control.try_recv() {
                 message
             } else if !self.busy()
-                && let Some(settings) = self.pending_open.take()
+                && let Some((settings, target)) = self.pending_open.take()
             {
-                let target = Target::snapshot();
                 Message::System(if settings {
                     Event::Settings(target)
                 } else {
@@ -274,6 +288,46 @@ impl Controller {
             {
                 self.error(t::settings::no_data_control())
             }
+            WorkerTicket(serial) => {
+                self.activation = serial;
+                // Coalesce acknowledgements under backpressure. A full IPC
+                // queue must never close an editor or discard its draft.
+                self.ack_pending = self.daemon.activated(serial).is_err();
+                self.hidden_since = None;
+            }
+            WorkerIdle => {
+                if self.ack_pending {
+                    self.ack_pending = self.daemon.activated(self.activation).is_err();
+                }
+                // Live pins, editor drafts and queued pastes belong to the session.
+                // Never tear them down just because the history window is hidden.
+                let retained = self.target.is_some()
+                    || self.busy()
+                    || self.data_busy()
+                    || self.pending_open.is_some()
+                    || overlay::has_pin()
+                    || view.read_with(cx, |v, _| v.retains_session());
+                if retained {
+                    self.hidden_since = None;
+                } else {
+                    let timeout = match self.config.idle_unload_ui_secs {
+                        0 => 60,
+                        n => n,
+                    };
+                    if self.hidden_since.get_or_insert_with(Instant::now).elapsed()
+                        >= Duration::from_secs(timeout)
+                    {
+                        // Only the owner can retire a worker. A concurrent wake
+                        // invalidates this request before it can close the UI.
+                        let _ = self.daemon.exit(false, self.activation);
+                        self.hidden_since = None;
+                    }
+                }
+            }
+            PrivateCopy(permit, id, ticket) => {
+                let accepted = view.read_with(cx, |v, _| v.accepts_selected(&permit, id));
+                self.report(self.daemon.confirm(ticket, accepted));
+            }
             System(Event::Stopped) => {
                 self.operation.cancel(None);
                 self.revoke();
@@ -321,7 +375,12 @@ impl Controller {
                 self.archiving = false;
                 view.update(cx, |v, cx| v.archiving(None, cx));
                 match result {
-                    Ok(Completed::Restart) => return Ok(false),
+                    Ok(Completed::Restart) => {
+                        if !self.daemon.is_worker() {
+                            return Ok(false);
+                        }
+                        self.report(self.daemon.exit(true, self.activation));
+                    }
                     Ok(Completed::Cancelled) => {}
                     Ok(Completed::Exported(text)) => self.post(Notice(text)),
                     Err(e) => self.error(t::archive_failed(e)),
@@ -368,8 +427,12 @@ impl Controller {
                 } else {
                     media::Recognition::Copy
                 };
-                self.media
-                    .recognize_selected(id, how, self.config.sensitive_policy)
+                self.report(self.daemon.recognize(
+                    &self.media,
+                    id,
+                    how,
+                    self.config.sensitive_policy,
+                ));
             }
             Recognized(result) => {
                 self.submit(Job::Index(result));
@@ -515,7 +578,7 @@ impl Controller {
                 self.error(error);
             }
             System(Event::Warning(error)) => self.error(error),
-            System(Event::PauseHotkey) => self.daemon.controls().toggle_pause(),
+            System(Event::PauseHotkey) => self.daemon.toggle_pause(),
             System(Event::Paused(paused)) => view.update(cx, |v, cx| v.pause(paused, cx)),
             System(_) => {}
             Prune => {
@@ -583,7 +646,7 @@ impl Controller {
                 } else if (cfg!(target_os = "linux") && !capabilities().auto_paste)
                     || self.hud.show(text.clone(), !notice, cx).await.is_err()
                 {
-                    self.daemon.controls().notify(&text);
+                    self.daemon.notify(&text);
                 }
             }
         }

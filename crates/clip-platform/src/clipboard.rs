@@ -238,6 +238,7 @@ enum Origin<H: Desktop> {
     Secret(Box<dyn Fn() -> bool + Send>),
     Popup(H::Popup),
     Direct(H::Target),
+    Remote(bool, Box<dyn Fn() -> bool + Send>),
 }
 
 /// Shared by the app and the worker until one claims the pending operation.
@@ -312,16 +313,33 @@ impl<H: Desktop> PasteGuard<H> {
         }
     }
 
+    pub fn expected(&self) -> u32 {
+        self.expected
+    }
+
+    /// Ask the worker that owns the popup to claim its original guard at
+    /// publication time. The native owner checks the real sequence first.
+    pub fn remote(expected: u32, direct: bool, claim: impl Fn() -> bool + Send + 'static) -> Self {
+        Self {
+            expected,
+            cancellation: PasteCancellation::default(),
+            origin: Origin::Remote(direct, Box::new(claim)),
+        }
+    }
+
     pub fn is_direct(&self) -> bool {
-        matches!(self.origin, Origin::Direct(_))
+        matches!(self.origin, Origin::Direct(_) | Origin::Remote(true, _))
     }
 
     pub fn check(&self, current: u32) -> Result<()> {
-        if self.expected != current || (current == 0 && !matches!(self.origin, Origin::Popup(_))) {
+        if self.expected != current
+            || (current == 0 && !matches!(self.origin, Origin::Popup(_) | Origin::Remote(false, _)))
+        {
             return Err(Error::Invalid(i18n::copy_changed()));
         }
         let active = match &self.origin {
             Origin::Replay => true,
+            Origin::Remote(_, claim) => claim(),
             Origin::Secret(permitted) => {
                 if !permitted() {
                     return Err(Error::Invalid(i18n::expired()));

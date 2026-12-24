@@ -90,6 +90,13 @@ pub fn is_wayland() -> bool {
 }
 
 impl Linux {
+    /// Only used by the UI worker. The resident process owns the X11 or
+    /// Wayland clipboard connection and advances its synthetic sequence.
+    pub fn mirror_session(sequence: u32, monitoring: bool, tray: bool) {
+        SEQUENCE.store(sequence, Ordering::Release);
+        MONITOR.store(monitoring, Ordering::Release);
+        TRAY.store(tray, Ordering::Release);
+    }
     pub fn check_display() -> Result<()> {
         if !is_wayland() {
             return x11::check_display();

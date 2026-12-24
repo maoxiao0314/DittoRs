@@ -11,5 +11,7 @@ rustflags = ["-C", "force-unwind-tables=no"]
 
 # DittoRs profiles use FTS5. Source imports read ordinary Main/Data tables
 # without invoking auxiliary virtual tables from other applications.
+# JSON transformations use serde_json. Profiles and source queries do not
+# use SQLite JSON functions, dbstat, soundex or loadable extensions.
 [env]
-LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE"
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -DSQLITE_OMIT_JSON -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_SOUNDEX -USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"

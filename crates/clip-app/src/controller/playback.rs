@@ -5,6 +5,7 @@ impl Controller {
     pub(super) fn revoke(&self) {
         self.copy_valid.store(false, Ordering::Release);
         self.media.invalidate();
+        self.daemon.invalidate_media();
     }
 
     pub(super) fn invalidate(&mut self, id: Option<i64>, cx: &mut AsyncApp) {

@@ -102,11 +102,18 @@ impl Store {
             tx.prepare(&format!("SELECT 1 FROM clips WHERE {predicate}"))?
                 .exists(params![id, source.cached(), source.format, source.hash])?
         };
+        if !accepted {
+            return Ok(false);
+        }
+        let image = crate::cjk_index::prepare(&tx, &self.dir)?;
         // Policy or lock state can change while the writer waits on SQLite.
-        if !accepted || !current() {
+        if !current() {
             return Ok(false);
         }
         tx.commit()?;
+        if let Some(image) = image {
+            image.publish(&self.dir);
+        }
         Ok(true)
     }
 }

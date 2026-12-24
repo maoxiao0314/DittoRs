@@ -43,6 +43,18 @@ fn show(
     result
 }
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+static PINS: AtomicUsize = AtomicUsize::new(0);
+pub fn has_pin() -> bool {
+    PINS.load(Ordering::Acquire) != 0
+}
+
+impl Drop for PinOverlayWindow {
+    fn drop(&mut self) {
+        PINS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub async fn pin(
     key: ReplayKey,
     image: Arc<RenderImage>,
@@ -65,6 +77,7 @@ pub async fn pin(
                         }
                         true
                     });
+                    PINS.fetch_add(1, Ordering::AcqRel);
                     PinOverlayWindow {
                         key,
                         image,

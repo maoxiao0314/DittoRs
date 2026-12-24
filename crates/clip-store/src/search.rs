@@ -448,7 +448,7 @@ impl Reader {
         limit: usize,
     ) -> Result<(SearchPlan, usize)> {
         crate::in_read_tx(&self.db, || {
-            if let Some(total) = self.short_count(query)? {
+            if let Some(total) = self.short_count_to(query, offset.saturating_add(limit))? {
                 return Ok((SearchPlan::Like, total.saturating_sub(offset).min(limit)));
             }
             // SQLite can count an entire index without stepping through every row.

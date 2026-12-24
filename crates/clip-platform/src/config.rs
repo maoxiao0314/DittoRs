@@ -177,6 +177,7 @@ schema! {
         height: u32 = Self::DEFAULT_SIZE.1,
         density: Density = Density::Standard,
         show_numbers: bool = true,
+        idle_unload_ui_secs: u64 = 0,
         max_days: u32 = 0,
         max_items: usize = 0,
     }
@@ -494,6 +495,17 @@ mod tests {
         let example = include_str!("../../../docs/windows-config.example.toml");
         assert_eq!(Config::parse(example)?, Config::default());
         assert_eq!(Config::parse("")?, Config::default());
+        Ok(())
+    }
+
+    #[test]
+    fn idle_ui_unload_is_opt_in() -> Result<()> {
+        assert_eq!(Config::parse("")?.idle_unload_ui_secs, 0);
+        assert_eq!(
+            Config::parse("idle_unload_ui_secs=7")?.idle_unload_ui_secs,
+            7
+        );
+        assert!(Config::parse("idle_unload_ui_secs=-1").is_err());
         Ok(())
     }
 

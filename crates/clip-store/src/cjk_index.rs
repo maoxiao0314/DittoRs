@@ -1,12 +1,16 @@
 //! Non-ASCII single scalars and adjacent pairs, confined to each searchable column.
-//! A reader owns its postings. A disposable, authenticated image avoids another full
-//! scan in a short-lived CLI. It holds opaque term IDs and row deltas, never text.
+//! Writers refresh a disposable authenticated image before returning. Readers can
+//! recover from a missing image, a failed publication, or a foreign writer. Only
+//! keyed term identifiers and compressed row deltas are stored outside SQLite.
+mod disk;
+mod update;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
 };
+pub(super) use update::{commit, prepare};
 
 use clip_core::query::{Query, Term};
 use rusqlite::{Connection, types::ValueRef};
@@ -14,6 +18,7 @@ use rusqlite::{Connection, types::ValueRef};
 use crate::{Reader, Result};
 
 const IMAGE: &str = ".short-terms-v2";
+const MAGIC: &[u8; 8] = b"DTST\x02\0\0\0";
 const LIMIT: usize = 4 * 1024 * 1024;
 // Leave room for allocator rounding, temporary IO buffers and the bounded SQL list.
 // Charge both sets of map nodes while converting scalars to opaque IDs.
@@ -24,33 +29,61 @@ const MAX_IDS: usize = 512;
 type Token = [u8; 32];
 type Index = BTreeMap<Token, Posting>;
 
-/// SQLite data_version is local to one connection. The independent image key must
-/// change transactionally, including after external writes and on divergent restores.
-pub(super) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS short_terms (
-            id INTEGER PRIMARY KEY CHECK(id=1), token BLOB NOT NULL
-         );
-         INSERT OR REPLACE INTO short_terms VALUES (1, randomblob(32));
-         CREATE TRIGGER IF NOT EXISTS short_terms_ai AFTER INSERT ON clips BEGIN
-            UPDATE short_terms SET token=randomblob(32);
-         END;
-         CREATE TRIGGER IF NOT EXISTS short_terms_ad AFTER DELETE ON clips BEGIN
-            UPDATE short_terms SET token=randomblob(32);
-         END;
-         CREATE TRIGGER IF NOT EXISTS short_terms_au AFTER UPDATE OF
-            id,preview_text,index_text,ocr_text,file_paths,note,quick_paste_key,source_app ON clips BEGIN
-            UPDATE short_terms SET token=randomblob(32);
-         END;",
+// Keep the Route A token as the transactional revision. Unlike data_version this
+// value is shared across processes and diverges on independent restored copies.
+// The stable, profile-local MAC key never leaves the database.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Snapshot {
+    profile: Token,
+    revision: Token,
+}
+
+fn snapshot(db: &Connection) -> Result<(Snapshot, Option<Token>, bool)> {
+    Ok(db.query_row(
+        "SELECT p.secret, s.token, p.published, p.disabled FROM short_profile p
+         JOIN short_terms s ON s.id=p.id WHERE p.id=1",
+        [],
+        |r| {
+            Ok((
+                Snapshot {
+                    profile: r.get(0)?,
+                    revision: r.get(1)?,
+                },
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        },
+    )?)
+}
+
+pub(super) fn installed(db: &Connection) -> Result<bool> {
+    let complete: bool = db.query_row(
+        "SELECT count(*)=8 FROM sqlite_schema WHERE
+         (type='table' AND name IN ('short_terms','short_profile','short_dirty','short_spill','short_sizes')) OR
+         (type='trigger' AND tbl_name='clips' AND name IN ('short_terms_ai','short_terms_ad','short_terms_au'))",
+        [], |r|r.get(0)
     )?;
+    Ok(complete
+        && db
+            .prepare(
+                "SELECT 1 FROM short_terms s JOIN short_profile p ON s.id=p.id JOIN short_spill d ON s.id=d.id
+         WHERE s.id=1 AND length(s.token)=32 AND length(p.secret)=32
+         AND (d.revision IS NULL OR EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='short_disk'))",
+            )?
+            .exists([])?)
+}
+
+pub(super) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("cjk_index/install.sql"))?;
     Ok(())
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
     revision: Option<i64>,
-    key: Option<Token>,
+    key: Option<Snapshot>,
     index: Option<Index>,
+    disk: Option<Token>,
 }
 
 impl Cache {
@@ -65,24 +98,29 @@ impl Cache {
     fn get(&mut self, db: &Connection, dir: &Path) -> Result<Option<(&Index, Token)>> {
         let revision = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         self.observe(revision);
-        let key: Token =
-            db.query_row("SELECT token FROM short_terms WHERE id=1", [], |r| r.get(0))?;
+        let (key, _, disabled) = snapshot(db)?;
         if self.key != Some(key) {
             self.index = None;
-            let path = dir.join(IMAGE);
-            self.index = if let Some(index) = load(&path, &key) {
-                Some(index)
-            } else {
-                let index = build(db, &key)?;
-                if let Some(map) = &index {
-                    // A read-only profile or a concurrent publisher needs no special handling.
-                    let _ = save(dir, &key, map);
+            self.disk = None;
+            if disabled {
+                if disk::revision(db)? == Some(key.revision) {
+                    self.disk = Some(key.profile);
                 }
-                index
-            };
+            } else {
+                self.index = if let Some(index) = load(&dir.join(IMAGE), &key) {
+                    Some(index)
+                } else {
+                    let index = build(db, &key.profile)?;
+                    if let Some(map) = &index {
+                        // The revision also protects against a late publisher on a different WAL snapshot.
+                        let _ = save(dir, &key, map);
+                    }
+                    index
+                };
+            }
             self.key = Some(key);
         }
-        Ok(self.index.as_ref().map(|index| (index, key)))
+        Ok(self.index.as_ref().map(|index| (index, key.profile)))
     }
 }
 
@@ -186,10 +224,43 @@ impl Posting {
 }
 
 fn build(db: &Connection, key: &Token) -> Result<Option<Index>> {
-    let mut stmt = db.prepare(
-        "SELECT id,search_body,ocr_text,file_paths,note,quick_paste_key,source_app
-         FROM clips ORDER BY id",
-    )?;
+    #[cfg(test)]
+    tests::REBUILDS.update(|n| n + 1);
+    scan(db, key, "FROM clips c ORDER BY c.id", BUDGET)
+}
+
+fn visit(row: &rusqlite::Row<'_>, add: &mut impl FnMut(u64) -> bool) -> Result<bool> {
+    for column in 1..=6 {
+        let field = match row.get_ref(column)? {
+            ValueRef::Null => continue,
+            ValueRef::Text(text) => text,
+            _ => return Ok(false),
+        };
+        let Ok(text) = std::str::from_utf8(field) else {
+            return Ok(false);
+        };
+        let mut previous = None;
+        // SQLite LIKE stops at embedded NUL. A pair must not span two fields.
+        for c in text.chars().take_while(|&c| c != '\0') {
+            if !c.is_ascii() && !add(gram(c, '\0')) {
+                return Ok(false);
+            }
+            if let Some(p) = previous
+                && (!c.is_ascii() || !char::is_ascii(&p))
+                && !add(gram(p, c))
+            {
+                return Ok(false);
+            }
+            previous = Some(c);
+        }
+    }
+    Ok(true)
+}
+
+fn scan(db: &Connection, key: &Token, source: &str, budget: usize) -> Result<Option<Index>> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT c.id,search_body,ocr_text,file_paths,note,quick_paste_key,source_app {source}"
+    ))?;
     let mut rows = stmt.query([])?;
     let mut postings = BTreeMap::<u64, Posting>::new();
     let mut bytes = 0;
@@ -203,31 +274,10 @@ fn build(db: &Connection, key: &Token) -> Result<Option<Index>> {
                 Posting::default()
             });
             bytes += list.push(id);
-            bytes <= BUDGET
+            bytes <= budget
         };
-        for column in 1..=6 {
-            let field = match row.get_ref(column)? {
-                ValueRef::Null => continue,
-                ValueRef::Text(text) => text,
-                _ => return Ok(None),
-            };
-            let Ok(text) = std::str::from_utf8(field) else {
-                return Ok(None);
-            };
-            let mut previous = None;
-            // SQLite LIKE stops at embedded NUL. A pair must not span two fields.
-            for c in text.chars().take_while(|&c| c != '\0') {
-                if !c.is_ascii() && !add(gram(c, '\0')) {
-                    return Ok(None);
-                }
-                if let Some(p) = previous
-                    && (!c.is_ascii() || !char::is_ascii(&p))
-                    && !add(gram(p, c))
-                {
-                    return Ok(None);
-                }
-                previous = Some(c);
-            }
+        if !visit(row, &mut add)? {
+            return Ok(None);
         }
     }
     let mut index = Index::new();
@@ -239,19 +289,21 @@ fn build(db: &Connection, key: &Token) -> Result<Option<Index>> {
     Ok(Some(index))
 }
 
-// Only the randomly rotated SQLite key can authenticate an image for this snapshot.
 // Stream entries to avoid retaining another copy of the index in memory.
-fn save(dir: &Path, key: &Token, index: &Index) -> io::Result<()> {
+fn save(dir: &Path, key: &Snapshot, index: &Index) -> io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut out = BufWriter::new(&mut tmp);
-    let mut mac = blake3::Hasher::new_keyed(key);
+    let mut mac = blake3::Hasher::new_keyed(&key.profile);
     let mut append = |bytes: &[u8]| -> io::Result<()> {
         mac.update(bytes);
         out.write_all(bytes)
     };
+    append(MAGIC)?;
+    append(&key.revision)?;
     append(&(index.len() as u32).to_le_bytes())?;
     for (term, list) in index {
         append(term)?;
+        append(&list.last.to_le_bytes())?;
         append(&list.count.to_le_bytes())?;
         append(&(list.deltas.len() as u32).to_le_bytes())?;
         append(&list.deltas)?;
@@ -263,18 +315,25 @@ fn save(dir: &Path, key: &Token, index: &Index) -> io::Result<()> {
     Ok(())
 }
 
-fn load(path: &Path, key: &Token) -> Option<Index> {
+fn load(path: &Path, key: &Snapshot) -> Option<Index> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > LIMIT as u64 {
         return None;
     }
     let mut input = BufReader::new(File::open(path).ok()?);
-    let mut mac = blake3::Hasher::new_keyed(key);
+    let mut mac = blake3::Hasher::new_keyed(&key.profile);
     let mut read = |buf: &mut [u8]| {
         input.read_exact(buf).ok()?;
         mac.update(buf);
         Some(())
     };
+    let mut magic = [0; 8];
+    let mut revision = [0; 32];
+    read(&mut magic)?;
+    read(&mut revision)?;
+    if magic != *MAGIC || revision != key.revision {
+        return None;
+    }
     let mut number = [0; 4];
     read(&mut number)?;
     let len = u32::from_le_bytes(number) as usize;
@@ -283,6 +342,8 @@ fn load(path: &Path, key: &Token) -> Option<Index> {
     for _ in 0..len {
         let mut term = [0; 32];
         read(&mut term)?;
+        read(&mut number)?;
+        let last = u32::from_le_bytes(number);
         read(&mut number)?;
         let count = u32::from_le_bytes(number);
         read(&mut number)?;
@@ -293,6 +354,7 @@ fn load(path: &Path, key: &Token) -> Option<Index> {
         map.insert(
             term,
             Posting {
+                last,
                 count,
                 deltas,
                 ..Posting::default()
@@ -301,6 +363,9 @@ fn load(path: &Path, key: &Token) -> Option<Index> {
     }
     let mut tag = [0; 32];
     input.read_exact(&mut tag).ok()?;
+    if input.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
     (mac.finalize() == blake3::Hash::from_bytes(tag) && map.len() == len).then_some(map)
 }
 
@@ -308,6 +373,10 @@ impl Reader {
     /// The index includes all six columns. A lone unqualified literal is exact and
     /// needs no SQL ranking or materialization for its count.
     pub(super) fn short_count(&self, query: &Query) -> Result<Option<usize>> {
+        self.short_count_to(query, usize::MAX)
+    }
+
+    pub(super) fn short_count_to(&self, query: &Query, end: usize) -> Result<Option<usize>> {
         let [literal @ Term::Text(_)] = query.terms.as_slice() else {
             return Ok(None);
         };
@@ -319,7 +388,10 @@ impl Reader {
         };
         let mut cache = self.cjk.borrow_mut();
         let Some((index, key)) = cache.get(&self.db, dir)? else {
-            return Ok(None);
+            return match cache.disk {
+                Some(key) => disk::count(&self.db, &key, code, end),
+                None => Ok(None),
+            };
         };
         Ok(Some(
             index
@@ -340,7 +412,10 @@ impl Reader {
         };
         let mut cache = self.cjk.borrow_mut();
         let Some((index, key)) = cache.get(&self.db, dir)? else {
-            return Ok(None);
+            return match cache.disk {
+                Some(key) => disk::candidates(&self.db, &key, codes),
+                None => Ok(None),
+            };
         };
         let mut lists = Vec::new();
         for code in codes {
@@ -375,239 +450,4 @@ impl Reader {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Scope, Store};
-
-    #[test]
-    fn indexed_pages_and_totals_agree_with_like_under_every_filter() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path())?;
-        store.db.execute_batch(
-            "INSERT INTO groups(id,name,created_at_ms) VALUES (1,'研发组',0),(2,'文档组',0);
-             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<127)
-             INSERT INTO clips(content_hash,primary_kind,group_id,created_at_ms,last_used_at_ms,
-               is_sticky,sticky_order,dont_auto_delete,preview_text,index_text,ocr_text,file_paths,note,
-               quick_paste_key,source_app)
-             SELECT 'hash',CASE WHEN x%5=0 THEN 'image' ELSE 'text' END, 1+x%2, x, x%9,
-                x%2,x%7,x%3=0,
-                CASE x%3 WHEN 0 THEN 'fn 中文测试' WHEN 1 THEN 'https://example.com/文组' ELSE '中%文_!' END,
-                CASE WHEN x%8=0 THEN '分离标题 甲A' END,
-                CASE WHEN x%4=0 THEN '中文' WHEN x%4=1 THEN '甲' || char(0) || '乙' ELSE '' END,
-                CASE WHEN x%9=0 THEN '文_.txt' ELSE '' END,
-                CASE WHEN x%7=1 THEN '黄甲' ELSE '乙' END,
-                CASE WHEN x%11=0 THEN '中A' END,CASE WHEN x%3=1 THEN '文档' ELSE 'Code.exe' END
-             FROM n",
-        )?;
-        let fast = store.reader()?;
-        let reference = store.reader()?;
-        // Pin the slow reader to the exact over-budget code path for this snapshot.
-        let warm = Query::parse("中文").unwrap();
-        assert!(reference.short_count(&warm)?.is_some());
-        reference.cjk.borrow_mut().index = None;
-        assert!(reference.short_count(&warm)?.is_none());
-        for text in [
-            "中文",
-            "甲",
-            "文_",
-            "中%",
-            "中a",
-            "甲A",
-            "甲乙",
-            "中文 乙",
-            "中 甲",
-            "中 文组",
-            "中文 pin:true",
-            "中文 keep:true",
-            "中文 type:img",
-            "中文 type:code",
-            "文 type:link",
-            "中文 group:组",
-            "文 group:研发",
-            "文 app:code",
-            "app:文档",
-            "ocr:中文",
-            "alias:中a",
-            "note:黄甲",
-            "file:文_",
-            "文 note:乙 pin:false",
-            "中文测试 乙",
-            "文 \"%\"",
-            "文 _",
-        ] {
-            let q = Query::parse(text).unwrap();
-            for scope in [
-                Scope::default(),
-                Scope {
-                    group: Some(1),
-                    alias: None,
-                },
-                Scope {
-                    group: None,
-                    alias: Some("中a".into()),
-                },
-            ] {
-                assert_eq!(
-                    fast.count_in(&q, &scope)?,
-                    reference.count_in(&q, &scope)?,
-                    "{text} {scope:?}"
-                );
-                for offset in [0, 2, 16, 126] {
-                    assert_eq!(
-                        fast.ids_in(&q, &scope, offset, 4)?,
-                        reference.ids_in(&q, &scope, offset, 4)?,
-                        "{text} {scope:?}@{offset}"
-                    );
-                    if scope == Scope::default() {
-                        assert_eq!(
-                            fast.count_page(&q, offset, 4)?,
-                            reference.count_page(&q, offset, 4)?,
-                            "{text}@{offset}"
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn mutation_token_and_wal_snapshot_stay_in_sync() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path())?;
-        let query = Query::parse("中").unwrap();
-        let reader = store.reader()?;
-        let count = || reader.count_in(&query, &Scope::default());
-        assert_eq!(count()?, 0);
-        store.db.execute_batch("INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text) VALUES ('a','text',0,0,'中')")?;
-        assert_eq!(count()?, 1);
-        let writer = Connection::open(dir.path().join("history.db"))?;
-        writer.execute_batch("BEGIN; UPDATE clips SET preview_text='别'; ROLLBACK;")?;
-        assert_eq!(count()?, 1);
-        let tx = reader.db.unchecked_transaction()?;
-        assert_eq!(count()?, 1);
-        writer.execute_batch("UPDATE clips SET preview_text='别'")?;
-        assert_eq!(count()?, 1);
-        tx.commit()?;
-        assert_eq!(count()?, 0);
-        for column in [
-            "index_text",
-            "note",
-            "ocr_text",
-            "quick_paste_key",
-            "source_app",
-            "file_paths",
-        ] {
-            writer.execute(&format!("UPDATE clips SET {column}='中'"), [])?;
-            assert_eq!(count()?, 1, "{column}");
-            writer.execute(&format!("UPDATE clips SET {column}=''"), [])?;
-            assert_eq!(count()?, 0, "{column}");
-        }
-        writer.execute_batch("UPDATE clips SET note='中'; DELETE FROM clips;")?;
-        assert_eq!(count()?, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn warm_image_rejects_corruption_and_foreign_profiles() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let other = tempfile::tempdir()?;
-        let source = Store::open(dir.path())?;
-        let empty = Store::open(other.path())?;
-        let query = Query::parse("可见").unwrap();
-        source.db.execute_batch("INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text) VALUES ('a','text',0,0,'可见')")?;
-        assert_eq!(source.reader()?.short_count(&query)?, Some(1));
-        let path = dir.path().join(IMAGE);
-        let mut image = fs::read(&path)?;
-        assert!(
-            !image
-                .windows("可见".len())
-                .any(|window| window == "可见".as_bytes())
-        );
-        fs::write(other.path().join(IMAGE), &image)?;
-        assert_eq!(empty.reader()?.short_count(&query)?, Some(0));
-        image[4] ^= 1;
-        fs::write(&path, image)?;
-        assert_eq!(source.reader()?.short_count(&query)?, Some(1));
-        fs::write(&path, u32::MAX.to_le_bytes())?;
-        assert_eq!(source.reader()?.short_count(&query)?, Some(1));
-        assert_eq!(
-            source.reader()?.ids_in(&query, &Scope::default(), 0, 1)?,
-            [1]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_ids_and_high_cardinality_keep_sqlite_semantics() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let store = Store::open(dir.path())?;
-        let query = Query::parse("中").unwrap();
-        store.db.execute_batch("INSERT INTO clips(id,content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text) VALUES (4294967297,'a','text',0,0,'中')")?;
-        let reader = store.reader()?;
-        assert_eq!(reader.short_count(&query)?, None);
-        assert_eq!(
-            reader.ids_in(&query, &Scope::default(), 0, 1)?,
-            [4294967297]
-        );
-        let value: String = (0x4e00..0x8200).filter_map(char::from_u32).collect();
-        store
-            .db
-            .execute("UPDATE clips SET id=1, preview_text=?", [value])?;
-        assert_eq!(reader.short_count(&query)?, None);
-        assert_eq!(reader.count_in(&query, &Scope::default())?, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn positive_deltas_and_repeated_strides_round_trip() {
-        let mut ids = (1..=800)
-            .chain((900..=10_000).step_by(137))
-            .collect::<Vec<u32>>();
-        ids.extend([
-            10_002,
-            10_003,
-            10_004,
-            10_005,
-            100_000_000,
-            200_000_000,
-            u32::MAX,
-        ]);
-        let mut list = Posting::default();
-        for &id in &ids {
-            list.push(id);
-            list.push(id);
-        }
-        assert_eq!(list.count as usize, ids.len());
-        assert!(list.ids().eq(ids));
-        assert!(list.deltas.len() < 64);
-    }
-
-    #[test]
-    fn hundred_thousand_rows_fit_budget_with_spare_capacity() -> Result<()> {
-        let db = Connection::open_in_memory()?;
-        db.execute_batch(
-            "CREATE TABLE clips (id INTEGER PRIMARY KEY, search_body TEXT, ocr_text TEXT, file_paths TEXT, note TEXT, quick_paste_key TEXT, source_app TEXT);
-             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)
-             INSERT INTO clips SELECT x,
-             (CASE x%4 WHEN 0 THEN '剪贴板中文检索测试' WHEN 1 THEN 'SQLite 全文搜索文档' WHEN 2 THEN '季度报表与项目预算' ELSE 'cargo build --release' END) || ' #' || x || ' · 123456789',
-             CASE WHEN x%7=0 THEN '截图识别 编译报错 '||x ELSE '' END,
-             CASE WHEN x%5=0 THEN 'C:\\项目\\src\\模块'||x||'.rs' ELSE '' END,
-             CASE WHEN x%11=0 THEN '待复核' ELSE '' END,
-             CASE WHEN x%11=0 THEN 'bench-'||x END,'Code.exe'
-             FROM n",
-        )?;
-        let key = [1; 32];
-        let map = build(&db, &key)?.unwrap();
-        let charge: usize = map.values().map(|p| p.deltas.capacity() + ENTRY).sum();
-        eprintln!(
-            "100k rows: {} indexed grams, {charge} bytes charged including capacity + map allowance",
-            map.len()
-        );
-        assert!(charge <= BUDGET);
-        let list = &map[&token(&key, gram('中', '文'))];
-        assert_eq!(list.count, 25000);
-        assert!(list.ids().eq((4..=100000).step_by(4)));
-        Ok(())
-    }
-}
+mod tests;

@@ -9,18 +9,18 @@ use std::{
 };
 
 #[cfg(windows)]
-use crate::native::broker::Endpoint;
+pub(crate) use crate::native::broker::Endpoint;
 
 #[cfg(unix)]
-struct Endpoint {
-    path: std::path::PathBuf,
+pub(crate) struct Endpoint {
+    pub(crate) path: std::path::PathBuf,
     listener: std::os::unix::net::UnixListener,
     _dir: tempfile::TempDir,
 }
 
 #[cfg(unix)]
 impl Endpoint {
-    fn bind() -> io::Result<Self> {
+    pub(crate) fn bind() -> io::Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
         let dir = tempfile::Builder::new()
             .prefix("dtr-")
@@ -50,7 +50,7 @@ impl Endpoint {
     }
 }
 
-fn accept(endpoint: &Endpoint, child: &mut Child) -> io::Result<Stream> {
+pub(crate) fn accept(endpoint: &Endpoint, child: &mut Child) -> io::Result<Stream> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
         if child.try_wait()?.is_some() {

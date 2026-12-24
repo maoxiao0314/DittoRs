@@ -13,9 +13,11 @@ use crate::{Host, Message, i18n::settings as t};
 
 #[derive(Clone)]
 pub struct Paths {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     pub current: PathBuf,
-    explicit: Option<PathBuf>,
+    pub(crate) explicit: Option<PathBuf>,
+    pub daemon: bool,
+    pub(crate) owner_pid: u32,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub show: Option<bool>,
 }
@@ -23,39 +25,36 @@ pub struct Paths {
 impl Paths {
     pub fn open() -> Result<Self> {
         let mut args = env::args_os().skip(1).peekable();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let launch = |arg: &std::ffi::OsString| match arg.to_str() {
-            Some("--show") => Some(false),
-            Some("--toggle") => Some(true),
-            _ => None,
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let mut show = args.peek().and_then(launch);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if show.is_some() {
+        let mut daemon = false;
+        let mut directory = None;
+        #[cfg(unix)]
+        let mut show = None;
+        while let Some(arg) = args.peek() {
+            match arg.to_str() {
+                Some("--daemon") if !daemon => daemon = true,
+                Some("--data-dir") if directory.is_none() => {
+                    args.next();
+                    directory = Some(PathBuf::from(
+                        args.next().ok_or(Error::Invalid(t::missing_dir()))?,
+                    ));
+                    continue;
+                }
+                #[cfg(unix)]
+                Some(mode @ ("--show" | "--toggle")) if show.is_none() => {
+                    show = Some(mode == "--toggle")
+                }
+                _ => break,
+            }
             args.next();
         }
-        let explicit = if args.peek().is_some_and(|arg| arg == "--data-dir") {
-            args.next();
-            Some(PathBuf::from(
-                args.next().ok_or(Error::Invalid(t::missing_dir()))?,
-            ))
-        } else {
-            profile::configured_root()
-        }
-        .map(std::path::absolute)
-        .transpose()?;
+        let explicit = directory
+            .or_else(profile::configured_root)
+            .map(std::path::absolute)
+            .transpose()?;
         let root = match &explicit {
             Some(root) => root.clone(),
             None => profile::default_root()?,
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if show.is_none()
-            && let Some(mode) = args.peek().and_then(launch)
-        {
-            args.next();
-            show = Some(mode);
-        }
         if let Some(action) = args.next() {
             let invalid = Error::Invalid(t::invalid_restore());
             if action != "--after-restore" {
@@ -72,6 +71,8 @@ impl Paths {
         let current = profile::active(&root)?;
         Ok(Self {
             root,
+            daemon,
+            owner_pid: process::id(),
             current,
             explicit,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -83,11 +84,14 @@ impl Paths {
         let staged = profile::stage(&self.root, file)?;
         Config::parse(&fs::read_to_string(staged.path().join("config.toml"))?)?;
         let mut next = process::Command::new(env::current_exe()?);
+        if self.daemon {
+            next.arg("--daemon");
+        }
         if let Some(path) = &self.explicit {
             next.arg("--data-dir").arg(path);
         }
         next.arg("--after-restore")
-            .arg(process::id().to_string())
+            .arg(self.owner_pid.to_string())
             .arg(
                 staged
                     .path()

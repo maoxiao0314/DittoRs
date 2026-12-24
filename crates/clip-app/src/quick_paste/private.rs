@@ -223,6 +223,10 @@ impl QuickPasteWindow {
             && permit.valid()
     }
 
+    pub fn accepts_selected(&self, permit: &Permit, id: i64) -> bool {
+        self.accepts(permit) && self.private.state.ids.get(self.private.cursor) == Some(&id)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn hidden_secrets(&mut self, state: State) {
         self.private.receive(state);

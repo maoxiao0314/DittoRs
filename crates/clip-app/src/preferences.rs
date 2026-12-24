@@ -127,7 +127,7 @@ fn edit_rule(doc: &mut DocumentMut, app: &str, change: &Change) -> Result<()> {
 }
 
 impl Change {
-    fn edit(self, text: &str) -> Result<String> {
+    pub(crate) fn edit(self, text: &str) -> Result<String> {
         let mut doc = text
             .parse::<DocumentMut>()
             .map_err(|_| Error::Invalid(t::malformed_config()))?;
@@ -177,6 +177,7 @@ impl Change {
         Ok(doc.to_string())
     }
 
+    #[cfg(test)]
     pub fn save(
         self,
         path: &Path,
@@ -184,27 +185,38 @@ impl Change {
         active: &Config,
         apply: &impl Fn(Config) -> clip_platform::Result<()>,
     ) -> Result<(Config, String)> {
-        let next = self.edit(source)?;
-        let config = Config::parse(&next)?;
-        let mut staged =
-            NamedTempFile::new_in(path.parent().ok_or(Error::Invalid(t::invalid_config()))?)?;
-        staged.write_all(next.as_bytes())?;
-        staged.as_file().sync_all()?;
-        // Register the new hotkeys before publishing the file. A conflict leaves the original intact.
-        apply(config.clone())?;
-        let publish = || -> io::Result<()> {
-            if fs::read_to_string(path)? != source {
-                return Err(io::Error::other(t::external_edit()));
-            }
-            staged.persist(path)?;
-            Ok(())
-        };
-        if let Err(error) = publish() {
-            apply(active.clone())?;
-            return Err(error.into());
-        }
-        Ok((config, next))
+        save(path, source, self.edit(source)?, active, apply)
     }
+}
+
+/// The profile owner applies local edits and worker proposals through the
+/// same validation, registration and publication transaction.
+pub(crate) fn save(
+    path: &Path,
+    source: &str,
+    next: String,
+    active: &Config,
+    apply: &impl Fn(Config) -> clip_platform::Result<()>,
+) -> Result<(Config, String)> {
+    let config = Config::parse(&next)?;
+    let mut staged =
+        NamedTempFile::new_in(path.parent().ok_or(Error::Invalid(t::invalid_config()))?)?;
+    staged.write_all(next.as_bytes())?;
+    staged.as_file().sync_all()?;
+    // Register the new hotkeys before publishing the file. A conflict leaves the original intact.
+    apply(config.clone())?;
+    let publish = || -> io::Result<()> {
+        if fs::read_to_string(path)? != source {
+            return Err(io::Error::other(t::external_edit()));
+        }
+        staged.persist(path)?;
+        Ok(())
+    };
+    if let Err(error) = publish() {
+        apply(active.clone())?;
+        return Err(error.into());
+    }
+    Ok((config, next))
 }
 
 #[cfg(test)]
