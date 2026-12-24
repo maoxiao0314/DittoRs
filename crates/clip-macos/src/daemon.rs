@@ -1,8 +1,8 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -12,7 +12,10 @@ use std::{
 use clip_core::{model::ClipItem, privacy};
 use clip_platform::{
     Captured, Clipboard, ClipboardCopy, Config, Error, Foreground, Hotkey, PasteGuard, PasteMode,
-    PasteOutcome, Permit as _, Result, Status, unix::Instance,
+    PasteOutcome, Permit as _, Result, Status,
+    engine::{CaptureGate, CapturePermit, Engine, OsEffect, OsEvent},
+    execute_paste,
+    unix::Instance,
 };
 use futures_lite::{StreamExt, future};
 
@@ -25,55 +28,74 @@ const POLL: Duration = Duration::from_millis(180);
 type Capture = Box<dyn Fn(Captured<MacOS>) -> bool + Send>;
 type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
 
-#[derive(Default)]
-struct Gate {
-    paused: AtomicBool,
-    locked: AtomicBool,
-    stopping: AtomicBool,
-    epoch: AtomicU64,
-    sequence: AtomicU32,
-    config: RwLock<Arc<Config>>,
-}
-
-pub struct Permit {
-    gate: Arc<Gate>,
-    epoch: u64,
-}
-
-impl clip_platform::Permit for Permit {
-    fn is_current(&self) -> bool {
-        self.epoch == self.gate.epoch.load(Ordering::Acquire)
-            && !self.gate.paused.load(Ordering::Acquire)
-            && !self.gate.locked.load(Ordering::Acquire)
+// Wipe guarded payloads even when the queue disconnects before running the task.
+struct PendingCopy(ClipboardCopy);
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        if let ClipboardCopy::Guarded(item, _) = &mut self.0 {
+            privacy::wipe(item);
+        }
     }
+}
+
+struct Gate {
+    capture: CaptureGate,
+    engine: Mutex<Engine>,
+    clock: Instant,
+    stopping: AtomicBool,
 }
 
 impl Gate {
-    fn permit(self: &Arc<Self>) -> Permit {
-        Permit {
-            gate: self.clone(),
-            epoch: self.epoch.load(Ordering::Acquire),
+    fn new(config: Config, initial: u32) -> Self {
+        let capture = CaptureGate::new(config);
+        let mut engine = Engine::new(capture.clone());
+        engine.reads.accepted(initial);
+        Self {
+            capture,
+            engine: Mutex::new(engine),
+            clock: Instant::now(),
+            stopping: AtomicBool::new(false),
         }
     }
-    fn invalidate(&self) {
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+
+    fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(|p| p.into_inner())
     }
-    pub(crate) fn set_locked(&self, locked: bool) {
-        self.sequence
-            .store(pasteboard::sequence(), Ordering::Release);
-        self.locked.store(locked, Ordering::Release);
-        self.invalidate();
+
+    fn set_locked(&self, locked: bool) {
+        // On unlock, skip any clipboard contents from the locked interval. Never
+        // hold the engine lock across an XPC call to the pasteboard server.
+        let baseline = (!locked).then(pasteboard::sequence);
+        let mut engine = self.engine();
+        if let Some(sequence) = baseline {
+            engine.reads.accepted(sequence);
+        }
+        engine.handle(self.clock.elapsed(), OsEvent::SessionLocked(locked));
     }
-    fn config(&self) -> Result<Arc<Config>> {
-        self.config
-            .read()
-            .map(|config| config.clone())
-            .map_err(|_| Error::Stopped)
-    }
-    fn changed(&self, sequence: u32) -> bool {
-        self.sequence.swap(sequence, Ordering::AcqRel) != sequence
-            && !self.paused.load(Ordering::Acquire)
-            && !self.locked.load(Ordering::Acquire)
+
+    fn changed(&self, sequence: u32, generation: u32) -> bool {
+        let mut engine = self.engine();
+        // The general pasteboard starts at zero before the first publication.
+        if sequence == 0 && engine.reads.last == Some(0) {
+            return false;
+        }
+        let now = self.clock.elapsed();
+        let effects = engine.handle(
+            now,
+            OsEvent::Changed {
+                sequence,
+                generation,
+            },
+        );
+        if effects
+            .iter()
+            .any(|e| matches!(e, OsEffect::ReadClipboard { .. }))
+        {
+            // Consume each poll once, including a rejected or private selection.
+            engine.reads.accepted(sequence);
+            return true;
+        }
+        false
     }
 }
 
@@ -109,19 +131,25 @@ impl Worker {
     }
 
     fn poll(&self) -> Result<()> {
-        if self.gate.paused.load(Ordering::Acquire) || self.gate.locked.load(Ordering::Acquire) {
+        let Some((generation, config)) = self.gate.capture.snapshot() else {
             return Ok(());
-        }
+        };
         let sequence = pasteboard::sequence();
-        if !self.gate.changed(sequence) {
+        if !self.gate.changed(sequence, generation) {
             return Ok(());
         }
-        let permit = self.gate.permit();
-        let config = self.gate.config()?;
+        let Some(permit) = self
+            .gate
+            .capture
+            .reserve(config.policy.max_total_bytes, generation)
+        else {
+            self.gate.engine().reads.failed = true;
+            return self.send(Event::Ignored("capture_backpressure"));
+        };
         let source = Target::snapshot()?;
         if config.policy.capture_delay(source.app(), &[]).is_none() {
             self.send(Event::Ignored("source_policy"))
-        } else if let Some(item) = pasteboard::capture(&config, source.app(), sequence)? {
+        } else if let Some(item) = pasteboard::capture(&config, source.app(), sequence, &permit)? {
             self.deliver(item, sequence, permit, &config)
         } else {
             self.send(Event::Ignored("private_or_unsupported"))
@@ -136,33 +164,25 @@ impl Worker {
         &self,
         item: ClipItem,
         sequence: u32,
-        permit: Permit,
+        mut permit: CapturePermit,
         config: &Config,
     ) -> Result<()> {
-        let classified = privacy::classify(Box::new(item), config.sensitive_policy);
-        if !permit.is_current() {
-            if let Ok(mut item) = classified {
-                privacy::wipe(&mut item);
-            }
-            return Ok(());
+        permit.shrink(item.formats.iter().map(|format| format.data.len()).sum());
+        if permit.is_oversize() {
+            self.send(Event::CaptureOversize)?;
         }
-        let saved = match (&self.capture, classified) {
-            (Some(save), Ok(item)) => save(Captured::Regular(
-                item,
-                config.policy.max_total_bytes,
-                permit,
-            )),
-            (Some(save), Err(Some(secret))) => save(Captured::Sensitive(secret, permit)),
-            (None, Ok(item)) => {
-                return self.send(Event::Captured {
-                    sequence,
-                    item,
-                    permit,
-                });
-            }
-            (_, Err(_)) => return self.send(Event::Ignored("credential_policy")),
+        let snapshot = clip_platform::CaptureSnapshot {
+            item: Box::new(item),
+            permit,
+            sequence,
+            max_total_bytes: config.policy.max_total_bytes,
+            policy: config.sensitive_policy,
         };
-        if saved { Ok(()) } else { Err(Error::Stopped) }
+        if snapshot.deliver(&self.capture, &self.events, || false, "credential_policy") {
+            Ok(())
+        } else {
+            Err(Error::Stopped)
+        }
     }
 
     fn write(
@@ -171,7 +191,11 @@ impl Worker {
         authorize: impl FnOnce(u32) -> Result<()>,
     ) -> Result<u32> {
         let sequence = pasteboard::write(content, authorize)?;
-        self.gate.sequence.store(sequence, Ordering::Release);
+        let mut engine = self.gate.engine();
+        engine
+            .writes
+            .record(self.gate.clock.elapsed(), sequence, None);
+        engine.reads.accepted(sequence);
         Ok(sequence)
     }
 }
@@ -181,11 +205,12 @@ pub struct Controls {
     gate: Arc<Gate>,
     events: Sender<Event>,
     work: Sender<Option<Task>>,
+    registry: Arc<hotkeys::Registry>,
 }
 
 impl Controls {
     pub fn refresh_menu(&self) {
-        hotkeys::refresh(self.gate.paused.load(Ordering::Acquire));
+        hotkeys::refresh(self.gate.capture.paused());
     }
     fn submit(&self, task: impl FnOnce(&Worker) -> Result<()> + Send + 'static) -> Result<()> {
         self.work
@@ -197,26 +222,27 @@ impl Controls {
 impl clip_platform::Controls for Controls {
     fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
         if let Some(key) = key {
-            self.gate.config()?.keymap.check(key)?;
+            self.gate.capture.config().keymap.check(key)?;
         }
-        hotkeys::bind(id, key)
+        self.registry.bind(id, key)
     }
     fn reload(&self, config: Config) -> Result<()> {
-        hotkeys::reload(&config)?;
-        let mut current = self.gate.config.write().map_err(|_| Error::Stopped)?;
-        if current.policy != config.policy || current.sensitive_policy != config.sensitive_policy {
-            self.gate.invalidate();
-        }
-        *current = Arc::new(config);
+        self.registry.reload(&config)?;
+        self.gate
+            .engine()
+            .handle(self.gate.clock.elapsed(), OsEvent::Reload(Box::new(config)));
         Ok(())
     }
     fn toggle_pause(&self) {
-        // A copy made while paused must not be picked up by the next poll after resume.
-        self.gate
-            .sequence
-            .store(pasteboard::sequence(), Ordering::Release);
-        let paused = !self.gate.paused.fetch_xor(true, Ordering::AcqRel);
-        self.gate.invalidate();
+        let baseline = (!self.gate.capture.locked()).then(pasteboard::sequence);
+        let paused = {
+            let mut engine = self.gate.engine();
+            if let Some(sequence) = baseline {
+                engine.reads.accepted(sequence);
+            }
+            engine.handle(self.gate.clock.elapsed(), OsEvent::TogglePause);
+            engine.gate.paused()
+        };
         let _ = self.events.send(Event::Paused(paused));
         self.refresh_menu();
     }
@@ -243,17 +269,16 @@ impl Daemon {
     ) -> Result<Self> {
         let (tx, events) = mpsc::channel();
         let (work, rx) = mpsc::channel();
-        let initial = pasteboard::sequence();
-        let gate = Arc::new(Gate {
-            sequence: AtomicU32::new(initial),
-            config: RwLock::new(Arc::new(config.clone())),
-            ..Gate::default()
-        });
+        let gate = Arc::new(Gate::new(config.clone(), pasteboard::sequence()));
+        let registry = Arc::new(hotkeys::Registry::default());
         let lock_gate = gate.clone();
-        let (registration, status) =
-            hotkeys::Registration::start(&config, tx.clone(), instance.is_some(), move |locked| {
-                lock_gate.set_locked(locked)
-            })?;
+        let (registration, status) = hotkeys::Registration::start(
+            &registry,
+            &config,
+            tx.clone(),
+            instance.is_some(),
+            move |locked| lock_gate.set_locked(locked),
+        )?;
         if let Some(owner) = &mut instance {
             owner.listen(tx.clone())?;
         }
@@ -271,6 +296,7 @@ impl Daemon {
                 gate,
                 events: tx,
                 work,
+                registry,
             },
             events: Some(events),
             signals: None,
@@ -300,26 +326,36 @@ impl Clipboard<MacOS> for Daemon {
         self.events.take().ok_or(Error::Stopped)
     }
     fn invalidate_captures(&self) {
-        self.controls.gate.invalidate();
+        self.controls.gate.capture.invalidate();
     }
     fn after_captures(
         &self,
         submit: impl FnOnce(Result<()>) -> bool + Send + 'static,
     ) -> Result<()> {
         self.controls.submit(move |w| {
-            if !submit(w.poll()) {
+            let result = w.poll().and_then(|()| {
+                if w.gate.engine().reads.blocked() {
+                    Err(Error::ClipboardChanged)
+                } else {
+                    Ok(())
+                }
+            });
+            if !submit(result) {
                 w.send(Event::Stopped)?;
             }
             Ok(())
         })
     }
     fn drop_files(&self, paths: Vec<PathBuf>) -> Result<()> {
-        let permit = self.controls.gate.permit();
-        if !permit.is_current() {
-            return Err(Error::Busy);
-        }
+        let gate = &self.controls.gate.capture;
+        let (generation, config) = gate.snapshot().ok_or(Error::Busy)?;
+        let permit = gate
+            .reserve(config.policy.max_total_bytes, generation)
+            .ok_or(Error::Busy)?;
         self.controls.submit(move |w| {
-            let config = w.gate.config()?;
+            if !permit.is_current() {
+                return Ok(());
+            }
             w.deliver(
                 pasteboard::dropped(paths, &config)?,
                 pasteboard::sequence(),
@@ -329,37 +365,28 @@ impl Clipboard<MacOS> for Daemon {
         })
     }
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
+        let content = PendingCopy(content);
+        let epoch = self.controls.gate.capture.revision();
         let expected = pasteboard::sequence();
-        let epoch = self.controls.gate.epoch.load(Ordering::Acquire);
         self.controls.submit(move |w| {
-            let authorize = |current: u32, check: Option<&dyn Fn() -> bool>| {
+            let authorize = |current: u32, check: Option<&(dyn Fn() -> bool + Send)>| {
                 if current == 0
                     || current != expected
-                    || (check.is_some() && epoch != w.gate.epoch.load(Ordering::Acquire))
+                    || w.gate.stopping.load(Ordering::Acquire)
+                    || w.gate.capture.locked()
+                    || (check.is_some() && epoch != w.gate.capture.revision())
                     || check.is_some_and(|c| !c())
                 {
                     return Err(Error::ClipboardChanged);
                 }
                 Ok(())
             };
-            match content {
-                ClipboardCopy::Secret(text, check) => w
-                    .write(Content::Secret(&text), |current| {
-                        authorize(current, Some(&*check))
-                    })?,
-                ClipboardCopy::Guarded(mut item, check) => {
-                    let res = w.write(Content::Clip(&item, false), |current| {
-                        authorize(current, Some(&*check))
-                    });
-                    privacy::wipe(&mut item);
-                    res?;
-                }
-                ClipboardCopy::Item(item) => {
-                    w.write(Content::Clip(&item, false), |current| {
-                        authorize(current, None)
-                    })?;
-                }
+            let (data, check) = match &content.0 {
+                ClipboardCopy::Secret(text, check) => (Content::Secret(text), Some(&**check)),
+                ClipboardCopy::Guarded(item, check) => (Content::Clip(item, false), Some(&**check)),
+                ClipboardCopy::Item(item) => (Content::Clip(item, false), None),
             };
+            w.write(data, |current| authorize(current, check))?;
             w.send(Event::Copied)
         })
     }
@@ -371,25 +398,36 @@ impl Clipboard<MacOS> for Daemon {
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        let allowed = self.controls.gate.capture.protect(Box::new(|| true));
         self.controls.submit(move |w| {
             let write = || {
                 if w.gate.stopping.load(Ordering::Acquire) {
                     return Err(Error::Stopped);
                 }
-                let config = w.gate.config()?;
+                let config = w.gate.capture.config();
                 let mode = mode.resolve(config.plain_text);
-                let sequence = w.write(
-                    Content::Clip(&item, mode == PasteMode::PlainText),
-                    |current| guard.begin_write(current),
+                let current = || !w.gate.stopping.load(Ordering::Acquire) && allowed();
+                let (sequence, outcome) = execute_paste(
+                    mode == PasteMode::CopyOnly || !desktop::trusted(),
+                    || {
+                        w.write(
+                            Content::Clip(&item, mode == PasteMode::PlainText),
+                            |sequence| {
+                                if !current() {
+                                    return Err(Error::Stopped);
+                                }
+                                guard.begin_write(sequence)
+                            },
+                        )
+                    },
+                    hide,
+                    |sequence| {
+                        if guard.is_direct() && !target.is_foreground() {
+                            return Ok(PasteOutcome::FocusLost);
+                        }
+                        desktop::send_paste(&target, &config, sequence, current)
+                    },
                 )?;
-                hide()?;
-                let outcome = if mode == PasteMode::CopyOnly || !desktop::trusted() {
-                    PasteOutcome::Copied
-                } else if guard.is_direct() && !target.is_foreground() {
-                    PasteOutcome::FocusLost
-                } else {
-                    desktop::send_paste(&target, &config, sequence)
-                };
                 item.last_used_at_ms = jiff::Timestamp::now().as_millisecond();
                 item.paste_count = item.paste_count.saturating_add(1);
                 Ok(Event::Pasted {
@@ -445,19 +483,30 @@ mod tests {
 
     #[test]
     fn pause_invalidates_inflight_read_and_skips_own_publication() {
-        let gate = Arc::new(Gate::default());
-        let ticket = gate.permit();
-        assert!(gate.changed(17));
-        assert!(!gate.changed(17));
-        gate.sequence.store(18, Ordering::Release);
-        assert!(!gate.changed(18));
-        gate.paused.store(true, Ordering::Release);
-        gate.invalidate();
-        assert!(!gate.changed(19));
-        gate.paused.store(false, Ordering::Release);
-        assert!(!gate.changed(19));
+        let gate = Gate::new(Config::default(), 16);
+        let ticket = gate.capture.reserve(1, 0).unwrap();
+        assert!(gate.changed(17, 0));
+        assert!(!gate.changed(17, 0));
+        gate.engine().writes.record(gate.clock.elapsed(), 18, None);
+        assert!(!gate.changed(18, 0));
+        gate.capture.toggle();
+        assert!(!gate.changed(19, 0));
+        gate.engine().reads.accepted(19);
+        gate.capture.toggle();
+        assert!(!gate.changed(19, 2));
         assert!(!ticket.is_current());
-        assert!(gate.changed(20));
+        assert!(gate.changed(20, 2));
+    }
+
+    #[test]
+    fn lock_revokes_a_stale_read_and_rejects_paste_without_polling() {
+        let gate = Gate::new(Config::default(), 0);
+        let granted = gate.capture.protect(Box::new(|| true));
+        assert!(!gate.changed(0, 0));
+        gate.set_locked(true);
+        assert!(gate.capture.snapshot().is_none());
+        assert!(!gate.changed(1, 0));
+        assert!(!granted());
     }
 
     #[test]

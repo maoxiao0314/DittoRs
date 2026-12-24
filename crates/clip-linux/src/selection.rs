@@ -1,14 +1,14 @@
 //! XFixes ownership notifications and ICCCM selection transfers on a single X connection.
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::Read,
     os::unix::net::UnixStream,
-    sync::mpsc::{self, Receiver, Sender},
-    thread::{self, JoinHandle},
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
-use clip_platform::{Desktop, Error, Result};
+use crate::daemon::{Publication, Transport, WriteRequest};
+use clip_platform::{Error, Result};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use x11rb::{
     NONE,
@@ -24,7 +24,7 @@ use x11rb::{
 };
 use zeroize::Zeroizing;
 
-use crate::{Linux, MIMES, Offer, Payload, SECRET, Sink, native, public_hint};
+use crate::{MIMES, Offer, Payload, SECRET, Sink, native, public_hint};
 
 #[cfg(test)]
 mod tests;
@@ -32,50 +32,14 @@ mod tests;
 const CHUNK: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 type XResult<T> = std::result::Result<T, ReplyOrIdError>;
-type WriteRequest = (Payload, u32, Sender<Result<u32>>);
 
-pub(crate) struct Session {
-    writes: Sender<WriteRequest>,
-    wake: UnixStream,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Session {
-    pub(crate) fn start(sink: Sink) -> Result<Self> {
-        let (writes, jobs) = mpsc::channel();
-        let (wake, reader) = UnixStream::pair()?;
-        let mut server = Server::new(sink)?;
-        let thread = thread::Builder::new()
-            .name("x11-selection".into())
-            .spawn(move || {
-                if let Err(e) = server.run(reader, jobs) {
-                    server.sink.failed(e.to_string());
-                }
-            })?;
-        Ok(Self {
-            writes,
-            wake,
-            thread: Some(thread),
-        })
-    }
-
-    pub(crate) fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
-        let (tx, rx) = mpsc::channel();
-        self.writes
-            .send((Payload(formats), expected, tx))
-            .map_err(|_| Error::Stopped)?;
-        (&self.wake).write_all(&[1])?;
-        rx.recv().map_err(|_| Error::Stopped)?
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.wake.shutdown(std::net::Shutdown::Write);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+pub(super) fn start(sink: Sink) -> Result<Transport> {
+    let mut server = Server::new(sink)?;
+    Transport::start("x11-selection", move |reader, jobs| {
+        if let Err(e) = server.run(reader, jobs) {
+            server.sink.failed(e.to_string());
         }
-    }
+    })
 }
 
 struct Download {
@@ -88,6 +52,16 @@ struct Download {
     remaining: usize,
     incremental: Option<Vec<u8>>,
     deadline: Instant,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.incremental.zeroize();
+        for bytes in self.formats.values_mut() {
+            bytes.zeroize();
+        }
+    }
 }
 
 struct Upload {
@@ -209,8 +183,8 @@ impl Server {
                 if reader.read(&mut [0])? == 0 {
                     return Ok(());
                 }
-                let (formats, expected, done) = jobs.recv().map_err(|_| Error::Stopped)?;
-                let _ = done.send(self.claim(formats, expected));
+                let (formats, publication, done) = jobs.recv().map_err(|_| Error::Stopped)?;
+                let _ = done.send(self.claim(formats, publication));
             }
         }
     }
@@ -246,7 +220,7 @@ impl Server {
         }
     }
 
-    fn claim(&mut self, mut formats: Payload, expected: u32) -> Result<u32> {
+    fn claim(&mut self, mut formats: Payload, publication: Publication) -> Result<u32> {
         let payloads: BTreeMap<_, _> = std::mem::take(&mut formats.0)
             .into_iter()
             .filter_map(|(name, bytes)| {
@@ -260,9 +234,7 @@ impl Server {
             return Err(Error::Unsupported);
         }
         let time = self.write_time().map_err(native)?;
-        if Linux::clipboard_sequence() != expected {
-            return Err(Error::ClipboardChanged);
-        }
+        publication.claim()?;
         self.cancel_download();
         self.conn
             .set_selection_owner(self.window, self.clipboard, time)
@@ -280,7 +252,7 @@ impl Server {
         }
         self.remove_uploads(|_, _| true).map_err(native)?;
         self.payloads = payloads;
-        Ok(self.sink.changed())
+        Ok(self.sink.written())
     }
 
     fn event(&mut self, event: Event) -> XResult<()> {
@@ -299,7 +271,7 @@ impl Server {
                 self.payloads.clear();
                 self.remove_uploads(|_, _| true)?;
                 let sequence = self.sink.changed();
-                if e.owner != NONE && self.sink.begin(crate::x11::owner_app(e.owner)) {
+                if e.owner != NONE && self.sink.begin(sequence, crate::x11::owner_app(e.owner)) {
                     // A fresh requestor isolates late replies and INCR chunks from prior owners.
                     let window = make_window(&self.conn, self.window)?;
                     self.download = Some(Download {
@@ -472,6 +444,10 @@ impl Server {
     }
 
     fn read(&mut self, property: Atom) -> XResult<()> {
+        if !self.sink.enabled() {
+            self.cancel_download();
+            return Ok(());
+        }
         let Some(d) = self.download.as_mut() else {
             return Ok(());
         };

@@ -3,13 +3,13 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc::Sender,
     },
     time::Duration,
 };
 
-use clip_platform::{Event, Foreground, i18n::tray};
+use clip_platform::{Event, Foreground, engine::CaptureGate, i18n::tray};
 use zbus::{
     blocking::{Connection, connection::Builder, fdo::DBusProxy},
     zvariant::{ObjectPath, Value},
@@ -66,7 +66,7 @@ impl Item {
 
 struct Menu {
     events: Events,
-    paused: Arc<AtomicBool>,
+    gate: CaptureGate,
     revision: Arc<AtomicU32>,
 }
 
@@ -78,7 +78,7 @@ impl Menu {
         let label = match id {
             0 => return Props::from([("children-display".into(), Value::from("submenu"))]),
             1 => tray::open_label(),
-            2 if self.paused.load(Ordering::Acquire) => tray::resume_label(),
+            2 if self.gate.paused() => tray::resume_label(),
             2 => tray::pause_label(),
             3 => tray::settings_label(),
             4 => tray::open_logs_label(),
@@ -202,11 +202,11 @@ impl Tray {
             .is_ok_and(|bus| has_watcher(&bus))
     }
 
-    pub(crate) fn start(events: Events, paused: Arc<AtomicBool>) -> Option<Self> {
+    pub(crate) fn start(events: Events, gate: CaptureGate) -> Option<Self> {
         let revision = Arc::new(AtomicU32::new(1));
         let menu = Menu {
             events: events.clone(),
-            paused,
+            gate,
             revision: revision.clone(),
         };
         let bus = session()
@@ -293,12 +293,12 @@ mod tests {
     fn isolated_bus_watcher_menu_and_pause_refresh() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(std::env::var("DITTORS_TEST_DBUS").as_deref(), Ok("1"));
         let (tx, rx) = mpsc::channel();
-        let paused = Arc::new(AtomicBool::new(false));
+        let gate = CaptureGate::default();
         assert!(!Tray::available());
-        assert!(Tray::start(tx.clone(), paused.clone()).is_none());
+        assert!(Tray::start(tx.clone(), gate.clone()).is_none());
         assert!(rx.try_recv().is_err());
         let broken = session()?.name(WATCHER)?.build()?;
-        assert!(Tray::start(tx.clone(), paused.clone()).is_none());
+        assert!(Tray::start(tx.clone(), gate.clone()).is_none());
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(1))?,
             Event::Warning(_)
@@ -310,7 +310,7 @@ mod tests {
             .serve_at("/StatusNotifierWatcher", Watcher(registered))?
             .build()?;
         assert!(Tray::available());
-        let tray = Tray::start(tx, paused.clone()).ok_or("tray registration failed")?;
+        let tray = Tray::start(tx, gate.clone()).ok_or("tray registration failed")?;
         assert_eq!(path.recv_timeout(Duration::from_secs(1))?, ITEM);
         let name = tray.bus.unique_name().ok_or("no bus name")?.as_str();
         let item = Proxy::new(&watcher, name, ITEM, "org.kde.StatusNotifierItem")?;
@@ -340,7 +340,7 @@ mod tests {
                     | (6, Event::Stopped)
             ));
         }
-        paused.store(true, Ordering::Release);
+        assert!(gate.toggle());
         tray.refresh();
         assert!(layout()?.0 > rev);
         let properties: Vec<(i32, HashMap<String, OwnedValue>)> =

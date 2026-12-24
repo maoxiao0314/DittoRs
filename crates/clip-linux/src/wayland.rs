@@ -1,21 +1,20 @@
 //! Both data-control protocols have the same selection lifecycle. Keep the
 //! generated proxy types at the edge and share one bounded transfer loop.
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::BTreeSet,
     fs::File,
     io::{self, Read, Write},
-    net::Shutdown,
     os::{
         fd::{AsFd, AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
     sync::{Arc, Mutex, mpsc},
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use crate::{Linux, MIMES, Offer, Payload, SECRET, Sink, native, public_hint};
-use clip_platform::{Desktop, Error, Result};
+use crate::daemon::{Transport, WriteRequest};
+use crate::{MIMES, Offer, Payload, SECRET, Sink, native, public_hint};
+use clip_platform::{Error, Result, engine::SelfWriteGuard};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{OFlags, fcntl_setfl},
@@ -82,78 +81,41 @@ pub(crate) fn protocol() -> Result<&'static str> {
     })
 }
 
-struct Request(Arc<Payload>, u32, mpsc::Sender<Result<u32>>);
-
-pub(crate) struct Session {
-    tx: mpsc::Sender<Request>,
-    wake: UnixStream,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl Session {
-    pub(crate) fn start(sink: Sink) -> Result<Self> {
-        let (conn, globals, mut queue, protocol) = discover()?;
-        let qh = queue.handle();
-        let seat: WlSeat = globals.bind(&qh, 1..=1, ()).map_err(native)?;
-        let device = match protocol {
-            Protocol::Ext => {
-                let manager: ExtManager = globals.bind(&qh, 1..=1, ()).map_err(native)?;
-                Device::Ext(manager.get_data_device(&seat, &qh, ()), manager)
-            }
-            Protocol::Wlr => {
-                let manager: WlrManager = globals.bind(&qh, 1..=1, ()).map_err(native)?;
-                Device::Wlr(manager.get_data_device(&seat, &qh, ()), manager)
-            }
-        };
-        let mut state = State {
-            sink,
-            markers: VecDeque::new(),
-            initial: true,
-            finished: false,
-            reading: None,
-            writing: Vec::new(),
-        };
-        // Binding sends the existing clipboard. Only listen to subsequent changes.
-        queue.roundtrip(&mut state).map_err(native)?;
-        if state.finished {
-            return Err(Error::Unsupported);
+pub(super) fn start(sink: Sink) -> Result<Transport> {
+    let (conn, globals, mut queue, protocol) = discover()?;
+    let qh = queue.handle();
+    let seat: WlSeat = globals.bind(&qh, 1..=1, ()).map_err(native)?;
+    let device = match protocol {
+        Protocol::Ext => {
+            let manager: ExtManager = globals.bind(&qh, 1..=1, ()).map_err(native)?;
+            Device::Ext(manager.get_data_device(&seat, &qh, ()), manager)
         }
-        state.initial = false;
-        let (tx, rx) = mpsc::channel();
-        let (wake, reader) = UnixStream::pair()?;
-        let worker = thread::Builder::new()
-            .name("wayland-clipboard".into())
-            .spawn(move || {
-                let result = state.run(conn, queue, device, reader, rx);
-                state.sink.finish();
-                if let Err(err) = result {
-                    state.sink.failed(format!("Wayland clipboard: {err}"));
-                }
-            })?;
-        Ok(Self {
-            tx,
-            wake,
-            worker: Some(worker),
-        })
-    }
-
-    pub(crate) fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(Request(Arc::new(Payload(formats)), expected, tx))
-            .map_err(|_| Error::Stopped)?;
-        (&self.wake).write_all(&[1])?;
-        rx.recv().map_err(|_| Error::Stopped)?
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.wake.shutdown(Shutdown::Both);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        Protocol::Wlr => {
+            let manager: WlrManager = globals.bind(&qh, 1..=1, ()).map_err(native)?;
+            Device::Wlr(manager.get_data_device(&seat, &qh, ()), manager)
         }
+    };
+    let mut state = State {
+        sink,
+        markers: SelfWriteGuard::default(),
+        initial: true,
+        finished: false,
+        reading: None,
+        writing: Vec::new(),
+    };
+    // Binding sends the existing clipboard. Only listen to subsequent changes.
+    queue.roundtrip(&mut state).map_err(native)?;
+    if state.finished {
+        return Err(Error::Unsupported);
     }
+    state.initial = false;
+    Transport::start("wayland-clipboard", move |reader, rx| {
+        let result = state.run(conn, queue, device, reader, rx);
+        state.sink.finish();
+        if let Err(err) = result {
+            state.sink.failed(format!("Wayland clipboard: {err}"));
+        }
+    })
 }
 
 enum Device {
@@ -215,7 +177,7 @@ type OfferNames = Arc<Mutex<Names>>;
 
 struct State {
     sink: Sink,
-    markers: VecDeque<String>,
+    markers: SelfWriteGuard,
     initial: bool,
     finished: bool,
     reading: Option<Reader>,
@@ -281,7 +243,7 @@ macro_rules! dispatch {
             ) {
                 if let $offer::Event::Offer { mime_type } = event
                     && (mime_type == SECRET
-                        || state.markers.iter().any(|m| m == &mime_type)
+                        || state.markers.matches(Duration::ZERO, 0, Some(&mime_type))
                         || MIMES.contains(&mime_type.as_str()))
                 {
                     names
@@ -395,7 +357,7 @@ impl Reader {
 
     // Drain until WouldBlock or EOF so multi-MiB transfers do not bounce through
     // poll() every 16 KiB. Return true while a transfer is still pending.
-    fn advance(&mut self, sink: &Sink) -> Result<bool> {
+    fn advance(&mut self, sink: &mut Sink) -> Result<bool> {
         let mut buf = [0; 64 * 1024];
         loop {
             if !sink.enabled() {
@@ -487,12 +449,11 @@ impl State {
         if self.initial {
             return;
         }
-        if let Some(pos) = self.markers.iter().position(|m| names.contains(m)) {
-            self.markers.drain(..=pos);
+        if self.markers.consume_token(|marker| names.contains(marker)) {
             return;
         }
         let seq = self.sink.changed();
-        if self.sink.begin(String::new()) {
+        if self.sink.begin(seq, String::new()) {
             self.update_reader(Reader::start(offer, seq, &names, self.sink.limits()));
         }
     }
@@ -528,7 +489,7 @@ impl State {
         mut queue: EventQueue<Self>,
         device: Device,
         mut reader: UnixStream,
-        rx: mpsc::Receiver<Request>,
+        rx: mpsc::Receiver<WriteRequest>,
     ) -> Result<()> {
         loop {
             queue.dispatch_pending(self).map_err(native)?;
@@ -536,7 +497,8 @@ impl State {
                 return Err(Error::Invalid(device_closed()));
             }
             if let Some(mut r) = self.reading.take() {
-                self.update_reader(r.advance(&self.sink).map(|pending| pending.then_some(r)));
+                let pending = r.advance(&mut self.sink);
+                self.update_reader(pending.map(|pending| pending.then_some(r)));
             }
             self.writing.retain_mut(Writer::advance);
             conn.flush().map_err(native)?;
@@ -576,24 +538,24 @@ impl State {
                 if reader.read(&mut [0])? == 0 {
                     return Ok(());
                 }
-                let Request(formats, expected, reply) = rx.recv().map_err(|_| Error::Stopped)?;
-                if Linux::clipboard_sequence() != expected {
-                    let _ = reply.send(Err(Error::ClipboardChanged));
-                    continue;
-                }
+                let (formats, publication, reply) = rx.recv().map_err(|_| Error::Stopped)?;
+                let expected = match publication.claim() {
+                    Ok(sequence) => sequence,
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
+                };
                 self.reading = None;
                 let marker = format!(
                     "application/x-dittors-owner-{}-{}-{expected}",
                     std::process::id(),
                     conn.as_fd().as_raw_fd()
                 );
-                device.publish(&queue.handle(), formats, &marker);
-                if self.markers.len() >= 8 {
-                    self.markers.pop_front();
-                }
-                self.markers.push_back(marker);
+                device.publish(&queue.handle(), Arc::new(formats), &marker);
+                self.markers.record(Duration::ZERO, expected, Some(marker));
                 conn.flush().map_err(native)?;
-                let _ = reply.send(Ok(self.sink.changed()));
+                let _ = reply.send(Ok(self.sink.written()));
             }
         }
     }
@@ -602,6 +564,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Linux;
+    use clip_platform::Desktop;
 
     #[test]
     fn ext_preferred_wlr_fallback_and_absence_is_diagnostic() {
@@ -664,9 +628,9 @@ mod tests {
     fn isolated_wayland_multiformat_secret_and_self_suppression() {
         assert_eq!(std::env::var("DITTORS_TEST_WAYLAND").as_deref(), Ok("1"));
         let (sink, own) = crate::test_sink();
-        let source = Session::start(sink).unwrap();
+        let source = start(sink).unwrap();
         let (sink, target) = crate::test_sink();
-        let _listener = Session::start(sink).unwrap();
+        let _listener = start(sink).unwrap();
         let mut formats = Offer::from([
             ("text/plain;charset=utf-8".into(), b"synthetic".to_vec()),
             ("text/html".into(), b"<p>synthetic</p>".to_vec()),

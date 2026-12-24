@@ -1,68 +1,67 @@
 use std::{
+    io::Write,
+    os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use crate::{
-    Event, Instance, Linux, MONITOR, Offer, SEQUENCE, TRAY, is_wayland, mime, selection,
+    Event, Instance, Linux, MONITOR, Offer, Payload, SEQUENCE, TRAY, is_wayland, mime, selection,
     tray::{self, Tray},
     wayland,
     x11::{self, Hotkeys, Target},
 };
 use clip_core::privacy;
+pub use clip_platform::engine::CapturePermit as Permit;
+use clip_platform::engine::{CaptureGate, Engine, OsEffect, OsEvent};
 use clip_platform::{
     Captured, Clipboard, ClipboardCopy, Config, Desktop, Error, Foreground, Hotkey, PasteGuard,
     PasteMode, PasteOutcome, Permit as _, Platform, Result, Status,
 };
 use futures_lite::{StreamExt, future};
 
-type Capture = Box<dyn Fn(Captured<Linux>) -> bool + Send>;
+type Capture = clip_platform::CaptureSink<Linux>;
 type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
 
 #[derive(Default)]
 struct Gate {
-    paused: Arc<AtomicBool>,
-    generation: AtomicU64,
+    capture: CaptureGate,
     reading: AtomicBool,
+    // Bound pre-classification work independently of permits held by history writers.
     queued: AtomicUsize,
-    config: RwLock<Config>,
-}
-pub struct Permit {
-    gate: Arc<Gate>,
-    generation: u64,
-}
-impl clip_platform::Permit for Permit {
-    fn is_current(&self) -> bool {
-        self.generation == self.gate.generation.load(Ordering::Acquire)
-            && !self.gate.paused.load(Ordering::Acquire)
-    }
-}
-
-impl Gate {
-    fn permit(self: &Arc<Self>) -> Permit {
-        Permit {
-            gate: self.clone(),
-            generation: self.generation.load(Ordering::Acquire),
-        }
-    }
-    fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-    }
 }
 
 struct Source {
     permit: Permit,
+    config: Arc<Config>,
     app: String,
+}
+
+impl Source {
+    fn new(gate: &CaptureGate, app: String) -> Result<Self> {
+        let (generation, config) = gate.snapshot().ok_or(Error::Busy)?;
+        let permit = gate
+            .reserve(config.policy.max_total_bytes, generation)
+            .ok_or(Error::Busy)?;
+        Ok(Self {
+            permit,
+            config,
+            app,
+        })
+    }
 }
 
 pub(super) struct Sink {
     gate: Arc<Gate>,
-    incoming: Mutex<Option<Source>>,
+    engine: Engine,
+    clock: Instant,
+    incoming: Option<Source>,
     events: Sender<Event>,
     work: Sender<Job>,
     watch: bool,
@@ -71,69 +70,94 @@ pub(super) struct Sink {
 }
 
 impl Sink {
-    pub(super) fn changed(&self) -> u32 {
-        self.gate.reading.store(false, Ordering::Release);
-        self.incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+    pub(super) fn changed(&mut self) -> u32 {
+        self.finish();
         SEQUENCE.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
     }
-    pub(super) fn begin(&self, app: String) -> bool {
-        let permit = self.gate.permit();
-        if !permit.is_current() {
+    pub(super) fn written(&mut self) -> u32 {
+        let sequence = self.changed();
+        self.engine
+            .writes
+            .record(self.clock.elapsed(), sequence, None);
+        sequence
+    }
+    pub(super) fn begin(&mut self, sequence: u32, app: String) -> bool {
+        let Ok(source) = Source::new(&self.gate.capture, app) else {
+            if self.gate.capture.generation().is_some() {
+                self.ignored("capture_backpressure");
+            }
             return false;
-        }
-        if !self
-            .gate
+        };
+        if source
             .config
-            .read()
-            .is_ok_and(|cfg| cfg.policy.capture_delay(&app, &[]).is_some())
+            .policy
+            .capture_delay(&source.app, &[])
+            .is_none()
         {
             self.ignored("source_policy");
             return false;
         }
-        *self.incoming.lock().unwrap_or_else(|e| e.into_inner()) = Some(Source { permit, app });
+        let generation = source.permit.generation;
+        let effects = self.engine.handle(
+            self.clock.elapsed(),
+            OsEvent::Changed {
+                sequence,
+                generation,
+            },
+        );
+        if !effects
+            .iter()
+            .any(|e| matches!(e, OsEffect::ReadClipboard { .. }))
+        {
+            return false;
+        }
+        self.incoming = Some(source);
         self.gate.reading.store(true, Ordering::Release);
         true
     }
     pub(super) fn enabled(&self) -> bool {
         self.incoming
-            .lock()
-            .is_ok_and(|p| p.as_ref().is_some_and(|s| s.permit.is_current()))
+            .as_ref()
+            .is_some_and(|s| s.permit.is_current())
     }
     pub(super) fn limits(&self) -> (usize, usize) {
-        self.gate
-            .config
-            .read()
-            .map(|c| (c.policy.max_format_bytes, c.policy.max_total_bytes))
+        self.incoming
+            .as_ref()
+            .map(|s| {
+                let policy = &s.config.policy;
+                (policy.max_format_bytes, policy.max_total_bytes)
+            })
             .unwrap_or_default()
     }
-    pub(super) fn finish(&self) {
+    pub(super) fn finish(&mut self) {
+        self.incoming = None;
         self.gate.reading.store(false, Ordering::Release);
     }
-    pub(super) fn receive(&self, seq: u32, mut data: Offer) {
-        let source = self
-            .incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let wipe_offer = |offer: &mut Offer| {
-            use zeroize::Zeroize;
-            for bytes in offer.values_mut() {
-                bytes.zeroize();
-            }
-        };
-        if let Some(source) = source
+    pub(super) fn receive(&mut self, seq: u32, data: Offer) {
+        let data = Payload(data);
+        if let Some(mut source) = self.incoming.take()
             && source.permit.is_current()
         {
+            self.engine.handle(
+                self.clock.elapsed(),
+                OsEvent::Read {
+                    sequence: seq,
+                    generation: source.permit.generation,
+                },
+            );
             #[cfg(test)]
             if let Some(raw) = &self.raw {
-                let _ = raw.send(data);
+                let mut data = data;
+                let _ = raw.send(std::mem::take(&mut data.0));
                 self.finish();
                 return;
             }
-            // Bound clipboard traffic without starving paste or after-capture barriers.
+            // UTF-8 can expand to two bytes per byte in UTF-16. Reserve the DROPFILES
+            // header and terminators too, until decoding gives us the exact payload size.
+            let bytes = data.0.values().map(Vec::len).sum::<usize>();
+            source
+                .permit
+                .shrink(bytes.saturating_mul(2).saturating_add(24));
             if self
                 .gate
                 .queued
@@ -142,23 +166,17 @@ impl Sink {
                 })
                 .is_err()
             {
-                wipe_offer(&mut data);
                 self.ignored("capture_backpressure");
-            } else if let Err(mpsc::SendError(Job::Capture(_, mut data, _))) =
-                self.work.send(Job::Capture(seq, data, source))
-            {
-                wipe_offer(&mut data);
+            } else if self.work.send(Job::Capture(seq, data, source)).is_err() {
                 self.gate.queued.fetch_sub(1, Ordering::Release);
             }
-        } else {
-            wipe_offer(&mut data);
         }
         self.finish();
     }
     pub(super) fn ignored(&self, reason: &'static str) {
         let _ = self.events.send(Event::Ignored(reason));
     }
-    pub(super) fn failed(&self, message: String) {
+    pub(super) fn failed(&mut self, message: String) {
         self.finish();
         MONITOR.store(false, Ordering::Release);
         self.warning(message);
@@ -174,9 +192,12 @@ impl Sink {
 #[cfg(test)]
 pub(super) fn test_sink() -> (Sink, Receiver<Offer>) {
     let (tx, rx) = mpsc::channel();
+    let gate = Arc::<Gate>::default();
     let sink = Sink {
-        gate: Arc::default(),
-        incoming: Mutex::new(None),
+        engine: Engine::new(gate.capture.clone()),
+        gate,
+        clock: Instant::now(),
+        incoming: None,
         events: mpsc::channel().0,
         work: mpsc::channel().0,
         watch: false,
@@ -185,34 +206,91 @@ pub(super) fn test_sink() -> (Sink, Receiver<Offer>) {
     (sink, rx)
 }
 
-enum Transport {
-    X11(selection::Session),
-    Wayland(wayland::Session),
-    Unavailable,
+pub(super) struct Publication {
+    expected: u32,
+    guard: PasteGuard<Linux>,
 }
+
+impl Publication {
+    // Called only by the transport owner, after draining earlier ownership changes.
+    pub(super) fn claim(self) -> Result<u32> {
+        if Linux::clipboard_sequence() != self.expected {
+            return Err(Error::ClipboardChanged);
+        }
+        self.guard.begin_write(self.expected)?;
+        Ok(self.expected)
+    }
+}
+
+pub(super) type WriteRequest = (Payload, Publication, Sender<Result<u32>>);
+
+pub(super) struct Transport {
+    writes: Sender<WriteRequest>,
+    wake: UnixStream,
+    thread: Option<JoinHandle<()>>,
+}
+
 impl Transport {
-    fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
-        match self {
-            Self::X11(s) => s.publish(formats, expected),
-            Self::Wayland(s) => s.publish(formats, expected),
-            Self::Unavailable => Err(Error::Unsupported),
+    pub(super) fn start(
+        name: &str,
+        run: impl FnOnce(UnixStream, Receiver<WriteRequest>) + Send + 'static,
+    ) -> Result<Self> {
+        let (writes, jobs) = mpsc::channel();
+        let (wake, reader) = UnixStream::pair()?;
+        let thread = thread::Builder::new()
+            .name(name.into())
+            .spawn(move || run(reader, jobs))?;
+        Ok(Self {
+            writes,
+            wake,
+            thread: Some(thread),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
+        self.send(Payload(formats), expected, PasteGuard::replay(expected))
+    }
+
+    fn send(&self, formats: Payload, expected: u32, guard: PasteGuard<Linux>) -> Result<u32> {
+        let (tx, rx) = mpsc::channel();
+        self.writes
+            .send((formats, Publication { expected, guard }, tx))
+            .map_err(|_| Error::Stopped)?;
+        (&self.wake).write_all(&[1])?;
+        rx.recv().map_err(|_| Error::Stopped)?
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        let _ = self.wake.shutdown(std::net::Shutdown::Write);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
 
 enum Job {
-    Capture(u32, Offer, Source),
+    Capture(u32, Payload, Source),
     Task(Task),
     Stop,
 }
 struct Worker {
     events: Sender<Event>,
     gate: Arc<Gate>,
-    transport: Transport,
+    transport: Option<Transport>,
     capture: Option<Capture>,
     tray: Option<Tray>,
 }
 impl Worker {
+    fn publish(&self, formats: Offer, expected: u32, guard: PasteGuard<Linux>) -> Result<u32> {
+        let formats = Payload(formats);
+        self.transport
+            .as_ref()
+            .ok_or(Error::Unsupported)?
+            .send(formats, expected, guard)
+    }
     fn run(self, rx: Receiver<Job>) {
         while let Ok(job) = rx.recv() {
             match job {
@@ -232,53 +310,31 @@ impl Worker {
             }
         }
     }
-    fn capture(&self, sequence: u32, mut offer: Offer, source: Source) -> bool {
-        let Source { app, permit } = source;
+    fn capture(&self, sequence: u32, mut offer: Payload, source: Source) -> bool {
+        let Source {
+            app,
+            mut permit,
+            config,
+        } = source;
         if !permit.is_current() {
-            use zeroize::Zeroize;
-            for bytes in offer.values_mut() {
-                bytes.zeroize();
-            }
             return true;
         }
-        let (item, policy, limit) = {
-            let Ok(c) = self.gate.config.read() else {
-                return false;
-            };
-            (
-                mime::decode(offer, app, &c.policy),
-                c.sensitive_policy,
-                c.policy.max_total_bytes,
-            )
-        };
-        let Some(item) = item else {
+        let limit = config.policy.max_total_bytes;
+        let Some(item) = mime::decode(std::mem::take(&mut offer.0), app, &config.policy) else {
             return self.events.send(Event::Ignored("format_or_size")).is_ok();
         };
-        match privacy::classify(item, policy) {
-            Ok(item) if permit.is_current() => match &self.capture {
-                Some(save) => save(Captured::Regular(item, limit, permit)),
-                None => self
-                    .events
-                    .send(Event::Captured {
-                        sequence,
-                        item,
-                        permit,
-                    })
-                    .is_ok(),
-            },
-            Ok(mut item) => {
-                privacy::wipe(&mut item);
-                true
-            }
-            Err(Some(secret)) if permit.is_current() && self.capture.is_some() => self
-                .capture
-                .as_ref()
-                .is_some_and(|save| save(Captured::Sensitive(secret, permit))),
-            Err(_) => self
-                .events
-                .send(Event::Ignored("credential_policy"))
-                .is_ok(),
+        permit.shrink(item.formats.iter().map(|f| f.data.len()).sum());
+        if permit.is_oversize() {
+            let _ = self.events.send(Event::CaptureOversize);
         }
+        clip_platform::CaptureSnapshot {
+            item,
+            permit,
+            sequence,
+            max_total_bytes: limit,
+            policy: config.sensitive_policy,
+        }
+        .deliver(&self.capture, &self.events, || false, "credential_policy")
     }
 }
 
@@ -309,12 +365,7 @@ impl Controls {
 impl clip_platform::Controls for Controls {
     fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
         if let Some(key) = key {
-            self.gate
-                .config
-                .read()
-                .map_err(|_| Error::Stopped)?
-                .keymap
-                .check(key)?;
+            self.gate.capture.config().keymap.check(key)?;
         }
         self.keys
             .as_ref()
@@ -327,18 +378,12 @@ impl clip_platform::Controls for Controls {
         if let Some(keys) = &self.keys {
             keys.upgrade().ok_or(Error::Stopped)?.reload(&config)?;
         }
-        let mut active = self.gate.config.write().map_err(|_| Error::Stopped)?;
-        if active.policy != config.policy || active.sensitive_policy != config.sensitive_policy {
-            self.gate.invalidate();
-        }
-        *active = config;
-        drop(active);
+        self.gate.capture.configure(&config);
         self.refresh();
         Ok(())
     }
     fn toggle_pause(&self) {
-        let paused = !self.gate.paused.fetch_xor(true, Ordering::AcqRel);
-        self.gate.invalidate();
+        let paused = self.gate.capture.toggle();
         let _ = self.events.send(Event::Paused(paused));
         self.refresh();
     }
@@ -373,7 +418,7 @@ impl Daemon {
         let (tx, events) = mpsc::channel();
         let (work, rx) = mpsc::channel();
         let gate = Arc::new(Gate {
-            config: RwLock::new(config.clone()),
+            capture: CaptureGate::new(config.clone()),
             ..Default::default()
         });
         if let Some(owner) = &mut instance {
@@ -381,7 +426,9 @@ impl Daemon {
         }
         let sink = Sink {
             gate: gate.clone(),
-            incoming: Mutex::new(None),
+            engine: Engine::new(gate.capture.clone()),
+            clock: Instant::now(),
+            incoming: None,
             events: tx.clone(),
             work: work.clone(),
             watch: instance.is_none(),
@@ -389,26 +436,26 @@ impl Daemon {
             raw: None,
         };
         let (transport, keys, hotkey_error) = if is_wayland() {
-            let transport = match wayland::Session::start(sink) {
-                Ok(s) => Transport::Wayland(s),
+            let transport = match wayland::start(sink) {
+                Ok(s) => Some(s),
                 Err(e) if instance.is_some() => {
                     Linux::show_error(&e.to_string());
                     let _ = tx.send(Event::Warning(e));
-                    Transport::Unavailable
+                    None
                 }
                 Err(e) => return Err(e),
             };
             (transport, None, None)
         } else {
-            let session = selection::Session::start(sink)?;
+            let session = selection::start(sink)?;
             let (keys, warning) = Hotkeys::start(&config, tx.clone())?;
-            (Transport::X11(session), Some(Arc::new(keys)), warning)
+            (Some(session), Some(Arc::new(keys)), warning)
         };
         let tray = instance
             .as_ref()
-            .and_then(|_| Tray::start(tx.clone(), gate.paused.clone()));
+            .and_then(|_| Tray::start(tx.clone(), gate.capture.clone()));
         let status = Status {
-            session: !matches!(transport, Transport::Unavailable),
+            session: transport.is_some(),
             tray: tray.is_some(),
             hotkey_error,
         };
@@ -461,7 +508,7 @@ impl Clipboard<Linux> for Daemon {
         self.events.take().ok_or(Error::Stopped)
     }
     fn invalidate_captures(&self) {
-        self.controls.gate.invalidate();
+        self.controls.gate.capture.invalidate();
     }
     fn after_captures(
         &self,
@@ -480,20 +527,10 @@ impl Clipboard<Linux> for Daemon {
         })
     }
     fn drop_files(&self, paths: Vec<PathBuf>) -> Result<()> {
-        let permit = self.controls.gate.permit();
-        if !permit.is_current() {
-            return Err(Error::Busy);
-        }
+        let source = Source::new(&self.controls.gate.capture, String::new())?;
         self.controls.submit(move |w| {
-            let data = mime::files(&paths)?;
-            if !w.capture(
-                Linux::clipboard_sequence(),
-                data,
-                Source {
-                    app: String::new(),
-                    permit,
-                },
-            ) {
+            let data = Payload(mime::files(&paths)?);
+            if !w.capture(Linux::clipboard_sequence(), data, source) {
                 return Err(Error::Stopped);
             }
             Ok(())
@@ -501,29 +538,41 @@ impl Clipboard<Linux> for Daemon {
     }
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
         let sequence = Linux::clipboard_sequence();
-        let generation = self.controls.gate.generation.load(Ordering::Acquire);
+        let gate = self.controls.gate.capture.clone();
+        let epoch = gate.revision();
+        // Take the revocation snapshot before queueing, then check it again in
+        // the transport actor after draining any pending owner changes.
+        let valid = gate.protect(Box::new(|| true));
+        let protected = move |check: Box<dyn Fn() -> bool + Send>| {
+            PasteGuard::<Linux>::secret(
+                sequence,
+                Box::new(move || check() && valid() && epoch == gate.revision()),
+            )
+        };
         self.controls.submit(move |w| {
-            if sequence != Linux::clipboard_sequence() {
-                return Err(Error::ClipboardChanged);
-            }
-            let data = match content {
+            let (data, guard) = match content {
                 ClipboardCopy::Guarded(mut item, check) => {
-                    let valid = check() && generation == w.gate.generation.load(Ordering::Acquire);
-                    let encoded = valid
-                        .then(|| mime::encode(&item, PasteMode::AllFormats))
-                        .transpose();
+                    let guard = protected(check);
+                    let encoded = guard
+                        .check(Linux::clipboard_sequence())
+                        .map_err(|_| Error::ClipboardChanged)
+                        .and_then(|()| mime::encode(&item, PasteMode::AllFormats));
                     privacy::wipe(&mut item);
-                    encoded?.ok_or(Error::ClipboardChanged)?
+                    (encoded?, guard)
                 }
                 ClipboardCopy::Secret(text, check) => {
-                    if !check() || generation != w.gate.generation.load(Ordering::Acquire) {
-                        return Err(Error::ClipboardChanged);
-                    }
-                    mime::text(text.as_bytes(), true)
+                    let guard = protected(check);
+                    guard
+                        .check(Linux::clipboard_sequence())
+                        .map_err(|_| Error::ClipboardChanged)?;
+                    (mime::text(text.as_bytes(), true), guard)
                 }
-                ClipboardCopy::Item(item) => mime::encode(&item, PasteMode::AllFormats)?,
+                ClipboardCopy::Item(item) => (
+                    mime::encode(&item, PasteMode::AllFormats)?,
+                    PasteGuard::replay(sequence),
+                ),
             };
-            w.transport.publish(data, sequence)?;
+            w.publish(data, sequence, guard)?;
             let _ = w.events.send(Event::Copied);
             Ok(())
         })
@@ -538,22 +587,22 @@ impl Clipboard<Linux> for Daemon {
     ) -> Result<()> {
         self.controls.submit(move |w| {
             let write = || {
-                let (mode, rule) = {
-                    let config = w.gate.config.read().map_err(|_| Error::Stopped)?;
-                    (mode.resolve(config.plain_text), config.rule(target.app()))
-                };
+                let config = w.gate.capture.config();
+                let mode = mode.resolve(config.plain_text);
                 let offer = mime::encode(&item, mode)?;
                 let expected = Linux::clipboard_sequence();
-                guard.begin_write(expected)?;
-                let sequence = w.transport.publish(offer, expected)?;
-                hide()?;
-                let outcome = if mode == PasteMode::CopyOnly || !Linux::capabilities().auto_paste {
-                    PasteOutcome::Copied
-                } else if guard.is_direct() && !target.is_foreground() {
-                    PasteOutcome::FocusLost
-                } else {
-                    x11::send(&target, rule, sequence)?
-                };
+                let direct = guard.is_direct();
+                let (sequence, outcome) = clip_platform::execute_paste(
+                    mode == PasteMode::CopyOnly || !Linux::capabilities().auto_paste,
+                    || w.publish(offer, expected, guard),
+                    hide,
+                    |sequence| {
+                        if direct && !target.is_foreground() {
+                            return Ok(PasteOutcome::FocusLost);
+                        }
+                        x11::send(&target, config.rule(target.app()), sequence)
+                    },
+                )?;
                 item.last_used_at_ms = jiff::Timestamp::now().as_millisecond();
                 item.paste_count = item.paste_count.saturating_add(1);
                 Ok(Event::Pasted {
@@ -606,6 +655,66 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn in_flight_offer_keeps_limits_and_is_revoked_by_config_or_pause() {
+        let (mut sink, delivered) = test_sink();
+        assert!(sink.begin(2, "editor".into()));
+        let limits = sink.limits();
+        let mut cfg = Config::default();
+        cfg.policy.max_format_bytes = 32;
+        sink.gate.capture.configure(&cfg);
+        assert_eq!(sink.limits(), limits);
+        assert!(!sink.enabled());
+        sink.receive(2, mime::text(b"pending", false));
+        assert!(delivered.try_recv().is_err());
+        assert!(sink.begin(3, "editor".into()));
+        assert_eq!(sink.limits().0, 32);
+        assert!(sink.gate.capture.toggle());
+        assert!(!sink.gate.capture.toggle());
+        assert!(!sink.enabled());
+        sink.receive(3, mime::text(b"stale", false));
+        assert!(delivered.try_recv().is_err());
+        assert!(sink.begin(4, "editor".into()));
+        sink.receive(4, mime::text(b"current", false));
+        assert_eq!(delivered.try_recv().unwrap()["UTF8_STRING"], b"current");
+        assert!(!sink.begin(4, "editor".into()));
+    }
+
+    #[test]
+    fn private_quota_never_overflows_into_history_and_releases_regular_permit() -> Result<()> {
+        let (events, notices) = mpsc::channel();
+        let (delivery, received) = mpsc::channel();
+        let worker = Worker {
+            events,
+            gate: Arc::default(),
+            transport: None,
+            capture: Some(Box::new(move |clip| delivery.send(clip).is_ok())),
+            tray: None,
+        };
+        let gate = &worker.gate.capture;
+        gate.configure(&Config::parse("sensitive_policy='vault'")?);
+        let capture = |text: &[u8]| -> Result<bool> {
+            let source = Source::new(gate, "editor".into())?;
+            Ok(worker.capture(1, Payload(mime::text(text, false)), source))
+        };
+        let full = gate
+            .secret_budget()
+            .reserve(clip_platform::engine::CAPTURE_BYTES, gate, gate.revision())
+            .unwrap();
+        assert!(capture(b"password=synthetic;")?);
+        assert!(matches!(
+            notices.try_recv(),
+            Ok(Event::Ignored("secret_backpressure"))
+        ));
+        assert!(received.try_recv().is_err());
+        assert!(capture(b"regular")?);
+        assert!(matches!(received.try_recv(), Ok(Captured::Regular(..))));
+        drop(full);
+        assert!(capture(b"password=synthetic;")?);
+        assert!(matches!(received.try_recv(), Ok(Captured::Sensitive(..))));
+        Ok(())
+    }
+
+    #[test]
     fn capture_backpressure_preserves_control_queue_and_source_policy() {
         let (mut sink, _) = test_sink();
         let (tx, events) = mpsc::channel();
@@ -623,10 +732,10 @@ mod tests {
         cfg.policy.blocked_apps.push("private".to_owned());
         cfg.policy.ignore_unknown_source = true;
         controls.reload(cfg).unwrap();
-        assert!(!sink.begin("Private".to_owned()));
-        assert!(!sink.begin(String::new()));
+        assert!(!sink.begin(0, "Private".to_owned()));
+        assert!(!sink.begin(0, String::new()));
         for seq in 0..9 {
-            assert!(sink.begin("terminal".to_owned()));
+            assert!(sink.begin(seq, "terminal".to_owned()));
             sink.receive(seq, Offer::new());
         }
         controls.submit(|_| Ok(())).unwrap();
@@ -665,7 +774,7 @@ mod tests {
         let wait = Duration::from_secs(3);
         let short = Duration::from_millis(200);
         let (other, received) = crate::test_sink();
-        let other = selection::Session::start(other)?;
+        let other = selection::start(other)?;
         controls.toggle_pause();
         assert!(matches!(events.recv_timeout(wait)?, Event::Paused(true)));
         for toggle in [false, true] {
@@ -677,7 +786,7 @@ mod tests {
                 (true, Event::TrayToggle { .. }) | (false, Event::Wake(_)) => {}
                 _ => panic!("unexpected wake event"),
             }
-            assert!(!controls.gate.permit().is_current());
+            assert!(controls.gate.capture.generation().is_none());
         }
         other.publish(mime::text(b"paused", false), Linux::clipboard_sequence())?;
         assert!(matches!(

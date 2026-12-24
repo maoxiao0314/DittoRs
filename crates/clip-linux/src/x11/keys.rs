@@ -9,7 +9,7 @@ use std::{
 
 use clip_platform::{
     Config, Desktop, Error, Event, Foreground, Hotkey, Key, Modifier, PasteKeys, PasteOutcome,
-    PasteRule, Result, Shortcut,
+    PasteRule, Result, Shortcut, engine::HotkeyTransaction,
 };
 use rustix::event::{PollFd, PollFlags, poll};
 use x11rb::{
@@ -141,7 +141,7 @@ struct Registry {
     conn: RustConnection,
     root: Window,
     layout: Layout,
-    active: BTreeMap<Chord, Action>,
+    active: BTreeMap<Chord, (Action, Hotkey)>,
 }
 
 fn variants(mask: u16) -> [ModMask; 4] {
@@ -167,10 +167,15 @@ impl Registry {
         })
     }
 
-    fn release(&self, (code, mask): Chord) {
+    fn release(&self, (code, mask): Chord) -> Result<()> {
         for modifiers in variants(mask) {
-            let _ = self.conn.ungrab_key(code, self.root, modifiers);
+            self.conn
+                .ungrab_key(code, self.root, modifiers)
+                .map_err(native)?
+                .check()
+                .map_err(native)?;
         }
+        Ok(())
     }
 
     fn grab(&self, chord: Chord, key: Hotkey) -> Result<()> {
@@ -189,8 +194,7 @@ impl Registry {
                 .check()
                 .is_err()
             {
-                self.release(chord);
-                self.conn.flush().map_err(native)?;
+                self.release(chord)?;
                 return Err(Error::Native(conflict(key)));
             }
         }
@@ -206,7 +210,7 @@ impl Registry {
                 .and_then(|c| self.grab(c, key).map(|()| c))
             {
                 Ok(chord) => {
-                    self.active.insert(chord, Action::Global(action));
+                    self.active.insert(chord, (Action::Global(action), key));
                 }
                 Err(e) => {
                     errors.insert(action, e.to_string());
@@ -217,49 +221,60 @@ impl Registry {
     }
 
     fn update(&mut self, change: Change) -> Result<()> {
-        let mut next = self.active.clone();
-        next.retain(|_, a| match &change {
-            Change::Bind(id, _) => *a != Action::Item(*id),
-            Change::Reload(_) => matches!(a, Action::Item(_)),
-        });
-        let mut added = Vec::new();
-        let mut request = |action, key| {
-            let chord = self.layout.chord(key)?;
-            if next.insert(chord, action).is_some() {
-                return Err(Error::Native(conflict(key)));
-            }
-            if !self.active.contains_key(&chord) {
-                added.push((chord, key));
-            }
-            Ok(())
-        };
+        let mut next = self
+            .active
+            .iter()
+            .filter_map(|(&chord, &(action, key))| {
+                let keep = match &change {
+                    Change::Bind(id, _) => action != Action::Item(*id),
+                    Change::Reload(_) => matches!(action, Action::Item(_)),
+                };
+                keep.then_some((chord, (action, key)))
+            })
+            .collect::<Vec<_>>();
         match change {
-            Change::Bind(id, key) => {
-                if let Some(key) = key {
-                    request(Action::Item(id), key)?;
-                }
+            Change::Bind(id, Some(key)) => {
+                next.push((self.layout.chord(key)?, (Action::Item(id), key)))
             }
+            Change::Bind(_, None) => {}
             Change::Reload(config) => {
                 for (action, key) in globals(&config) {
-                    request(Action::Global(action), key)?;
+                    next.push((self.layout.chord(key)?, (Action::Global(action), key)));
                 }
             }
         }
-        // Acquire the whole delta before releasing old grabs, including swapped assignments.
-        for (i, &(chord, key)) in added.iter().enumerate() {
-            if let Err(e) = self.grab(chord, key) {
-                for &(acquired, _) in &added[..i] {
-                    self.release(acquired);
+        // Native layout aliases must collide even when the logical shortcuts differ.
+        let key_for = |chord| {
+            next.iter()
+                .rev()
+                .find(|(c, _)| *c == chord)
+                .map(|(_, value)| value)
+                .or_else(|| self.active.get(&chord))
+                .map(|&(_, key)| key)
+                .ok_or(Error::Invalid(missing_key()))
+        };
+        let transaction =
+            HotkeyTransaction::plan(&self.active, next.iter().copied()).map_err(|chord| {
+                match key_for(chord) {
+                    Ok(key) => Error::Native(conflict(key)),
+                    Err(e) => e,
                 }
-                self.conn.flush().map_err(native)?;
-                return Err(e);
+            })?;
+        match transaction.apply(|chord, add| {
+            if add {
+                self.grab(chord, key_for(chord)?)
+            } else {
+                self.release(chord)
+            }
+        }) {
+            Ok(active) => self.active = active,
+            Err(rollback) => {
+                for chord in rollback.failed {
+                    self.active.remove(&chord);
+                }
+                return Err(rollback.error);
             }
         }
-        for &chord in self.active.keys().filter(|k| !next.contains_key(k)) {
-            self.release(chord);
-        }
-        self.conn.flush().map_err(native)?;
-        self.active = next;
         Ok(())
     }
 
@@ -274,7 +289,7 @@ impl Registry {
                 if let protocol::Event::KeyPress(event) = ev {
                     let mods =
                         u16::from(event.state) & 0xff & !u16::from(ModMask::LOCK | ModMask::M2);
-                    if let Some(action) = self.active.get(&(event.detail, mods)) {
+                    if let Some((action, _)) = self.active.get(&(event.detail, mods)) {
                         tx.send(action.event()).map_err(|_| Error::Stopped)?;
                     }
                 }
@@ -384,8 +399,16 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
         .iter()
         .map(|&sym| keys.code(sym))
         .collect::<Result<Vec<_>>>()?;
-    let waiting = Instant::now();
-    loop {
+    let check = || {
+        Ok(if !target.is_foreground() {
+            Some(PasteOutcome::FocusLost)
+        } else if sequence == 0 || Linux::clipboard_sequence() != sequence {
+            Some(PasteOutcome::ClipboardChanged)
+        } else {
+            None
+        })
+    };
+    let released = || {
         let state = conn
             .query_pointer(d.root)
             .map_err(native)?
@@ -397,22 +420,11 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
             | KeyButMask::MOD1
             | KeyButMask::MOD4
             | KeyButMask::MOD5;
-        if (state & held) == KeyButMask::default() {
-            break;
-        }
-        if waiting.elapsed() >= Duration::from_millis(400) {
-            return Ok(PasteOutcome::ModifiersHeld);
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    if rule.delay_ms > 0 {
-        thread::sleep(Duration::from_millis(rule.delay_ms));
-    }
-    if !target.is_foreground() {
-        return Ok(PasteOutcome::FocusLost);
-    }
-    if sequence == 0 || Linux::clipboard_sequence() != sequence {
-        return Ok(PasteOutcome::ClipboardChanged);
+        Ok((state & held) == KeyButMask::default())
+    };
+    if let Some(outcome) = clip_platform::await_paste(rule.delay_ms, check, released)?.or(check()?)
+    {
+        return Ok(outcome);
     }
     let mut pending = Vec::new();
     for (event, code) in codes

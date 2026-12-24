@@ -14,13 +14,14 @@ use clip_core::{
     model::ClipItem,
 };
 use clip_platform::{
-    Config, Desktop, Error, Foreground, PasteKeys, PasteOutcome, Placement, Result,
+    Config, Desktop, Error, Foreground, PasteKeys, PasteOutcome, Placement, Result, await_paste,
+    engine::CapturePermit,
 };
 use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 use rustix::process::{Pid, test_kill_process};
 
-use crate::{MacOS, daemon::Permit, native, ocr, pasteboard, popup};
+use crate::{MacOS, native, ocr, pasteboard, popup};
 
 clip_core::messages! {
     no_home => "Set HOME to manage login startup.", "请先设置 HOME 以管理登录自启。";
@@ -114,45 +115,57 @@ impl Foreground for Target {
     }
 }
 
-pub fn send_paste(target: &Target, config: &Config, sequence: u32) -> PasteOutcome {
-    if !trusted() {
-        return PasteOutcome::InputBlocked;
+pub fn send_paste(
+    target: &Target,
+    config: &Config,
+    sequence: u32,
+    current: impl Fn() -> bool,
+) -> Result<PasteOutcome> {
+    if !current() || !trusted() {
+        return Ok(PasteOutcome::InputBlocked);
     }
     if !target.is_foreground() && !target.restore() {
-        return PasteOutcome::FocusLost;
+        return Ok(PasteOutcome::FocusLost);
     }
     let rule = config.rule(target.app());
-    let deadline = Instant::now() + Duration::from_millis(400);
-    loop {
-        if sequence == 0 || pasteboard::sequence() != sequence {
-            return PasteOutcome::ClipboardChanged;
-        }
-        // SAFETY: Reads only the combined modifier flags of the current user session.
-        let held = unsafe { dt_modifiers_held() };
-        if target.is_foreground() && !held {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return if held {
-                PasteOutcome::ModifiersHeld
+    // Activation is asynchronous. Allow the original foreground grace interval,
+    // but once acquired never send to a target that lost focus during the delay.
+    let focused = std::cell::Cell::new(false);
+    let outcome = await_paste(
+        rule.delay_ms,
+        || {
+            Ok(if !current() {
+                Some(PasteOutcome::InputBlocked)
+            } else if sequence == 0 || pasteboard::sequence() != sequence {
+                Some(PasteOutcome::ClipboardChanged)
+            } else if focused.replace(target.is_foreground()) && !focused.get() {
+                Some(PasteOutcome::FocusLost)
             } else {
-                PasteOutcome::FocusLost
-            };
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    if rule.delay_ms > 0 {
-        thread::sleep(Duration::from_millis(rule.delay_ms));
+                None
+            })
+        },
+        || {
+            // SAFETY: Reads only the combined modifier flags of the current user session.
+            Ok(focused.get() && !unsafe { dt_modifiers_held() })
+        },
+    )?;
+    if let Some(outcome) = outcome {
+        return Ok(match outcome {
+            PasteOutcome::ModifiersHeld if !focused.get() => PasteOutcome::FocusLost,
+            _ => outcome,
+        });
     }
     let shift = rule.keys != PasteKeys::CtrlV;
     let insert = rule.keys == PasteKeys::ShiftInsert;
     // SAFETY: Native code rechecks process identity, focus, permission and pasteboard generation
     // directly before posting both CGEvents to the requested process only.
-    if unsafe { dt_paste(target.pid, target.identity(), sequence, shift, insert) } {
-        PasteOutcome::Sent
-    } else {
-        PasteOutcome::InputBlocked
-    }
+    Ok(
+        if unsafe { dt_paste(target.pid, target.identity(), sequence, shift, insert) } {
+            PasteOutcome::Sent
+        } else {
+            PasteOutcome::InputBlocked
+        },
+    )
 }
 
 const LABEL: &str = "io.github.maoxiao0314.dittors";
@@ -227,8 +240,8 @@ impl MacOS {
 impl Desktop for MacOS {
     type Target = Target;
     type Popup = popup::Popup;
-    type Permit = Permit;
-    type SecretPermit = Permit;
+    type Permit = CapturePermit;
+    type SecretPermit = CapturePermit;
     type Ocr = ocr::Ocr;
 
     fn enable_dpi() -> Result<()> {

@@ -30,6 +30,7 @@ use clip_core::{
     i18n::{Language, Locale},
     model::ClipItem,
 };
+use clip_platform::engine::{CaptureGate, CapturePermit};
 use clip_platform::{
     Anchor, Clipboard, ClipboardCopy, Config, Controls as _, Desktop, Diagnostics, Error, Hotkey,
     InstanceResult, Keymap, NativeResize, PasteKeys, PasteMode, PasteOutcome, PasteRule, Placement,
@@ -104,8 +105,8 @@ impl Platform for Windows {
 impl Desktop for Windows {
     type Target = Target;
     type Popup = Popup;
-    type Permit = worker::CapturePermit;
-    type SecretPermit = worker::SecretPermit;
+    type Permit = CapturePermit;
+    type SecretPermit = CapturePermit;
     type Ocr = ocr::Engine;
 
     fn enable_dpi() -> Result<()> {
@@ -163,7 +164,7 @@ pub struct Daemon {
     events: Option<Receiver<Event>>,
     status: Status,
     commands: Sender<Work>,
-    gate: worker::CaptureGate,
+    gate: CaptureGate,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     pump: pump::Thread,
@@ -173,11 +174,10 @@ pub struct Daemon {
 impl Daemon {
     fn launch(config: Config, app: Option<(Instance, worker::CaptureSink)>) -> Result<Self> {
         enable_dpi()?;
-        let gate = worker::CaptureGate::default();
+        let gate = CaptureGate::new(config.clone());
         let (instance, capture) = app.map(|(owner, sink)| (Arc::new(owner), sink)).unzip();
         let mode = if let Some(owner) = &instance {
-            gate.configure(&config);
-            pump::Mode::App(gate.clone(), Box::new(config.clone()), owner.clone())
+            pump::Mode::App(gate.clone(), owner.clone())
         } else {
             pump::Mode::Watch
         };
@@ -235,6 +235,7 @@ impl Clipboard<Windows> for Daemon {
     /// Discard in-flight captures on private lock, preserving the pause state.
     fn invalidate_captures(&self) {
         self.gate.invalidate();
+        self.gate.revoke_private();
     }
 
     /// Called after accepted snapshots are handed off, or immediately with an
@@ -250,7 +251,7 @@ impl Clipboard<Windows> for Daemon {
 
     /// Reserve capture capacity now. Build and classify the file list off the UI thread.
     fn drop_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
-        let files = self.gate.files(paths)?;
+        let files = worker::FileDrop::reserve(&self.gate, paths)?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::Stopped);
         }

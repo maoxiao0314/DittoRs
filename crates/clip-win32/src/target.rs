@@ -359,7 +359,9 @@ impl Target {
                 None
             })
         };
-        if let Some(outcome) = await_paste(rule.delay_ms, check, modifiers_released)? {
+        if let Some(outcome) =
+            clip_platform::await_paste(rule.delay_ms, check, || Ok(modifiers_released()))?
+        {
             return Ok(outcome);
         }
         let keys: &[VIRTUAL_KEY] = match rule.keys {
@@ -455,33 +457,6 @@ fn wait_for(timeout: Duration, ready: impl Fn() -> bool) -> bool {
         thread::sleep(remaining.min(Duration::from_millis(5)));
     }
     true
-}
-
-fn await_paste(
-    delay_ms: u64,
-    mut check: impl FnMut() -> Result<Option<PasteOutcome>>,
-    released: impl Fn() -> bool,
-) -> Result<Option<PasteOutcome>> {
-    let mut deadline = Instant::now() + Duration::from_millis(400);
-    let mut delaying = false;
-    loop {
-        if let Some(outcome) = check()? {
-            return Ok(Some(outcome));
-        }
-        if released() {
-            if !delaying {
-                delaying = true;
-                deadline = Instant::now() + Duration::from_millis(delay_ms);
-            }
-        } else if delaying {
-            return Ok(Some(PasteOutcome::ModifiersHeld));
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok((!delaying).then_some(PasteOutcome::ModifiersHeld));
-        }
-        thread::sleep(remaining.min(Duration::from_millis(5)));
-    }
 }
 
 fn modifiers_released() -> bool {
@@ -607,18 +582,21 @@ mod tests {
         for outcome in [PasteOutcome::FocusLost, PasteOutcome::ClipboardChanged] {
             let mut checks = [None, Some(outcome), None].into_iter();
             assert_eq!(
-                await_paste(100, || Ok(checks.next().flatten()), || true)?,
+                clip_platform::await_paste(100, || Ok(checks.next().flatten()), || Ok(true))?,
                 Some(outcome)
             );
             assert_eq!(checks.len(), 1);
             assert_eq!(
-                await_paste(0, || Ok(Some(outcome)), || false)?,
+                clip_platform::await_paste(0, || Ok(Some(outcome)), || Ok(false))?,
                 Some(outcome)
             );
         }
-        assert_eq!(await_paste(0, || Ok(None), || true)?, None);
+        assert_eq!(
+            clip_platform::await_paste(0, || Ok(None), || Ok(true))?,
+            None
+        );
         assert!(matches!(
-            await_paste(0, || Err(Error::Stopped), || true),
+            clip_platform::await_paste(0, || Err(Error::Stopped), || Ok(true)),
             Err(Error::Stopped)
         ));
         Ok(())

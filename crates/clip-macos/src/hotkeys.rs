@@ -6,7 +6,7 @@ use std::{
 
 use clip_platform::{
     Config, Diagnostics, Error, Foreground, Hotkey, Key, Modifier, Result, Shortcut, Status,
-    i18n::tray,
+    engine::HotkeyTransaction, i18n::tray,
 };
 
 use crate::{Event, MacOS, Target, pasteboard};
@@ -27,7 +27,7 @@ struct Binding {
 unsafe extern "C" {
     fn dt_start(emit: extern "C" fn(i64), tray: bool) -> i32;
     fn dt_probe(key: Binding) -> i32;
-    fn dt_replace(scope: i64, keys: *const Binding, count: usize, failed: *mut usize) -> i32;
+    fn dt_replace(keys: *const Binding, count: usize, failed: *mut usize) -> i32;
     fn dt_titles(labels: *const *const c_char, count: usize);
     fn dt_pump();
     fn dt_stop();
@@ -121,7 +121,7 @@ type LockHandler = Box<dyn Fn(bool) + Send + Sync>;
 static EVENTS: Mutex<Option<(Sender<Event>, LockHandler)>> = Mutex::new(None);
 
 extern "C" fn dispatch(action: i64) {
-    let (tx, on_lock) = {
+    let tx = {
         let Ok(slot) = EVENTS.lock() else { return };
         let Some((tx, handler)) = slot.as_ref() else {
             return;
@@ -132,9 +132,8 @@ extern "C" fn dispatch(action: i64) {
             handler(false);
             return;
         }
-        (tx.clone(), ())
+        tx.clone()
     };
-    let _ = on_lock;
     let event = match action {
         -10 => Event::TrayToggle {
             target: Target::snapshot(),
@@ -171,28 +170,55 @@ extern "C" fn dispatch(action: i64) {
     let _ = tx.send(event);
 }
 
-fn replace(scope: i64, keys: &[(Hotkey, i64)]) -> Result<()> {
-    let entries = keys
-        .iter()
-        .map(|&(key, action)| binding(key, action))
-        .collect::<Result<Vec<_>>>()?;
-    let mut failed = 0;
-    // SAFETY: All entries and the failure index live until the synchronous main-queue operation completes.
-    let status = unsafe { dt_replace(scope, entries.as_ptr(), entries.len(), &mut failed) };
-    if status == 0 {
+#[derive(Default)]
+pub(crate) struct Registry(Mutex<BTreeMap<Hotkey, i64>>);
+
+impl Registry {
+    fn replace(&self, scope: i64, keys: &[(Hotkey, i64)]) -> Result<()> {
+        // A background caller can be waiting on dispatch_sync(main). Never block
+        // Cocoa's main thread on that caller's in-flight transaction.
+        let mut active = self.0.try_lock().map_err(|_| Error::Busy)?;
+        let retained = active.iter().filter_map(|(&key, &owner)| {
+            let keep = if scope == 0 {
+                owner > 0
+            } else {
+                owner != scope
+            };
+            keep.then_some((key, owner))
+        });
+        let transaction = HotkeyTransaction::plan(&active, retained.chain(keys.iter().copied()))
+            .map_err(|key| Error::Config(conflict(key, -9878)))?;
+        *active = transaction.commit_batch(publish)?;
         Ok(())
-    } else if let Some((key, _)) = keys.get(failed) {
-        Err(Error::Config(conflict(*key, status)))
-    } else {
-        Err(Error::Stopped)
+    }
+
+    pub fn bind(&self, id: i64, key: Option<Hotkey>) -> Result<()> {
+        if id <= 0 {
+            return Err(Error::Invalid(unsupported()));
+        }
+        self.replace(id, key.map(|key| (key, id)).as_slice())
+    }
+
+    pub fn reload(&self, config: &Config) -> Result<()> {
+        self.replace(0, &globals(config))
     }
 }
 
-pub(crate) fn bind(id: i64, key: Option<Hotkey>) -> Result<()> {
-    if id <= 0 {
-        return Err(Error::Invalid(unsupported()));
+fn publish(keys: &BTreeMap<Hotkey, i64>) -> Result<()> {
+    let entries = keys
+        .iter()
+        .map(|(&key, &action)| binding(key, action))
+        .collect::<Result<Vec<_>>>()?;
+    let mut failed = 0;
+    // SAFETY: All entries and the failure index live until the synchronous main-queue operation completes.
+    let status = unsafe { dt_replace(entries.as_ptr(), entries.len(), &mut failed) };
+    if status == 0 {
+        Ok(())
+    } else if let Some(&key) = keys.keys().nth(failed) {
+        Err(Error::Config(conflict(key, status)))
+    } else {
+        Err(Error::Stopped)
     }
-    replace(id, key.map(|k| (k, id)).as_slice())
 }
 
 fn globals(config: &Config) -> Vec<(Hotkey, i64)> {
@@ -200,10 +226,6 @@ fn globals(config: &Config) -> Vec<(Hotkey, i64)> {
         .into_iter()
         .filter_map(|(shortcut, id)| config.shortcut(shortcut).map(|key| (key, id)))
         .collect()
-}
-
-pub(crate) fn reload(config: &Config) -> Result<()> {
-    replace(0, &globals(config))
 }
 
 pub(crate) fn refresh(paused: bool) {
@@ -229,6 +251,7 @@ pub(crate) struct Registration;
 
 impl Registration {
     pub fn start(
+        registry: &Registry,
         config: &Config,
         tx: Sender<Event>,
         tray: bool,
@@ -254,7 +277,7 @@ impl Registration {
         let mut active = Vec::new();
         for pair in globals(config) {
             active.push(pair);
-            if let Err(err) = replace(0, &active) {
+            if let Err(err) = registry.replace(0, &active) {
                 active.pop();
                 hotkey_error.get_or_insert_with(|| err.to_string());
             }

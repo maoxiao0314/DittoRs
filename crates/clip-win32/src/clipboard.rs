@@ -1,5 +1,5 @@
 use std::{
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -9,6 +9,7 @@ use clip_core::{
     model::{ClipFormat, ClipItem, FormatKind},
     policy::{CapturePolicy, HISTORY_FORMAT, excludes_capture},
 };
+use clip_platform::engine::{DebounceRetry, Engine, SelfWriteGuard};
 use jiff::Timestamp;
 use windows::{
     Win32::{
@@ -60,55 +61,23 @@ pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-pub(crate) struct SelfWrites {
-    epoch: Instant,
-    sequence: AtomicU32,
-    expiry_ms: AtomicU64,
-}
-
-impl Default for SelfWrites {
-    fn default() -> Self {
-        Self {
-            epoch: Instant::now(),
-            sequence: AtomicU32::new(0),
-            expiry_ms: AtomicU64::new(0),
-        }
-    }
-}
-
-impl SelfWrites {
-    fn record(&self, locked: u32, closed: u32, confirmed: Option<u32>) -> u32 {
-        // CloseClipboard can add synthesized formats. Accept a new sequence only
-        // if it stayed stable across the owner check. Later changes cancel paste.
-        let seq = if closed != 0 && confirmed == Some(closed) {
-            closed
-        } else {
-            locked
-        };
-        self.expiry_ms.store(
-            self.epoch.elapsed().as_millis() as u64 + 2000,
-            Ordering::Relaxed,
-        );
-        self.sequence.store(seq, Ordering::Release);
-        seq
-    }
-
-    fn matches(&self, seq: u32) -> bool {
-        seq != 0
-            && self.sequence.load(Ordering::Acquire) == seq
-            && (self.epoch.elapsed().as_millis() as u64) < self.expiry_ms.load(Ordering::Relaxed)
+fn recorded_sequence(locked: u32, closed: u32, confirmed: Option<u32>) -> u32 {
+    // CloseClipboard can add synthesized formats. Accept a new sequence only
+    // if it stayed stable across the owner check. Later changes cancel paste.
+    if closed != 0 && confirmed == Some(closed) {
+        closed
+    } else {
+        locked
     }
 }
 
 fn retry(read: bool, mut open: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> Result<()> {
-    let (mut delay, ceiling) = if read { (1, 16) } else { (10, 200) };
     for attempt in 0..10 {
         if open() {
             return Ok(());
         }
         if attempt < 9 {
-            wait(Duration::from_millis(delay));
-            delay = (delay * 2).min(ceiling);
+            wait(DebounceRetry::backoff(read, attempt));
         }
     }
     Err(Error::Busy)
@@ -193,15 +162,17 @@ impl Drop for Clipboard {
 
 pub(crate) fn capture(
     policy: &CapturePolicy,
-    writes: &SelfWrites,
-    last: Option<u32>,
+    engine: &Engine,
+    clock: Instant,
     notified: u32,
 ) -> Result<(u32, Capture)> {
     let clipboard = Clipboard::open(None)?;
     // A browser can publish several formats between notification and OpenClipboard.
     // Attribute the snapshot using the owner and sequence under the same lock.
     let current = sequence();
-    if writes.matches(current) || (current != 0 && last == Some(current)) {
+    if engine.writes.matches(clock.elapsed(), current, None)
+        || (current != 0 && engine.reads.last == Some(current))
+    {
         return Ok((current, Capture::Own));
     }
     let app = crate::target::owner_app().unwrap_or_default();
@@ -359,7 +330,8 @@ pub(crate) fn prepare(formats: &[ClipFormat]) -> Result<Vec<(u32, Owned<HGLOBAL>
 pub(crate) fn write(
     owner: HWND,
     formats: &[ClipFormat],
-    writes: &SelfWrites,
+    writes: &mut SelfWriteGuard,
+    clock: Instant,
     guard: PasteGuard,
     stopping: &AtomicBool,
 ) -> Result<u32> {
@@ -391,7 +363,8 @@ pub(crate) fn write(
     let closed = sequence();
     // SAFETY: Compare the borrowed HWND with the live daemon window without dereferencing it.
     let owned = unsafe { GetClipboardOwner() }.ok() == Some(owner);
-    let seq = writes.record(locked, closed, owned.then(sequence));
+    let seq = recorded_sequence(locked, closed, owned.then(sequence));
+    writes.record(clock.elapsed(), seq, None);
     result.map_err(crate::native)?;
     Ok(seq)
 }
@@ -679,26 +652,28 @@ mod tests {
 
     #[test]
     fn close_advancing_the_sequence_updates_both_paste_and_capture() {
-        let writes = SelfWrites::default();
-        assert!(!writes.matches(0));
-        let published = writes.record(41, 42, Some(42));
+        let mut writes = SelfWriteGuard::default();
+        assert!(!writes.matches(Duration::ZERO, 0, None));
+        let published = recorded_sequence(41, 42, Some(42));
+        writes.record(Duration::ZERO, published, None);
         assert_eq!(published, 42);
-        assert!(!writes.matches(41));
-        assert!(writes.matches(42));
-        assert!(writes.matches(42));
-        assert!(!writes.matches(43));
-        writes.expiry_ms.store(0, Ordering::Relaxed);
-        assert!(!writes.matches(42));
+        assert!(!writes.matches(Duration::ZERO, 41, None));
+        assert!(writes.matches(Duration::ZERO, 42, None));
+        assert!(writes.matches(Duration::ZERO, 42, None));
+        assert!(!writes.matches(Duration::ZERO, 43, None));
+        assert!(!writes.matches(Duration::from_secs(2), 42, None));
     }
 
     #[test]
     fn a_racing_copy_after_close_is_never_adopted_as_our_write() {
         for (closed, confirmed) in [(42, None), (42, Some(43)), (0, Some(0))] {
-            let writes = SelfWrites::default();
-            assert_eq!(writes.record(41, closed, confirmed), 41);
-            assert!(writes.matches(41));
-            assert!(!writes.matches(42));
-            assert!(!writes.matches(43));
+            let mut writes = SelfWriteGuard::default();
+            let published = recorded_sequence(41, closed, confirmed);
+            writes.record(Duration::ZERO, published, None);
+            assert_eq!(published, 41);
+            assert!(writes.matches(Duration::ZERO, 41, None));
+            assert!(!writes.matches(Duration::ZERO, 42, None));
+            assert!(!writes.matches(Duration::ZERO, 43, None));
         }
     }
 

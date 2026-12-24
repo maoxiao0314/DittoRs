@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use clip_platform::{Key, Modifier};
+use clip_platform::{Key, Modifier, engine::HotkeyTransaction};
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 use crate::{Config, Error, Hotkey, Keymap, Result, Shortcut, i18n, pump::conflict};
@@ -108,21 +108,16 @@ impl Bindings {
             }
         }
         let changes = Self::globals(config);
-        for (i, (_, key)) in changes.iter().enumerate() {
-            if key.is_some() && changes[..i].iter().any(|(_, other)| key == other) {
-                return Err(Error::Invalid(i18n::same_hotkey()));
-            }
-        }
         self.replace_many(hwnd, &changes)?;
         self.keymap = Some(config.keymap.clone());
         Ok(())
     }
 
     fn replace_many(&mut self, hwnd: HWND, changes: &[(Binding, Option<Hotkey>)]) -> Result<()> {
-        let mut old = Vec::new();
+        let mut old = BTreeMap::new();
         for (&id, &(binding, registered)) in &self.entries {
             if changes.iter().any(|&(owner, _)| owner == binding) {
-                old.push((id, registered));
+                old.insert(registered, (id, binding));
             } else if changes.iter().any(|&(_, key)| key == Some(registered)) {
                 let name = match binding {
                     Binding::Main => i18n::popup().into(),
@@ -135,50 +130,54 @@ impl Bindings {
             }
         }
 
-        // Stage every new chord before releasing any old one. Swaps only change dispatch.
+        // Keep IDs for unchanged chords. Dispatch is updated only after all native calls succeed.
+        let mut ids = old
+            .iter()
+            .map(|(&key, &(id, _))| (key, id))
+            .collect::<BTreeMap<_, _>>();
         let mut staged = Vec::new();
-        let mut removed = Vec::new();
-        let mut next = Vec::new();
-        let result = (|| -> Result<()> {
-            for &(binding, key) in changes {
-                let Some(key) = key else { continue };
-                let id = if let Some(&(id, _)) = old.iter().find(|&&(_, k)| k == key) {
-                    id
-                } else {
-                    let id = self.allocate(&staged)?;
-                    register(hwnd, id, key)?;
-                    staged.push(id);
-                    id
-                };
-                next.push((id, (binding, key)));
-            }
-            for &(id, key) in &old {
-                if !next.iter().any(|&(new, _)| id == new) {
-                    // SAFETY: The previous registration belongs to this window and message thread.
-                    unsafe { UnregisterHotKey(Some(hwnd), id).map_err(crate::native)? };
-                    removed.push((id, key));
-                }
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            for id in staged {
-                // SAFETY: Only unregister successfully staged chords owned by this window.
-                unsafe {
-                    let _ = UnregisterHotKey(Some(hwnd), id);
-                }
-            }
-            for (id, key) in removed {
-                if register(hwnd, id, key).is_err() {
-                    self.entries.remove(&id);
-                }
-            }
-            return Err(error);
+        let mut requested = Vec::new();
+        for &(binding, key) in changes {
+            let Some(key) = key else { continue };
+            let id = if let Some(&id) = ids.get(&key) {
+                id
+            } else {
+                let id = self.allocate(&staged)?;
+                ids.insert(key, id);
+                staged.push(id);
+                id
+            };
+            requested.push((key, (id, binding)));
         }
-        for (id, _) in removed {
+        let transaction = HotkeyTransaction::plan(&old, requested)
+            .map_err(|_| Error::Invalid(i18n::same_hotkey()))?;
+        let next = transaction
+            .apply(|key, add| {
+                let &id = ids
+                    .get(&key)
+                    .ok_or(Error::Invalid(i18n::shortcut_limit()))?;
+                if add {
+                    register(hwnd, id, key)
+                } else {
+                    // SAFETY: Only release a previously registered chord owned by this window and thread.
+                    unsafe { UnregisterHotKey(Some(hwnd), id).map_err(crate::native) }
+                }
+            })
+            .map_err(|rollback| {
+                for key in rollback.failed {
+                    if let Some(&(id, _)) = old.get(&key) {
+                        self.entries.remove(&id);
+                    }
+                }
+                rollback.error
+            })?;
+        for (id, _) in old.into_values() {
             self.entries.remove(&id);
         }
-        self.entries.extend(next);
+        self.entries.extend(
+            next.into_iter()
+                .map(|(key, (id, owner))| (id, (owner, key))),
+        );
         Ok(())
     }
 

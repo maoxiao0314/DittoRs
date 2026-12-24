@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod config;
+pub mod engine;
 pub mod geometry;
 mod host;
 pub mod i18n;

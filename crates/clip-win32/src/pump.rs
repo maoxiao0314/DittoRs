@@ -36,10 +36,10 @@ use windows::{
 };
 
 use crate::{
-    Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
+    CaptureGate, Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
     hotkeys::{Binding, Bindings, native_chord},
     i18n, snapshot, taskbar_foreground,
-    worker::{CaptureGate, Work},
+    worker::Work,
 };
 
 const CONTROL: u32 = WM_APP + 3;
@@ -54,13 +54,13 @@ const TRAY_POSTED: u32 = WM_APP + 2;
 pub(crate) enum Mode {
     Probe,
     Watch,
-    App(CaptureGate, Box<Config>, Arc<Instance>),
+    App(CaptureGate, Arc<Instance>),
 }
 
 impl Mode {
     fn wait_for_wake(&self, timeout: u32) -> Result<bool> {
         let wake = match self {
-            Mode::App(_, _, instance) => Some(instance.wake_handle()),
+            Mode::App(_, instance) => Some(instance.wake_handle()),
             _ => None,
         };
         // SAFETY: The mode owns the optional event throughout this wait.
@@ -563,9 +563,10 @@ impl Windows {
             }
             this.conflict = Some(message);
         }
-        if let Mode::App(_, config, _) = mode {
+        if let Mode::App(gate, _) = mode {
+            let config = gate.config();
             this.bindings.keymap = Some(config.keymap.clone());
-            for (binding, key) in Bindings::globals(config).into_iter().skip(1) {
+            for (binding, key) in Bindings::globals(&config).into_iter().skip(1) {
                 if let Some(key) = key
                     && let Err(error) = this.bindings.replace(this.listener, binding, Some(key))
                 {
@@ -958,7 +959,7 @@ mod tests {
         let owner = Instance::acquire(root.path())?.unwrap();
         let gate = CaptureGate::default();
         gate.toggle();
-        let mode = Mode::App(gate, Box::default(), Arc::new(owner));
+        let mode = Mode::App(gate, Arc::new(owner));
         assert!(Instance::acquire(root.path())?.is_none());
         assert!(mode.wait_for_wake(0)?);
         assert!(!mode.wait_for_wake(0)?);
@@ -971,7 +972,7 @@ mod tests {
         let gate = CaptureGate::default();
         let root = tempfile::tempdir().unwrap();
         let owner = Instance::acquire(root.path()).unwrap().unwrap();
-        let mode = Mode::App(gate.clone(), Box::default(), Arc::new(owner));
+        let mode = Mode::App(gate.clone(), Arc::new(owner));
         assert_eq!(mode.generation(), Some(0));
         gate.toggle();
         assert_eq!(mode.generation(), None);

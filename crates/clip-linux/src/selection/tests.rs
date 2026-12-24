@@ -1,4 +1,7 @@
 use super::*;
+use crate::Linux;
+use clip_platform::Desktop;
+use std::sync::mpsc;
 
 #[test]
 #[ignore = "requires an isolated X11 display"]
@@ -6,9 +9,9 @@ fn xvfb_xfixes_multiformat_secret_and_incr_roundtrip()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_eq!(std::env::var("DITTORS_TEST_X11").as_deref(), Ok("1"));
     let (sender_sink, sender_rx) = crate::test_sink();
-    let sender = Session::start(sender_sink)?;
+    let sender = start(sender_sink)?;
     let (receiver_sink, receiver_rx) = crate::test_sink();
-    let _receiver = Session::start(receiver_sink)?;
+    let _receiver = start(receiver_sink)?;
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(2, 3, image::Rgba([12, 34, 56, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;

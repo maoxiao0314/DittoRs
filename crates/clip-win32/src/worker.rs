@@ -1,8 +1,8 @@
 use clip_platform::Foreground as _;
 use std::{
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -14,196 +14,47 @@ use clip_core::{
     policy::CapturePolicy,
     privacy,
 };
-use clip_platform::Permit;
+use clip_platform::{
+    Permit,
+    engine::{CAPTURE_BYTES, CaptureGate, CapturePermit, Engine, OsEffect, OsEvent},
+};
 use jiff::Timestamp;
 use windows::Win32::Foundation::HWND;
 
 use crate::{
     Captured, ClipboardCopy, Config, Event, PasteGuard, PasteMode, PasteOutcome, Result, Target,
-    clipboard::{self, Capture, SelfWrites},
+    clipboard::{self, Capture},
     drop_files, i18n, pump,
 };
-
-// A pause invalidates work already queued or blocked in a delayed clipboard read.
-// Odd generations are paused. A quick resume must not resurrect stale payloads.
-#[derive(Clone, Default)]
-pub(crate) struct CaptureGate(Arc<GateState>);
-
-#[derive(Default)]
-struct GateState {
-    generation: AtomicU32,
-    session: AtomicU32,
-    budget: Budget,
-    policy: Mutex<Arc<DropPolicy>>,
-}
-
-#[derive(Default)]
-struct DropPolicy {
-    capture: CapturePolicy,
-    sensitive: privacy::SensitivePolicy,
-}
 
 pub(crate) struct FileDrop {
     paths: drop_files::Paths,
     permit: CapturePermit,
-    policy: Arc<DropPolicy>,
+    config: Arc<Config>,
 }
 
-impl CaptureGate {
-    pub fn configure(&self, config: &Config) {
-        let mut current = self.0.policy.lock().unwrap_or_else(|err| err.into_inner());
-        if current.capture != config.policy || current.sensitive != config.sensitive_policy {
-            self.invalidate();
-            *current = Arc::new(DropPolicy {
-                capture: config.policy.clone(),
-                sensitive: config.sensitive_policy,
-            });
-        }
-    }
-
-    pub fn files(&self, paths: Vec<std::path::PathBuf>) -> Result<FileDrop> {
+impl FileDrop {
+    pub fn reserve(gate: &CaptureGate, paths: Vec<std::path::PathBuf>) -> Result<Self> {
         let paths = drop_files::Paths(paths);
-        let generation = self
-            .generation()
+        let (generation, config) = gate
+            .snapshot()
             .ok_or_else(|| crate::Error::Invalid(i18n::files_paused()))?;
-        let policy = self
-            .0
-            .policy
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let bytes = paths.reservation(&policy.capture)?;
-        if bytes > CAPTURE_BYTES && policy.capture.max_total_bytes <= CAPTURE_BYTES {
+        let bytes = paths.reservation(&config.policy)?;
+        if bytes > CAPTURE_BYTES && config.policy.max_total_bytes <= CAPTURE_BYTES {
             return Err(crate::Error::Invalid(i18n::files_limit()));
         }
-        let permit = self
-            .0
-            .budget
-            .reserve(bytes, self, generation)
+        let permit = gate
+            .reserve(bytes, generation)
             .ok_or_else(|| crate::Error::Invalid(i18n::files_busy()))?;
-        Ok(FileDrop {
+        Ok(Self {
             paths,
             permit,
-            policy,
-        })
-    }
-
-    pub fn generation(&self) -> Option<u32> {
-        let value = self.0.generation.load(Ordering::Acquire);
-        (value & 1 == 0 && self.0.session.load(Ordering::Acquire) & 1 == 0).then_some(value)
-    }
-
-    // Only the message pump changes session state. Keep manual pause independent.
-    pub fn set_locked(&self, locked: bool) {
-        if (self.0.session.load(Ordering::Acquire) & 1 != 0) != locked {
-            self.0.session.fetch_add(1, Ordering::AcqRel);
-            self.invalidate();
-        }
-    }
-
-    pub fn protect(&self, permitted: Box<dyn Fn() -> bool + Send>) -> Box<dyn Fn() -> bool + Send> {
-        let state = self.0.clone();
-        let session = state.session.load(Ordering::Acquire);
-        Box::new(move || {
-            session & 1 == 0 && state.session.load(Ordering::Acquire) == session && permitted()
-        })
-    }
-
-    // Classifying a large clip may span a complete pause/resume cycle.
-    fn current(&self, generation: u32, stopping: bool, mut clip: Captured) -> Option<Captured> {
-        if !stopping && self.generation() == Some(generation) {
-            return Some(clip);
-        }
-        if let Captured::Regular(item, _, _) = &mut clip {
-            privacy::wipe(item);
-        }
-        None
-    }
-
-    pub fn invalidate(&self) {
-        self.0.generation.fetch_add(2, Ordering::AcqRel);
-    }
-
-    pub fn toggle(&self) -> bool {
-        self.0.generation.fetch_add(1, Ordering::AcqRel) & 1 == 0
-    }
-}
-
-const CAPTURE_BYTES: usize = 64 * 1024 * 1024;
-// Keep even tiny clips bounded while allowing short browser bursts.
-const MAX_CAPTURES: usize = 16;
-
-#[derive(Clone, Default)]
-struct Budget(Arc<Mutex<Usage>>);
-
-#[derive(Default)]
-struct Usage {
-    bytes: usize,
-    count: usize,
-}
-
-/// Owned by the snapshot, then by the history job until commit or rejection.
-pub struct CapturePermit {
-    budget: Budget,
-    bytes: usize,
-    gate: CaptureGate,
-    generation: u32,
-}
-
-/// A separate quota for sensitive captures waiting for the private worker.
-pub struct SecretPermit(CapturePermit);
-
-impl Permit for SecretPermit {
-    fn is_current(&self) -> bool {
-        self.0.is_current()
-    }
-}
-
-impl Budget {
-    fn reserve(&self, bytes: usize, gate: &CaptureGate, generation: u32) -> Option<CapturePermit> {
-        let mut usage = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        let total = usage.bytes.checked_add(bytes)?;
-        // A custom single-item limit over 64 MiB requires exclusive access.
-        if usage.count == MAX_CAPTURES || (total > CAPTURE_BYTES && usage.count != 0) {
-            return None;
-        }
-        usage.bytes = total;
-        usage.count += 1;
-        Some(CapturePermit {
-            budget: self.clone(),
-            bytes,
-            gate: gate.clone(),
-            generation,
+            config,
         })
     }
 }
 
-impl CapturePermit {
-    /// True if the actual raw formats exceeded the shared byte limit.
-    fn is_oversize(&self) -> bool {
-        self.bytes > CAPTURE_BYTES
-    }
-
-    fn shrink(&mut self, bytes: usize) {
-        let mut usage = self.budget.0.lock().unwrap_or_else(|err| err.into_inner());
-        usage.bytes -= self.bytes - bytes;
-        self.bytes = bytes;
-    }
-}
-
-impl Permit for CapturePermit {
-    fn is_current(&self) -> bool {
-        self.gate.generation() == Some(self.generation)
-    }
-}
-
-impl Drop for CapturePermit {
-    fn drop(&mut self) {
-        let mut usage = self.budget.0.lock().unwrap_or_else(|err| err.into_inner());
-        usage.bytes -= self.bytes;
-        usage.count -= 1;
-    }
-}
+use clip_platform::CaptureSnapshot as Snapshot;
 
 pub(crate) type CaptureSink = Box<dyn Fn(Captured) -> bool + Send>;
 
@@ -235,23 +86,6 @@ enum Delivery {
     DropFiles(FileDrop),
     Snapshot(Snapshot),
     Barrier(Barrier),
-}
-
-struct Retry {
-    recheck: bool,
-    pressured: bool,
-    generation: u32,
-    sequence: u32,
-    due: Instant,
-}
-
-struct Snapshot {
-    permit: CapturePermit,
-    generation: u32,
-    sequence: u32,
-    item: Box<ClipItem>,
-    policy: privacy::SensitivePolicy,
-    max_total_bytes: usize,
 }
 
 struct Worker<'a> {
@@ -297,13 +131,7 @@ fn execute(
     hide: impl FnOnce() -> Result<()>,
     send: impl FnOnce(u32) -> Result<PasteOutcome>,
 ) -> Result<Event> {
-    let sequence = write(&item)?;
-    hide()?;
-    let outcome = if copy_only {
-        PasteOutcome::Copied
-    } else {
-        send(sequence)?
-    };
+    let (sequence, outcome) = clip_platform::execute_paste(copy_only, || write(&item), hide, send)?;
     // Account once per successful write. Its WM_CLIPBOARDUPDATE may be coalesced or repeated.
     item.last_used_at_ms = Timestamp::now().as_millisecond();
     item.paste_count = item.paste_count.saturating_add(1);
@@ -334,21 +162,16 @@ pub(crate) fn run(
 }
 
 impl Worker<'_> {
-    fn classify_files(
-        &self,
-        files: FileDrop,
-        sink: &Option<CaptureSink>,
-        secrets: &Budget,
-    ) -> bool {
+    fn classify_files(&self, files: FileDrop, sink: &Option<CaptureSink>) -> bool {
         let FileDrop {
             paths,
             mut permit,
-            policy,
+            config,
         } = files;
         if !permit.is_current() {
             return true;
         }
-        let item = match drop_files::build(paths, &policy.capture) {
+        let item = match drop_files::build(paths, &config.policy) {
             Ok(item) => item,
             Err(error) => return self.events.send(Event::Warning(error)).is_ok(),
         };
@@ -358,66 +181,24 @@ impl Worker<'_> {
         }
         self.classify(
             Snapshot {
-                generation: permit.generation,
                 permit,
                 sequence: 0,
                 item,
-                policy: policy.sensitive,
-                max_total_bytes: policy.capture.max_total_bytes,
+                policy: config.sensitive_policy,
+                max_total_bytes: config.policy.max_total_bytes,
             },
             sink,
-            secrets,
         )
     }
 
-    fn classify(
-        &self,
-        mut snapshot: Snapshot,
-        sink: &Option<CaptureSink>,
-        secrets: &Budget,
-    ) -> bool {
-        let generation = snapshot.generation;
-        // On normal app shutdown finish handing off accepted captures while
-        // the stager and writer are still alive. The CLI has no downstream sink.
-        let abort = || sink.is_none() && self.stopping.load(Ordering::Acquire);
-        if self.gate.generation() != Some(generation) || abort() {
-            privacy::wipe(&mut snapshot.item);
-            return true;
-        }
-        let clip = match privacy::classify(snapshot.item, snapshot.policy) {
-            Ok(item) => Captured::Regular(item, snapshot.max_total_bytes, snapshot.permit),
-            Err(Some(secret)) => {
-                let bytes = secret.text.capacity();
-                let Some(permit) = secrets
-                    .reserve(bytes, &self.gate, generation)
-                    .filter(|_| bytes <= CAPTURE_BYTES)
-                else {
-                    return self
-                        .events
-                        .send(Event::Ignored("secret_backpressure"))
-                        .is_ok();
-                };
-                Captured::Sensitive(secret, SecretPermit(permit))
-            }
-            Err(None) => return self.events.send(Event::Ignored("sensitive")).is_ok(),
-        };
-        let Some(clip) = self.gate.current(generation, abort(), clip) else {
-            return true;
-        };
-        match (sink, clip) {
-            (Some(submit), clip) => submit(clip),
-            (None, Captured::Regular(item, _, permit)) => self
-                .events
-                .send(Event::Captured {
-                    sequence: snapshot.sequence,
-                    item,
-                    permit,
-                })
-                .is_ok(),
-            (None, Captured::Sensitive(_, _)) => {
-                self.events.send(Event::Ignored("sensitive")).is_ok()
-            }
-        }
+    fn classify(&self, snapshot: Snapshot, sink: &Option<CaptureSink>) -> bool {
+        // On normal shutdown finish accepted captures while the writer is still alive.
+        snapshot.deliver(
+            sink,
+            &self.events,
+            || sink.is_none() && self.stopping.load(Ordering::Acquire),
+            "sensitive",
+        )
     }
 
     fn run(
@@ -425,7 +206,7 @@ impl Worker<'_> {
         config: Config,
         rx: Receiver<Work>,
         sink: Option<CaptureSink>,
-        read: impl FnMut(&CapturePolicy, &SelfWrites, Option<u32>, u32) -> Result<(u32, Capture)>,
+        read: impl FnMut(&CapturePolicy, &Engine, Instant, u32) -> Result<(u32, Capture)>,
     ) {
         // Read the next available sequence while expensive scans or writes are in progress.
         // Bound the backlog of unclassified clipboard data and keep classification ordered.
@@ -435,15 +216,10 @@ impl Worker<'_> {
             let classifier = thread::Builder::new()
                 .name("clipboard-policy".into())
                 .spawn_scoped(scope, move || {
-                    let secrets = Budget::default();
                     for delivery in &snapshots {
                         let accepted = match delivery {
-                            Delivery::DropFiles(files) => {
-                                self.classify_files(files, &sink, &secrets)
-                            }
-                            Delivery::Snapshot(snapshot) => {
-                                self.classify(snapshot, &sink, &secrets)
-                            }
+                            Delivery::DropFiles(files) => self.classify_files(files, &sink),
+                            Delivery::Snapshot(snapshot) => self.classify(snapshot, &sink),
                             Delivery::Barrier(submit) => {
                                 self.stopping.load(Ordering::Acquire) || submit(Ok(()))
                             }
@@ -474,24 +250,15 @@ impl Worker<'_> {
         mut config: Config,
         rx: Receiver<Work>,
         snapshots: Sender<Delivery>,
-        mut read: impl FnMut(&CapturePolicy, &SelfWrites, Option<u32>, u32) -> Result<(u32, Capture)>,
+        mut read: impl FnMut(&CapturePolicy, &Engine, Instant, u32) -> Result<(u32, Capture)>,
     ) {
         let owner = self.owner;
         let stopping = self.stopping;
-        let writes = SelfWrites::default();
-        let budget = &self.gate.0.budget;
-        let mut last = None;
-        let mut retry: Option<Retry> = None;
-        let mut read_failed = false;
+        let mut engine = Engine::new(self.gate.clone());
+        let clock = Instant::now();
         loop {
-            if retry
-                .as_ref()
-                .is_some_and(|p| self.gate.generation() != Some(p.generation))
-            {
-                retry = None;
-            }
-            let (command, recheck) = match &retry {
-                Some(p) => match rx.recv_timeout(p.due.saturating_duration_since(Instant::now())) {
+            let (command, timed_out) = match engine.reads.pending(self.gate.generation()) {
+                Some(p) => match rx.recv_timeout(p.due.saturating_sub(clock.elapsed())) {
                     Ok(work) => (work, false),
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => (
@@ -499,7 +266,7 @@ impl Worker<'_> {
                             sequence: p.sequence,
                             generation: p.generation,
                         },
-                        p.recheck,
+                        true,
                     ),
                 },
                 None => match rx.recv() {
@@ -531,7 +298,7 @@ impl Worker<'_> {
                 Work::AfterCaptures(submit) => {
                     // The clipboard sequence already names the unread clip. A replay
                     // of the preceding row could otherwise pass the sequence guard.
-                    if retry.is_some() || read_failed {
+                    if engine.reads.blocked() {
                         if !submit(Err(crate::Error::ClipboardChanged)) {
                             let _ = self.events.send(Event::Stopped);
                             break;
@@ -549,34 +316,49 @@ impl Worker<'_> {
                     sequence,
                     generation,
                 } => {
-                    if !recheck && sequence != 0 && last == Some(sequence) {
-                        continue;
-                    }
-                    if self.gate.generation() != Some(generation) {
-                        continue;
-                    }
-                    let pending = retry
-                        .take()
-                        .filter(|p| p.pressured && p.generation == generation);
-                    if pending.is_some_and(|p| p.sequence != sequence) {
+                    let input = if timed_out {
+                        OsEvent::Tick
+                    } else {
+                        OsEvent::Changed {
+                            sequence,
+                            generation,
+                        }
+                    };
+                    let effects = engine.handle(clock.elapsed(), input);
+                    if effects.contains(&OsEffect::Backpressure) {
                         let _ = self.events.send(Event::Ignored("capture_backpressure"));
                     }
-                    let Some(mut permit) =
-                        budget.reserve(config.policy.max_total_bytes, &self.gate, generation)
+                    let Some(&OsEffect::ReadClipboard {
+                        sequence,
+                        generation,
+                        recheck,
+                    }) = effects.last()
                     else {
-                        retry = Some(Retry {
-                            recheck,
-                            pressured: true,
-                            generation,
-                            sequence,
-                            due: Instant::now() + Duration::from_millis(10),
-                        });
                         continue;
                     };
-                    read_failed = false;
-                    match read(&config.policy, &writes, last, sequence) {
+                    let Some(mut permit) =
+                        self.gate.reserve(config.policy.max_total_bytes, generation)
+                    else {
+                        engine.reads.defer(
+                            clock.elapsed(),
+                            generation,
+                            sequence,
+                            Duration::from_millis(10),
+                            true,
+                            recheck,
+                        );
+                        continue;
+                    };
+                    engine.reads.failed = false;
+                    match read(&config.policy, &engine, clock, sequence) {
                         Ok((seq, Capture::Item(item))) => {
-                            last = Some(seq);
+                            engine.handle(
+                                clock.elapsed(),
+                                OsEvent::Read {
+                                    sequence: seq,
+                                    generation,
+                                },
+                            );
                             permit
                                 .shrink(item.formats.iter().map(|format| format.data.len()).sum());
                             if permit.is_oversize() {
@@ -584,7 +366,6 @@ impl Worker<'_> {
                             }
                             if let Err(error) = snapshots.send(Delivery::Snapshot(Snapshot {
                                 permit,
-                                generation,
                                 sequence: seq,
                                 item,
                                 policy: config.sensitive_policy,
@@ -598,36 +379,45 @@ impl Worker<'_> {
                             continue;
                         }
                         Ok((seq, Capture::Ignored(reason))) => {
-                            last = Some(seq);
+                            engine.handle(
+                                clock.elapsed(),
+                                OsEvent::Read {
+                                    sequence: seq,
+                                    generation,
+                                },
+                            );
                             Event::Ignored(reason)
                         }
                         Ok((seq, Capture::Empty(delay))) if !recheck => {
-                            retry = Some(Retry {
-                                recheck: true,
-                                pressured: false,
-                                generation,
-                                sequence: seq,
-                                due: Instant::now() + delay,
-                            });
+                            engine.handle(
+                                clock.elapsed(),
+                                OsEvent::Empty {
+                                    sequence: seq,
+                                    generation,
+                                    delay,
+                                },
+                            );
                             continue;
                         }
                         Ok((_, Capture::Empty(_))) => {
-                            read_failed = true;
+                            engine.reads.failed = true;
                             Event::Ignored("empty_or_unavailable")
                         }
                         Ok((_, Capture::Own)) => continue,
                         Err(crate::Error::Busy) if !recheck => {
-                            retry = Some(Retry {
-                                recheck: true,
-                                pressured: false,
-                                generation,
-                                sequence,
-                                due: Instant::now() + config.policy.debounce,
-                            });
+                            // OpenClipboard already exhausted its ten native attempts.
+                            engine.handle(
+                                clock.elapsed(),
+                                OsEvent::Empty {
+                                    sequence,
+                                    generation,
+                                    delay: config.policy.debounce,
+                                },
+                            );
                             continue;
                         }
                         Err(e) => {
-                            read_failed = true;
+                            engine.reads.failed = true;
                             Event::Warning(e)
                         }
                     }
@@ -650,18 +440,22 @@ impl Worker<'_> {
                             (private_copy(&text), PasteGuard::secret(sequence, permitted))
                         }
                     };
-                    let result =
-                        clipboard::write(HWND(owner as _), &item.formats, &writes, guard, stopping);
+                    let result = clipboard::write(
+                        HWND(owner as _),
+                        &item.formats,
+                        &mut engine.writes,
+                        clock,
+                        guard,
+                        stopping,
+                    );
                     if sensitive {
                         privacy::wipe(&mut item);
                     }
                     match result {
                         Ok(seq) => {
-                            if retry.take().is_some_and(|p| p.pressured) {
+                            if engine.reads.accepted(seq) {
                                 let _ = self.events.send(Event::Ignored("capture_backpressure"));
                             }
-                            last = Some(seq);
-                            read_failed = false;
                             Event::Copied
                         }
                         Err(e) => Event::Warning(e),
@@ -682,15 +476,14 @@ impl Worker<'_> {
                             let sequence = clipboard::write(
                                 HWND(owner as _),
                                 paste_formats(item, mode, config.plain_text),
-                                &writes,
+                                &mut engine.writes,
+                                clock,
                                 guard,
                                 stopping,
                             )?;
-                            if retry.take().is_some_and(|p| p.pressured) {
+                            if engine.reads.accepted(sequence) {
                                 let _ = self.events.send(Event::Ignored("capture_backpressure"));
                             }
-                            last = Some(sequence);
-                            read_failed = false;
                             Ok(sequence)
                         },
                         || {
@@ -724,6 +517,7 @@ impl Worker<'_> {
 mod tests {
     use super::*;
     use clip_core::model::FormatKind;
+    use clip_platform::engine::{CaptureBudget as Budget, MAX_CAPTURES};
     use std::cell::RefCell;
 
     #[test]
@@ -753,23 +547,23 @@ mod tests {
     fn file_drop_is_charged_before_queueing_and_invalidated_by_policy_or_lock() {
         let gate = CaptureGate::default();
         let paths = || vec![std::path::PathBuf::from(r"C:\synthetic.txt")];
-        let full = gate.0.budget.reserve(CAPTURE_BYTES, &gate, 0).unwrap();
-        assert!(gate.files(paths()).is_err());
+        let full = gate.budget().reserve(CAPTURE_BYTES, &gate, 0).unwrap();
+        assert!(FileDrop::reserve(&gate, paths()).is_err());
         drop(full);
-        let pending = gate.files(paths()).unwrap();
+        let pending = FileDrop::reserve(&gate, paths()).unwrap();
         let mut settings = Config::default();
         settings.policy.blocked_formats.push("CF_HDROP".into());
         gate.configure(&settings);
         assert!(!pending.permit.is_current());
         drop(pending);
         gate.configure(&Config::default());
-        let pending = gate.files(paths()).unwrap();
+        let pending = FileDrop::reserve(&gate, paths()).unwrap();
         gate.set_locked(true);
-        assert!(gate.files(paths()).is_err());
+        assert!(FileDrop::reserve(&gate, paths()).is_err());
         gate.set_locked(false);
         assert!(!pending.permit.is_current());
         gate.toggle();
-        assert!(gate.files(paths()).is_err());
+        assert!(FileDrop::reserve(&gate, paths()).is_err());
     }
 
     #[test]
@@ -778,7 +572,8 @@ mod tests {
         let (events, _output) = channel();
         let (submit, order) = channel();
         let gate = CaptureGate::default();
-        let files = |name: &str| gate.files(vec![std::path::PathBuf::from(name)]).unwrap();
+        let files =
+            |name: &str| FileDrop::reserve(&gate, vec![std::path::PathBuf::from(name)]).unwrap();
         tx.send(Work::DropFiles(files(r"C:\old"))).unwrap();
         gate.invalidate();
         for name in [r"C:\one", r"C:\two"] {
@@ -804,7 +599,7 @@ mod tests {
                 let Captured::Regular(item, _, permit) = capture else {
                     panic!("private")
                 };
-                assert_eq!(permit.bytes, item.formats[0].data.len());
+                assert_eq!(permit.bytes(), item.formats[0].data.len());
                 submit.send(item.file_paths[0].clone()).is_ok()
             })),
             |_, _, _, _| panic!("read during shutdown"),
@@ -819,10 +614,9 @@ mod tests {
     fn full_private_queue_rejects_without_falling_back_to_history() {
         let (events, output) = channel();
         let gate = CaptureGate::default();
-        let private = Budget::default();
+        let private = gate.secret_budget();
         let _full = private.reserve(CAPTURE_BYTES, &gate, 0).unwrap();
         let snapshot = Snapshot {
-            generation: 0,
             sequence: 1,
             policy: privacy::SensitivePolicy::Ephemeral,
             item: Box::new(ClipItem::text("PGPASSWORD=synthetic")),
@@ -839,7 +633,6 @@ mod tests {
         assert!(worker.classify(
             snapshot,
             &Some(Box::new(|_| panic!("unexpected submission"))),
-            &private
         ));
         assert!(matches!(
             output.try_recv(),
@@ -963,19 +756,21 @@ mod tests {
                 Budget::default().reserve(1024, &gate, 0).unwrap(),
             )
         };
-        let private = || {
+        let private = |generation| {
             Captured::Sensitive(
                 privacy::Secret::new("synthetic".into(), privacy::SensitivePolicy::Ephemeral),
-                SecretPermit(Budget::default().reserve(1024, &gate, 0).unwrap()),
+                gate.secret_budget()
+                    .reserve(1024, &gate, generation)
+                    .unwrap(),
             )
         };
-        assert!(gate.current(0, false, public()).is_some());
+        assert!(public().current(false).is_some());
         gate.toggle();
         gate.toggle();
-        assert!(gate.current(0, false, public()).is_none());
-        assert!(gate.current(0, false, private()).is_none());
-        assert!(gate.current(2, false, private()).is_some());
-        assert!(gate.current(2, true, public()).is_none());
+        assert!(public().current(false).is_none());
+        assert!(private(0).current(false).is_none());
+        assert!(private(2).current(false).is_some());
+        assert!(public().current(true).is_none());
     }
 
     #[test]

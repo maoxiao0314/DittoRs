@@ -4,7 +4,7 @@ use clip_core::{
     formats,
     model::{ClipFormat, ClipItem, FormatKind, PREVIEW_CHARS},
 };
-use clip_platform::{Config, Error, Result};
+use clip_platform::{Config, Error, Permit as _, Result, engine::CapturePermit};
 use image::{ImageFormat, ImageReader};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
@@ -30,7 +30,16 @@ pub(crate) fn sequence() -> u32 {
     autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount() as u32)
 }
 
-pub(crate) fn capture(config: &Config, source: &str, expected: u32) -> Result<Option<ClipItem>> {
+pub(crate) fn capture(
+    config: &Config,
+    source: &str,
+    expected: u32,
+    permit: &CapturePermit,
+) -> Result<Option<ClipItem>> {
+    // Foreground discovery can span a lock or a policy reload.
+    if !permit.is_current() {
+        return Ok(None);
+    }
     autoreleasepool(|_| read(&NSPasteboard::generalPasteboard(), config, source, expected))
 }
 
@@ -124,10 +133,11 @@ fn read(
             }
         },
     );
+    clip.file_paths = paths;
     if board.changeCount() as u32 != expected {
+        clip_core::privacy::wipe(&mut clip);
         return Err(Error::ClipboardChanged);
     }
-    clip.file_paths = paths;
     if clip.preview_text.is_empty()
         && clip.primary_kind == FormatKind::Html
         && let Some(html) = clip.formats.iter().find(|f| f.name == "HTML Format")

@@ -64,15 +64,11 @@ int32_t dt_probe(DTKey key) {
     return status;
 }
 
-// Zero denotes the complete global keymap. Positive scopes edit only one history item.
+// Rust supplies a validated full keymap. Publish it in one main-queue turn.
 // Retain old tokens until every new grab succeeds, including when two actions swap keys.
-static OSStatus replace(int64_t scope, const DTKey *keys, size_t count, size_t *failed) {
+static OSStatus replace(const DTKey *keys, size_t count, size_t *failed) {
     if (!bindings) return eventNotHandledErr;
-    NSMutableDictionary *next = [bindings mutableCopy];
-    for (NSNumber *chord in bindings) {
-        int64_t action = bindings[chord].action;
-        if (scope == 0 ? action < 0 : action == scope) [next removeObjectForKey:chord];
-    }
+    NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:count];
     for (size_t i = 0; i < count; ++i) {
         *failed = i;
         NSNumber *chord = @((keys[i].modifiers << 8) | keys[i].code);
@@ -93,10 +89,10 @@ static OSStatus replace(int64_t scope, const DTKey *keys, size_t count, size_t *
     return noErr;
 }
 
-int32_t dt_replace(int64_t scope, const DTKey *keys, size_t count, size_t *failed) {
+int32_t dt_replace(const DTKey *keys, size_t count, size_t *failed) {
     __block OSStatus error;
     onMain(^{
-        @autoreleasepool { error = replace(scope, keys, count, failed); }
+        @autoreleasepool { error = replace(keys, count, failed); }
     });
     return error;
 }

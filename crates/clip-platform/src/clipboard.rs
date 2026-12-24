@@ -1,3 +1,4 @@
+use crate::engine::CapturePermit;
 use crate::{Config, Desktop, Error, Foreground, Hotkey, PopupWindow, Result, Status, i18n};
 use clip_core::model::ClipItem;
 use std::{
@@ -98,6 +99,76 @@ impl PasteOutcome {
 pub enum Captured<H: Desktop> {
     Regular(Box<ClipItem>, usize, H::Permit),
     Sensitive(clip_core::privacy::Secret, H::SecretPermit),
+}
+
+/// An admitted, unclassified capture. All desktop adapters use this handoff, including
+/// the metadata-only CLI, which must never receive a secret.
+pub struct CaptureSnapshot {
+    pub permit: CapturePermit,
+    pub sequence: u32,
+    pub item: Box<ClipItem>,
+    pub policy: clip_core::privacy::SensitivePolicy,
+    pub max_total_bytes: usize,
+}
+
+pub type CaptureSink<H> = Box<dyn Fn(Captured<H>) -> bool + Send>;
+
+impl CaptureSnapshot {
+    pub fn deliver<H: Desktop<Permit = CapturePermit, SecretPermit = CapturePermit>>(
+        mut self,
+        sink: &Option<CaptureSink<H>>,
+        events: &std::sync::mpsc::Sender<Event<H>>,
+        abort: impl Fn() -> bool,
+        ignored: &'static str,
+    ) -> bool {
+        use clip_core::privacy;
+        if !self.permit.is_current() || abort() {
+            privacy::wipe(&mut self.item);
+            return true;
+        }
+        let capture = match privacy::classify(self.item, self.policy) {
+            Ok(item) => Captured::Regular(item, self.max_total_bytes, self.permit),
+            Err(Some(secret)) if sink.is_some() => {
+                let Some(permit) = self.permit.into_secret(secret.text.capacity()) else {
+                    return events.send(Event::Ignored("secret_backpressure")).is_ok();
+                };
+                Captured::Sensitive(secret, permit)
+            }
+            Err(_) => return events.send(Event::Ignored(ignored)).is_ok(),
+        };
+        let Some(capture) = capture.current(abort()) else {
+            return true;
+        };
+        match (sink, capture) {
+            (Some(submit), clip) => submit(clip),
+            (None, Captured::Regular(item, _, permit)) => events
+                .send(Event::Captured {
+                    sequence: self.sequence,
+                    item,
+                    permit,
+                })
+                .is_ok(),
+            (None, Captured::Sensitive(..)) => events.send(Event::Ignored(ignored)).is_ok(),
+        }
+    }
+}
+
+impl<H: Desktop> Captured<H> {
+    /// Classification may span a complete pause/resume cycle. Wipe rejected payloads
+    /// explicitly. Sensitive text already owns its zeroizing buffer.
+    pub fn current(mut self, stopping: bool) -> Option<Self> {
+        let current = match &self {
+            Self::Regular(_, _, permit) => permit.is_current(),
+            Self::Sensitive(_, permit) => permit.is_current(),
+        };
+        if current && !stopping {
+            return Some(self);
+        }
+        if let Self::Regular(item, _, _) = &mut self {
+            clip_core::privacy::wipe(item);
+        }
+        None
+    }
 }
 
 pub enum ClipboardCopy {
@@ -254,6 +325,56 @@ impl<H: Desktop> PasteGuard<H> {
             return Err(Error::Invalid(i18n::copy_focus()));
         }
         Ok(())
+    }
+}
+
+/// Synchronous driver for native workers. The write closure must claim PasteGuard under
+/// the native clipboard lock. No UI dismissal or input is allowed after a rejected write.
+pub fn execute_paste(
+    copy_only: bool,
+    write: impl FnOnce() -> Result<u32>,
+    hide: impl FnOnce() -> Result<()>,
+    send: impl FnOnce(u32) -> Result<PasteOutcome>,
+) -> Result<(u32, PasteOutcome)> {
+    use crate::engine::{OsEffect, OsEvent, PasteOrchestrator};
+    let sequence = write()?;
+    let mut paste = PasteOrchestrator::written(sequence, copy_only);
+    hide()?;
+    let outcome = match paste.handle(std::time::Duration::ZERO, OsEvent::Hidden) {
+        Some(OsEffect::Finished(outcome)) => outcome,
+        Some(OsEffect::CheckModifiers) => send(sequence)?,
+        _ => return Err(Error::Stopped),
+    };
+    Ok((sequence, outcome))
+}
+
+/// Run the deterministic key guard on a worker, checking for revocation during long delays.
+/// The native check supplies foreground, clipboard and authorization failures.
+pub fn await_paste(
+    delay_ms: u64,
+    mut check: impl FnMut() -> Result<Option<PasteOutcome>>,
+    mut released: impl FnMut() -> Result<bool>,
+) -> Result<Option<PasteOutcome>> {
+    use crate::engine::{OsEffect, PasteOrchestrator};
+    use std::time::Duration;
+    let clock = Instant::now();
+    let mut paste = PasteOrchestrator::after_hide(Duration::ZERO, delay_ms);
+    loop {
+        if let Some(outcome) = check()? {
+            return Ok(Some(outcome));
+        }
+        match paste.poll(clock.elapsed(), released()?) {
+            OsEffect::SendKeys => return Ok(None),
+            OsEffect::Finished(outcome) => return Ok(Some(outcome)),
+            OsEffect::WaitUntil(deadline) => {
+                std::thread::sleep(
+                    deadline
+                        .saturating_sub(clock.elapsed())
+                        .min(Duration::from_millis(5)),
+                );
+            }
+            _ => return Err(Error::Stopped),
+        }
     }
 }
 
