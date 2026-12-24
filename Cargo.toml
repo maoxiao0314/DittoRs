@@ -7,6 +7,7 @@ members = [
     "crates/clip-platform",
     "crates/clip-win32",
     "crates/clip-linux",
+    "crates/clip-macos",
     "crates/clip-cli",
     "crates/clip-app",
 ]
@@ -17,7 +18,7 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 license = "GPL-3.0-only"
-description = "A native clipboard manager for Windows and Linux with local search and read-only Ditto imports"
+description = "A native clipboard manager for Windows, Linux and macOS with local search and read-only Ditto imports"
 repository = "https://github.com/maoxiao0314/DittoRs"
 homepage = "https://github.com/maoxiao0314/DittoRs/releases"
 readme = "README.md"
@@ -31,6 +32,12 @@ clip-migrate = { path = "crates/clip-migrate" }
 clip-platform = { path = "crates/clip-platform" }
 clip-win32 = { path = "crates/clip-win32" }
 clip-linux = { path = "crates/clip-linux" }
+clip-macos = { path = "crates/clip-macos" }
+
+cc = "1.15"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
 
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
 async-signal = "0.2"

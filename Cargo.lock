@@ -1148,6 +1148,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "clip-macos"
+version = "0.7.0"
+dependencies = [
+ "async-channel",
+ "async-signal",
+ "cc",
+ "clip-core",
+ "clip-platform",
+ "futures-lite",
+ "image",
+ "jiff 1.1.1",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "rustix",
+ "tempfile",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "clip-migrate"
 version = "0.7.0"
 dependencies = [
