@@ -11,7 +11,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板�
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -166,15 +166,19 @@ Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,
 
 ### Windows 沙盒实测
 
-在同一个 Windows 11 x64 沙盒内，分别载入 9,000 条中英混合文本和 1,000 张 PNG。下表单位为 MiB，内存覆盖整棵进程树。分别在启动空闲后、打开历史输入关键词并隐藏后采样。[方法、启动耗时、CPU、检索耗时与原始记录](docs/BENCHMARKS.md)
+Windows 11 x64，Core i7-14700HX，32 GiB 内存。每款工具载入相同的 9,000 条中英文本和 1,000 张 PNG。DittoRs 为 12 月 24 日三次完整测试的中位数，其他工具沿用 12 月 23 日的单次测量。体积与进程树内存单位均为 MiB。
 
-| 版本 | 解压体积 | 数据目录 | 空闲工作集 | 空闲私有字节 | 隐藏后私有字节 |
+| 版本 | 解压体积 | 数据目录 | 空闲私有字节 | 冷启动 ms | 万条重启 ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| DittoRs v0.6.0 | 44.3 | 10.3 | 60.8 | 51.5 | 52.5 |
-| Ditto 3.25.113.0 | 13.0 | 4.4 | 15.5 | 3.4 | 6.5 |
-| CopyQ v17.0.0 | 64.1 | 0.8 | 74.0 | 23.8 | 35.4 |
-| EcoPaste v2.1.0 | 26.2 | 4.8 | 76.5 | 103.7 | 124.0 |
-| ClipboardX v0.8.24 | 42.5 | 7.1 | 37.2 | 90.7 | 96.2 |
+| DittoRs v0.6.1 候选版 | 28.58 | 3.28 | 49.30 | 496 | 40 |
+| Ditto 3.25.113.0 | 12.95 | 4.43 | 3.39 | 108 | 18 |
+| CopyQ v17.0.0 | 64.10 | 0.78 | 23.84 | 2,123 | 1,084 |
+| EcoPaste v2.1.0 | 26.23 | 4.76 | 103.71 | 677 | 383 |
+| ClipboardX v0.8.24 | 42.47 | 7.11 | 90.73 | 614 | 44 |
+
+启动计时到 Windows 报告输入空闲。DittoRs 隐藏主窗约在 1.22 秒就绪。工作集受系统回收影响，表中列出私有提交量。
+
+万条历史中，DittoRs 的 FTS5 检索中位数为 **0.539 ms**。另一次 10 万条命令行对照中，三项指定的应用、类型和别名查询比首轮优化快照快约 **4–24 倍**。[测试条件、样本与限制](docs/BENCHMARKS.md)
 
 ## 在 Windows 上构建
 

@@ -190,7 +190,7 @@ $samples = do {
 $samples | Export-Csv (Join-Path $sample 'idle.csv') -NoTypeInformation
 ```
 
-Report the duration, sample count and working-set range separately from private bytes. The app schedules one working-set trim after 90 seconds hidden and skips it if another window is open. Compare reopening after five seconds and after two minutes. Check CPU time and handle counts over the interval, then repeat after opening and closing several image pins. Inspect GDI and USER objects as well. A short stable sample cannot establish leak-free operation over days.
+Report the duration, sample count and working-set range separately from private bytes. The app requests cache release after four seconds hidden and a working-set trim after eight seconds. It skips each step if another window is open. Compare reopening after five seconds, ten seconds and two minutes. Check CPU time and handle counts over the interval, then repeat after opening and closing several image pins. Inspect GDI and USER objects as well. A short stable sample cannot establish leak-free operation over days.
 
 ## Verify recovery
 

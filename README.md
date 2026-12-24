@@ -11,7 +11,7 @@ A native **Windows 10 22H2 / 11** clipboard manager built with Rust and GPUI. It
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/DittoRs-0.6.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/dittors-v0.6.0-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.0/SHA256SUMS.txt) · [Scoop](#scoop)
+[**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -166,15 +166,19 @@ In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,00
 
 ### Windows Sandbox measurements
 
-One Windows 11 x64 guest, 9,000 bilingual text clips and 1,000 PNGs. All values are MiB. Memory covers the full process tree, first at idle and then after opening history, typing a query and hiding the panel. [Method, startup times, CPU, search timings and raw samples](docs/BENCHMARKS.md)
+Windows 11 x64, Core i7-14700HX, 32 GiB RAM. Each tool loaded the same 9,000 bilingual clips and 1,000 PNGs. DittoRs uses medians from three complete runs on December 24. The other tools use one run each on December 23. Sizes and process-tree memory are in MiB.
 
-| Build | Extracted | Profile | Idle working set | Idle private | Private after use |
+| Build | Extracted | Profile | Idle private | Cold start ms | Restart with 10k ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| DittoRs v0.6.0 | 44.3 | 10.3 | 60.8 | 51.5 | 52.5 |
-| Ditto 3.25.113.0 | 13.0 | 4.4 | 15.5 | 3.4 | 6.5 |
-| CopyQ v17.0.0 | 64.1 | 0.8 | 74.0 | 23.8 | 35.4 |
-| EcoPaste v2.1.0 | 26.2 | 4.8 | 76.5 | 103.7 | 124.0 |
-| ClipboardX v0.8.24 | 42.5 | 7.1 | 37.2 | 90.7 | 96.2 |
+| DittoRs v0.6.1 candidate | 28.58 | 3.28 | 49.30 | 496 | 40 |
+| Ditto 3.25.113.0 | 12.95 | 4.43 | 3.39 | 108 | 18 |
+| CopyQ v17.0.0 | 64.10 | 0.78 | 23.84 | 2,123 | 1,084 |
+| EcoPaste v2.1.0 | 26.23 | 4.76 | 103.71 | 677 | 383 |
+| ClipboardX v0.8.24 | 42.47 | 7.11 | 90.73 | 614 | 44 |
+
+Startup ends at the Windows input-idle signal. DittoRs finished preparing the hidden window at 1.22 seconds. The table uses private bytes because Windows can reclaim working-set pages.
+
+Median DittoRs FTS5 query time was **0.539 ms** for 10,000 clips. In a separate 100,000-clip CLI test, three selected app, type and alias queries ran **4–24× faster** than the first optimization snapshot. [Methods, samples and limits](docs/BENCHMARKS.md)
 
 ## Build on Windows
 

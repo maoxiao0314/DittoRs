@@ -264,7 +264,7 @@ and clipboard redirection disabled. Provide a new output path for each run.
 cargo build --locked --release --workspace --target x86_64-pc-windows-msvc
 python scripts/package.py --zip-only --bin-dir target/x86_64-pc-windows-msvc/release --dist target/candidate
 .\scripts\Run-SandboxBench.ps1 -ProfileDittoRs -PortableZip .\baseline\dittors-v0.6.0-x86_64-pc-windows-msvc.zip -Report .\before.json
-.\scripts\Run-SandboxBench.ps1 -ProfileDittoRs -PortableZip .\target\candidate\dittors-v0.6.0-x86_64-pc-windows-msvc.zip -Report .\after.json
+.\scripts\Run-SandboxBench.ps1 -ProfileDittoRs -PortableZip .\target\candidate\dittors-v0.6.1-x86_64-pc-windows-msvc.zip -Report .\after.json
 ```
 
 - `blank.cold_ms` measures process launch to Windows [WaitForInputIdle](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-waitforinputidle).

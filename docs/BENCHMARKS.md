@@ -2,12 +2,43 @@
 
 For a single-product comparison, use the [paired startup, storage and memory procedure](FOOTPRINT.md#startup-method) with the published ZIP and a local build.
 
+## v0.6.1 measurements
+
+Windows 11 x64, Core i7-14700HX, 32 GiB of RAM, host build 26300 and guest build 26100. Each tool loaded the same 9,000 bilingual text clips and 1,000 PNGs. The DittoRs row gives the median of three complete runs on December 24, 2026 using the [candidate code](https://github.com/maoxiao0314/DittoRs/commit/d886ab17c9bf5c6b33ff9653c5ee0d07fcd96a52) before the version bump. The other rows come from the [December 23 run](#december-23-2026). Host load varied. The extracted size describes the test build and can differ from the published packages.
+
+| Tool | Extracted MiB | Profile MiB | Idle private MiB | Private after use MiB | Cold ms | Restart ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DittoRs v0.6.1 candidate | 28.58 | 3.28 | 49.30 | 51.86 | 496 | 40 |
+| Ditto 3.25.113.0 | 12.95 | 4.43 | 3.39 | 6.52 | 108 | 18 |
+| CopyQ v17.0.0 | 64.10 | 0.78 | 23.84 | 35.39 | 2,123 | 1,084 |
+| EcoPaste v2.1.0 | 26.23 | 4.76 | 103.71 | 123.96 | 677 | 383 |
+| ClipboardX v0.8.24 | 42.47 | 7.11 | 90.73 | 96.22 | 614 | 44 |
+
+Both launch timers end at Windows input idle. DittoRs prepared its hidden window in 1,220 ms. The first shortcut on a settled, populated profile took 29.1 ms to show the panel. Two of five runs failed the foreground check, including one shortcut timeout. The [individual samples](INTERACTION_RESULTS.zh-CN.md#集成复验) include both failures. Windows working-set trimming reduced resident pages from about 57.1 to 1.1 MiB at idle. Private commit remained around 49.3 MiB.
+
+On this profile, median DittoRs CLI query time was **0.539 ms** for FTS5 (`09999`) and **0.138 ms** for short `LIKE` (`剪贴`). Each run discarded a warm-up and took the median of nine queries. These timings exclude process startup and drawing.
+
+### Filtered searches and OCR counts
+
+The [paired CLI test](PERFORMANCE.md#compare-two-windows-builds) used a separate 100,000-clip synthetic profile, Linux release binaries on WSL2 and the same CPU. Each query discarded one pair and alternated order across nine measured pairs. All 20 result pages and 13 counts matched. Three filtered operations improved by **4–24×** relative to the early optimization snapshot.
+
+| Request | `6bbd4ca` ms | `d886ab1` ms |
+| --- | ---: | ---: |
+| `app:code 中文`, first 20 | 39.313 | 9.623 |
+| `type:text 剪贴板`, first 20 | 33.422 | 5.656 |
+| `alias:be`, full count | 33.572 | 1.375 |
+| `剪贴板`, first 20 | 4.650 | 4.664 |
+| `ocr:编译`, full count | 28.976 | 33.936 |
+| `ocr:编译`, repeated comparison | 42.440 | 31.486 |
+
+The initial 17% OCR slowdown did not repeat. Both builds counted 14,286 matches. For this two-character term, SQLite 3.54.1 reported the same `EXPLAIN QUERY PLAN` in both cases, a coroutine with `SCAN c` followed by a scan of the limited subquery. The term is too short for a trigram. The candidate checks `ocr_text <> ''` before `LIKE`, trading one comparison per row for 85,714 fewer pattern matches. Both paths still visit all rows. The measurements give no consistent reason to change the query or add another index.
+
 ## One offline Windows Sandbox
 
 Use Windows 11 x64 with the [Windows Sandbox CLI](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-cli), PowerShell 7 and a local x64 DittoRs release ZIP. Run from the checkout and keep the guest desktop connected until the script exits.
 
 ```powershell
-.\scripts\Run-SandboxBench.ps1 -PortableZip .\dittors-v0.6.0-x86_64-pc-windows-msvc.zip -Report .\run-1.json
+.\scripts\Run-SandboxBench.ps1 -PortableZip .\dittors-v0.6.1-x86_64-pc-windows-msvc.zip -Report .\run-1.json
 ```
 
 The [host script](../scripts/Run-SandboxBench.ps1) resolves stable GitHub releases, verifies SHA-256 before starting a guest, and never launches foreign executables on the host. It maps a read-only kit and an empty output folder. Networking, clipboard sharing, microphone and printer redirection are off. A new sandbox is discarded after each run. To replay a pinned set, pass `-PackageCache` with the four release API responses named `Ditto-latest.json`, `CopyQ-latest.json`, `EcoPaste-latest.json`, `ClipboardX-latest.json`, their packages and the pinned embedded Python ZIP. The same file checks apply.
@@ -124,7 +155,7 @@ The following local measurements compare revision `4cb5bda` with the development
 
 - Baseline GUI `.text` occupied 26,571,878 bytes. The map attributed about 4.40 MB to GPUI Component, 3.13 MB to GPUI Base, 2.80 MB to GPUI, 2.44 MB to the app, 1.59 MB to SQLite, 1.57 MB to the Windows backend, 1.21 MB to the store and 0.73 MB to Zstd. The candidate's code section is 26,937,750 bytes.
 - The read-only section fell from 22,847,624 to 9,642,380 bytes. SQL parser tables accounted for approximately 13,330,336 bytes. Rust, Python, JavaScript and JSON grammars accounted for about 1,105,552, 445,852, 392,176 and 5,520 bytes respectively. SQL preview now highlights up to 32,768 lexical spans, including quoted names and comments, without parsing dialect-specific grammar. The underlying text is unchanged.
-- Embedded Windows resources occupy 31,848 bytes in each GUI build. The PE symbol count is zero. Release retains ThinLTO, symbol stripping and unwinding. Switching to abort would remove recovery from panics and stack cleanup. Only the CLI and migration adapters optimize for size. The large repeated SQL tables compressed well, so download savings are smaller than the uncompressed change.
+- Embedded Windows resources occupy 31,848 bytes in each GUI build. The PE symbol count is zero. This earlier build retained ThinLTO, symbol stripping and unwinding. Switching to abort would remove recovery from panics and stack cleanup. Only the CLI and migration adapters optimized for size in that build. The large repeated SQL tables compressed well, so download savings are smaller than the uncompressed change.
 
 ### Paired launch measurements
 
@@ -159,4 +190,4 @@ Time to the hidden popup was 826.31 ms before and 826.99 ms after. First visibil
 
 Changing only the logical size from 520 × 360 to 1,000 × 740 on an 11-clip baseline increased hidden private memory by about 7.1 MiB. The renderer keeps three swap-chain buffers and creates glyph and image atlases on demand. Graphics allocations and process-private bytes are accounted differently. The window-size experiment measures their combined effect with layout and allocator state. It does not isolate the GPU, DirectWrite or driver heaps. Shrinking the hidden window after use did not lower private bytes consistently, so the popup keeps its configured size.
 
-The writer and three read connections each have a 16,000 KiB SQLite cache target, populated on demand. The search worker returns unused pages after four seconds of inactivity. The writer releases pages after import and during hidden idle. The view evicts distant result pages on hide and ignores late replies for them. The first page stays ready. The existing 24 MiB thumbnail budget is a ceiling, and thumbnails are cleared on hide. After 90 seconds the existing working-set trim can evict resident pages without freeing the same amount of committed memory. These figures should not be added to obtain a process total.
+The writer and three read connections each have a 16,000 KiB SQLite cache target, populated on demand. The search worker returns unused pages after four seconds of inactivity. The writer releases pages after import and during hidden idle. The view evicts distant result pages on hide and ignores late replies for them. The first page stays ready. The existing 24 MiB thumbnail budget is a ceiling, and thumbnails are cleared on hide. This earlier build trimmed its working set after 90 seconds. The v0.6.1 [idle test](TESTING.md#focus-and-idle-resources) uses the shorter delay. These figures should not be added to obtain a process total.
