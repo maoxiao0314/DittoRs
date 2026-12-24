@@ -73,6 +73,10 @@ def main():
             "9999",
             "xyz_missing",
             "中文",
+            "无",
+            "alias:be",
+            "ocr:编译",
+            "中文 alias:be",
             "type:code",
             "type:link",
             "app:code 中文",
@@ -86,7 +90,18 @@ def main():
             "type:img 剪贴板",
         ):
             compare(binaries, profiles, query, 20, False)
-        full_counts = ("", "中文", "keep:true", "type:code", "type:link")
+        full_counts = (
+            "",
+            "中文",
+            "无",
+            "alias:be",
+            "alias:无",
+            "ocr:编译",
+            "中文 alias:be",
+            "keep:true",
+            "type:code",
+            "type:link",
+        )
         for query in ("剪贴板", "9999", "app:code 中文", *full_counts):
             compare(
                 binaries,

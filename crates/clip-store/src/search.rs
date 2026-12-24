@@ -86,12 +86,21 @@ pub struct SearchResult {
     pub hits: Vec<SearchHit>,
 }
 
-fn like_pattern(text: &str) -> String {
-    let literal = text
-        .replace('!', "!!")
-        .replace('%', "!%")
-        .replace('_', "!_");
-    format!("%{literal}%")
+// Bind once even when a short term searches all six fields. A literal '!'
+// only needs doubling when the pattern actually uses an escape character.
+fn bind_like(values: &mut Vec<Value>, text: &str) -> String {
+    let n = values.len() + 1;
+    if text.contains(['%', '_']) {
+        let literal = text
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        values.push(format!("%{literal}%").into());
+        format!("LIKE ?{n} ESCAPE '!'")
+    } else {
+        values.push(format!("%{text}%").into());
+        format!("LIKE ?{n}")
+    }
 }
 
 fn page_params(offset: usize, limit: usize) -> [Value; 2] {
@@ -192,10 +201,10 @@ impl Reader {
                     continue;
                 }
                 Term::Group(group) => {
-                    conditions.push(
-                        "c.group_id IN (SELECT id FROM groups WHERE name LIKE ? ESCAPE '!')".into(),
-                    );
-                    values.push(like_pattern(group).into());
+                    let op = bind_like(&mut values, group);
+                    conditions.push(format!(
+                        "c.group_id IN (SELECT id FROM groups WHERE name {op})"
+                    ));
                     like = true;
                     continue;
                 }
@@ -214,13 +223,24 @@ impl Reader {
                 });
             } else {
                 like = true;
-                values.push(like_pattern(text).into());
-                let n = values.len();
-                let fields = column.as_slice();
-                let columns = if fields.is_empty() { COLUMNS } else { fields };
-                let predicate = columns
+                let op = bind_like(&mut values, text);
+                let fields = if column.is_some() {
+                    column.as_slice()
+                } else {
+                    COLUMNS
+                };
+                let predicate = fields
                     .iter()
-                    .map(|col| format!("c.{col} LIKE ?{n} ESCAPE '!'"))
+                    .map(|&col| match col {
+                        // Also makes the existing partial index eligible for alias counts.
+                        "quick_paste_key" => format!("(c.{col} IS NOT NULL AND c.{col} {op})"),
+                        "ocr_text" | "file_paths" | "note"
+                            if !text.is_empty() && !text.starts_with('\0') =>
+                        {
+                            format!("(c.{col} <> '' AND c.{col} {op})")
+                        }
+                        _ => format!("c.{col} {op}"),
+                    })
                     .collect::<Vec<_>>()
                     .join(" OR ");
                 conditions.push(format!("({predicate})"));
@@ -513,6 +533,31 @@ mod tests {
             assert_eq!(reader.ids_in(&q, &scope, 0, 3)?, expected, "{input}");
             assert_eq!(reader.count_in(&q, &scope)?, expected.len(), "{input}");
             assert_eq!(reader.count_page(&q, 1, 3)?.1, expected.len() - 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_alias_count_skips_rows_without_an_alias() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,quick_paste_key)
+             SELECT 'hash','text',0,x,CASE x WHEN 2 THEN 'a!%' WHEN 4 THEN 'b!' END FROM n",
+        )?;
+        let reader = store.reader()?;
+        for input in ["alias:!%", "alias:A!"] {
+            let q = Query::parse(input).unwrap();
+            let scope = Scope::default();
+            assert_eq!(reader.ids_in(&q, &scope, 0, 1)?, [2]);
+            assert_eq!(reader.count_page(&q, 0, usize::MAX)?.1, 1);
+            let (sql, values, _) = reader.select(&q, &scope, "count(*)", None)?;
+            let mut stmt = reader.db.prepare(&sql)?;
+            let count: i64 = stmt.query_row(params_from_iter(values), |row| row.get(0))?;
+            assert_eq!(count, 1);
+            let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 500, "{input} took {steps} VM steps");
         }
         Ok(())
     }

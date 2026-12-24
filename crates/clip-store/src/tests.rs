@@ -122,6 +122,63 @@ fn substring_plans_cover_all_indexed_fields_and_structured_filters() -> Result<(
 }
 
 #[test]
+fn short_term_pages_and_counts_agree_with_sqlite_like() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    store.db.execute_batch(
+        "INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,is_sticky,
+                           sticky_order,preview_text,index_text,ocr_text,file_paths,note,
+                           quick_paste_key,source_app)
+         VALUES ('a','text',0,1,1,2,'标题','标题 中文😀','','','',NULL,NULL),
+                ('b','text',0,2,1,1,'',NULL,'中文' || char(0) || '😀','','',NULL,NULL),
+                ('c','text',0,3,0,0,'',NULL,'','中文%_','',NULL,NULL),
+                ('d','text',0,3,0,0,'',NULL,'','','中文e' || char(769),NULL,NULL),
+                ('e','text',0,4,0,0,'',NULL,'','','','中文É!',NULL),
+                ('f','text',0,5,0,0,'',NULL,'','','',NULL,'中文Ab'),
+                ('g','text',0,6,0,0,'é' || char(0) || '中文',NULL,'','','',NULL,NULL)",
+    )?;
+    let reader = store.reader()?;
+    let scope = Scope::default();
+    let mut reference = store.db.prepare(
+        "SELECT id FROM clips WHERE search_body LIKE ?1 ESCAPE '!' OR ocr_text LIKE ?1 ESCAPE '!'
+         OR file_paths LIKE ?1 ESCAPE '!' OR note LIKE ?1 ESCAPE '!'
+         OR quick_paste_key LIKE ?1 ESCAPE '!' OR source_app LIKE ?1 ESCAPE '!'
+         ORDER BY is_sticky DESC, sticky_order DESC, last_used_at_ms DESC, id DESC",
+    )?;
+    for (input, pattern) in [
+        ("中文", "%中文%"),
+        ("文😀", "%文😀%"),
+        ("😀", "%😀%"),
+        ("aB", "%aB%"),
+        ("e\u{301}", "%e\u{301}%"),
+        ("é", "%é%"),
+        ("É!", "%É!!%"),
+        ("%_", "%!%!_%"),
+        ("无", "%无%"),
+    ] {
+        let query = Query::parse(input).unwrap();
+        let expected = reference
+            .query_map([pattern], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        assert_eq!(reader.count_in(&query, &scope)?, expected.len(), "{input}");
+        for offset in (0..=expected.len()).step_by(2) {
+            let page = &expected[offset..(offset + 2).min(expected.len())];
+            assert_eq!(
+                reader.ids_in(&query, &scope, offset, 2)?,
+                page,
+                "{input}@{offset}"
+            );
+            assert_eq!(
+                reader.count_page(&query, offset, 2)?.1,
+                page.len(),
+                "{input}@{offset}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn sql_wildcards_quotes_and_fts_operators_are_literal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
