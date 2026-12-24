@@ -23,8 +23,8 @@ function Get-InstalledProduct([string]$ExpectedName, [string]$ExpectedVersion) {
     return $code
 }
 
-function Invoke-Installer([string]$Action, [string]$Package) {
-    $process = Start-Process msiexec.exe -PassThru -Wait -ArgumentList "$Action ""$Package"" /qn /norestart"
+function Invoke-Installer([string]$Action, [string]$Package, [string]$Options) {
+    $process = Start-Process msiexec.exe -PassThru -Wait -ArgumentList "$Action ""$Package"" /qn /norestart $Options"
     if ($process.ExitCode -ne 0) { throw "msiexec $Action $Package exited with $($process.ExitCode)" }
 }
 
@@ -77,7 +77,14 @@ try {
     Copy-Item docs\windows-config.example.toml "$data\config.toml"
     $files = Get-ChildItem $data -Recurse -File | Get-FileHash
 
-    Invoke-Installer /i $new
+    $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DittoRs.lnk'
+    $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'DittoRs'
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    Invoke-Installer /i $new 'DESKTOPSHORTCUT=1 AUTOSTART=1'
+    if (!(Test-Path $desktop) -or !(Test-Path "$menu\DittoRs.lnk") -or !(Test-Path "$menu\Uninstall DittoRs.lnk")) {
+        throw 'Missing desktop or Start menu shortcuts.'
+    }
+    if ((Get-ItemPropertyValue $run DittoRS) -ne ('"' + $app + '\dittors.exe"')) { throw 'Wrong Run command.' }
     $after = Get-InstalledProduct 'DittoRs' $version
     if ($before -eq $after) { throw 'The old ProductCode is still registered.' }
     foreach ($exe in 'dittors.exe', 'dittors-cli.exe') {
@@ -97,5 +104,24 @@ try {
 if (@($installer.RelatedProducts($upgradeCode)).Count -or (Test-Path $cli) -or (Test-Path "$app\dittors.exe")) {
     throw 'Uninstall left a product registration or an installed binary.'
 }
+if ((Test-Path $desktop) -or (Test-Path $menu) -or (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore)) {
+    throw 'Uninstall left shortcuts or the startup command behind.'
+}
 Assert-ProfileFiles $files
 Write-Host 'Uninstall removed both executables and preserved the entire profile.'
+
+# The user can also enable startup in Settings after leaving the installer option off.
+$custom = Join-Path $stage 'Custom Directory'
+try {
+    Invoke-Installer /i $new "INSTALLDIR=""$custom"""
+    if (!(Test-Path "$custom\dittors.exe") -or (Test-Path $desktop) -or
+        (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore)) { throw 'Unexpected custom installation defaults.' }
+    if (!(Test-Path $run)) { New-Item -Path $run | Out-Null }
+    Set-ItemProperty $run DittoRS ('"' + $custom + '\dittors.exe"')
+} finally {
+    foreach ($code in @($installer.RelatedProducts($upgradeCode))) { Invoke-Installer /x $code }
+}
+if ((Test-Path "$custom\dittors.exe") -or (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore)) {
+    throw 'Uninstall left the user-enabled startup entry or custom installation behind.'
+}
+Assert-ProfileFiles $files

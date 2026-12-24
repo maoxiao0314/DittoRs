@@ -12,22 +12,116 @@
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
     <Icon Id="DittoRs.ico" SourceFile="assets/dittors.ico"/>
     <Property Id="ARPPRODUCTICON" Value="DittoRs.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maoxiao0314/DittoRs"/>
+    <Property Id="ARPHELPLINK" Value="https://github.com/maoxiao0314/DittoRs/issues"/>
+    <Property Id="ARPINSTALLLOCATION" Secure="yes"/>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" Sequence="execute"/>
+    <!-- Let Restart Manager close only applications using this installation's files. -->
+    <Property Id="MSIRMSHUTDOWN" Value="0"/>
+    <Property Id="MSIDISABLERMRESTART" Value="1"/>
+    <Property Id="PREVIOUSDIR" Secure="yes">
+      <RegistrySearch Id="PreviousDirectory" Root="HKCU" Key="Software\DittoRS" Name="InstallDir" Type="raw" Win64="yes"/>
+    </Property>
+    <Property Id="EXISTINGRUN">
+      <RegistrySearch Id="CurrentStartup" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="DittoRS" Type="raw" Win64="yes"/>
+    </Property>
+    <Property Id="HADDESKTOP">
+      <RegistrySearch Id="CurrentDesktop" Root="HKCU" Key="Software\DittoRS" Name="Desktop" Type="raw" Win64="yes"/>
+    </Property>
+    <SetProperty Id="INSTALLDIR" Value="[PREVIOUSDIR]" After="AppSearch">PREVIOUSDIR AND NOT INSTALLDIR</SetProperty>
+    <Property Id="OPTIONSSHOWN" Secure="yes"/>
+    <Property Id="AUTOSTART" Secure="yes"/>
+    <Property Id="DESKTOPSHORTCUT" Secure="yes"/>
+    <SetProperty Id="AutostartCommand" Value="&quot;[PREVIOUSDIR]dittors.exe&quot;" After="AppSearch">PREVIOUSDIR</SetProperty>
+    <SetProperty Id="AUTOSTART" Value="1" After="SetAutostartCommand">
+      AutostartCommand AND EXISTINGRUN ~= AutostartCommand AND NOT AUTOSTART AND NOT OPTIONSSHOWN
+    </SetProperty>
+    <SetProperty Id="DESKTOPSHORTCUT" Value="1" After="AppSearch">
+      NOT DESKTOPSHORTCUT AND HADDESKTOP AND NOT OPTIONSSHOWN
+    </SetProperty>
+    <!-- The app may have enabled startup after an opt-out at install time. -->
+    <SetProperty Id="ClearAppStartup" Before="ClearAppStartup" Sequence="execute"
+                 Value="&quot;[SystemFolder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v DittoRS /f"/>
+    <CustomAction Id="ClearAppStartup" BinaryKey="WixCA" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes"/>
+    <InstallExecuteSequence>
+      <Custom Action="ClearAppStartup" Before="RemoveRegistryValues">
+        REMOVE="ALL" AND ?LoginStartup &lt;&gt; 3 AND AutostartCommand AND EXISTINGRUN ~&lt;&lt; AutostartCommand
+      </Custom>
+    </InstallExecuteSequence>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR"/>
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch DittoRs"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Uninstalling DittoRs keeps your clipboard history, settings and vault."/>
+    <Property Id="WixShellExecTarget" Value="[#ClipApp]"/>
+    <CustomAction Id="LaunchDittoRs" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
+    <UI>
+      <UIRef Id="WixUI_InstallDir"/>
+      <Dialog Id="InstallOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner"/>
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="290" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Installation options"/>
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" Text="Choose shortcuts for your Windows account."/>
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0"/>
+        <Control Id="Desktop" Type="CheckBox" X="24" Y="65" Width="320" Height="18"
+                 Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="Create a &amp;desktop shortcut"/>
+        <Control Id="Login" Type="CheckBox" X="24" Y="90" Width="320" Height="18"
+                 Property="AUTOSTART" CheckBoxValue="1" Text="Start DittoRs when I &amp;sign in to Windows"/>
+        <Control Id="History" Type="Text" X="24" Y="142" Width="315" Height="44"
+                 Text="DittoRs stores history separately from the program files. Uninstalling keeps your history, settings and vault."/>
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg">1</Publish>
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Property="OPTIONSSHOWN" Value="1">1</Publish>
+          <Publish Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="InstallOptionsDlg" Order="5">
+        WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"
+      </Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallOptionsDlg" Order="3">NOT Installed</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchDittoRs">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed
+      </Publish>
+    </UI>
     <!-- The same release can replace an emulated x64 installation on ARM64. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
     <Media Id="1" Cabinet="dittors.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
-      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="DesktopFolder"/>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="MenuGroup" Name="DittoRs"/>
+      </Directory>
       <Directory Id="LocalAppDataFolder">
         <Directory Id="Programs" Name="Programs">
           <Directory Id="INSTALLDIR" Name="DittoRS">
             <Component Id="App" Guid="$(var.AppGuid)" Win64="yes">
               <File Id="ClipApp" Source="dittors.exe"/>
-              <Shortcut Id="StartMenu" Name="DittoRs" Directory="ProgramMenuFolder"
+              <Shortcut Id="StartMenu" Name="DittoRs" Directory="MenuGroup"
                         Target="[INSTALLDIR]dittors.exe" WorkingDirectory="INSTALLDIR"/>
+              <Shortcut Id="Uninstall" Name="Uninstall DittoRs" Directory="MenuGroup"
+                        Description="Remove DittoRs and keep history, settings and vault."
+                        Target="[SystemFolder]msiexec.exe" Arguments="/x [ProductCode]" WorkingDirectory="SystemFolder"/>
+              <RemoveFolder Id="CleanMenuGroup" Directory="MenuGroup" On="uninstall"/>
+              <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="InstallDir" Type="string" Value="[INSTALLDIR]"/>
               <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="App"
                              Type="integer" Value="1" KeyPath="yes"/>
               <RemoveFolder Id="CleanInstallDir" On="uninstall"/>
               <RemoveFolder Id="CleanEmptyProgramsDir" Directory="Programs" On="uninstall"/>
+            </Component>
+            <Component Id="DesktopLink" Guid="435A2280-FA5E-464E-9413-E9C73EA2E12F" Win64="yes">
+              <Condition>DESKTOPSHORTCUT = 1</Condition>
+              <Shortcut Id="DesktopShortcut" Name="DittoRs" Directory="DesktopFolder" Target="[INSTALLDIR]dittors.exe" WorkingDirectory="INSTALLDIR"/>
+              <RegistryValue Root="HKCU" Key="Software\DittoRS" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+            <Component Id="LoginStartup" Guid="6073514C-5176-4158-A139-C9CB7E5BB1C9" Win64="yes">
+              <Condition>AUTOSTART = 1</Condition>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="DittoRS"
+                             Type="string" Value="&quot;[INSTALLDIR]dittors.exe&quot;" KeyPath="yes"/>
             </Component>
             <Component Id="Cli" Guid="$(var.CliGuid)" Win64="yes">
               <File Id="ClipCli" Source="dittors-cli.exe"/>
@@ -56,6 +150,8 @@
     </Directory>
     <Feature Id="MainFeature" Title="DittoRs" Level="1">
       <ComponentRef Id="App"/>
+      <ComponentRef Id="DesktopLink"/>
+      <ComponentRef Id="LoginStartup"/>
       <ComponentRef Id="Cli"/>
       <ComponentRef Id="Readme"/>
       <ComponentRef Id="ConfigExample"/>

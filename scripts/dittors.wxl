@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="en-us" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="VerifyReadyDlgRemoveText">Remove [ProductName], its shortcuts and Windows startup entry. Your clipboard history, settings and vault will be kept. Click Cancel to leave everything unchanged.</String>
+</WixLocalization>

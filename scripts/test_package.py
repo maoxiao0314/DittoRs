@@ -21,6 +21,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
+import package
 import package_macos
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,24 @@ class PackageTest(unittest.TestCase):
         self.assertIsNotNone(icon)
         self.assertEqual(icon.get("SourceFile"), "assets/dittors.ico")
         self.assertEqual((ROOT / icon.get("SourceFile")).read_bytes()[:4], b"\0\0\1\0")
+
+    def test_installer_wizard_and_per_user_options(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        props = {p.get("Id"): p.get("Value") for p in product.findall("{*}Property")}
+        self.assertEqual(props["WIXUI_INSTALLDIR"], "INSTALLDIR")
+        self.assertIsNotNone(product.find(".//{*}UIRef[@Id='WixUI_InstallDir']"))
+        controls = product.findall(".//{*}Control[@Type='CheckBox']")
+        self.assertEqual({node.get("Property") for node in controls}, {"AUTOSTART", "DESKTOPSHORTCUT"})
+        for node in controls:
+            self.assertIsNone(props[node.get("Property")])
+        launch = product.find(".//{*}Publish[@Value='LaunchDittoRs']")
+        self.assertEqual(launch.get("Dialog"), "ExitDialog")
+        self.assertIn("WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed", launch.text)
+        self.assertEqual(product.find(".//{*}Shortcut[@Id='Uninstall']").get("Arguments"), "/x [ProductCode]")
+        self.assertFalse(product.findall(".//{*}RemoveFile"))
+        messages = ET.parse(ROOT / "scripts/dittors.wxl")
+        self.assertIn("will be kept", messages.find("{*}String[@Id='VerifyReadyDlgRemoveText']").text)
+        self.assertEqual(package.license_rtf("a{b}\\c\nd").split("18 ")[1], r"a\{b\}\\c\par" + "\nd}")
 
     def assert_document_links(self, path, source, result, shipped, tag):
         prefix = f"https://github.com/maoxiao0314/DittoRs/blob/{tag}/"
@@ -558,7 +577,8 @@ class PackageTest(unittest.TestCase):
                     self.assertEqual(archive.read(f"DittoRs/{exe}"), pe(0x8664) + b"custom")
 
             if os.environ.get("WIX") or shutil.which("candle.exe"):
-                shutil.copyfile(ROOT / "scripts/dittors.wxs", script.with_name("dittors.wxs"))
+                for name in ("dittors.wxs", "dittors.wxl"):
+                    shutil.copyfile(ROOT / "scripts" / name, script.with_name(name))
                 shutil.copyfile(ROOT / "assets/dittors.ico", root / "assets/dittors.ico")
                 subprocess.run([sys.executable, str(script)], check=True)
                 msi = dist / f"DittoRs-{version}-windows-x64.msi"
