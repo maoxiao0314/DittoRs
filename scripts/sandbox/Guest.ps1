@@ -134,8 +134,12 @@ $form.add_Shown({$form.Activate()})
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $target = Start-Process powershell.exe -ArgumentList "-NoProfile -STA -EncodedCommand $encoded" -WindowStyle Hidden -PassThru
     for ($i=0; $i -lt 100 -and ![Desktop]::Visible($target.Id); $i++) { Start-Sleep -Milliseconds 80 }
-    [Desktop]::Focus($target.Id)
-    Start-Sleep -Milliseconds 250
+    # Guest logon can briefly take focus back. Finish setup before timing any key.
+    for ($i=0; $i -lt 8 -and !$target.HasExited; $i++) {
+        [Desktop]::Focus($target.Id)
+        Start-Sleep -Milliseconds 250
+        if ([Desktop]::Active($target.Id)) { break }
+    }
     $test.target_active = [Desktop]::Active($target.Id)
     if (!$test.target_active) {
         Stop-Tool $target

@@ -113,14 +113,6 @@ try {
     if ($data.error) { throw $data.error }
     $data.rows | Format-Table name,version,ready_ms,package_bytes,install_bytes,data_bytes,error
     Write-Host "Report saved to $reportPath"
-    if ($InteractionTrials) {
-        foreach ($case in 'input_idle','settled','reopen') {
-            $stats = $data.interactions.summary.$case
-            if ($stats.attempts -ne $InteractionTrials) { throw "Missing $case samples" }
-            Write-Host "$case $($stats | ConvertTo-Json -Compress)"
-            if ($stats.failed) { Write-Warning "$case has $($stats.failed) failed trial(s)" }
-        }
-    }
     if (!$data.blank.popup_visible -or $data.blank.error -or $data.blank.doctor_exit -ne 0) {
         throw "Clean start check failed. $($data.blank.error)"
     }
@@ -128,6 +120,14 @@ try {
         if ($row.error -or $row.action -ne 'typed and hidden' -or $row.idle.visible -or $row.after.visible) {
             if ($profileRun) { throw "Incomplete profile. $($row.error) $($row.action)" }
             Write-Warning "$($row.name) incomplete. Check the report before comparing measurements."
+        }
+    }
+    if ($InteractionTrials) {
+        foreach ($case in 'input_idle','settled','reopen') {
+            $stats = $data.interactions.summary.$case
+            if ($stats.attempts -ne $InteractionTrials) { throw "Missing $case samples" }
+            Write-Host "$case $($stats | ConvertTo-Json -Compress)"
+            if ($stats.failed) { Write-Warning "$case has $($stats.failed) failed trial(s)" }
         }
     }
 } finally {
