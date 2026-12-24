@@ -1,3 +1,4 @@
+pub(crate) mod about;
 pub(crate) mod editor;
 pub(crate) mod popup;
 pub(crate) mod privacy_rules;

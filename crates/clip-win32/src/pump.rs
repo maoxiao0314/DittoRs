@@ -337,19 +337,30 @@ fn set_text(buf: &mut [u16], text: &str) {
     }
 }
 
-fn show_icon(hwnd: HWND, interactive: bool) -> bool {
+fn show_icon(hwnd: HWND, interactive: bool, paused: bool) -> bool {
     let mut data = icon(hwnd);
     data.uFlags = NIF_ICON | NIF_TIP;
     if interactive {
         data.uFlags |= NIF_MESSAGE;
         data.uCallbackMessage = TRAY;
     }
-    set_text(&mut data.szTip, "DittoRs");
-    // SAFETY: Resource 1 belongs to the running EXE. LoadIconW returns shared handles.
+    let resource = if paused { 2 } else { 1 };
+    set_text(
+        &mut data.szTip,
+        if paused {
+            i18n::paused_tip()
+        } else {
+            "DittoRs"
+        },
+    );
+    // SAFETY: Both icons are shared resources of the running EXE, owned by the module.
     unsafe {
         let icon = GetModuleHandleW(None)
             .and_then(|module| {
-                LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)))
+                LoadIconW(
+                    Some(module.into()),
+                    PCWSTR(std::ptr::without_provenance(resource)),
+                )
             })
             .or_else(|_| LoadIconW(None, IDI_APPLICATION));
         let Ok(handle) = icon else {
@@ -379,8 +390,9 @@ const QUIT: i32 = 3;
 const IMPORT: i32 = 4;
 const SETTINGS: i32 = 5;
 const LOGS: i32 = 6;
+const UPDATES: i32 = 7;
 
-fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
+fn tray_items(paused: bool) -> [(i32, &'static str); 6] {
     [
         (OPEN, i18n::open()),
         (
@@ -394,6 +406,7 @@ fn tray_items(paused: bool) -> [(i32, &'static str); 5] {
         (SETTINGS, i18n::settings()),
         (IMPORT, i18n::import()),
         (LOGS, i18n::open_logs()),
+        (UPDATES, i18n::check_updates()),
     ]
 }
 
@@ -545,7 +558,7 @@ impl Windows {
         let registration = this
             .bindings
             .replace(this.listener, Binding::Main, Some(hotkey));
-        this.repair(false)?;
+        this.repair(false, mode)?;
         if let Err(error) = registration {
             let message = error.to_string();
             if matches!(mode, Mode::Watch) {
@@ -570,7 +583,7 @@ impl Windows {
         Ok(this)
     }
 
-    fn repair(&mut self, reattach: bool) -> Result<()> {
+    fn repair(&mut self, reattach: bool, mode: &Mode) -> Result<()> {
         // SAFETY: All registrations and the bounded retry timer belong to the pump's live windows.
         unsafe {
             if reattach && self.listening {
@@ -584,7 +597,11 @@ impl Windows {
                 self.session =
                     WTSRegisterSessionNotification(self.shell, NOTIFY_FOR_THIS_SESSION).is_ok();
             }
-            self.tray = show_icon(self.shell, self.interactive);
+            self.tray = show_icon(
+                self.shell,
+                self.interactive,
+                matches!(mode,Mode::App(gate,..) if gate.paused()),
+            );
             if self.listening && self.session && self.tray {
                 let _ = KillTimer(Some(self.shell), RETRY);
             } else if SetTimer(Some(self.shell), RETRY, 2000, None) == 0 {
@@ -592,6 +609,12 @@ impl Windows {
             }
         }
         Ok(())
+    }
+
+    fn toggle_pause(&mut self, gate: &CaptureGate) -> Event {
+        let paused = gate.toggle();
+        self.tray = show_icon(self.shell, self.interactive, paused);
+        Event::Paused(paused)
     }
 
     fn tray_event(
@@ -610,7 +633,7 @@ impl Windows {
         }
         let target = snapshot();
         let before = clipboard::sequence();
-        let choice = tray_menu(self.shell, gate.generation().is_none());
+        let choice = tray_menu(self.shell, gate.paused());
         // The nested menu loop can consume clipboard updates. Recheck just the latest.
         if let Some(generation) = gate.generation() {
             let sequence = clipboard::sequence();
@@ -624,10 +647,11 @@ impl Windows {
         let event = match choice {
             Ok(OPEN) => return Some(Event::Wake(target)),
             Ok(SETTINGS) => return Some(Event::Settings(target)),
+            Ok(UPDATES) => Some(Event::CheckUpdates),
             Ok(LOGS) => Some(Event::OpenLogs),
             Ok(QUIT) => return Some(Event::Stopped),
             Ok(IMPORT) => Some(Event::ImportDitto),
-            Ok(TOGGLE) => Some(Event::Paused(gate.toggle())),
+            Ok(TOGGLE) => Some(self.toggle_pause(gate)),
             Err(err) => Some(Event::Warning(err)),
             _ => None,
         };
@@ -667,7 +691,7 @@ impl Windows {
                 }
             }
             if let Some(reason) = recovery(message, msg.wParam.0 as u32, self.taskbar) {
-                self.repair(true)?;
+                self.repair(true, &mode)?;
                 if self.listening && self.tray && self.session {
                     let _ = events.send(Event::Recovered(reason));
                 }
@@ -718,7 +742,7 @@ impl Windows {
                             }),
                             Operation::TogglePause => {
                                 if let Mode::App(gate, ..) = &mode {
-                                    let _ = events.send(Event::Paused(gate.toggle()));
+                                    let _ = events.send(self.toggle_pause(gate));
                                 }
                                 Ok(())
                             }
@@ -754,7 +778,7 @@ impl Windows {
                     }
                 }
                 WM_TIMER if msg.hwnd == self.shell && msg.wParam.0 == RETRY => {
-                    self.repair(false)?
+                    self.repair(false, &mode)?
                 }
                 WM_CLOSE => {
                     let _ = events.send(Event::Stopped);
@@ -806,6 +830,7 @@ mod tests {
             let items = tray_items(paused);
             assert!(items.contains(&(SETTINGS, i18n::settings())));
             assert!(items.contains(&(LOGS, i18n::open_logs())));
+            assert!(items.contains(&(UPDATES, i18n::check_updates())));
         }
     }
 
@@ -981,6 +1006,41 @@ mod tests {
                 matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::Recovered(actual)) if actual == expected)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_confirmed_session_end_requests_graceful_exit() -> Result<()> {
+        use std::time::Duration;
+        let (commands, _) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let (pump, _) = Thread::start("Ctrl+Shift+F23".parse()?, Mode::Probe, commands, tx)?;
+        let send = |msg, flag| {
+            let mut response = 0;
+            // SAFETY: Only our own hidden probe receives the scalar message. The
+            // result slot remains valid until the bounded synchronous call returns.
+            let result = unsafe {
+                SendMessageTimeoutW(
+                    HWND(pump.owner as _),
+                    msg,
+                    WPARAM(flag),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    2000,
+                    Some(&mut response),
+                )
+            };
+            assert_ne!(result.0, 0);
+            response
+        };
+        assert_eq!(send(WM_QUERYENDSESSION, 0), 1);
+        send(WM_ENDSESSION, 0);
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        send(WM_ENDSESSION, 1);
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(3)),
+            Ok(Event::Stopped)
+        ));
         Ok(())
     }
 

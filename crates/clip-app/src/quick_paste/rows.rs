@@ -179,9 +179,8 @@ impl QuickPasteWindow {
         let base = div()
             .w_full()
             .h(px(self.row_height()))
-            .pl(px(8.))
-            .pr(px(12.))
-            .py(px(1.))
+            .px(px(12.))
+            .py(px(2.))
             .on_scroll(cx.listener(Self::wheel_scroll));
         let Some(row) = self.display_row(index) else {
             let ghost = theme.muted_foreground.opacity(0.105);
@@ -253,12 +252,12 @@ impl QuickPasteWindow {
                 el.bg(theme.list_active).child(
                     div()
                         .absolute()
-                        .left(px(0.))
+                        .left(px(2.))
                         .w(px(3.))
                         .rounded_full()
                         .bg(theme.list_active_border)
                         .with_animation("selection", design::transition(), |stripe, progress| {
-                            let inset = px(10. + 6. * (1. - progress));
+                            let inset = px(8. + 6. * (1. - progress));
                             stripe.top(inset).bottom(inset)
                         }),
                 )
@@ -500,8 +499,8 @@ impl QuickPasteWindow {
                             .font(design::mono())
                             .text_size(px(11.))
                             .line_height(px(18.))
-                            .px(px(6.))
-                            .text_color(theme.muted_foreground)
+                            .px(px(4.))
+                            .text_color(theme.muted_foreground.opacity(0.88))
                             .child(format!(
                                 "{} {}",
                                 self.config.keymap.numbers.label(),

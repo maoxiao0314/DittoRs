@@ -23,3 +23,4 @@ FILEFLAGS 0
     }
 }
 1 ICON "../../assets/dittors.ico"
+2 ICON "../../assets/paused.ico"

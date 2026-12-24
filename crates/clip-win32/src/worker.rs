@@ -124,6 +124,10 @@ impl CaptureGate {
         self.0.generation.fetch_add(2, Ordering::AcqRel);
     }
 
+    pub fn paused(&self) -> bool {
+        self.0.generation.load(Ordering::Acquire) & 1 != 0
+    }
+
     pub fn toggle(&self) -> bool {
         self.0.generation.fetch_add(1, Ordering::AcqRel) & 1 == 0
     }

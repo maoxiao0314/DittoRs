@@ -110,6 +110,9 @@ pub struct QuickPasteWindow {
     thumbs: crate::media::Thumbnails,
     hovered: Option<i64>,
     pub migration: crate::onboarding::Migration,
+    pub welcome: bool,
+    pub update_available: Option<String>,
+    pub hotkey_conflict: Option<String>,
     modal: FocusHandle,
     refresh_pending: bool,
     toast_timeout: Option<Task<()>>,
@@ -190,6 +193,9 @@ impl QuickPasteWindow {
             migration: Default::default(),
             modal: cx.focus_handle(),
             refresh_pending: false,
+            welcome: false,
+            update_available: None,
+            hotkey_conflict: None,
             toast_timeout: None,
             search_error: None,
             input,
@@ -367,6 +373,7 @@ impl QuickPasteWindow {
         self.burst = None;
         self.close_private(window, cx);
         self.settings.close();
+        self.welcome = false;
         self.clear_toast();
         self.queue_panel = false;
         self.cancel_actions();

@@ -13,6 +13,7 @@ use crate::{Event, MacOS, Target, pasteboard};
 clip_core::messages! {
     open => "Open", "打开";
     settings => "Settings", "设置";
+    check_updates => "Check for updates", "检查更新";
     open_logs => "Open logs folder", "打开日志目录";
     resume => "Resume monitoring", "恢复监听";
     pause => "Pause monitoring", "暂停监听";
@@ -34,7 +35,7 @@ unsafe extern "C" {
     fn dt_start(emit: extern "C" fn(i64), tray: bool) -> i32;
     fn dt_probe(key: Binding) -> i32;
     fn dt_replace(scope: i64, keys: *const Binding, count: usize, failed: *mut usize) -> i32;
-    fn dt_titles(labels: *const *const c_char, count: usize);
+    fn dt_titles(labels: *const *const c_char, count: usize, paused: bool);
     fn dt_pump();
     fn dt_stop();
 }
@@ -134,7 +135,8 @@ extern "C" fn dispatch(action: i64) {
         -13 => Event::Settings(Target::snapshot()),
         -14 => Event::OpenLogs,
         -15 => Event::ImportDitto,
-        -16 => Event::Stopped,
+        -16 => Event::CheckUpdates,
+        -18 => Event::Stopped,
         -17 => Event::SessionLocked,
         id => match Target::snapshot() {
             Err(e) => Event::Warning(e),
@@ -202,12 +204,13 @@ pub(crate) fn refresh(paused: bool) {
         settings(),
         open_logs(),
         import(),
+        check_updates(),
         quit(),
     ]
     .map(|s| CString::new(s).unwrap_or_default());
     let titles = labels.each_ref().map(|s| s.as_ptr());
-    // SAFETY: The synchronous menu rebuild copies all six NUL-terminated UTF-8 strings.
-    unsafe { dt_titles(titles.as_ptr(), titles.len()) };
+    // SAFETY: The synchronous menu rebuild copies all seven NUL-terminated UTF-8 strings.
+    unsafe { dt_titles(titles.as_ptr(), titles.len(), paused) };
 }
 
 pub(crate) struct Registration;

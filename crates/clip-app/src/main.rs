@@ -17,6 +17,7 @@ mod preview;
 mod quick_paste;
 mod settings;
 mod startup;
+mod updates;
 
 use std::{
     path::PathBuf,
@@ -66,6 +67,11 @@ type Captured = clip_platform::Captured<Host>;
 type PasteGuard = clip_platform::PasteGuard<Host>;
 
 enum Message {
+    AutomaticCheck,
+    Checked(updates::Check),
+    Diagnostics(u32),
+    DiagnosticsReady(ClipboardCopy),
+    HotkeyConflict(String),
     Startup(Option<bool>),
     StartupStatus(clip_platform::Result<bool>),
     RevealConfig,
@@ -354,6 +360,7 @@ fn launch() -> Result<()> {
 }
 
 struct Backend {
+    fresh: bool,
     paths: Paths,
     config: Config,
     daemon: Daemon,
@@ -380,6 +387,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     }
     let (jobs, work) = async_channel::bounded(8);
     let dir = paths.current.clone();
+    let fresh = !dir.join("history.db").try_exists()?;
     let (stage, preparer) = replay::stager(dir.clone(), jobs.clone())?;
     let capture = stage.clone();
     let settings = config::settings(&dir)?;
@@ -438,6 +446,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     )?;
     startup::mark("watcher");
     Ok(Backend {
+        fresh,
         paths,
         config,
         daemon,
@@ -454,6 +463,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
 
 async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     let Backend {
+        fresh,
         paths,
         mut config,
         mut daemon,
@@ -498,7 +508,12 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 window.set_window_title(t::popup_title());
                 startup::mark("window");
-                cx.new(|cx| QuickPasteWindow::new(search, groups, actions, initial, window, cx))
+                cx.new(|cx| {
+                    let mut view =
+                        QuickPasteWindow::new(search, groups, actions, initial, window, cx);
+                    view.welcome = fresh;
+                    view
+                })
             })
         })
         .await?;
@@ -515,7 +530,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
     startup::mark("first_frame");
     if let Some(reason) = daemon.status().hotkey_error.take() {
-        let _ = ui.try_send(Message::Error(reason));
+        let _ = ui.try_send(Message::HotkeyConflict(reason));
     }
 
     let controls = daemon.controls();
@@ -540,6 +555,10 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     let mut archiving = false;
     let mut picking = false;
     let mut discovered = false;
+    let mut schedule = updates::schedule(config.check_for_updates, ui.clone(), cx);
+    let mut checking = false;
+    let mut manual_requested = false;
+    let mut diagnosing = false;
     // Let the first search and hidden frame finish before the first retention sweep.
     let mut cleanup = {
         let ui = ui.clone();
@@ -662,6 +681,64 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             }
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
             Message::StartupStatus(status) => view.update(cx, |v, cx| v.startup_status(status, cx)),
+            Message::Diagnostics(_) if diagnosing => continue,
+            Message::Diagnostics(dpi) => {
+                diagnosing = true;
+                let sequence = Host::clipboard_sequence();
+                copy_valid.store(false, std::sync::atomic::Ordering::Release);
+                copy_valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let valid = copy_valid.clone();
+                let dir = paths.current.clone();
+                let ui = ui.clone();
+                cx.background_spawn(async move {
+                    let text = updates::diagnostics(&dir, dpi);
+                    let copy = ClipboardCopy::Guarded(
+                        Box::new(ClipItem::text(&text)),
+                        Box::new(move || {
+                            valid.load(std::sync::atomic::Ordering::Acquire)
+                                && sequence != 0
+                                && sequence == Host::clipboard_sequence()
+                        }),
+                    );
+                    let _ = ui.try_send(Message::DiagnosticsReady(copy));
+                })
+                .detach();
+            }
+            Message::DiagnosticsReady(copy) => {
+                diagnosing = false;
+                daemon.copy(copy)?;
+            }
+            Message::AutomaticCheck | Message::System(Event::CheckUpdates) => {
+                let manual = matches!(message, Message::System(_));
+                if manual {
+                    manual_requested = true;
+                    let _ = ui.try_send(Message::Notice(t::about::checking().into()));
+                }
+                if !checking && (manual || config.check_for_updates) {
+                    checking = true;
+                    updates::start(manual, paths.current.clone(), ui.clone(), cx);
+                }
+            }
+            Message::Checked(result) => {
+                if manual_requested && matches!(result, updates::Check::NotDue) {
+                    updates::start(true, paths.current.clone(), ui.clone(), cx);
+                    continue;
+                }
+                let manual = std::mem::take(&mut manual_requested);
+                checking = false;
+                if !manual && !config.check_for_updates {
+                    continue;
+                }
+                if manual || matches!(result, updates::Check::New(_)) {
+                    let _ = ui.try_send(Message::Notice(updates::feedback(&result)));
+                }
+                if let updates::Check::New(version) = result {
+                    view.update(cx, |v, cx| {
+                        v.update_available = Some(version);
+                        cx.notify();
+                    });
+                }
+            }
             Message::System(Event::OpenLogs) => {
                 let path = paths.current.clone();
                 let ui = ui.clone();
@@ -743,6 +820,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     if popup.is_visible() {
                         popup_action(popup.resize(logical_size(base_size, preview)), &ui);
                     }
+                }
+                if next.check_for_updates != config.check_for_updates {
+                    schedule = updates::schedule(next.check_for_updates, ui.clone(), cx);
                 }
                 config = *next;
                 #[cfg(target_os = "linux")]
@@ -1305,6 +1385,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     queued,
                     cancel,
                     selection: !direct && !queued,
+                    plain: mode == PasteMode::PlainText,
                 };
             }
             Message::HideAfterWrite(finished, done) => {
@@ -1349,6 +1430,17 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         reason.into()
                     };
                     let _ = ui.try_send(Message::Error(text));
+                } else if outcome == PasteOutcome::Sent
+                    && matches!(
+                        operation,
+                        Operation::Writing {
+                            plain: true,
+                            queued: false,
+                            ..
+                        }
+                    )
+                {
+                    let _ = ui.try_send(Message::Notice(t::about::pasted_plain().into()));
                 } else if outcome == PasteOutcome::Copied {
                     let message = if capabilities().auto_paste {
                         t::copied()
@@ -1381,7 +1473,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             }
             Message::System(Event::PauseHotkey) => controls.toggle_pause(),
             Message::System(Event::Paused(paused)) => {
-                view.update(cx, |view, cx| view.pause(paused, cx))
+                view.update(cx, |view, cx| view.pause(paused, cx));
+                let label = if paused {
+                    t::about::paused()
+                } else {
+                    t::about::resumed()
+                };
+                let _ = ui.try_send(Message::Notice(label.into()));
             }
             Message::System(_) => {}
             Message::Prune => {
@@ -1432,6 +1530,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::Page(version, result) => {
                 let empty = view.update(cx, |v, cx| {
                     v.receive(version, result, cx);
+                    if v.has_selection() {
+                        v.welcome = false;
+                    }
                     v.empty_history()
                 });
                 if trace.enabled() && target.is_some() {
@@ -1444,6 +1545,15 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         let _ = ui.try_send(Message::Detected(onboarding::discover()));
                     })
                     .detach();
+                }
+            }
+            Message::HotkeyConflict(text) => {
+                view.update(cx, |v, cx| {
+                    v.hotkey_conflict = Some(text.clone());
+                    cx.notify();
+                });
+                if !popup.is_visible() {
+                    let _ = ui.try_send(Message::Error(text));
                 }
             }
             Message::Notice(text)
@@ -1466,6 +1576,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
         }
     }
     cx.background_spawn(async move {
+        drop(schedule);
         drop(watcher);
         stopping.store(true, std::sync::atomic::Ordering::Release);
         drop(daemon);

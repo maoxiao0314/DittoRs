@@ -1088,6 +1088,7 @@ dependencies = [
  "notify",
  "raw-window-handle",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "toml_edit 0.25.22+spec-1.1.0",
  "winresource",

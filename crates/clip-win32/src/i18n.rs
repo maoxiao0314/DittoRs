@@ -1,6 +1,8 @@
 clip_core::messages! {
     open => "Open", "打开";
     settings => "Settings", "设置";
+    paused_tip => "DittoRs · Paused", "DittoRs · 已暂停";
+    check_updates => "Check for updates", "检查更新";
     open_logs => "Open logs folder", "打开日志目录";
     resume => "Resume monitoring", "恢复监听";
     pause => "Pause monitoring", "暂停监听";

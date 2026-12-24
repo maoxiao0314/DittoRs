@@ -29,6 +29,7 @@ pub enum Operation {
         ids: Vec<i64>,
         queued: bool,
         selection: bool,
+        plain: bool,
         cancel: PasteCancellation,
     },
 }
@@ -185,6 +186,7 @@ mod tests {
             ids: vec![2],
             queued: true,
             selection: false,
+            plain: false,
             cancel: token.clone(),
         };
         assert!(!operation.cancel(None));

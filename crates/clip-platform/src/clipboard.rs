@@ -123,6 +123,7 @@ pub enum Event<H: Desktop> {
     Wake(Result<H::Target>),
     Settings(Result<H::Target>),
     OpenLogs,
+    CheckUpdates,
     Hotkey(H::Target),
     PauseHotkey,
     PlainHotkey {

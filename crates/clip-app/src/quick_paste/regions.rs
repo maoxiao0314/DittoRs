@@ -135,12 +135,13 @@ impl Regions {
         root.child(
             div()
                 .w_full()
-                .h(px(48.))
+                .h(px(design::HEADER))
                 .flex_none()
                 .window_control_area(WindowControlArea::Drag)
-                .child(self.header.clone().cached(band(48.))),
+                .child(self.header.clone().cached(band(design::HEADER))),
         )
         .child(self.scope.clone().cached(band(scope)))
+        .children(v.guidance(cx))
         .children(v.import_progress(cx))
         .child(
             div()

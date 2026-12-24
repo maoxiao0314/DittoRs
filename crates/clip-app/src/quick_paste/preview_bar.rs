@@ -22,6 +22,8 @@ impl QuickPasteWindow {
             .rounded(px(design::SMALL))
             .px(px(8.))
             .py(px(4.))
+            .bg(theme.popover)
+            .text_color(theme.foreground)
             .hover(|s| s.bg(theme.list_active).text_color(theme.primary))
             .active(|s| s.bg(theme.primary.opacity(0.12)))
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -58,7 +60,6 @@ impl QuickPasteWindow {
             .flex_wrap()
             .gap(px(design::GRID))
             .line_height(px(20.))
-            .ml(px(-8.))
             .when(caps.clipboard_monitoring, |d| {
                 d.child(
                     Self::preview_button(id, t::popup::copy(), cx, move |v, _, _| {

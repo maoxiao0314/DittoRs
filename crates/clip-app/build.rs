@@ -7,6 +7,7 @@ fn main() -> io::Result<()> {
 
     println!("cargo::rerun-if-changed=dittors.rc");
     println!("cargo::rerun-if-changed=../../assets/dittors.ico");
+    println!("cargo::rerun-if-changed=../../assets/paused.ico");
     println!("cargo::rerun-if-env-changed=RC_PATH");
 
     // GPUI supplies the only RT_MANIFEST. Both resource compilers use the same icon and version.

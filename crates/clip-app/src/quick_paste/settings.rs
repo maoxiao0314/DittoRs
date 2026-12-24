@@ -1,3 +1,5 @@
+#[path = "about.rs"]
+mod about;
 #[path = "privacy_rules.rs"]
 mod privacy_rules;
 use super::QuickPasteWindow;
@@ -27,14 +29,16 @@ enum Tab {
     Paste,
     Privacy,
     Data,
+    About,
 }
 
-const TABS: [Tab; 5] = [
+const TABS: [Tab; 6] = [
     Tab::General,
     Tab::Shortcuts,
     Tab::Paste,
     Tab::Privacy,
     Tab::Data,
+    Tab::About,
 ];
 
 impl Tab {
@@ -45,6 +49,7 @@ impl Tab {
             Self::Paste => t::paste(),
             Self::Privacy => t::privacy(),
             Self::Data => t::data(),
+            Self::About => crate::i18n::about::tab(),
         }
     }
 }
@@ -179,7 +184,7 @@ fn row() -> Div {
 }
 
 fn sections() -> Div {
-    div().flex().flex_col().flex_none().gap(px(12.))
+    div().flex().flex_col().flex_none().gap(px(16.))
 }
 
 fn group(icon: IconName, title: &'static str, cx: &App) -> Div {
@@ -188,11 +193,9 @@ fn group(icon: IconName, title: &'static str, cx: &App) -> Div {
         .flex()
         .flex_col()
         .flex_none()
-        .gap(px(design::GRID))
+        .gap(px(8.))
         .bg(t.popover)
-        .border_1()
-        .border_color(t.border)
-        .rounded(px(design::CORNER))
+        .rounded(px(design::CORNER + design::GRID))
         .px(px(16.))
         .py(px(12.))
         .child(
@@ -232,8 +235,8 @@ fn control_base(id: &'static str) -> Stateful<Div> {
 fn control(id: &'static str, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
     control_base(id)
-        .px(px(10.))
-        .bg(t.muted)
+        .px(px(12.))
+        .bg(t.foreground.opacity(0.065))
         .text_color(t.foreground)
         .hover(|s| s.bg(t.list_active).text_color(t.primary))
         .active(|s| s.bg(t.border))
@@ -435,6 +438,9 @@ impl QuickPasteWindow {
 
     pub fn preference_saved(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.privacy_saved(id, window, cx);
+        if self.settings.focus.is_some() {
+            self.status(crate::i18n::about::saved().into(), cx);
+        }
         if self.settings.saving == Some(id) {
             self.show_tab(self.settings.tab, window, cx);
         } else {
@@ -1240,6 +1246,7 @@ impl QuickPasteWindow {
             Tab::Paste => self.paste_preferences(cx),
             Tab::Privacy => self.privacy_preferences(cx),
             Tab::Data => self.data_preferences(cx),
+            Tab::About => self.about(cx),
         };
         div()
             .id("preferences")
@@ -1258,19 +1265,22 @@ impl QuickPasteWindow {
                 row()
                     .window_control_area(WindowControlArea::Drag)
                     .min_h(px(56.))
+                    .gap_x(px(4.))
                     .py(px(8.))
-                    .px(px(16.))
+                    .px(px(12.))
                     .border_b_1()
                     .border_color(t.border)
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(17.))
+                            .text_size(px(15.))
                             .child(t::settings()),
                     )
                     .child(track(cx).occlude().children(TABS.map(|tab| {
                         let label = tab.label();
                         segment(label, p.tab == tab, cx)
+                            .px(px(6.))
+                            .text_size(px(12.))
                             .child(label)
                             .on_click(cx.listener(move |this, _, w, cx| this.show_tab(tab, w, cx)))
                     })))

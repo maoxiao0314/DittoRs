@@ -352,6 +352,7 @@ pub fn watch(
             | Event::TrayToggle { .. }
             | Event::Settings(_)
             | Event::OpenLogs
+            | Event::CheckUpdates
             | Event::Wake(_)
             | Event::PauseHotkey
             | Event::Copied

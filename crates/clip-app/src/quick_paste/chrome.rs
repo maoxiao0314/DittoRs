@@ -99,13 +99,11 @@ impl QuickPasteWindow {
             .flex()
             .flex_none()
             .w_full()
-            .h(px(48.))
+            .h(px(design::HEADER))
             .items_center()
             .gap(px(GRID))
-            .pl(px(16.))
-            .pr(px(12.))
-            .border_b_1()
-            .border_color(if focused { t.ring } else { t.border })
+            .px(px(12.))
+            .pt(px(4.))
             .child(
                 div()
                     .flex()
@@ -113,6 +111,15 @@ impl QuickPasteWindow {
                     .flex_1()
                     .min_w_0()
                     .h(px(40.))
+                    .px(px(12.))
+                    .rounded(px(CORNER))
+                    .bg(t.popover)
+                    .border_1()
+                    .border_color(if focused {
+                        t.ring.opacity(0.82)
+                    } else {
+                        t.border
+                    })
                     .gap(px(8.))
                     .child(
                         Icon::new(IconName::Search)
@@ -228,20 +235,20 @@ impl QuickPasteWindow {
                     .items_center()
                     .justify_center()
                     .flex_none()
-                    .rounded_full()
-                    .px(px(8.))
-                    .h(px(28.))
+                    .rounded(px(12.))
+                    .px(px(10.))
+                    .h(px(24.))
                     .text_color(t.muted_foreground)
                     .cursor_pointer()
                     .when(active, |d| {
-                        d.bg(t.list_active)
-                            .text_color(t.primary)
+                        d.bg(t.primary)
+                            .text_color(t.primary_foreground)
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |d| {
                         d.hover(|s| s.bg(t.list_hover).text_color(t.foreground))
                     })
-                    .active(|s| s.bg(t.list_active))
+                    .active(|s| s.bg(t.primary_active).text_color(t.primary_foreground))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let field = this.input.read(cx);
@@ -526,9 +533,7 @@ impl QuickPasteWindow {
                             .gap(px(GRID))
                             .child(
                                 div()
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .bg(t.background)
+                                    .bg(t.foreground.opacity(0.065))
                                     .px(px(GRID))
                                     .rounded(px(4.))
                                     .text_color(t.foreground)
@@ -605,6 +610,17 @@ impl QuickPasteWindow {
             .candidate
             .as_ref()
             .filter(|_| fresh && self.migration.progress.is_none());
+        if fresh
+            && self.welcome
+            && !self.paused
+            && !self.migration.running
+            && self.migration.progress.is_none()
+        {
+            return shell
+                .p(px(12.))
+                .child(self.welcome_card(cx))
+                .into_any_element();
+        }
         let error = self.search_error.as_ref().map(super::SearchError::message);
         let (icon, title, detail) = if let Some(error) = error.as_deref() {
             (IconName::CircleAlert, tr::check_search(), error)
