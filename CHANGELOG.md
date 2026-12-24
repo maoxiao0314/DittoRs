@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added a Linux source preview for the desktop app and CLI. X11 supports global shortcuts and XTest paste. Wayland uses compositor data control when available and supports manual paste.
+- Added per-profile Linux instance locks, `--show` and `--toggle`, optional D-Bus tray integration, XDG autostart and Linux session diagnostics in `dittors-cli doctor`.
+
 ## v0.6.1 · Smaller profiles, faster filtered search and safer paste
 
 **Windows 10 22H2 and Windows 11 · x64 and ARM64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/README_zh.md)

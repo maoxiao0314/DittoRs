@@ -13,6 +13,8 @@ A native **Windows 10 22H2 / 11** clipboard manager built with Rust and GPUI. It
 
 [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
+**Linux source preview.** Build from source for [X11 or Wayland](docs/ARCHITECTURE.md#linux-desktop-preview). On Wayland, bind `dittors --toggle` in the compositor and run `dittors-cli doctor` to check clipboard access. Release downloads above are for Windows.
+
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
 <details>

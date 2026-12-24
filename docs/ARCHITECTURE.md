@@ -2,7 +2,7 @@
 
 See the [interaction design](INTERACTION_ARCHITECTURE.zh-CN.md) and [implementation results](INTERACTION_RESULTS.zh-CN.md) for latency, memory costs and remaining desktop checks. Both reports are in Chinese.
 
-DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window ready for the next shortcut. The CLI can import, query, verify and back up profiles without a desktop. Live capture, paste, hotkey and OCR operations belong to Windows.
+DittoRs has two entry points. The GPUI Kit app selects a Windows or Linux desktop backend at build time. The CLI can import, query, verify and back up profiles without a desktop.
 
 | Crate | Direct workspace dependencies | Responsibility |
 | --- | --- | --- |
@@ -11,24 +11,42 @@ DittoRs has two entry points. The Windows app keeps a hidden GPUI Kit window rea
 | [clip-migrate](../crates/clip-migrate/src/lib.rs) | clip-core, clip-store | Read-only history adapters, JSONL exchange and batch coordination |
 | [clip-platform](../crates/clip-platform/src/lib.rs) | clip-core | Configuration, shortcuts, host events, paste guards, geometry and desktop contracts |
 | [clip-win32](../crates/clip-win32/src/lib.rs) | clip-core, clip-platform | Windows handles, messages, clipboard, hotkeys, tray, focus, DPI, file dialogs, startup and WinRT OCR |
-| [clip-app](../crates/clip-app/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, clip-win32 (Windows only) | `dittors.exe`, GPUI views, settings and background jobs |
-| [clip-cli](../crates/clip-cli/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, plus clip-win32 on Windows | `dittors-cli.exe`, history operations and host diagnostics |
+| [clip-linux](../crates/clip-linux/src/lib.rs) | clip-core, clip-platform | Profile locks, X11 and Wayland selections, X11 input, D-Bus tray and desktop services |
+| [clip-app](../crates/clip-app/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, clip-win32 or clip-linux | `dittors`, GPUI views, settings and background jobs |
+| [clip-cli](../crates/clip-cli/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, plus the selected backend where available | `dittors-cli`, history operations and host diagnostics |
 
 ## Desktop boundary
 
-Each executable selects its `Host` in `main.rs`. On Windows the alias resolves to `clip_win32::Windows`. [Platform](../crates/clip-platform/src/host.rs) covers profile ownership or wake-up, monitoring and diagnostics. `Desktop` associates concrete foreground, popup, capture permit and OCR types with that host. [Clipboard and Controls](../crates/clip-platform/src/clipboard.rs) carry events, registration changes and guarded writes across the existing worker channels. The compiler resolves these calls statically. Only `clip-win32` handles Windows API calls, native resources and unsafe Rust.
+Each executable selects its `Host` in `main.rs`. The alias resolves to `clip_win32::Windows` on Windows and `clip_linux::Linux` on Linux. [Platform](../crates/clip-platform/src/host.rs) covers profile ownership or wake-up, monitoring and diagnostics. `Desktop` associates concrete foreground, popup, capture permit and OCR types with that host. [Clipboard and Controls](../crates/clip-platform/src/clipboard.rs) carry events, registration changes and guarded writes across the existing worker channels. The compiler resolves these calls statically. Win32 handles and unsafe Rust stay in `clip-win32`. The Linux backend uses safe protocol bindings.
 
 The app passes a portable window handle to the backend. [Geometry](../crates/clip-platform/src/geometry.rs) uses physical monitor coordinates and logical preferences. The backend measures window frames, obtains work areas and applies the calculated bounds. Capture sequence checks, cancellation and private write permission must still pass immediately before publication.
 
-`PlatformCapabilities` describes backend support at compile time. The UI filters unavailable bindings, startup controls, app rules, pins and OCR actions. A host without input simulation falls back to copying. The CLI skips unavailable desktop probes. Runtime failures such as a hotkey collision or missing OCR languages still have separate diagnostics.
+`Platform::capabilities()` reports the selected backend’s features and accounts for session services on Linux. The UI filters unavailable bindings, startup controls, app rules, pins and OCR actions. A host without input simulation falls back to copying. The CLI skips unavailable desktop probes. Runtime failures such as a hotkey collision or missing OCR languages still have separate diagnostics.
 
 On other targets the [unsupported host](../crates/clip-platform/src/unsupported.rs) advertises no desktop features. Ownership, monitoring and registration probes return `Error::Unsupported`. The CLI keeps its storage commands and reports unavailable desktop checks. The GUI requires a real desktop implementation.
 
-The [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. Native Windows builds use winresource and cross builds use LLVM RC with the same [resource template](../crates/clip-app/dittors.rc). GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
+On Windows the [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. Native Windows builds use winresource and cross builds use LLVM RC with the same [resource template](../crates/clip-app/dittors.rc). GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
+
+## Linux desktop preview
+
+[Session selection](../crates/clip-linux/src/lib.rs) uses `XDG_SESSION_TYPE`, then the presence of `WAYLAND_DISPLAY`. Set `DITTORS_LINUX_BACKEND=x11` or `DITTORS_LINUX_BACKEND=wayland` to exercise one backend explicitly. Run `dittors-cli doctor` in the same session and profile to check the protocol, tray watcher, shortcuts, startup entry, instance lock and database health.
+
+| Capability | X11 | Wayland |
+| --- | --- | --- |
+| Clipboard | XFixes tracks `CLIPBOARD`. A selection owner serves requests including incremental transfers (`INCR`). | Prefer `ext-data-control-v1`, then `zwlr-data-control-v1`. Without either, history remains browsable but capture and clipboard writes are unavailable. |
+| Global shortcuts | XGrabKey handles Caps Lock and Num Lock combinations. Conflicts roll back the binding. | Bind `dittors --toggle` in the compositor. |
+| Paste | Restore the target and send keys with XTest. Without XTest, copy for manual paste. | Copy for manual paste when data control is available. |
+| App rules | Use the active window and PID or WM_CLASS for paste. Common terminals default to Ctrl+Shift+V. | No foreground app detection or per-app paste rules. |
+| Window | RandR and `_NET_WORKAREA` constrain placement. Desktop image pins are available. | The compositor places the window. Reopening recreates the surface and retains the view. Desktop pins are unavailable. |
+| Offline OCR and drag out | Unavailable | Unavailable |
+
+Both backends exchange UTF-8 text, HTML, PNG and file URIs. They check `x-kde-passwordManagerHint` before requesting content, skip selections marked `secret` and attach the same hint to private writes. Other applications can ignore this hint. The D-Bus tray requires a StatusNotifierWatcher. Without one, use `dittors --show` to access history. File pickers use the desktop portal, and `xdg-open` opens the logs directory. The autostart entry lives in `$XDG_CONFIG_HOME/autostart/dittors.desktop` (default base `~/.config`).
+
+[Profile selection](../crates/clip-store/src/profile.rs) prefers `--data-dir`, then `DITTORS_DATA_DIR`, then a `portable.flag` beside the executable pointing to its sibling `data/`. The default is `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors`. Before starting listeners, the [instance owner](../crates/clip-linux/src/instance.rs) locks `.dittors.lock` in the canonical directory. Symlink aliases share a lock. Directory names retain Linux case semantics. A BLAKE3 digest of the canonical path names a Unix datagram socket in a private, writable `$XDG_RUNTIME_DIR` or a profile-local `.ipc/` directory with mode `0700`. A second launch shows the owner’s window by default. `--toggle` switches visibility. Neither command changes the paused state.
 
 ## Interface language
 
-[Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. The Windows bridge resolves `auto` from the user's UI language. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
+[Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. Windows resolves `auto` from the user's UI language. Linux checks `LC_ALL`, `LC_MESSAGES` and `LANG` in order. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
 
 ## Settings and shortcuts
 
@@ -38,9 +56,9 @@ The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI re
 
 ## From capture to paste
 
-Before opening a profile or registering listeners and shortcuts, the app claims a session-local named mutex keyed by the BLAKE3 hash of the lowercase canonical data directory. A second launch signals the owner's auto-reset event and exits. The event exists before the mutex so a wake during startup survives until the pump starts. Waking never changes the capture gate.
+On Windows, before opening a profile or registering listeners and shortcuts, the app claims a session-local named mutex keyed by the BLAKE3 hash of the lowercase canonical data directory. A second launch signals the owner's auto-reset event and exits. The event exists before the mutex so a wake during startup survives until the pump starts. Waking never changes the capture gate.
 
-1. The message thread schedules work on clipboard updates. The reader checks the owner, sequence and privacy markers under the lock before taking a bounded snapshot. The [worker](../crates/clip-win32/src/worker.rs) classifies accepted snapshots in order. Count and byte limits apply across handoffs. At capacity, the reader reports gaps through a coalesced notice and keeps serving control commands. See [Windows edge cases](WINDOWS_PITFALLS.md).
+1. On Windows the message thread schedules work on clipboard updates. The reader checks the owner, sequence and privacy markers under the lock before taking a bounded snapshot. The [worker](../crates/clip-win32/src/worker.rs) classifies accepted snapshots in order. Count and byte limits apply across handoffs. At capacity, the reader reports gaps through a coalesced notice and keeps serving control commands. See [Windows edge cases](WINDOWS_PITFALLS.md).
 2. Sensitive text takes the configured private path. Private overflow cannot fall back to ordinary history. The [capture stage](../crates/clip-store/src/capture.rs) prepares regular content before the one [writer](../crates/clip-app/src/history.rs) resolves duplicates and commits in order. A separate [search reader](../crates/clip-app/src/history/search.rs) sends the first page before a potentially expensive count. Each reply carries a request version.
 3. The popup owns selection and command routing across [six rendering regions](../DESIGN.md#render-and-resource-ownership). Rows carry summaries, precomputed match spans and content identities. Preview and [OCR](../crates/clip-app/src/media/recognition.rs) share a decode limit. Paste, preview and OCR each open their own read connection on demand and close it after an idle interval. Search keeps its connection so version comparisons stay valid. The OCR worker transfers ownership of the frame to [WinRT preparation](../crates/clip-win32/src/ocr.rs), which releases RGBA storage before creating the native grayscale copies. Before publishing OCR text the app rechecks policy and the writer verifies the format actually decoded and the previous OCR value. SQLite triggers update search.
 4. An [operation](../crates/clip-app/src/operation.rs) owns loading, writing and cancellation. The [loader](../crates/clip-app/src/history/replay.rs) waits for relevant pending edits, reads selected content through a dedicated connection and verifies [replay identities](../crates/clip-store/src/replay.rs) in order. Requests for the latest clip wait for accepted snapshots. A pending read or failed capture blocks replay of the previous clip. The Windows bridge checks the target, clipboard sequence and cancellation before replacing contents. Copy ends after writing. Paste also coordinates hiding and restoring focus.
@@ -67,7 +85,7 @@ FTS5 also indexes OCR text, file paths, notes, aliases and source applications. 
 
 ## Design decisions and limits
 
-The seven crates separate native handle ownership, platform contracts, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
+The eight crates separate native handle ownership, platform contracts, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
 
 | Decision | Reason and trade-off |
 | --- | --- |
@@ -91,6 +109,6 @@ Export prunes zero-reference blob rows from the temporary snapshot with foreign 
 
 ## Private data
 
-`skip` drops detected credentials. `ephemeral` retains them in memory until expiry. `vault` writes sealed entries to `vault.db` after initialization. Argon2id derives a key from the passphrase. The vault uses XChaCha20-Poly1305 and a public key for capture while locked. Locking clears session keys. It cannot recall data already copied to Windows or another application.
+`skip` drops detected credentials. `ephemeral` retains them in memory until expiry. `vault` writes sealed entries to `vault.db` after initialization. Argon2id derives a key from the passphrase. The vault uses XChaCha20-Poly1305 and a public key for capture while locked. Locking clears session keys. It cannot recall data already copied to the system clipboard or another application.
 
 Classification can miss secrets. Imported clips, existing history and captured image bytes remain outside the vault. OCR runs after image storage, so rejecting a sensitive OCR result does not protect the original screenshot. Pause capture before handling private screens.

@@ -13,6 +13,8 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板�
 
 [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/DittoRs-0.6.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/dittors-v0.6.1-aarch64-pc-windows-msvc.zip) · [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.6.1/SHA256SUMS.txt) · [Scoop](#scoop)
 
+**Linux 源码预览。** 可自行构建 [X11 或 Wayland 版本](docs/ARCHITECTURE.md#linux-desktop-preview)。在 Wayland 下，可将合成器快捷键绑定到 `dittors --toggle`，并用 `dittors-cli doctor` 检查剪贴板访问能力。上方发布包仅适用于 Windows。
+
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
 <details>

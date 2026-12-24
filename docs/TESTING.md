@@ -2,6 +2,35 @@
 
 Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRs instance.
 
+## Isolated Linux desktop tests
+
+Build on Linux with the workspace Rust toolchain, a C/C++ toolchain, pkg-config,
+Fontconfig, Wayland, XCB and xkbcommon-x11 development libraries. For the X11
+test install Xvfb, xauth, xdotool, xwininfo, xev, xclip, dbus-run-session and a Vulkan
+driver. The script selects Mesa Lavapipe when installed.
+
+```sh
+cargo build --locked -p clip-app -p clip-cli
+bash scripts/Test-Linux.sh
+```
+
+[Test-Linux.sh](../scripts/Test-Linux.sh) starts a private X server and session
+bus with temporary XDG directories. It runs the opt-in selection, privacy, INCR,
+hotkey, focus, paste and tray tests serially. It then starts the GUI, checks
+`doctor`, toggles the same window via a relative symlink and searches for
+synthetic Chinese text copied with xclip. It opens the popup via its default
+hotkey and checks the receiving X client for focus, Ctrl+V and the original bytes.
+A separate server without XTest verifies the copy-only fallback. Pass `target/release` to check a
+release build. Do not run these clipboard tests on a personal display.
+
+For an independent Wayland check, install Sway with data-control support and wl-clipboard, then
+run `bash scripts/Test-Linux.sh --wayland` as a non-root user. The script creates
+a disposable headless compositor with Xwayland disabled and checks multiformat
+transfer, secret exclusion and suppression of self-writes. It checks the protocol
+in `doctor` and sends a sample from `wl-copy` to the metadata-only CLI listener.
+Pass `--wayland target/release` for release binaries. No desktop key
+bindings or system services are installed.
+
 ## Installer upgrades
 
 `python -m unittest discover -s scripts` checks the WiX upgrade identity, portable ZIP, Scoop manifest and checksums without installing anything. With WiX and PowerShell 7 it also generates WinGet manifests from a test MSI.

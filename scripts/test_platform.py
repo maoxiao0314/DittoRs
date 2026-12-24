@@ -1,4 +1,4 @@
-"""Keep the portable crates and desktop consumers independent of Win32 internals."""
+"""Keep the portable crates and desktop consumers independent of desktop backend internals."""
 
 import re
 import tomllib
@@ -7,33 +7,54 @@ from pathlib import Path
 
 CRATES = Path(__file__).resolve().parents[1] / "crates"
 CLIENTS = ("clip-app", "clip-cli", "clip-platform")
-BINDING = '#[cfg(target_os = "windows")]\nuse clip_win32::Windows as Host;'
+BINDINGS = (
+    '#[cfg(target_os = "windows")]\nuse clip_win32::Windows as Host;',
+    '#[cfg(target_os = "linux")]\nuse clip_linux::Linux as Host;',
+)
+LINUX = 'cfg(target_os = "linux")'
+TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
 class PlatformBoundary(unittest.TestCase):
     def test_backend_is_selected_only_at_the_executable_entry_points(self):
-        native = re.compile(r"\b(?:clip_win32|windows(?:_sys)?)\s*::")
+        native = re.compile(
+            r"\b(?:clip_win32|windows(?:_sys)?|clip_linux|x11rb|wayland_client|zbus|ashpd)\s*::"
+        )
         for name in CLIENTS:
             src = CRATES / name / "src"
             for path in src.rglob("*.rs"):
                 code = path.read_text(encoding="utf-8")
                 if name != "clip-platform" and path == src / "main.rs":
-                    code = code.replace(BINDING, "", 1)
+                    for binding in BINDINGS:
+                        self.assertIn(binding, code, str(path))
+                        code = code.replace(binding, "", 1)
                 self.assertNotRegex(code, native, str(path))
 
-    def test_windows_dependencies_are_target_scoped(self):
-        native = {"windows", "windows-sys", "clip-win32", "winresource"}
+    def test_desktop_dependencies_are_target_scoped(self):
+        native = {
+            "windows", "windows-sys", "clip-win32", "winresource",
+            "clip-linux", "x11rb", "wayland-client", "zbus", "ashpd",
+        }
         found = set()
         for name in CLIENTS:
             with (CRATES / name / "Cargo.toml").open("rb") as file:
                 manifest = tomllib.load(file)
             for target, section in {"": manifest, **manifest.get("target", {})}.items():
-                for table in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for table in TABLES:
                     for dep in native.intersection(section.get(table, {})):
                         found.add((name, target, table, dep))
         self.assertEqual(found, {
+            ("clip-app", LINUX, "dependencies", "clip-linux"),
+            ("clip-cli", LINUX, "dependencies", "clip-linux"),
             ("clip-app", "cfg(windows)", "dependencies", "clip-win32"),
             ("clip-app", "cfg(windows)", "dev-dependencies", "clip-win32"),
             ("clip-app", "cfg(windows)", "build-dependencies", "winresource"),
             ("clip-cli", "cfg(windows)", "dependencies", "clip-win32"),
         })
+
+    def test_linux_backend_has_no_dependencies_on_other_targets(self):
+        with (CRATES / "clip-linux" / "Cargo.toml").open("rb") as file:
+            manifest = tomllib.load(file)
+        for table in TABLES:
+            self.assertFalse(manifest.get(table), table)
+        self.assertEqual(set(manifest["target"]), {LINUX})
