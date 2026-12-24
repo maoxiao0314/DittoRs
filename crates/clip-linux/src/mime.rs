@@ -167,13 +167,12 @@ pub fn encode(item: &ClipItem, mode: PasteMode) -> Result<Offer> {
             };
             offer.insert(mime.to_owned(), f.data.clone());
         }
-        if !item.file_paths.is_empty() && !offer.contains_key("text/uri-list") {
-            let paths = item
-                .file_paths
-                .iter()
-                .map(PathBuf::from)
-                .collect::<Vec<_>>();
-            offer.extend(files(&paths)?);
+        if !offer.contains_key("text/uri-list") {
+            let names = formats::replay_paths(item).ok_or(Error::Unsupported)?;
+            if !names.is_empty() {
+                let paths = names.iter().map(PathBuf::from).collect::<Vec<_>>();
+                offer.extend(files(&paths)?);
+            }
         }
     }
     if offer.is_empty() {
@@ -196,8 +195,9 @@ mod tests {
         assert_eq!(encode(&item, PasteMode::AllFormats)?, offer);
         assert!(!encode(&item, PasteMode::PlainText)?.contains_key("text/html"));
         let offer = files(&["/folder/a b".into(), "/folder/示例".into()])?;
-        let item = decode(offer.clone(), String::new(), &CapturePolicy::default()).unwrap();
+        let mut item = decode(offer.clone(), String::new(), &CapturePolicy::default()).unwrap();
         assert_eq!(item.primary_kind, FormatKind::Files);
+        item.file_paths.clear(); // The store's replay plan returns payloads only.
         assert_eq!(encode(&item, PasteMode::PlainText)?, offer);
         assert!(paths(b"file://remote/path").is_none());
         assert!(paths(b"file:///a%00b").is_none());

@@ -117,16 +117,39 @@ pub(crate) fn drop_list(bytes: &[u8]) -> Option<(bool, &[u8])> {
 
 /// Only complete, losslessly decoded lists are safe to use as capture identities.
 pub fn canonical_drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
-    let (unicode, names) = drop_list(bytes)?;
-    if unicode {
-        sorted_paths(char::decode_utf16(wide(names)).map(Result::ok))
+    let mut paths = complete_paths(bytes, true)?;
+    paths.sort_unstable();
+    Some(paths)
+}
+
+/// Replay plans omit display metadata. Decode the original ordered list without
+/// folding separators, sorting it or splitting a Unix file name at newlines.
+pub fn replay_paths(clip: &ClipItem) -> Option<std::borrow::Cow<'_, [String]>> {
+    if let Some(format) = clip
+        .formats
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case("CF_HDROP"))
+    {
+        complete_paths(&format.data, false).map(std::borrow::Cow::Owned)
     } else {
-        // DROPFILES does not specify the ANSI code page.
-        sorted_paths(names.iter().map(|&b| b.is_ascii().then_some(char::from(b))))
+        Some(std::borrow::Cow::Borrowed(&clip.file_paths))
     }
 }
 
-fn sorted_paths(chars: impl Iterator<Item = Option<char>>) -> Option<Vec<String>> {
+fn complete_paths(bytes: &[u8], canonical: bool) -> Option<Vec<String>> {
+    let (unicode, names) = drop_list(bytes)?;
+    if unicode {
+        parse_paths(char::decode_utf16(wide(names)).map(Result::ok), canonical)
+    } else {
+        // DROPFILES does not specify the ANSI code page.
+        parse_paths(
+            names.iter().map(|&b| b.is_ascii().then_some(char::from(b))),
+            canonical,
+        )
+    }
+}
+
+fn parse_paths(chars: impl Iterator<Item = Option<char>>, canonical: bool) -> Option<Vec<String>> {
     // Bound allocations for a malformed list containing millions of tiny paths.
     const MAX_PATHS: usize = 65_536;
     const MAX_PATH_BYTES: usize = 128 * 1024;
@@ -135,13 +158,12 @@ fn sorted_paths(chars: impl Iterator<Item = Option<char>>) -> Option<Vec<String>
     for ch in chars {
         match ch? {
             '\0' if path.is_empty() => {
-                paths.sort_unstable();
                 return (!paths.is_empty()).then_some(paths);
             }
             '\0' if paths.len() == MAX_PATHS => return None,
             '\0' => paths.push(std::mem::take(&mut path)),
             _ if path.len() >= MAX_PATH_BYTES => return None,
-            '/' => path.push('\\'),
+            '/' if canonical => path.push('\\'),
             c => path.push(c),
         }
     }
@@ -245,6 +267,32 @@ mod tests {
         assert_eq!(describe(&mut clip, "CF_HDROP", &[]), Some(15));
         describe(&mut clip, "CF_DIB", &[]);
         assert_eq!(clip.primary_kind, FormatKind::Files);
+    }
+
+    #[test]
+    fn replay_keeps_path_order_and_separators_while_identity_stays_canonical() {
+        let mut data = vec![0; 20];
+        data[0] = 20;
+        data[16] = 1;
+        data.extend(
+            "/z/中文\nfile\0/a b\0\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        assert_eq!(
+            canonical_drop_paths(&data).unwrap(),
+            ["\\a b", "\\z\\中文\nfile"]
+        );
+        let mut clip = ClipItem::default();
+        clip.formats.push(crate::model::ClipFormat {
+            name: "CF_HDROP".into(),
+            win_format_id: Some(15),
+            priority: 1,
+            data,
+        });
+        assert_eq!(&*replay_paths(&clip).unwrap(), &["/z/中文\nfile", "/a b"]);
+        clip.formats[0].data.pop();
+        assert!(replay_paths(&clip).is_none());
     }
 
     #[test]

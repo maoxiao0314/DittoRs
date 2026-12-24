@@ -6,13 +6,15 @@ use std::{
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-        net::UnixDatagram,
+        net::{UnixDatagram, UnixStream},
     },
     path::{Path, PathBuf},
     sync::mpsc::Sender,
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+use rustix::event::{PollFd, PollFlags, poll};
 
 use crate::{Desktop, Event, Foreground, InstanceResult, Result};
 
@@ -22,7 +24,7 @@ const TOGGLE: u8 = 2;
 pub struct Instance {
     path: PathBuf,
     socket: UnixDatagram,
-    listener: Option<JoinHandle<()>>,
+    listener: Option<(UnixStream, JoinHandle<()>)>,
     _directory: File,
     _lock: File,
 }
@@ -195,33 +197,44 @@ impl Instance {
             return Err(crate::Error::Busy);
         }
         let socket = self.socket.try_clone()?;
-        self.listener = Some(thread::Builder::new().name("profile-wake".into()).spawn(
-            move || {
+        // Closing a private stream wakes poll even if the socket path has been unlinked.
+        let (stop, cancelled) = UnixStream::pair()?;
+        let thread = thread::Builder::new()
+            .name("profile-wake".into())
+            .spawn(move || {
                 let mut data = [0; 2];
-                while let Ok(n) = socket.recv(&mut data) {
+                loop {
+                    let mut fds = [
+                        PollFd::new(&socket, PollFlags::IN),
+                        PollFd::new(&cancelled, PollFlags::IN),
+                    ];
+                    match poll(&mut fds, None) {
+                        Err(rustix::io::Errno::INTR) => continue,
+                        Ok(_)
+                            if fds[1].revents().is_empty()
+                                && fds[0].revents().contains(PollFlags::IN) => {}
+                        _ => break,
+                    }
+                    let Ok(n) = socket.recv(&mut data) else { break };
                     let toggle = match &data[..n] {
                         [SHOW] => false,
                         [TOGGLE] => true,
-                        [] | [0] => break,
                         _ => continue,
                     };
                     if !send(toggle) {
                         break;
                     }
                 }
-            },
-        )?);
+            })?;
+        self.listener = Some((stop, thread));
         Ok(())
     }
 }
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        if let Some(thread) = self.listener.take() {
-            #[cfg(target_os = "linux")]
-            let _ = self.socket.shutdown(std::net::Shutdown::Read);
-            #[cfg(target_os = "macos")]
-            let _ = self.socket.send_to(&[0], &self.path);
+        if let Some((stop, thread)) = self.listener.take() {
+            drop(stop);
             let _ = thread.join();
         }
         let _ = remove_socket(&self.path);
@@ -297,6 +310,7 @@ mod tests {
             )?,
             InstanceResult::Primary(_)
         ));
+        fs::remove_file(&instance.path)?;
         drop(instance);
         assert!(!running(&path)?);
         assert!(matches!(acquire(&path, false)?, InstanceResult::Primary(_)));
