@@ -5,18 +5,23 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
 ![Linux x86_64](https://img.shields.io/badge/Linux_x86__64-X11_%7C_Wayland-555555)
+![macOS 13+](https://img.shields.io/badge/macOS_13%2B-Apple_Silicon_%7C_Intel-333333)
 
 [English](README.md) · [简体中文](README_zh.md) · [版本下载](https://github.com/maoxiao0314/DittoRs/releases) · [参与贡献](CONTRIBUTING.md)
 
-DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器，支持 **Windows 10 22H2 / 11（x64、ARM64）和 Linux（x86_64，X11、Wayland）**。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
+**Windows 10 22H2 / 11（x64、ARM64）· Linux（x86_64，X11、Wayland）· macOS 13+（Apple 芯片、Intel）**
+
+DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors_0.7.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors_0.8.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
+**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-x86_64.dmg) · [Homebrew](#macos)
+
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
 ![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
 
@@ -74,7 +79,7 @@ scoop install dittors/dittors
 **Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
 
 ```sh
-sudo apt install ./dittors_0.7.0_amd64.deb
+sudo apt install ./dittors_0.8.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -82,7 +87,7 @@ dittors --show
 **便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
 
 ```sh
-tar -xzf dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -102,6 +107,25 @@ tar -xzf dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
 
 Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景进程定制粘贴。用 `dittors-cli doctor` 查看会话、剪贴板协议和托盘状态。欢迎通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈 GNOME 或 KDE 的显示问题，请注明桌面版本、会话类型和缩放比例，截图仅使用合成内容。
 
+### macOS
+
+**DMG 安装** · 下载与 Mac 芯片对应的镜像，打开后将 **DittoRs.app** 拖入“应用程序”。推出镜像，从“应用程序”启动 DittoRs。随附的命令行工具位于 `/Applications/DittoRs.app/Contents/MacOS/dittors-cli`。
+
+**Homebrew 安装** · 使用项目维护的 [Tap](https://docs.brew.sh/Taps) 安装后，终端可直接运行 `dittors-cli`。
+
+```sh
+brew tap maoxiao0314/dittors https://github.com/maoxiao0314/DittoRs.git
+brew install --cask maoxiao0314/dittors/dittors
+```
+
+**首次启动** · DittoRs 使用 ad-hoc 签名，未经 Apple 公证。如果 Gatekeeper 提示无法验证开发者，请先[核验下载文件及构建来源](docs/SIGNING.md)。确认可信后，前往[系统设置 → 隐私与安全性](https://support.apple.com/zh-cn/102445)，点按“仍要打开”并确认。
+
+单击菜单栏图标或按 **Control + 反引号** 呼出历史。右键菜单可打开设置、暂停监听或退出。需要自动粘贴时，在[系统设置 → 隐私与安全性 → 辅助功能](https://support.apple.com/zh-cn/guide/mac-help/mh43185/mac)中启用 **DittoRs**，若列表中没有该应用，点 **+** 添加。未授权时，按 **Return** 只会复制所选内容，再到目标应用按 **⌘V** 粘贴。
+
+数据默认保存在 `~/Library/Application Support/DittoRs`。Homebrew 卸载时加上 `--zap` 还会移除默认配置文件和登录自启项，请先备份设置。
+
+CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.md#macos-backend)。欢迎 Mac 用户通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈菜单栏、多屏和跨应用粘贴体验，请注明 macOS 版本和芯片型号，示例仅使用合成内容。
+
 ## 搜索与粘贴
 
 每个数据目录只运行一个实例。再次启动 DittoRs 会打开已有窗口，暂停中的监听会保持暂停。
@@ -114,7 +138,9 @@ Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景�
 
 用 `note:"会议 纪要"` 在备注中查找完整短语，`alias:签名` 按别名片段查找，`keep:true` 筛选已设为禁止自动删除的条目。多个条件用空格分隔。要查找字面文本，可把整个表达式加上引号，如 `"keep:true"`。
 
-以下为默认快捷键。全局热键和桌面贴图适用于 Windows 与 X11，OCR 仅限 Windows。
+下表列出 Windows 和 Linux 默认快捷键。Windows、X11 和 macOS 支持全局热键和桌面贴图。离线文字识别使用 Windows OCR 或 Apple Vision。
+
+[macOS](docs/macos-config.example.toml) 下按 **⌘Return** 仅复制，**⌘1–9** 按编号粘贴，**⌘E** 编辑文本，**⌘,** 打开设置。Alt 对应 Option。呼出历史和粘贴队列下一条的全局快捷键仍使用 Control。
 
 | 快捷键 | 操作 |
 | --- | --- |
@@ -144,9 +170,9 @@ Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景�
 
 默认单击选中、双击粘贴。可在设置中启用单击粘贴，指定中键动作和列表密度。拖动右下角即可调整弹窗大小。纯文本模式仍保留图片和文件的原始格式。
 
-在 **设置 → 快捷键** 中点击按键组合，再按下新组合。Esc 取消录制，Backspace 解除可选的全局绑定。纯文本粘贴最近一条、暂停或恢复监听默认未绑定。编号粘贴可选 Ctrl、Alt 或关闭。[配置示例](docs/windows-config.example.toml)
+在 **设置 → 快捷键** 中点击按键组合，再按下新组合。Esc 取消录制，Backspace 解除可选的全局绑定。纯文本粘贴最近一条、暂停或恢复监听默认未绑定。编号粘贴可选 Ctrl、Alt 或 Command（仅 macOS），也可关闭。[配置示例](docs/windows-config.example.toml)
 
-隐藏窗口会将 F2 草稿保留在内存中，退出程序后清除。连续按两次 Esc 可放弃修改。编辑文本时按 Ctrl+S 以纯文本替换原条目，按 Ctrl+Shift+S 另存为新条目。右键菜单和预览栏的“图片另存为…”支持按原始分辨率导出 PNG 或 WebP。
+隐藏窗口会将编辑草稿保留在内存中，退出程序后清除。连续按两次 Esc 可放弃修改。编辑文本时按 Ctrl+S 以纯文本替换原条目，按 Ctrl+Shift+S 另存为新条目。macOS 也支持 ⌘S 和 ⇧⌘S。右键菜单和预览栏的“图片另存为…”支持按原始分辨率导出 PNG 或 WebP。
 
 ## 从 Ditto 迁入
 
@@ -195,7 +221,7 @@ Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景�
 
 | 工具 | 平台 | 典型用法 |
 | --- | --- | --- |
-| DittoRs | Windows 10 22H2 / 11、Linux | 只读迁入 Ditto，顺序粘贴，独立加密保险库，Windows 支持离线 OCR |
+| DittoRs | Windows 10 22H2 / 11、Linux、macOS 13+ | 只读迁入 Ditto，顺序粘贴，独立加密保险库，Windows 和 macOS 支持离线 OCR |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | 在本地保存文本、图片、HTML 和自定义格式，粘回原窗口 |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows、macOS、Linux | 只读迁入 Ditto，离线 OCR，账号保险库，顺序粘贴与 WebDAV 同步 |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11、macOS 13+ | 分组搜索、富预览、按应用配置规则、备份恢复 |

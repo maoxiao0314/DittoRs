@@ -1,5 +1,5 @@
 name: Bug report
-description: Report an unexpected result or a crash on Windows or Linux.
+description: Report an unexpected result or a crash on Windows, Linux or macOS.
 body:
   - type: markdown
     attributes:
@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: DittoRs version and installation method
-      placeholder: 0.7.0, MSI / ZIP / Scoop / .deb / .tar.gz / source
+      placeholder: 0.8.0, MSI / ZIP / Scoop / .deb / .tar.gz / DMG / Homebrew / source
     validations:
       required: true
   - type: input
@@ -21,6 +21,7 @@ body:
       description: |
         On Windows, press Win+R and run `winver` for the OS build number.
         On Linux, include your distribution, desktop version and X11 or Wayland session.
+        On macOS, include your macOS version and chip (Apple Silicon or Intel).
       placeholder: Windows 11 24H2 build 26100.xxxx or Ubuntu 24.04, GNOME 46, Wayland
     validations:
       required: true
@@ -45,7 +46,8 @@ body:
       description: |
         Exit DittoRs first to free its hotkeys. In the program folder run
         `.\dittors-cli.exe doctor` in PowerShell or `./dittors-cli doctor` on Linux.
-        For a Debian installation use `dittors-cli doctor` in your desktop session.
+        For Debian or Homebrew, use `dittors-cli doctor` in your desktop session.
+        For a Mac installed from a DMG, run `/Applications/DittoRs.app/Contents/MacOS/dittors-cli doctor`.
         Remove personal paths, account names, private app names and any sensitive information.
       render: text
   - type: textarea

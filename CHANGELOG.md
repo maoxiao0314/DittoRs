@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.8.0 · macOS desktop support
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/README_zh.md)
+
+### macOS
+
+- Install the Apple Silicon or Intel DMG, or use the [project’s Homebrew tap](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/README.md#macos). Both disk images contain DittoRs.app and the CLI. The app carries an ad hoc signature and has not been notarized by Apple.
+- Open history from the menu bar or press **Control + backtick**. Carbon registers global shortcuts and keeps the previous bindings on conflict. Use **⌘Return** to copy, **⌘E** to edit, **⌘1–9** for numbered paste and **⌘,** for settings.
+- The new `clip-macos` backend reads text, HTML, PNG, TIFF and file URLs from NSPasteboard. It skips concealed, transient, auto-generated and 1Password-marked items. Vault copies carry both concealed and transient markers.
+- Grant Accessibility permission for automatic paste into the previous app. Without permission, DittoRs copies the selection and prompts you to paste manually.
+- Apple Vision recognizes English and Chinese text locally. Search recognized text with `ocr:invoice` or a regular query.
+
+### Verification
+
+CI runs native pasteboard, hotkey, profile, LaunchAgent and Vision tests on Apple Silicon and cross-compiles the Intel binaries. The [release checksums and build attestations](https://github.com/maoxiao0314/DittoRs/blob/v0.8.0/docs/SIGNING.md) cover all eight Windows, Linux and macOS packages. We welcome reports about menu bar interaction, multiple displays and cross-app paste on physical Macs.
+
 ## v0.7.0 · Linux desktop support
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.7.0/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.7.0/README_zh.md)

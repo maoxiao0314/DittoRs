@@ -1,6 +1,6 @@
 # Verify a release
 
-Download the package and `SHA256SUMS.txt` from the same [release](https://github.com/maoxiao0314/DittoRs/releases). Since v0.6.0, the [release workflow](../.github/workflows/release.yml) has published GitHub build attestations for the Windows MSIs and ZIPs and the checksum list. Starting with v0.7.0, the same list and attestations cover the Linux `.deb` and `.tar.gz` too. Windows installers and executables have no Authenticode signature.
+Download the package and `SHA256SUMS.txt` from the same [release](https://github.com/maoxiao0314/DittoRs/releases). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
 Use the GitHub CLI to check both files. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
@@ -11,26 +11,46 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.7.0_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.8.0_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.7.0
+            --source-ref refs/tags/v0.8.0
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
 ```
+
+## macOS
+
+Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance and the checksum before opening the image. The embedded ad hoc signature lets macOS check bundle integrity. It carries no verified developer identity.
+
+```sh
+(
+    set -e
+    dmg=DittoRs-0.8.0-macos-arm64.dmg
+    for file in "$dmg" SHA256SUMS.txt; do
+        gh attestation verify "$file" --repo maoxiao0314/DittoRs \
+            --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
+            --source-ref refs/tags/v0.8.0
+    done
+    shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
+    hdiutil verify "$dmg"
+)
+```
+
+After copying the app to Applications, run `codesign --verify --deep --strict --verbose=2 /Applications/DittoRs.app`. See [first launch](../README.md#macos) for Gatekeeper and Accessibility.
 
 ## Windows
 
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.7.0-windows-x64.msi'
+$package = 'DittoRs-0.8.0-windows-x64.msi'
 Get-FileHash -Algorithm SHA256 -LiteralPath $package
 Get-Content -LiteralPath .\SHA256SUMS.txt
 
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.7.0
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.8.0
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 ```

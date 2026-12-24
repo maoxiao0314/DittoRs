@@ -1,6 +1,6 @@
 # Testing DittoRs
 
-Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. For hands-on clipboard, tray and focus checks, use an unlocked Windows 11 desktop and close any other DittoRs instance.
+Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. Use a separate profile on an unlocked desktop for interactive checks. Close other instances that might hold the same shortcut.
 
 ## Isolated Linux desktop tests
 
@@ -37,18 +37,38 @@ Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `de
 
 ```sh
 python3 -m unittest discover -s scripts
-python3 scripts/package_linux.py --tag v0.7.0 --bin-dir target/release --out target/dist
+python3 scripts/package_linux.py --tag v0.8.0 --bin-dir target/release --out target/dist
 desktop-file-validate assets/dittors.desktop
 for file in target/release/dittors target/release/dittors-cli; do
     ldd "$file"
     readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 done
-dpkg-deb --info target/dist/dittors_0.7.0_amd64.deb
-dpkg-deb --contents target/dist/dittors_0.7.0_amd64.deb
-tar -tzvf target/dist/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+dpkg-deb --info target/dist/dittors_0.8.0_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.8.0_amd64.deb
+tar -tzvf target/dist/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
+
+## macOS packages
+
+On Apple Silicon, install Xcode with the Metal toolchain and Python 3.11 or newer. Use a separate output directory for disk images.
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=13.0
+rustup target add x86_64-apple-darwin
+cargo test --locked --workspace
+cargo build --locked --release --workspace
+cargo build --locked --release --workspace --target x86_64-apple-darwin
+python3 scripts/package_macos.py --tag v0.8.0 --dist target/mac-dist
+python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
+ruby -c target/tap/Casks/dittors.rb
+brew style target/tap/Casks/dittors.rb
+```
+
+The [macOS job](../.github/workflows/macos-package.yml) renders the icon, signs the CLI and app ad hoc, mounts each compressed image read-only and verifies the app, CLI, plist, icon, architecture and Applications shortcut. It runs the mounted Apple Silicon CLI’s `doctor` against a temporary profile. The Intel check covers cross-compilation and bundle verification only.
+
+For a keyboard check, copy the app to Applications on a test account. Launch it from Finder and verify that it starts in the menu bar without a Dock icon. With another app active, press Control + backtick and type immediately. The search box should receive the first character. Press Escape to return focus. Repeat from the menu bar on a second display. The agent bundle uses GPUI’s accessory activation policy, and the popup becomes the key window on show. Check manual paste before granting Accessibility and automatic paste afterwards.
 
 ## Installer upgrades
 

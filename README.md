@@ -5,18 +5,23 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows_10_%26_11-x64_%7C_ARM64-0078D4)
 ![Linux x86_64](https://img.shields.io/badge/Linux_x86__64-X11_%7C_Wayland-555555)
+![macOS 13+](https://img.shields.io/badge/macOS_13%2B-Apple_Silicon_%7C_Intel-333333)
 
 [English](README.md) · [简体中文](README_zh.md) · [Releases](https://github.com/maoxiao0314/DittoRs/releases) · [Contribute](CONTRIBUTING.md)
 
-A native clipboard manager for **Windows 10 22H2 / 11 (x64 and ARM64) and Linux (x86_64, X11 and Wayland)**, built with Rust and GPUI. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)**
+
+DittoRs is a native clipboard manager built with Rust and GPUI. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/DittoRs-0.7.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors_0.7.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors_0.8.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.7.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/DittoRs-0.8.0-macos-x86_64.dmg) · [Homebrew](#macos)
+
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.8.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
 
@@ -74,7 +79,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.7.0_amd64.deb
+sudo apt install ./dittors_0.8.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -82,7 +87,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.8.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -100,7 +105,26 @@ The installed build uses `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors` by
 - In [Hyprland’s Lua configuration](https://wiki.hypr.land/configuring/core/binds/), use `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`.
 - In KDE Plasma, add a custom shortcut for `dittors --toggle` in System Settings.
 
-Offline OCR is Windows-only. Wayland also lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
+Linux has no offline OCR. Wayland also lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
+
+### macOS
+
+**DMG** · Download the image for your Mac, open it and drag **DittoRs.app** to **Applications**. Eject the image and launch DittoRs from Applications. The bundled CLI is at `/Applications/DittoRs.app/Contents/MacOS/dittors-cli`.
+
+**Homebrew** · Use the project's [tap](https://docs.brew.sh/Taps) to install the app and add `dittors-cli` to your path.
+
+```sh
+brew tap maoxiao0314/dittors https://github.com/maoxiao0314/DittoRs.git
+brew install --cask maoxiao0314/dittors/dittors
+```
+
+**First launch** · DittoRs carries an ad hoc signature and has not been notarized by Apple. If Gatekeeper cannot verify the developer, [check the download and build provenance](docs/SIGNING.md) first. If you trust the app, choose [System Settings → Privacy & Security → Open Anyway](https://support.apple.com/en-us/102445) and confirm.
+
+Click the menu bar icon or press **Control + backtick** to open history. Right-click the icon for settings, pause and quit. For automatic paste, enable **DittoRs** under [System Settings → Privacy & Security → Accessibility](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac). Use **+** to add the app if needed. Without this permission, **Return** copies the selection. Press **⌘V** in the destination app to paste.
+
+The default profile is `~/Library/Application Support/DittoRs`. Homebrew’s `--zap` also removes the default configuration file and login LaunchAgent. Back up settings before using it.
+
+CI runs [native tests on Apple Silicon and cross-compiles for Intel](docs/ARCHITECTURE.md#macos-backend). We welcome [reports from Mac users](https://github.com/maoxiao0314/DittoRs/issues) about the menu bar, multiple displays and pasting between apps. Include your macOS version and chip, and use synthetic examples.
 
 ## Find and paste
 
@@ -114,7 +138,9 @@ Try `app:code pin:true` for pinned clips from a matching application, `type:img 
 
 Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
 
-These are the defaults. Global shortcuts and desktop image pins apply to Windows and X11. OCR requires Windows.
+The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS. Offline OCR uses Windows OCR or Apple Vision.
+
+On [macOS](docs/macos-config.example.toml), use **⌘Return** to copy only, **⌘1–9** for numbered paste, **⌘E** to edit and **⌘,** for settings. Use Option for Alt. The global history and queue shortcuts still use Control.
 
 | Shortcut | Action |
 | --- | --- |
@@ -144,9 +170,9 @@ Drag the title or empty space in the header to move the window. Settings, the ed
 
 Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag the lower-right corner to resize. Plain-text mode leaves images and files intact.
 
-Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or neither. [Example configuration](docs/windows-config.example.toml)
+Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or Command (macOS only), or you can turn it off. [Example configuration](docs/windows-config.example.toml)
 
-Hiding the window keeps your F2 draft in memory until you exit DittoRs. Press Esc twice to discard changes. In the text editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
+Hiding the window keeps your text draft in memory until you exit DittoRs. Press Esc twice to discard changes. In the editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. On macOS, ⌘S and ⇧⌘S also work. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
 
 ## Import from Ditto
 
@@ -195,7 +221,7 @@ These examples cover workflows documented by each project. Follow the links for 
 
 | Tool | Platform | Typical workflow |
 | --- | --- | --- |
-| DittoRs | Windows 10 22H2 / 11, Linux | Read-only Ditto import, a paste queue, a separate encrypted vault and offline OCR on Windows |
+| DittoRs | Windows 10 22H2 / 11, Linux, macOS 13+ | Read-only Ditto import, a paste queue, a separate encrypted vault and offline OCR on Windows and macOS |
 | [Ditto](https://github.com/sabrogden/Ditto#readme) | Windows | Store text, images, HTML and custom formats locally and paste back into the previous window |
 | [ClipboardX](https://github.com/GXSZone/ClipboardX#readme) | Windows, macOS, Linux | Read-only Ditto import, offline OCR, account vault, sequential paste and WebDAV sync |
 | [EcoPaste 2.1](https://github.com/ayangweb/EcoPaste/releases/tag/v2.1.0) | Windows 10/11, macOS 13+ | Group search, rich previews, per-app rules, backup and restore |
