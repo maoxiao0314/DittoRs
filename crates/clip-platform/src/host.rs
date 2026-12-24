@@ -37,7 +37,7 @@ impl PlatformCapabilities {
         match action {
             Shortcut::PinImage => self.desktop_pin_overlay,
             Shortcut::Ocr => self.offline_ocr,
-            Shortcut::Hotkey => self.global_hotkeys,
+            Shortcut::Hotkey | Shortcut::QueueAdd | Shortcut::QueuePanel => self.global_hotkeys,
             _ => !action.global() || self.global_hotkeys,
         }
     }
@@ -85,6 +85,11 @@ pub trait Platform: Sized {
     const CAPABILITIES: PlatformCapabilities;
     type Instance: Send;
     type Daemon;
+
+    /// Backends with negotiated protocols refine their baseline after connecting.
+    fn capabilities() -> PlatformCapabilities {
+        Self::CAPABILITIES
+    }
 
     fn acquire(directory: &Path) -> Result<InstanceResult<Self::Instance>>;
     fn watch(config: Config) -> Result<Self::Daemon>;

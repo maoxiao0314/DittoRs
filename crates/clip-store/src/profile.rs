@@ -29,7 +29,31 @@ pub fn default_root() -> Result<PathBuf> {
         .ok_or(Integrity(i18n::local_app_data()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn default_root() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    if exe.with_file_name("portable.flag").try_exists()? {
+        return Ok(exe.with_file_name("data"));
+    }
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/share"))
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::NotFound,
+                "Set HOME or XDG_DATA_HOME to select a data directory.",
+            )
+        })?;
+    Ok(base.join("dittors"))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn default_root() -> Result<PathBuf> {
     Ok(".dittors".into())
 }

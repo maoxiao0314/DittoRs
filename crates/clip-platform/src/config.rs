@@ -213,10 +213,33 @@ const BUILTIN_RULES: &[(&str, PasteKeys, u64, Option<u32>)] = {
     ]
 };
 
+fn builtin_rules() -> impl Iterator<Item = (&'static str, PasteKeys, u64, Option<u32>)> {
+    let rules = BUILTIN_RULES.iter().copied();
+    #[cfg(target_os = "linux")]
+    let rules = rules.chain(
+        [
+            "alacritty",
+            "kitty",
+            "wezterm-gui",
+            "ghostty",
+            "gnome-terminal",
+            "gnome-terminal-server",
+            "gnome-terminal-", // Linux comm can truncate the server name.
+            "konsole",
+            "foot",
+            "tilix",
+            "xfce4-terminal",
+        ]
+        .into_iter()
+        .map(|name| (name, PasteKeys::CtrlShiftV, 0, None)),
+    );
+    rules
+}
+
 fn default_rules() -> (CapturePolicy, BTreeMap<String, PasteRule>) {
     let mut policy = CapturePolicy::default();
     let mut rules = BTreeMap::new();
-    for &(name, keys, delay_ms, debounce) in BUILTIN_RULES {
+    for (name, keys, delay_ms, debounce) in builtin_rules() {
         rules.insert(name.into(), PasteRule { keys, delay_ms });
         if let Some(ms) = debounce {
             policy
@@ -366,9 +389,8 @@ impl Config {
 
     /// An explicit delay stays fixed even when it equals today's global default.
     pub fn builtin_rule_modified(&self, app: &str) -> Option<bool> {
-        let &(name, keys, delay_ms, debounce) = BUILTIN_RULES
-            .iter()
-            .find(|r| r.0.eq_ignore_ascii_case(app))?;
+        let (name, keys, delay_ms, debounce) =
+            builtin_rules().find(|r| r.0.eq_ignore_ascii_case(app))?;
         Some(
             self.app_rules.get(name) != Some(&PasteRule { keys, delay_ms })
                 || self.debounce_override(name) != debounce,
@@ -694,4 +716,26 @@ mod tests {
         assert!(Config::parse("debounce_ms=-1").is_err());
         assert!(Config::parse("blocked_app=['x']").is_err());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn terminal_defaults_can_be_overridden_without_affecting_editors() -> Result<()> {
+    let config = Config::parse("[app_rules.kitty]\nkeys='Shift+Insert'")?;
+    for app in [
+        "Alacritty",
+        "wezterm-gui",
+        "ghostty",
+        "gnome-terminal",
+        "gnome-terminal-",
+        "konsole",
+        "foot",
+        "tilix",
+        "xfce4-terminal",
+    ] {
+        assert_eq!(config.rule(app).keys, PasteKeys::CtrlShiftV);
+    }
+    assert_eq!(config.rule("Kitty").keys, PasteKeys::ShiftInsert);
+    assert_eq!(config.rule("editor").keys, PasteKeys::CtrlV);
+    Ok(())
 }
