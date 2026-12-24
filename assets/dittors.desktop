@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DittoRs
+Comment=Search and reuse clipboard history
+Comment[zh_CN]=搜索并重用剪贴板历史
+Exec=dittors --toggle
+Icon=dittors
+Terminal=false
+Categories=Utility;
+StartupWMClass=dittors

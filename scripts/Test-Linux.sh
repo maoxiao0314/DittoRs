@@ -89,6 +89,7 @@ mapped() { xwininfo -id "$id" | grep -F "Map State: $1"; }
 search() { "$bin/dittors-cli" --data-dir "$profile" search 你好 --count-only | grep 'plan=LIKE returned=1 '; }
 wait_for visible
 id=$(head -1 window.id)
+xprop -id "$id" WM_CLASS | grep -Fx 'WM_CLASS(STRING) = "dittors", "dittors"'
 "$bin/dittors-cli" --data-dir "$profile" doctor | tee doctor.log
 grep -qx 'instance_running=true' doctor.log
 grep -qx 'clipboard_protocol=XFixes' doctor.log

@@ -13,6 +13,8 @@ use crate::{Message, native_popup};
 
 pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
     WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some("dittors".into()),
         titlebar: None,
         show: false,
         focus: false,
