@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Scope, Store};
+use std::fs;
 
 #[test]
 fn indexed_pages_and_totals_agree_with_like_under_every_filter() -> Result<()> {
@@ -127,6 +128,45 @@ fn mutation_token_and_wal_snapshot_stay_in_sync() -> Result<()> {
     }
     writer.execute_batch("UPDATE clips SET note='中'; DELETE FROM clips;")?;
     assert_eq!(count()?, 0);
+    Ok(())
+}
+
+#[test]
+fn image_reads_across_buffers_and_rejects_trailing_data_and_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(IMAGE);
+    let key = Snapshot {
+        profile: [1; 32],
+        revision: [2; 32],
+    };
+    let mut index = Index::new();
+    for i in 1..=3200 {
+        index.entry(token(&key.profile, i)).or_default().push(1);
+    }
+    save(dir.path(), &key, &index)?;
+    assert!(path.metadata()?.len() > 128 * 1024);
+    assert_eq!(load(&path, &key).map(|map| map.len()), Some(index.len()));
+    assert!(open_image(dir.path()).is_none());
+    let link = dir.path().join("link");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(open_image(&link).is_none());
+    }
+    #[cfg(windows)]
+    match std::os::windows::fs::symlink_file(&path, &link) {
+        Ok(()) => assert!(open_image(&link).is_none()),
+        // Creating links may require Developer Mode or SeCreateSymbolicLinkPrivilege.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("Windows denied symlink creation, skipping the link assertion");
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let file = File::options().write(true).open(&path)?;
+    file.set_len(file.metadata()?.len() + 1)?;
+    assert!(load(&path, &key).is_none());
+    file.set_len(LIMIT as u64 + 1)?;
+    assert!(open_image(&path).is_none());
     Ok(())
 }
 

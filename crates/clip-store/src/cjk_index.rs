@@ -6,7 +6,7 @@ mod disk;
 mod update;
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
 };
@@ -315,12 +315,43 @@ fn save(dir: &Path, key: &Snapshot, index: &Index) -> io::Result<()> {
     Ok(())
 }
 
-fn load(path: &Path, key: &Snapshot) -> Option<Index> {
-    let meta = fs::symlink_metadata(path).ok()?;
+#[cfg(not(windows))]
+fn open_image(path: &Path) -> Option<BufReader<File>> {
+    // Reject special files before open, which can block on a FIFO.
+    let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > LIMIT as u64 {
         return None;
     }
-    let mut input = BufReader::new(File::open(path).ok()?);
+    Some(BufReader::new(File::open(path).ok()?))
+}
+
+#[cfg(windows)]
+fn open_image(path: &Path) -> Option<BufReader<File>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    // Inspect the same handle we read. A path-based metadata check would open
+    // the file twice and could race a replacement between those opens.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let file = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.len() > LIMIT as u64
+    {
+        return None;
+    }
+    // Amortize small reads within the IO allowance reserved by BUDGET.
+    let capacity = meta.len().clamp(8192, 128 * 1024) as usize;
+    Some(BufReader::with_capacity(capacity, file))
+}
+
+fn load(path: &Path, key: &Snapshot) -> Option<Index> {
+    let mut input = open_image(path)?;
     let mut mac = blake3::Hasher::new_keyed(&key.profile);
     let mut read = |buf: &mut [u8]| {
         input.read_exact(buf).ok()?;
