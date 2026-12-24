@@ -61,6 +61,18 @@ impl Operation {
         matches!(self,Self::Loading{ids,..} if ids.is_empty())
     }
 
+    pub fn cancel_drag(&mut self) {
+        if matches!(
+            self,
+            Self::Loading {
+                action: Action::Drag,
+                ..
+            }
+        ) {
+            *self = Self::Idle;
+        }
+    }
+
     pub fn selection(&self) -> bool {
         matches!(
             self,
@@ -114,6 +126,37 @@ impl Operation {
 mod tests {
     use super::*;
     use clip_win32::{PasteGuard, Target};
+
+    #[test]
+    fn cancelled_drag_ignores_the_late_payload() {
+        let mut operation = Operation::Loading {
+            number: 5,
+            session: 2,
+            ids: vec![7],
+            action: Action::Drag,
+        };
+        assert!(operation.selection());
+        operation.cancel_drag();
+        assert!(!operation.busy());
+        assert!(operation.take(5, 2).is_none());
+    }
+
+    #[test]
+    fn releasing_a_rejected_drag_does_not_cancel_an_active_hotkey() {
+        let mut operation = Operation::Loading {
+            number: 6,
+            session: 2,
+            ids: Vec::new(),
+            action: Action::Paste(Pending {
+                direct: false,
+                queued: false,
+                previous: Target::detached(),
+                guard: PasteGuard::replay(4),
+            }),
+        };
+        operation.cancel_drag();
+        assert!(matches!(operation.take(6, 2), Some(Action::Paste(_))));
+    }
 
     #[test]
     fn stale_completion_never_consumes_next_reservation_or_cancels_unrelated_ids() {

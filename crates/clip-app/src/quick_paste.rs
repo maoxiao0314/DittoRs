@@ -131,6 +131,7 @@ pub struct QuickPasteWindow {
     queue_panel: bool,
     queue_scroll: UniformListScrollHandle,
     selection_dispatched: bool,
+    drag_dispatched: bool,
     active: bool,
     pub keep_open: bool,
     preview_open: bool,
@@ -266,6 +267,7 @@ impl QuickPasteWindow {
             queue_panel: false,
             queue_scroll: UniformListScrollHandle::new(),
             selection_dispatched: false,
+            drag_dispatched: false,
             active: false,
             keep_open: false,
             hover_task: None,
@@ -326,6 +328,7 @@ impl QuickPasteWindow {
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
         self.selection_dispatched = false;
+        self.drag_dispatched = false;
         self.pages.retain(|page| page.offset == 0);
         self.hovered = None;
         self.debounce.cancel();
@@ -531,8 +534,15 @@ impl QuickPasteWindow {
     }
 
     fn cancel_selection(&mut self) {
+        self.cancel_drag();
         if std::mem::take(&mut self.selection_dispatched) {
             let _ = self.ui.try_send(Message::CancelSelection);
+        }
+    }
+
+    fn cancel_drag(&mut self) {
+        if std::mem::take(&mut self.drag_dispatched) {
+            let _ = self.ui.try_send(Message::CancelDrag);
         }
     }
 
@@ -997,7 +1007,13 @@ impl Render for QuickPasteWindow {
             .text_size(px(14.))
             .relative()
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.cancel_drag();
                 this.drag_source = None;
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.cancel_drag();
+                }
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
                 if !this.panel_open() {
@@ -1006,13 +1022,14 @@ impl Render for QuickPasteWindow {
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
                 if !event.dragging() {
+                    this.cancel_drag();
                     this.drag_source = None;
                 } else if let Some((id, from)) = this.drag_source
                     && ((event.position.x - from.x).abs() > px(6.)
                         || (event.position.y - from.y).abs() > px(6.))
                 {
                     this.drag_source = None;
-                    let _ = this.ui.try_send(Message::Drag(id));
+                    this.drag_dispatched = this.ui.try_send(Message::Drag(id)).is_ok();
                 }
             }));
         let page = self.regions.compose(self, root, cx);

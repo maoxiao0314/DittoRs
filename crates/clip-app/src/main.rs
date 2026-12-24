@@ -63,6 +63,7 @@ enum Message {
     Pinned(ReplayKey, Arc<RenderImage>),
     CopySelected(ReplayKey),
     CancelSelection,
+    CancelDrag,
     SaveImage(i64),
     Prune,
     CopyOcr(ReplayKey),
@@ -564,6 +565,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     .map_err(|_| Error::Stopped)?;
                 let _ = ui.try_send(Message::Escape);
             }
+            Message::CancelDrag => operation.cancel_drag(),
             Message::CancelSelection => {
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
                 if operation.selection() && operation.cancel(None) {

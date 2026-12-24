@@ -328,6 +328,34 @@ async fn exercise(
                 assert!(events.is_empty());
                 let list = view.read(cx).scroll.0.borrow().base_handle.clone();
                 let position = list.bounds().center();
+                let key = clip_store::ReplayKey::default().with_id(ids[0]);
+                for release in [true, false] {
+                    view.update(cx, |v, _| {
+                        v.drag_source = Some((key, position - point(px(12.), px(0.))));
+                    });
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    assert!(matches!(events.try_recv(), Ok(Message::Drag(k)) if k == key));
+                    if release {
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button: MouseButton::Left,
+                                position,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    } else {
+                        view.update(cx, |v, _| v.cancel_selection());
+                    }
+                    assert!(matches!(events.try_recv(), Ok(Message::CancelDrag)));
+                }
                 view.update(cx, |v, _| {
                     v.drag_source =
                         Some((clip_store::ReplayKey::default().with_id(ids[0]), position))
