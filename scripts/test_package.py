@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import posixpath
 import re
 import shutil
@@ -16,8 +17,11 @@ import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
+
+import package_macos
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,6 +56,7 @@ class PackageTest(unittest.TestCase):
     def test_installer_keeps_the_v020_upgrade_identity(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
         self.assertEqual(product.get("UpgradeCode"), "8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE")
+        self.assertEqual(product.get("Version"), "$(var.Version)")
         self.assertEqual(product.get("Id"), "*")
         self.assertEqual(product.get("Name"), "DittoRs")
         self.assertEqual(product.find("{*}Package").get("InstallScope"), "perUser")
@@ -117,6 +122,125 @@ class PackageTest(unittest.TestCase):
                     source = (ROOT / path).read_text(encoding="utf-8")
                     result = archive.read("DittoRs/" + path).decode("utf-8")
                     self.assert_document_links(path, source, result, installed, tag)
+
+    def test_macos_agent_bundle_and_versioned_documents(self):
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            package = tomllib.load(manifest)["workspace"]["package"]
+        version = package["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("dittors", "dittors-cli", "config.toml", "icon.icns"):
+                (root / name).write_bytes(name.encode())
+            app = package_macos.stage_app(root, root, root / "icon.icns", version, package["repository"])
+            self.assertEqual(app.name, "DittoRs.app")
+            contents = app / "Contents"
+            resources = contents / "Resources"
+            docs = {"LICENSE", "README.md", "README_zh.md"}
+            self.assertEqual(
+                {p.relative_to(contents).as_posix() for p in contents.rglob("*") if p.is_file()},
+                {"Info.plist", "MacOS/dittors", "MacOS/dittors-cli", "Resources/DittoRs.icns"}
+                | {f"Resources/{name}" for name in docs},
+            )
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], "io.github.maoxiao0314.dittors")
+            self.assertEqual(info["CFBundleName"], "DittoRs")
+            self.assertEqual(info["CFBundleExecutable"], "dittors")
+            self.assertEqual(info["CFBundlePackageType"], "APPL")
+            self.assertEqual(info["CFBundleVersion"], version)
+            self.assertEqual(info["CFBundleShortVersionString"], version)
+            self.assertEqual(info["LSMinimumSystemVersion"], "13.0")
+            self.assertIs(info["NSHighResolutionCapable"], True)
+            self.assertIs(info["LSUIElement"], True)
+            self.assertEqual((resources / info["CFBundleIconFile"]).read_bytes(), b"icon.icns")
+            self.assertEqual((resources / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+            for name in ("dittors", "dittors-cli"):
+                binary = contents / "MacOS" / name
+                self.assertEqual(binary.read_bytes(), name.encode())
+                if os.name == "posix":
+                    self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+            for name in ("README.md", "README_zh.md"):
+                self.assert_document_links(
+                    name, (ROOT / name).read_text(encoding="utf-8"),
+                    (resources / name).read_text(encoding="utf-8"), docs, f"v{version}",
+                )
+
+    @unittest.skipUnless(os.name == "posix", "DMG symlinks need a POSIX host")
+    def test_failed_signature_check_detaches_the_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            mount = stage / "mounted-arm64"
+            icon = stage / "DittoRs.icns"
+            icon.write_bytes(b"icon")
+
+            def run(*args):
+                if args[:2] == ("hdiutil", "attach"):
+                    (mount / "Applications").symlink_to("/Applications")
+                    resources = mount / "DittoRs.app/Contents/Resources"
+                    resources.mkdir(parents=True)
+                    shutil.copyfile(icon, resources / icon.name)
+                if args[0] == "codesign":
+                    raise subprocess.CalledProcessError(1, args)
+
+            with patch.object(package_macos, "run", side_effect=run) as command:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    package_macos.check_image(stage / "test.dmg", "arm64", stage, icon)
+                command.assert_called_with("hdiutil", "detach", mount)
+
+    def test_homebrew_requires_both_images_sidecars_and_published_checksums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            script = root / "scripts/update_homebrew.py"
+            shutil.copyfile(ROOT / "scripts/update_homebrew.py", script)
+            shutil.copyfile(ROOT / "Cargo.toml", root / "Cargo.toml")
+            with (root / "Cargo.toml").open("rb") as manifest:
+                version = tomllib.load(manifest)["workspace"]["package"]["version"]
+            cask = root / "Casks/dittors.rb"
+            candidate = root / "ci/Casks/dittors.rb"
+            sums = root / "SHA256SUMS.txt"
+            lines, hashes = [], {}
+            for arch in ("arm64", "x86_64"):
+                name = package_macos.dmg_name(version, arch)
+                self.assertEqual(name, f"DittoRs-{version}-macos-{arch}.dmg")
+                (root / name).write_bytes(arch.encode())
+                hashes[arch] = hashlib.sha256(arch.encode()).hexdigest()
+                lines.append(f"{hashes[arch]}  {name}\n")
+                (root / f"{name}.sha256").write_bytes(lines[-1].encode())
+
+            def update(*args, valid=True):
+                result = subprocess.run([sys.executable, script, "--dist", root, *args], capture_output=True)
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+
+            update("--candidate", "--output", cask, valid=False)
+            update("--candidate", "--output", candidate)
+            self.assertFalse(cask.exists())
+            update("--write", valid=False)
+            sums.write_bytes("".join(lines).encode())
+            update("--write")
+            expected = candidate.read_bytes()
+            self.assertEqual(cask.read_bytes(), expected)
+            text = expected.decode()
+            self.assertIn('arch arm: "arm64", intel: "x86_64"', text)
+            self.assertIn(f'version "{version}"', text)
+            for label, arch in (("arm", "arm64"), ("intel", "x86_64")):
+                self.assertRegex(text, rf'{label}:\s+"{hashes[arch]}"')
+            self.assertIn('releases/download/v#{version}/DittoRs-#{version}-macos-#{arch}.dmg', text)
+            self.assertIn('app "DittoRs.app"', text)
+            self.assertIn('binary "#{appdir}/DittoRs.app/Contents/MacOS/dittors-cli"', text)
+            self.assertIn("depends_on macos: :ventura", text)
+            self.assertIn("io.github.maoxiao0314.dittors.plist", text)
+            self.assertIn("Gatekeeper", text)
+            self.assertIn("Accessibility", text)
+            for changes in (lines[:1], lines + lines[:1]):
+                sums.write_bytes("".join(changes).encode())
+                update("--write", valid=False)
+            sums.write_bytes("".join(lines).encode())
+            (root / f"{name}.sha256").write_bytes(lines[0].encode())
+            update("--write", valid=False)
+            (root / f"{name}.sha256").write_bytes(lines[1].encode())
+            (root / name).write_bytes(b"tampered")
+            update("--write", valid=False)
+            self.assertEqual(cask.read_bytes(), expected)
 
     def test_linux_launcher_matches_the_desktop_app(self):
         desktop = configparser.ConfigParser(interpolation=None)
