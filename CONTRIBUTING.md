@@ -98,6 +98,8 @@ git diff -- bucket/dittors.json Casks/dittors.rb
 
 Review both architectures, URLs and hashes. Commit both manifests to `main` together. The bucket also supports Scoop's [checkver and autoupdate](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifest-Autoupdate) using the ZIP's `.sha256` file.
 
+When the build inputs still match the release tag, documentation and channel updates on `main` reuse the verified packages. CI checks the attested checksum list, downloads and verifies each package, regenerates both manifests and tests Scoop installation. Pull requests, new tags and changes to code or packaging still run the full platform checks.
+
 ### WinGet
 
 On Windows, use the same release directory. The helper verifies each MSI checksum and reads its product code without installing it. Omit `-ReleaseDir` to download the MSI and checksums from GitHub instead.

@@ -12,14 +12,60 @@ permissions:
 jobs:
   dependencies:
     runs-on: ubuntu-24.04
+    outputs:
+      published: ${{ steps.scope.outputs.published }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Identify published builds with only documentation or channel updates
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          tag=v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD 2>/dev/null || exit 0
+          git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null || exit 0
+          # Only metadata pushes can reuse the release. Check all build inputs back to the tag.
+          git diff --quiet "$BEFORE" HEAD -- ':(top,glob)*.md' 'docs/*.md' bucket/dittors.json Casks/dittors.rb && exit 0
+          if git diff --quiet "$tag" HEAD -- . ':(exclude,top,glob)*.md' ':(exclude)docs/*.md' ':(exclude)bucket/dittors.json' \
+              ':(exclude)Casks/dittors.rb' ':(exclude).github/workflows/ci.yml'; then
+            echo "published=$tag" >> "$GITHUB_OUTPUT"
+          fi
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check
+
+  channels:
+    needs: dependencies
+    if: needs.dependencies.outputs.published != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Verify published packages and reproduce Scoop and Homebrew manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.dependencies.outputs.published }}
+        run: |
+          gh release download "$TAG" --dir target/dist
+          gh attestation verify target/dist/SHA256SUMS.txt -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$TAG" --source-digest "$(git rev-list -1 "$TAG")"
+          (cd target/dist && sha256sum --check --strict SHA256SUMS.txt)
+          python3 scripts/update_scoop.py --write
+          python3 scripts/update_homebrew.py --write
+          ruby -c Casks/dittors.rb
+          git ls-files --error-unmatch bucket/dittors.json Casks/dittors.rb
+          git diff --exit-code -- bucket/dittors.json Casks/dittors.rb
+      - run: python3 -m unittest discover -s scripts
 
   scoop:
     runs-on: windows-latest
@@ -54,6 +100,8 @@ jobs:
           if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Scoop profile mismatch: $stats" }
 
   linux:
+    needs: dependencies
+    if: needs.dependencies.outputs.published == ''
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
@@ -85,15 +133,19 @@ jobs:
         run: bash scripts/Test-Linux.sh --wayland
 
   macos:
-    if: github.ref_type != 'tag'
+    needs: dependencies
+    if: github.ref_type != 'tag' && needs.dependencies.outputs.published == ''
     uses: ./.github/workflows/macos-package.yml
 
   linux-package:
     # The tag workflow builds this once alongside its Windows packages.
-    if: github.ref_type != 'tag'
+    needs: dependencies
+    if: github.ref_type != 'tag' && needs.dependencies.outputs.published == ''
     uses: ./.github/workflows/linux-package.yml
 
   msrv:
+    needs: dependencies
+    if: needs.dependencies.outputs.published == ''
     strategy:
       matrix:
         include:
@@ -113,6 +165,8 @@ jobs:
       - run: cargo check --locked ${{ matrix.packages }} --all-targets
 
   release-size:
+    needs: dependencies
+    if: needs.dependencies.outputs.published == ''
     runs-on: windows-latest
     strategy:
       matrix:
@@ -167,6 +221,8 @@ jobs:
           retention-days: 3
 
   windows:
+    needs: dependencies
+    if: needs.dependencies.outputs.published == ''
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
