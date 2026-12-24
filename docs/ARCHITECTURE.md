@@ -2,30 +2,47 @@
 
 See the [interaction design](INTERACTION_ARCHITECTURE.zh-CN.md) and [implementation results](INTERACTION_RESULTS.zh-CN.md) for latency, memory costs and remaining desktop checks. Both reports are in Chinese.
 
-DittoRs has two entry points. The GPUI Kit app selects a Windows or Linux desktop backend at build time. The CLI can import, query, verify and back up profiles without a desktop.
+DittoRs has two entry points. The GPUI Kit app selects a Windows, Linux or macOS desktop backend at build time. The CLI can import, query, verify and back up profiles without a desktop.
 
 | Crate | Direct workspace dependencies | Responsibility |
 | --- | --- | --- |
 | [clip-core](../crates/clip-core/src/lib.rs) | None | Clip and group models, capture policy, credential detection, queries, transforms and FIFO semantics |
 | [clip-store](../crates/clip-store/src/lib.rs) | clip-core | SQLite, content-addressed blobs, search, vault, backup and profile selection |
 | [clip-migrate](../crates/clip-migrate/src/lib.rs) | clip-core, clip-store | Read-only history adapters, JSONL exchange and batch coordination |
-| [clip-platform](../crates/clip-platform/src/lib.rs) | clip-core | Configuration, shortcuts, host events, paste guards, geometry and desktop contracts |
+| [clip-platform](../crates/clip-platform/src/lib.rs) | clip-core | Configuration, shortcuts, host events, paste guards, geometry, Unix profile IPC and desktop contracts |
 | [clip-win32](../crates/clip-win32/src/lib.rs) | clip-core, clip-platform | Windows handles, messages, clipboard, hotkeys, tray, focus, DPI, file dialogs, startup and WinRT OCR |
-| [clip-linux](../crates/clip-linux/src/lib.rs) | clip-core, clip-platform | Profile locks, X11 and Wayland selections, X11 input, D-Bus tray and desktop services |
-| [clip-app](../crates/clip-app/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, clip-win32 or clip-linux | `dittors`, GPUI views, settings and background jobs |
+| [clip-linux](../crates/clip-linux/src/lib.rs) | clip-core, clip-platform | X11 and Wayland selections, X11 input, D-Bus tray and desktop services |
+| [clip-macos](../crates/clip-macos/src/lib.rs) | clip-core, clip-platform | AppKit pasteboards and windows, Carbon shortcuts, menu bar, accessibility checks, LaunchAgents and Vision |
+| [clip-app](../crates/clip-app/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, plus the selected backend | `dittors`, GPUI views, settings and background jobs |
 | [clip-cli](../crates/clip-cli/src/main.rs) | clip-core, clip-store, clip-migrate, clip-platform, plus the selected backend where available | `dittors-cli`, history operations and host diagnostics |
 
 ## Desktop boundary
 
-Each executable selects its `Host` in `main.rs`. The alias resolves to `clip_win32::Windows` on Windows and `clip_linux::Linux` on Linux. [Platform](../crates/clip-platform/src/host.rs) covers profile ownership or wake-up, monitoring and diagnostics. `Desktop` associates concrete foreground, popup, capture permit and OCR types with that host. [Clipboard and Controls](../crates/clip-platform/src/clipboard.rs) carry events, registration changes and guarded writes across the existing worker channels. The compiler resolves these calls statically. Win32 handles and unsafe Rust stay in `clip-win32`. The Linux backend uses safe protocol bindings.
+Each executable selects its `Host` in `main.rs`. The alias resolves to `clip_win32::Windows` on Windows, `clip_linux::Linux` on Linux and `clip_macos::MacOS` on macOS. [Platform](../crates/clip-platform/src/host.rs) covers profile ownership or wake-up, monitoring and diagnostics. `Desktop` associates concrete foreground, popup, capture permit and OCR types with that host. [Clipboard and Controls](../crates/clip-platform/src/clipboard.rs) carry events, registration changes and guarded writes across the existing worker channels. The compiler resolves these calls statically. Win32 handles and calls stay in `clip-win32`. The Linux backend uses safe protocol bindings. Only `clip-macos` links Apple frameworks. Its Rust pasteboard code shares GPUI’s objc2 versions. Its ARC bridge owns native UI objects on the main queue.
 
 The app passes a portable window handle to the backend. [Geometry](../crates/clip-platform/src/geometry.rs) uses physical monitor coordinates and logical preferences. The backend measures window frames, obtains work areas and applies the calculated bounds. Capture sequence checks, cancellation and private write permission must still pass immediately before publication.
 
-`Platform::capabilities()` reports the selected backend’s features and accounts for session services on Linux. The UI filters unavailable bindings, startup controls, app rules, pins and OCR actions. A host without input simulation falls back to copying. The CLI skips unavailable desktop probes. Runtime failures such as a hotkey collision or missing OCR languages still have separate diagnostics.
+`Platform::capabilities()` reports the selected backend’s features and accounts for session services on Linux and Accessibility authorization on macOS. The UI filters unavailable bindings, startup controls, app rules, pins and OCR actions. A host without input simulation falls back to copying. The CLI skips unavailable desktop probes. Runtime failures such as a hotkey collision or missing OCR languages still have separate diagnostics.
 
 On other targets the [unsupported host](../crates/clip-platform/src/unsupported.rs) advertises no desktop features. Ownership, monitoring and registration probes return `Error::Unsupported`. The CLI keeps its storage commands and reports unavailable desktop checks. The GUI requires a real desktop implementation.
 
 On Windows the [app build script](../crates/clip-app/build.rs) embeds the [icon](../assets/dittors.svg) and takes the executable version from Cargo. Native Windows builds use winresource and cross builds use LLVM RC with the same [resource template](../crates/clip-app/dittors.rc). GPUI supplies the single application manifest with PerMonitorV2 enabled. The Windows release check extracts it from the packaged executable and validates the DPI declaration and file metadata.
+
+## macOS backend
+
+The macOS source build targets Apple Silicon and Intel. The [macOS configuration](macos-config.example.toml) keeps Control + backtick for history. Command is the primary modifier for copy-only, settings, editing and numbered paste. Option maps to Alt. Use `dittors-cli doctor` to inspect Accessibility, hotkey registration, Vision languages, the profile lock and login startup.
+
+| Capability | macOS behavior |
+| --- | --- |
+| Profiles and IPC | `--data-dir`, `DITTORS_DATA_DIR`, portable marker, then `~/Library/Application Support/DittoRs`. The shared Unix profile lock precedes registration. A private short socket path avoids Darwin’s path limit. `--show` and `--toggle` preserve pause state. |
+| Clipboard | A serial worker checks `NSPasteboard.changeCount` every 180 ms. It reads UTF-8, HTML, PNG, TIFF converted to PNG and local file URLs. Changes between polls may coalesce. Writes record their own generation. |
+| Privacy | Any item marked Concealed, Transient, AutoGenerated or by 1Password excludes the entire selection before payload reads. Vault writes declare Concealed and Transient on the item before publishing it. |
+| Shortcuts and menu | Carbon registers individual combinations without monitoring keyboard input. A conflicting edit keeps the old registrations. Left click toggles the popup and right click opens the menu. |
+| Automatic paste | `NSWorkspace` identifies the frontmost app by bundle ID or process name. Authorized paste rechecks focus, process identity, modifiers and clipboard generation before posting CGEvents. Without Accessibility access, paste copies and shows a manual paste hint. |
+| Display and files | `NSScreen.visibleFrame` bounds popups and pins. The caret anchor falls back to the pointer. AppKit handles open and save panels. File drop into history is supported. Dragging out is unavailable. |
+| OCR and login | Apple Vision recognizes supported Chinese and English text on the OCR worker. Login startup manages `~/Library/LaunchAgents/io.github.maoxiao0314.dittors.plist`. |
+
+The macOS CI job uses unique, disposable pasteboards, a temporary profile and LaunchAgent, and a synthetic PNG. It runs native tests on Apple Silicon and verifies both release architectures with `lipo`. Human checks still include menu interaction, TCC permission changes and paste into a separate foreground application.
 
 ## Linux desktop preview
 
@@ -42,15 +59,15 @@ On Windows the [app build script](../crates/clip-app/build.rs) embeds the [icon]
 
 Both backends exchange UTF-8 text, HTML, PNG and file URIs. They check `x-kde-passwordManagerHint` before requesting content, skip selections marked `secret` and attach the same hint to private writes. Other applications can ignore this hint. The D-Bus tray requires a StatusNotifierWatcher. Without one, use `dittors --show` to access history. File pickers use the desktop portal, and `xdg-open` opens the logs directory. The autostart entry lives in `$XDG_CONFIG_HOME/autostart/dittors.desktop` (default base `~/.config`).
 
-[Profile selection](../crates/clip-store/src/profile.rs) prefers `--data-dir`, then `DITTORS_DATA_DIR`, then a `portable.flag` beside the executable pointing to its sibling `data/`. The default is `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors`. Before starting listeners, the [instance owner](../crates/clip-linux/src/instance.rs) locks `.dittors.lock` in the canonical directory. Symlink aliases share a lock. Directory names retain Linux case semantics. A BLAKE3 digest of the canonical path names a Unix datagram socket in a private, writable `$XDG_RUNTIME_DIR` or a profile-local `.ipc/` directory with mode `0700`. A second launch shows the owner’s window by default. `--toggle` switches visibility. Neither command changes the paused state.
+[Profile selection](../crates/clip-store/src/profile.rs) prefers `--data-dir`, then `DITTORS_DATA_DIR`, then a `portable.flag` beside the executable pointing to its sibling `data/`. The default is `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors`. Before starting listeners, the [instance owner](../crates/clip-platform/src/unix.rs) locks `.dittors.lock` in the canonical directory. Symlink aliases share a lock. Directory names retain Linux case semantics. A BLAKE3 digest of the canonical path names a Unix datagram socket in a private, writable `$XDG_RUNTIME_DIR` or a profile-local `.ipc/` directory with mode `0700`. A second launch shows the owner’s window by default. `--toggle` switches visibility. Neither command changes the paused state.
 
 ## Interface language
 
-[Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. Windows resolves `auto` from the user's UI language. Linux checks `LC_ALL`, `LC_MESSAGES` and `LANG` in order. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
+[Locale](../crates/clip-core/src/i18n.rs) preserves the user's preference. Windows resolves `auto` from the user's UI language. Linux checks `LC_ALL`, `LC_MESSAGES` and `LANG` in order. macOS reads the first preferred language in `NSLocale`. The app applies the resolved language to GPUI components and the tray, then refreshes open windows. The `messages!` macro requires both translations and checks named arguments at compile time. Keep user text, format names and query syntax intact. Represent generated clip labels by type and dimensions until rendering.
 
 ## Settings and shortcuts
 
-The shared [configuration schema](../crates/clip-platform/src/config.rs) owns defaults, process normalization, validation and TOML field names. The [shortcut table](../crates/clip-platform/src/keymap.rs) defines each action once, including its default binding and both labels. The popup resolves commands through this table. The primary modifier maps to Ctrl on Windows and Command on macOS. Existing Windows configurations keep the same Ctrl, Alt, Shift and Win spellings and defaults. The Windows listener owns global registrations and checks per-clip bindings before changing them.
+The shared [configuration schema](../crates/clip-platform/src/config.rs) owns defaults, process normalization, validation and TOML field names. The [shortcut table](../crates/clip-platform/src/keymap.rs) defines each action once, including its default binding and both labels. The popup resolves commands through this table. The primary modifier maps to Ctrl on Windows and Linux and Command on macOS. Existing Windows configurations keep the same Ctrl, Alt, Shift and Win spellings and defaults. The Windows listener owns global registrations and checks per-clip bindings before changing them.
 
 The [watcher](../crates/clip-app/src/config.rs) serializes disk events and UI requests. It keeps the exact accepted file text separate from the active configuration. The [TOML editor](../crates/clip-app/src/preferences.rs) stages a comment-preserving edit, validates the candidate and checks registrations before publication. If the source changed or publication fails, it restores the previous runtime configuration. A reload invalidates open [form drafts](../crates/clip-app/src/quick_paste/settings.rs). [Profile operations](../crates/clip-app/src/settings.rs) own startup, export and restore.
 
@@ -85,7 +102,7 @@ FTS5 also indexes OCR text, file paths, notes, aliases and source applications. 
 
 ## Design decisions and limits
 
-The eight crates separate native handle ownership, platform contracts, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
+The nine crates separate native handle ownership, platform contracts, rendering, data access and portable policy. The CLI and desktop use the same store, so a synthetic profile can exercise search and migration without a desktop. This also keeps SQL and format preferences out of GPUI and preserves the existing database format.
 
 | Decision | Reason and trade-off |
 | --- | --- |

@@ -84,6 +84,48 @@ jobs:
       - name: Wayland clipboard in headless Sway
         run: bash scripts/Test-Linux.sh --wayland
 
+  macos:
+    runs-on: macos-15
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check native SDK and install the Intel target
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target x86_64-apple-darwin
+      - name: Test private NSPasteboards, profile IPC, LaunchAgents and Vision
+        run: cargo test --locked -p clip-macos -- --nocapture
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+      - name: Build and diagnose the native Apple Silicon binaries
+        run: |
+          cargo build --locked --release --workspace
+          target/release/dittors-cli --data-dir "$RUNNER_TEMP/diagnostics" doctor
+      - name: Cross-compile the Intel binaries and check both architectures
+        run: |
+          cargo build --locked --release --workspace --target x86_64-apple-darwin
+          for exe in dittors dittors-cli; do
+            for path in "target/release/$exe" "target/x86_64-apple-darwin/release/$exe"; do
+              arch=arm64
+              if [[ "$path" == *x86_64* ]]; then arch=x86_64; fi
+              lipo "$path" -verify_arch "$arch"
+              echo "$arch $exe $(stat -f %z "$path") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
   linux-package:
     # The tag workflow builds this once alongside its Windows packages.
     if: github.ref_type != 'tag'
