@@ -64,20 +64,27 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all -- --check
       - run: python3 -m unittest discover -s scripts
-      - run: cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli --all-targets -- -D warnings
-      - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-cli
+      - run: cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-platform -p clip-cli --all-targets -- -D warnings
+      - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-platform -p clip-cli
 
   msrv:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            packages: --workspace
+          - os: ubuntu-24.04
+            packages: -p clip-platform -p clip-cli
+    runs-on: ${{ matrix.os }}
     env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+      RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo check --locked --workspace --all-targets
+      - run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal
+      - run: cargo check --locked ${{ matrix.packages }} --all-targets
 
   release-size:
     runs-on: windows-latest
