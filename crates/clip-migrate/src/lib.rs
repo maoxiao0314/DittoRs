@@ -249,6 +249,7 @@ fn stream(
                 let source = open(&dir)?;
                 interrupt.get_or_init(|| source.db.get_interrupt_handle());
                 let stage = ImportPreparation::open(&dir, &source.key)?;
+                let key: std::sync::Arc<str> = std::sync::Arc::from(source.key.as_str());
                 // One page may be in the writer while we prepare the next.
                 // A drain (None) is also required before and after large rows.
                 let mut pending = false;
@@ -258,7 +259,7 @@ fn stream(
                     }
                     pending = page.is_some();
                     if let Some(page) = page {
-                        tx.send((source.key.clone(), page))
+                        tx.send((key.clone(), page))
                             .map_err(|_| ImportError::Cancelled)?;
                     }
                     Ok(())
@@ -422,11 +423,7 @@ fn prepare_record(
     let mut next = rows.next()?;
     while let Some(row) = next {
         let name: String = row.get(1)?;
-        if name.trim().is_empty()
-            || name.contains('\0')
-            || name.encode_utf16().count() > 255
-            || row.get::<_, String>(2)? != "blob"
-        {
+        if !crate::intake::valid_format_name(&name) || row.get::<_, String>(2)? != "blob" {
             return Err(ImportError::InvalidPayload);
         }
         let mut blob = source

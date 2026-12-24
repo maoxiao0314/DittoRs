@@ -1,5 +1,10 @@
 //! Non-Ditto sources share the store's import map and yield the writer between batches.
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs,
+    io::{self, BufRead, Read},
+    path::Path,
+    time::UNIX_EPOCH,
+};
 
 use clip_core::{
     model::{ClipItem, GroupNode},
@@ -8,7 +13,55 @@ use clip_core::{
 };
 use clip_store::{Store, import::SourceRow};
 
-use crate::{ImportError, PAGE_SIZE, Progress, Result, copyq, exchange, foreign, source};
+use crate::{
+    ImportError, PAGE_BYTES, PAGE_SIZE, Progress, Result, copyq, exchange, foreign, source,
+};
+
+pub(crate) const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024;
+
+pub(crate) fn file_identity_with_name(
+    hash: &mut blake3::Hasher,
+    path: &Path,
+    name: &[u8],
+) -> Result<()> {
+    let meta = fs::metadata(path)?;
+    hash.update(name);
+    hash.update(&meta.len().to_le_bytes());
+    hash.update(
+        &meta
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    Ok(())
+}
+
+pub(crate) fn valid_format_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains('\0') && name.encode_utf16().count() <= 255
+}
+
+/// Read one line up to `limit` bytes. Returns `Ok(None)` at EOF, `Ok(Some(true))`
+/// when the complete line fits, or `Ok(Some(false))` after draining an overlong line.
+pub(crate) fn read_bounded_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    limit: u64,
+) -> io::Result<Option<bool>> {
+    buf.clear();
+    let n = reader.by_ref().take(limit + 1).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n as u64 > limit {
+        if !buf.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+        }
+        return Ok(Some(false));
+    }
+    Ok(Some(true))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportKind {
@@ -96,20 +149,8 @@ impl<'a> Input<'a> {
             let path = path.canonicalize()?;
             source::check_destination(&path, output)?;
             let mut hash = blake3::Hasher::new();
-            let mut identify = |p: &Path| -> Result<()> {
-                let meta = fs::metadata(p)?;
-                hash.update(p.as_os_str().as_encoded_bytes());
-                hash.update(&meta.len().to_le_bytes());
-                hash.update(
-                    &meta
-                        .modified()?
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos()
-                        .to_le_bytes(),
-                );
-                Ok(())
-            };
+            let mut identify =
+                |p: &Path| file_identity_with_name(&mut hash, p, p.as_os_str().as_encoded_bytes());
             let data = if kind == ImportKind::CopyQ {
                 let files = copyq::files(&path)?;
                 for file in &files {
@@ -145,7 +186,7 @@ impl<'a> Input<'a> {
             return Ok(report);
         }
         let mut pending = Vec::new();
-        let mut bytes = 0;
+        let mut bytes = 0usize;
         let mut scanned = 0usize;
         let mut groups = false;
         let mut flush = |pending: &mut Vec<Record>, final_batch| {
@@ -166,15 +207,15 @@ impl<'a> Input<'a> {
             Ok(())
         };
         let mut emit = |record: Record| {
-            match &record {
+            let record_bytes = match &record {
                 Record::Group(_, group, _) => {
-                    bytes += group.name.len()
+                    group.name.len()
                         + group.color.as_ref().map_or(0, String::len)
-                        + group.hotkey.as_ref().map_or(0, String::len);
+                        + group.hotkey.as_ref().map_or(0, String::len)
                 }
                 Record::Clip(_, item) => {
                     scanned += 1;
-                    bytes += metadata(item).map(str::len).sum::<usize>()
+                    metadata(item).map(str::len).sum::<usize>()
                         + item.preview_text.len()
                         + item.ocr_text.len()
                         + item.file_paths.len() * size_of::<String>()
@@ -182,13 +223,21 @@ impl<'a> Input<'a> {
                             .formats
                             .iter()
                             .map(|f| size_of_val(f) + f.name.len() + f.data.len())
-                            .sum::<usize>();
+                            .sum::<usize>()
                 }
-                Record::Skipped => scanned += 1,
+                Record::Skipped => {
+                    scanned += 1;
+                    0
+                }
+            };
+            if bytes.saturating_add(record_bytes) > PAGE_BYTES && !pending.is_empty() {
+                flush(&mut pending, false)?;
+                bytes = 0;
             }
+            bytes = bytes.saturating_add(record_bytes);
             let more = limit.is_none_or(|n| scanned < n);
             pending.push(record);
-            if !more || pending.len() == PAGE_SIZE || bytes >= 8 * 1024 * 1024 {
+            if !more || pending.len() == PAGE_SIZE || bytes >= PAGE_BYTES {
                 flush(&mut pending, false)?;
                 bytes = 0;
             }
@@ -227,9 +276,7 @@ pub(super) fn ordinary(mut item: Box<ClipItem>) -> Option<Box<ClipItem>> {
     if metadata(&item).any(|s| detect_sensitive(s).is_some())
         || item.formats.is_empty()
         || item.formats.iter().any(|f| {
-            f.name.trim().is_empty()
-                || f.name.contains('\0')
-                || f.name.encode_utf16().count() > 255
+            !valid_format_name(&f.name)
                 || detect_sensitive(&f.name).is_some()
                 || excludes_capture(&f.name)
                 || (f.name.eq_ignore_ascii_case(HISTORY_FORMAT) && f.data != 1u32.to_le_bytes())

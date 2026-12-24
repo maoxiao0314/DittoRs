@@ -30,6 +30,15 @@ pub struct Rect {
     pub bottom: i32,
 }
 
+impl Rect {
+    pub fn center(self) -> Point {
+        Point {
+            x: self.left.midpoint(self.right),
+            y: self.top.midpoint(self.bottom),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub x: i32,
@@ -64,6 +73,9 @@ pub fn clamp(point: Point, work: Rect, width: i32, height: i32) -> Result<Placem
 pub fn pin_scale_limit(work: Rect, width: u32, height: u32) -> Result<f64> {
     if width == 0 || height == 0 {
         return Err(Error::Invalid(i18n::pin_size()));
+    }
+    if work.right <= work.left || work.bottom <= work.top {
+        return Err(Error::Invalid(i18n::work_area()));
     }
     Ok((work.right.saturating_sub(work.left) as f64 / width as f64)
         .min((work.bottom.saturating_sub(work.top)) as f64 / height as f64))
@@ -160,7 +172,10 @@ impl ResizeFrame {
                 };
                 let logical = (i64::from(physical) * i64::from(BASE_DPI) + i64::from(dpi / 2))
                     / i64::from(dpi);
-                let logical = (logical as u32).saturating_sub(extra).clamp(min, max);
+                let logical = u32::try_from(logical.max(0))
+                    .unwrap_or(u32::MAX)
+                    .saturating_sub(extra)
+                    .clamp(min, max);
                 (
                     physical,
                     if changed {

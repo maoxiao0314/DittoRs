@@ -4,7 +4,7 @@ mod clipboard;
 mod config;
 pub mod geometry;
 mod host;
-mod i18n;
+pub mod i18n;
 mod keymap;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix;

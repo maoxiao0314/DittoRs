@@ -42,3 +42,37 @@ clip_core::messages! {
     blocked => "Copied to clipboard. Allow Accessibility access in System Settings to paste automatically.", "已复制到剪贴板。请在系统设置中允许辅助功能访问，以便自动粘贴。";
     bad_hotkey => "Invalid shortcut. Try Ctrl+` or Cmd+Option+K (⌘ ⌥ K).", "快捷键无效，请尝试 Ctrl+` 或 Cmd+Option+K（⌘ ⌥ K）。";
 }
+
+pub mod tray {
+    clip_core::messages! {
+        open => "Open History", "打开剪贴板历史";
+        settings => "Settings...", "设置...";
+        open_logs => "Open Logs Folder", "打开日志目录";
+        resume => "Resume Monitoring", "恢复监听";
+        pause => "Pause Monitoring", "暂停监听";
+        import => "Import Ditto.db...", "导入 Ditto.db...";
+        quit => "Quit DittoRs", "退出 DittoRs";
+    }
+
+    pub fn open_label() -> &'static str {
+        open()
+    }
+    pub fn settings_label() -> &'static str {
+        settings()
+    }
+    pub fn open_logs_label() -> &'static str {
+        open_logs()
+    }
+    pub fn resume_label() -> &'static str {
+        resume()
+    }
+    pub fn pause_label() -> &'static str {
+        pause()
+    }
+    pub fn import_label() -> &'static str {
+        import()
+    }
+    pub fn quit_label() -> &'static str {
+        quit()
+    }
+}

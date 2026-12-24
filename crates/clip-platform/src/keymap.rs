@@ -123,13 +123,27 @@ impl Hotkey {
         let key = parts.next_back().ok_or_else(invalid)?;
         let mut modifiers = 0;
         for part in parts {
-            let mask = match part.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" => CTRL,
-                "alt" | "option" | "⌥" => ALT,
-                "shift" => SHIFT,
-                "win" | "cmd" | "command" | "super" | "⌘" => META,
-                "primary" => PRIMARY,
-                _ => return Err(invalid()),
+            let mask = if part.eq_ignore_ascii_case("ctrl") || part.eq_ignore_ascii_case("control")
+            {
+                CTRL
+            } else if part.eq_ignore_ascii_case("alt")
+                || part.eq_ignore_ascii_case("option")
+                || part == "⌥"
+            {
+                ALT
+            } else if part.eq_ignore_ascii_case("shift") {
+                SHIFT
+            } else if part.eq_ignore_ascii_case("win")
+                || part.eq_ignore_ascii_case("cmd")
+                || part.eq_ignore_ascii_case("command")
+                || part.eq_ignore_ascii_case("super")
+                || part == "⌘"
+            {
+                META
+            } else if part.eq_ignore_ascii_case("primary") {
+                PRIMARY
+            } else {
+                return Err(invalid());
             };
             if modifiers & mask != 0 {
                 return Err(invalid());
@@ -367,16 +381,17 @@ pub struct Keymap {
 
 impl Default for Keymap {
     fn default() -> Self {
-        let mut keymap = Self {
-            numbers: NumberKeys::default(),
-            keys: Vec::with_capacity(Shortcut::ALL.len()),
-        };
+        let mut keys = Vec::with_capacity(Shortcut::ALL.len());
         for &action in Shortcut::ALL {
             if !action.global() {
-                keymap.insert(action.default_key(), action);
+                keys.push((action.default_key(), action));
             }
         }
-        keymap
+        keys.sort_unstable_by_key(|&(k, _)| k);
+        Self {
+            numbers: NumberKeys::default(),
+            keys,
+        }
     }
 }
 

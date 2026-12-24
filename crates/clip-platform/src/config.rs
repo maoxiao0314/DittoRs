@@ -354,6 +354,14 @@ impl Config {
             }
             policy.blocked_apps.push(name);
         }
+        for list in [&s.blocked_formats, &s.custom_formats] {
+            if list
+                .iter()
+                .any(|name| name.trim().is_empty() || name.contains('\0'))
+            {
+                return Err(Error::Config(i18n::invalid_config().into()));
+            }
+        }
         policy.blocked_formats = s.blocked_formats;
         policy.custom_formats = s.custom_formats;
         if let Some(ms) = s.debounce_ms {
@@ -364,6 +372,9 @@ impl Config {
         }
         if let Some(bytes) = s.max_total_bytes {
             policy.max_total_bytes = bytes;
+        }
+        if policy.max_total_bytes > 0 && policy.max_format_bytes > policy.max_total_bytes {
+            return Err(Error::Config(i18n::invalid_config().into()));
         }
         let mut configured = BTreeSet::new();
         for (app, entry) in s.app_rules {
@@ -437,13 +448,39 @@ impl Config {
     }
 
     pub fn rule(&self, app: &str) -> PasteRule {
-        self.app_rules
-            .get(&app.to_lowercase())
-            .copied()
-            .unwrap_or(PasteRule {
-                keys: PasteKeys::CtrlV,
-                delay_ms: 0,
-            })
+        let mut buf = [0u8; 128];
+        let found = if app.is_ascii()
+            && let Some(slot) = buf.get_mut(..app.len())
+        {
+            slot.copy_from_slice(app.as_bytes());
+            slot.make_ascii_lowercase();
+            std::str::from_utf8(slot)
+                .ok()
+                .and_then(|key| self.app_rules.get(key))
+        } else {
+            self.app_rules.get(&app.to_lowercase())
+        };
+        found.copied().unwrap_or(PasteRule {
+            keys: PasteKeys::CtrlV,
+            delay_ms: 0,
+        })
+    }
+
+    /// Apply a CLI-supplied global history hotkey with the same conflict and
+    /// reserved-shortcut validation enforced during config parsing.
+    pub fn with_hotkey_override(&mut self, hotkey: Hotkey) -> Result<()> {
+        self.keymap.check(hotkey)?;
+        for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
+            if self.shortcut(action) == Some(hotkey) {
+                return Err(Error::Config(i18n::conflict(
+                    hotkey,
+                    action.label(),
+                    Shortcut::History.label(),
+                )));
+            }
+        }
+        self.hotkey = hotkey;
+        Ok(())
     }
 }
 

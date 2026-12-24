@@ -1,9 +1,9 @@
-use std::{cell::Cell, collections::HashSet, fs, io::Read, path::Path, time::UNIX_EPOCH};
+use std::{cell::Cell, collections::HashSet, fs, io::Read, path::Path};
 
 use clip_core::model::{ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
 use clip_store::import::{ImportPreparation, SourceRow};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, Row};
-use serde_json::json;
+use serde::Serialize;
 use url::Url;
 
 use crate::{ImportError, PREFIX, Result, i18n};
@@ -86,15 +86,8 @@ pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String
         }
     }
     let uri = Url::from_file_path(&path).map_err(|_| ImportError::InvalidPath)?;
-    let file = fs::metadata(&path)?;
-    let modified = file
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
     let mut identity = blake3::Hasher::new();
-    identity.update(uri.as_str().as_bytes());
-    identity.update(&file.len().to_le_bytes());
-    identity.update(&modified.as_nanos().to_le_bytes());
+    crate::intake::file_identity_with_name(&mut identity, &path, uri.as_str().as_bytes())?;
     let key = identity.finalize().to_hex().to_string();
     let db = Connection::open_with_flags(
         snapshot_uri(uri),
@@ -159,7 +152,8 @@ impl Source {
         let projection = fields
             .map(|name| format!("{} AS [{name}]", col(name)))
             .join(",");
-        // octet_length reads the record header. Leave oversized fields for incremental I/O.
+        // octet_length reads the record header. Leave oversized TEXT fields for incremental I/O,
+        // while keeping non-TEXT values intact so Entry::from_row rejects them consistently.
         let text = [
             ("mText", col("mText")),
             ("QuickPasteText", col("QuickPasteText")),
@@ -167,8 +161,8 @@ impl Source {
         ]
         .map(|(alias, field)| {
             format!(
-                "CASE WHEN octet_length({field})>{PREFIX} THEN NULL ELSE {field} END AS {alias},
-                 coalesce(octet_length({field})>{PREFIX},0) AS large_{alias}"
+                "CASE WHEN typeof({field})='text' AND octet_length({field})>{PREFIX} THEN NULL ELSE {field} END AS {alias},
+                 coalesce(typeof({field})='text' AND octet_length({field})>{PREFIX},0) AS large_{alias}"
             )
         })
         .join(",");
@@ -256,14 +250,12 @@ impl Source {
         let mut stmt = self.db.prepare_cached(&self.metadata)?;
         let mut rows = stmt.query([row_id])?;
         let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        let id = row.get("lID")?;
+        let id = row.get(0)?;
         let mut entry = Entry::from_row(id, row, &self.encoding)?;
-        for (flag, field) in [
-            ("large_mText", "mText"),
-            ("large_QuickPasteText", "QuickPasteText"),
-            ("large_note", self.note),
-        ] {
-            if !row.get::<_, bool>(flag)? {
+        // Projection columns 15..=20: mText(15), large_mText(16), QuickPasteText(17),
+        // large_QuickPasteText(18), note(19), large_note(20).
+        for (flag_idx, field) in [(16, "mText"), (18, "QuickPasteText"), (20, self.note)] {
+            if !row.get::<_, bool>(flag_idx)? {
                 continue;
             }
             let blob = self.db.blob_open(MAIN_DB, "Main", field, row_id, true)?;
@@ -320,36 +312,71 @@ fn sticky(value: Option<f64>) -> Option<f64> {
     value.filter(|&n| n.is_finite() && n != -2147483647.0 && n != 0.0)
 }
 
+#[derive(Serialize)]
+struct EntryMeta<'a> {
+    #[serde(rename = "CRC")]
+    crc: Option<i64>,
+    #[serde(rename = "GlobalMoveToGroupShortCut")]
+    global_move_to_group_short_cut: Option<i64>,
+    #[serde(rename = "MoveToGroupShortCut")]
+    move_to_group_short_cut: Option<i64>,
+    #[serde(rename = "QuickPasteText")]
+    quick_paste_text: Option<&'a str>,
+    #[serde(rename = "clipGroupOrder")]
+    clip_group_order: Option<f64>,
+    #[serde(rename = "clipOrder")]
+    clip_order: Option<f64>,
+    encoding: &'a str,
+    #[serde(rename = "globalShortCut")]
+    global_short_cut: Option<i64>,
+    #[serde(rename = "lShortCut")]
+    l_short_cut: Option<i64>,
+    #[serde(rename = "mText")]
+    m_text: &'a str,
+    note: &'a str,
+    #[serde(rename = "stickyClipGroupOrder")]
+    sticky_clip_group_order: Option<f64>,
+    #[serde(rename = "stickyClipOrder")]
+    sticky_clip_order: Option<f64>,
+}
+
 impl Entry {
     fn from_row(id: i64, r: &Row<'_>, encoding: &str) -> rusqlite::Result<Self> {
-        let parent = r.get::<_, Option<i64>>("lParentID")?.filter(|&id| id > 0);
-        let created_at_ms = millis(r.get::<_, Option<i64>>("lDate")?.unwrap_or(0))?;
+        // Positional column indices matching `fields` (0..15) + text/large pairs (15..21).
+        let parent = r.get::<_, Option<i64>>(1)?.filter(|&id| id > 0);
+        let created_at_ms = millis(r.get::<_, Option<i64>>(2)?.unwrap_or(0))?;
         let last_used_at_ms = r
-            .get::<_, Option<i64>>("lastPasteDate")?
+            .get::<_, Option<i64>>(3)?
             .filter(|&n| n > 0)
             .map(millis)
             .transpose()?
             .unwrap_or(created_at_ms);
-        let global = r.get::<_, Option<f64>>("stickyClipOrder")?;
-        let grouped = r.get::<_, Option<f64>>("stickyClipGroupOrder")?;
+        let shortcut = r.get::<_, Option<i64>>(4)?;
+        let dont_auto_delete = r.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0;
+        let order = r.get::<_, Option<f64>>(6)?.filter(|n| n.is_finite());
+        let group_order = r.get::<_, Option<f64>>(7)?.filter(|n| n.is_finite());
+        let global = r.get::<_, Option<f64>>(8)?;
+        let grouped = r.get::<_, Option<f64>>(9)?;
         let pin = parent.and(sticky(grouped)).or_else(|| sticky(global));
-        let order = r.get::<_, Option<f64>>("clipOrder")?;
-        let group_order = r.get::<_, Option<f64>>("clipGroupOrder")?;
-        let shortcut = r.get::<_, Option<i64>>("lShortCut")?;
-        let text = r.get::<_, Option<String>>("mText")?.unwrap_or_default();
-        let quick = r.get::<_, Option<String>>("QuickPasteText")?;
-        let note = r.get::<_, Option<String>>("note")?.unwrap_or_default();
-        let metadata = json!({
-            "clipOrder": order, "clipGroupOrder": group_order,
-            "stickyClipOrder": global, "stickyClipGroupOrder": grouped,
-            "lShortCut": shortcut, "globalShortCut": r.get::<_, Option<i64>>("globalShortCut")?,
-            "MoveToGroupShortCut": r.get::<_, Option<i64>>("MoveToGroupShortCut")?,
-            "GlobalMoveToGroupShortCut": r.get::<_, Option<i64>>("GlobalMoveToGroupShortCut")?,
-            "CRC": r.get::<_, Option<i64>>("CRC")?,
-            "encoding": encoding,
-            "mText": text, "QuickPasteText": quick, "note": note,
+        let text = r.get::<_, Option<String>>(15)?.unwrap_or_default();
+        let quick = r.get::<_, Option<String>>(17)?;
+        let note = r.get::<_, Option<String>>(19)?.unwrap_or_default();
+        let metadata = serde_json::to_string(&EntryMeta {
+            crc: r.get(13)?,
+            global_move_to_group_short_cut: r.get(12)?,
+            move_to_group_short_cut: r.get(11)?,
+            quick_paste_text: quick.as_deref(),
+            clip_group_order: group_order,
+            clip_order: order,
+            encoding,
+            global_short_cut: r.get(10)?,
+            l_short_cut: shortcut,
+            m_text: &text,
+            note: &note,
+            sticky_clip_group_order: grouped,
+            sticky_clip_order: global,
         })
-        .to_string();
+        .unwrap_or_else(|_| "{}".into());
         Ok(Self {
             source: SourceRow {
                 id,
@@ -357,7 +384,7 @@ impl Entry {
                 metadata,
                 large_fields: Vec::new(),
             },
-            data_id: r.get::<_, Option<i64>>("lDataID")?.filter(|&n| n > 0),
+            data_id: r.get::<_, Option<i64>>(14)?.filter(|&n| n > 0),
             order: parent.and(group_order).or(order).unwrap_or(0.0),
             item: ClipItem {
                 primary_kind: FormatKind::Custom,
@@ -367,7 +394,7 @@ impl Entry {
                 custom_hotkey: shortcut.filter(|&n| n != 0).map(|n| n.to_string()),
                 is_sticky: pin.is_some(),
                 sticky_order: pin.unwrap_or(0.0),
-                dont_auto_delete: r.get::<_, Option<i64>>("lDontAutoDelete")?.unwrap_or(0) != 0,
+                dont_auto_delete,
                 created_at_ms,
                 last_used_at_ms,
                 ..Default::default()

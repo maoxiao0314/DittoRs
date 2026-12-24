@@ -29,24 +29,40 @@ pub struct Instance {
     _lock: File,
 }
 
-fn private(path: &Path) -> bool {
-    path.is_absolute()
-        && path.symlink_metadata().is_ok_and(|m| {
-            m.is_dir()
-                && m.uid() == rustix::process::geteuid().as_raw()
-                && m.mode() & 0o777 == 0o700
-        })
+fn is_private_meta(meta: &fs::Metadata) -> bool {
+    meta.is_dir()
+        && meta.uid() == rustix::process::geteuid().as_raw()
+        && meta.mode() & 0o777 == 0o700
 }
 
-fn lock_file(dir: &Path) -> io::Result<File> {
+fn private(path: &Path) -> bool {
+    path.is_absolute() && path.symlink_metadata().is_ok_and(|m| is_private_meta(&m))
+}
+
+fn open_private_dir(path: &Path) -> io::Result<File> {
+    if !path.is_absolute() {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::DIRECTORY;
     let file = File::options()
         .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+        .custom_flags(flags.bits() as i32)
+        .open(path)?;
+    if !is_private_meta(&file.metadata()?) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+fn lock_file(dir: &Path, create: bool) -> io::Result<File> {
+    let mut opts = File::options();
+    opts.read(true)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(dir.join(".dittors.lock"))?;
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    if create {
+        opts.write(true).create(true).truncate(false);
+    }
+    let file = opts.open(dir.join(".dittors.lock"))?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.nlink() != 1 || meta.uid() != rustix::process::geteuid().as_raw() {
         return Err(ErrorKind::PermissionDenied.into());
@@ -55,10 +71,12 @@ fn lock_file(dir: &Path) -> io::Result<File> {
 }
 
 pub fn running(dir: &Path) -> io::Result<bool> {
-    if !dir.join(".dittors.lock").try_exists()? {
-        return Ok(false);
-    }
-    match lock_file(dir)?.try_lock() {
+    let file = match lock_file(dir, false) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(e)) => Err(e),
@@ -81,13 +99,13 @@ fn endpoint(_parent: &File, dir: &Path, name: &str) -> PathBuf {
 fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
     let sender = UnixDatagram::unbound()?;
     sender.set_write_timeout(Some(Duration::from_millis(200)))?;
+    let mut buf = Vec::new();
     for _ in 0..60 {
-        let mut dir = Vec::new();
+        buf.clear();
         lock.rewind()?;
-        (&lock).take(4096).read_to_end(&mut dir)?;
-        let dir = Path::new(std::ffi::OsStr::from_bytes(&dir));
-        if private(dir)
-            && let Ok(parent) = File::open(dir)
+        (&lock).take(4096).read_to_end(&mut buf)?;
+        let dir = Path::new(std::ffi::OsStr::from_bytes(&buf));
+        if let Ok(parent) = open_private_dir(dir)
             && sender
                 .send_to(
                     &[if toggle { TOGGLE } else { SHOW }],
@@ -106,7 +124,16 @@ fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
 // independent of the length of Application Support and portable profile paths.
 #[cfg(target_os = "macos")]
 fn ipc_dir(_: &Path) -> PathBuf {
-    PathBuf::from("/tmp").join(format!("dittors-{}", rustix::process::geteuid().as_raw()))
+    let shared =
+        PathBuf::from("/tmp").join(format!("dittors-{}", rustix::process::geteuid().as_raw()));
+    // Fall back to the per-user macOS TMPDIR if /tmp/dittors-<uid> is squatted by another user.
+    if shared
+        .symlink_metadata()
+        .is_ok_and(|m| !is_private_meta(&m))
+    {
+        return env::temp_dir().join("dittors-ipc");
+    }
+    shared
 }
 
 #[cfg(target_os = "linux")]
@@ -146,7 +173,7 @@ pub fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<Instance
     let directory = directory.canonicalize()?;
     let hash = blake3::hash(directory.as_os_str().as_bytes()).to_hex();
     let name = format!("dittors-{}.sock", &hash[..32]);
-    let mut lock = lock_file(&directory)?;
+    let mut lock = lock_file(&directory, true)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -161,7 +188,7 @@ pub fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<Instance
         None
     };
     let parent = runtime_dir(&directory, runtime)?;
-    let dir = File::open(&parent)?;
+    let dir = open_private_dir(&parent)?;
     let path = endpoint(&dir, &parent, &name);
     remove_socket(&path)?;
     let socket = UnixDatagram::bind(&path)?;
@@ -197,6 +224,7 @@ impl Instance {
             return Err(crate::Error::Busy);
         }
         let socket = self.socket.try_clone()?;
+        socket.set_nonblocking(true)?;
         // Closing a private stream wakes poll even if the socket path has been unlinked.
         let (stop, cancelled) = UnixStream::pair()?;
         let thread = thread::Builder::new()
@@ -215,14 +243,22 @@ impl Instance {
                                 && fds[0].revents().contains(PollFlags::IN) => {}
                         _ => break,
                     }
-                    let Ok(n) = socket.recv(&mut data) else { break };
-                    let toggle = match &data[..n] {
-                        [SHOW] => false,
-                        [TOGGLE] => true,
-                        _ => continue,
-                    };
-                    if !send(toggle) {
-                        break;
+                    loop {
+                        match socket.recv(&mut data) {
+                            Ok(n) => {
+                                let toggle = match &data[..n] {
+                                    [SHOW] => false,
+                                    [TOGGLE] => true,
+                                    _ => continue,
+                                };
+                                if !send(toggle) {
+                                    return;
+                                }
+                            }
+                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                            Err(_) => return,
+                        }
                     }
                 }
             })?;
@@ -264,7 +300,7 @@ mod tests {
         );
         fs::hard_link(&path, profile.path().join(".dittors.lock"))?;
         assert_eq!(
-            lock_file(profile.path()).unwrap_err().kind(),
+            lock_file(profile.path(), true).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
         assert_eq!(fs::read(&path)?, b"keep");

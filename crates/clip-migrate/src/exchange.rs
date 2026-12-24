@@ -1,14 +1,15 @@
 //! JSONL v1. One group or clip per line. A format references a raw BLAKE3-named file
 //! in the adjacent .assets directory. The manifest is published last.
 use std::{
+    collections::HashSet,
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
 use clip_core::{
     formats,
-    model::{ClipFormat, ClipItem, GroupNode},
+    model::{ClipFormat, ClipItem, FormatKind, GroupNode, truncate_preview},
     policy::detect_sensitive,
     transform,
 };
@@ -83,6 +84,7 @@ pub fn export_jsonl(dir: &Path, path: &Path) -> Result<Progress> {
         .rand_bytes(0)
         .tempdir_in(parent)?;
     let mut p = Progress::default();
+    let mut written_assets: HashSet<blake3::Hash> = HashSet::new();
     visit_history(dir, MAX_ASSETS, |row| {
         let mut line = Line {
             version: Some(1),
@@ -118,10 +120,10 @@ pub fn export_jsonl(dir: &Path, path: &Path) -> Result<Progress> {
                     if total > MAX_ASSETS {
                         return Err(io::ErrorKind::FileTooLarge.into());
                     }
-                    let asset = blake3::hash(&f.data).to_hex().to_string();
-                    let target = staging.path().join(&asset);
-                    if !target.try_exists()? {
-                        File::create_new(target)?.write_all(&f.data)?;
+                    let hash = blake3::hash(&f.data);
+                    let asset = hash.to_hex().to_string();
+                    if written_assets.insert(hash) {
+                        File::create_new(staging.path().join(&asset))?.write_all(&f.data)?;
                         p.unique_bytes += f.data.len() as u64;
                     }
                     line.formats.push(Asset {
@@ -153,7 +155,7 @@ pub fn export_jsonl(dir: &Path, path: &Path) -> Result<Progress> {
 }
 
 impl Line {
-    fn record(self, line: i64, assets: &Path) -> Option<Record> {
+    fn record(self, line: i64, assets_root: Option<&Path>) -> Option<Record> {
         let id = self.id.unwrap_or(line);
         if id <= 0 || self.formats.len() > MAX_FORMATS {
             return None;
@@ -175,20 +177,17 @@ impl Line {
                 return None;
             }
             let clip = ClipItem::text(&text);
+            item.primary_kind = FormatKind::Text;
             item.formats = clip.formats;
             item.preview_text = clip.preview_text;
             if item.created_at_ms == 0 {
                 item.created_at_ms = clip.created_at_ms;
                 item.last_used_at_ms = clip.last_used_at_ms;
+            } else if item.last_used_at_ms == 0 {
+                item.last_used_at_ms = item.created_at_ms;
             }
         } else {
-            // Reject symlinks and junctions even if they resolve to another valid asset.
-            let root = assets.canonicalize().ok()?;
-            if root.parent()? != assets.parent()?.canonicalize().ok()?
-                || root.file_name()? != assets.file_name()?
-            {
-                return None;
-            }
+            let root = assets_root?;
             let mut remaining = MAX_ASSETS;
             for f in self.formats {
                 if let Some(id) = f.win_format_id
@@ -199,11 +198,12 @@ impl Line {
                 }
                 let hash = blake3::Hash::from_hex(&f.asset).ok()?;
                 let path = root.join(hash.to_hex().as_str());
-                if !path.symlink_metadata().ok()?.is_file() || path.canonicalize().ok()? != path {
+                let meta = path.symlink_metadata().ok()?;
+                if !meta.is_file() || meta.len() > remaining {
                     return None;
                 }
-                let mut data = Vec::new();
-                File::open(path)
+                let mut data = Vec::with_capacity(meta.len() as usize);
+                File::open(&path)
                     .ok()?
                     .take(remaining + 1)
                     .read_to_end(&mut data)
@@ -222,7 +222,7 @@ impl Line {
             if item.preview_text.is_empty()
                 && let Ok(text) = transform::plain_text(&item)
             {
-                item.preview_text = text.chars().take(clip_core::model::PREVIEW_CHARS).collect();
+                item.preview_text = truncate_preview(&text).to_owned();
             }
         }
         // Groups are referenced by ID. Clip IDs are informational and may be absent.
@@ -230,34 +230,45 @@ impl Line {
     }
 }
 
+fn validated_assets_root(assets: &Path) -> Option<PathBuf> {
+    // Reject symlinks and junctions once per import rather than per clip.
+    if assets.symlink_metadata().ok()?.file_type().is_symlink() {
+        return None;
+    }
+    let root = assets.canonicalize().ok()?;
+    let parent = assets.parent()?.canonicalize().ok()?;
+    if root.parent()? != parent {
+        return None;
+    }
+    let same_name = if cfg!(any(windows, target_os = "macos")) {
+        root.file_name()?
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&assets.file_name()?.to_string_lossy())
+    } else {
+        root.file_name()? == assets.file_name()?
+    };
+    same_name.then_some(root)
+}
+
 pub(super) fn read(path: &Path, emit: &mut dyn FnMut(Record) -> Result<bool>) -> Result<()> {
-    let assets = assets(&std::path::absolute(path)?);
+    let assets_root = validated_assets_root(&assets(&std::path::absolute(path)?));
     let mut reader = BufReader::new(File::open(path)?);
     let mut buf = Vec::new();
     let mut index = 0;
     let mut clips = false;
-    loop {
-        buf.clear();
-        let n = reader
-            .by_ref()
-            .take(MAX_LINE + 1)
-            .read_until(b'\n', &mut buf)?;
-        if n == 0 {
-            break;
-        }
+    while let Some(fits) = crate::intake::read_bounded_line(&mut reader, &mut buf, MAX_LINE)? {
         index += 1;
         let mut record = Record::Skipped;
-        if n as u64 > MAX_LINE {
-            if !buf.ends_with(b"\n") {
-                reader.skip_until(b'\n')?;
-            }
-        } else if crate::intake::bounded_json(&buf)
+        if fits
+            && crate::intake::bounded_json(&buf)
             && let Ok(line) = serde_json::from_slice::<Line>(&buf)
         {
             if line.version.is_some_and(|v| v != 1) || (clips && line.group.is_some()) {
                 return Err(ImportError::Schema("DittoRs JSONL v1"));
             }
-            record = line.record(index, &assets).unwrap_or(Record::Skipped);
+            record = line
+                .record(index, assets_root.as_deref())
+                .unwrap_or(Record::Skipped);
         }
         clips |= matches!(record, Record::Clip(..));
         if !emit(record)? {

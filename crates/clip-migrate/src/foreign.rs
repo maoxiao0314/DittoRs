@@ -9,9 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     ImportError::{InvalidPayload, Schema},
     ImportKind, Result,
+    intake::MAX_IMPORT_BYTES as MAX,
 };
-
-const MAX: usize = 25 * 1024 * 1024;
 
 clip_core::messages! {
     eco_schema => "Expected EcoPaste 1.1/2.x clipboard_items", "需要 EcoPaste 1.1/2.x 的 clipboard_items 表";
@@ -36,7 +35,8 @@ pub(super) fn read(
         (
             eco_schema(),
             "SELECT kind,content,sub_kind,search_text,is_favorite,is_pinned,
-            note,source_app_id,created_at,updated_at FROM clipboard_items WHERE rowid=? AND is_sensitive=0",
+            note,source_app_id,created_at,updated_at FROM clipboard_items WHERE rowid=? AND is_sensitive=0"
+                .to_owned(),
         )
     } else {
         let version: String = db
@@ -46,21 +46,23 @@ pub(super) fn read(
                 |r| r.get(0),
             )
             .map_err(|_| Schema(cbx_schema()))?;
-        let sql = match version.as_str() {
-            "1" => "SELECT kind,id,ocr_text,alias,meta_json,source_app_id,is_pinned,created_at,updated_at,
-                NULL,0,payload_inline,blob_ref FROM clip_items WHERE id=?",
-            "2" => "SELECT kind,id,ocr_text,alias,meta_json,source_app_id,is_pinned,created_at,updated_at,
-                pin_order,paste_count,payload_inline,blob_ref FROM clip_items WHERE id=?",
-            "3" => "SELECT kind,id,ocr_text,alias,meta_json,source_app_id,is_pinned,created_at,updated_at,
-                pin_order,paste_count,
+        const CBX_HEAD: &str = "SELECT kind,id,ocr_text,alias,meta_json,source_app_id,is_pinned,created_at,updated_at,";
+        let tail = match version.as_str() {
+            "1" => "NULL,0,payload_inline,blob_ref FROM clip_items WHERE id=?",
+            "2" => "pin_order,paste_count,payload_inline,blob_ref FROM clip_items WHERE id=?",
+            "3" => {
+                "pin_order,paste_count,
                 CASE WHEN NOT canonical THEN payload_inline END,
                 CASE WHEN NOT canonical THEN blob_ref END
                 FROM (SELECT *, EXISTS(SELECT 1 FROM item_formats WHERE item_id=clip_items.id AND tier='canonical') AS canonical
-                    FROM clip_items WHERE id=? AND lifecycle_state='active' AND deleted_at IS NULL)",
-            "4" => "SELECT kind,id,ocr_text,alias,meta_json,source_app_id,is_pinned,created_at,updated_at,
-                pin_order,paste_count,NULL,NULL FROM clip_items WHERE id=? AND lifecycle_state='active' AND deleted_at IS NULL",
+                    FROM clip_items WHERE id=? AND lifecycle_state='active' AND deleted_at IS NULL)"
+            }
+            "4" => {
+                "pin_order,paste_count,NULL,NULL FROM clip_items WHERE id=? AND lifecycle_state='active' AND deleted_at IS NULL"
+            }
             _ => return Err(Schema(cbx_schema())),
         };
+        let sql = format!("{CBX_HEAD}{tail}");
         if matches!(version.as_str(), "3" | "4") {
             db.prepare(FORMATS).map_err(|_| Schema(cbx_schema()))?;
         }
@@ -74,7 +76,7 @@ pub(super) fn read(
         "SELECT id FROM clip_items ORDER BY updated_at DESC,id DESC"
     };
     let mut keys = db.prepare(keys).map_err(|_| Schema(schema))?;
-    let mut fetch = db.prepare(sql).map_err(|_| Schema(schema))?;
+    let mut fetch = db.prepare(&sql).map_err(|_| Schema(schema))?;
     let mut ids = keys.query([])?;
     while let Some(row) = ids.next()? {
         let result = (|| {
@@ -110,12 +112,16 @@ fn ecopaste(row: &Row<'_>, dir: &Path) -> Result<ClipItem> {
         "text" => match row.get::<_, Option<String>>(2)?.as_deref() {
             Some(sub @ ("html" | "rtf")) => {
                 let plain = row.get::<_, Option<String>>(3)?;
-                let mut item = ClipItem::text(
-                    plain
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(content),
-                );
+                let chosen = match plain.as_deref() {
+                    Some(s) if !s.is_empty() => {
+                        if s.contains('\0') {
+                            return Err(InvalidPayload);
+                        }
+                        s
+                    }
+                    _ => content,
+                };
+                let mut item = ClipItem::text(chosen);
                 rich(&mut item, sub, content.as_bytes());
                 item
             }
@@ -160,12 +166,20 @@ const FORMATS: &str = "SELECT format_name,inline_data,blob_hash FROM item_format
     ('text/plain','text/html','text/rtf','image/png','text/uri-list') ORDER BY id";
 
 fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Meta {
+        masked_preview: Option<serde_json::Value>,
+    }
     let metadata = row.get_ref(4)?.as_str().map_err(|_| InvalidPayload)?;
-    if metadata.len() > 1024 * 1024 {
+    if metadata.len() > 1024 * 1024 || !crate::intake::bounded_json(metadata.as_bytes()) {
         return Err(InvalidPayload);
     }
-    let meta: serde_json::Value = serde_json::from_str(metadata).map_err(|_| InvalidPayload)?;
-    if meta.get("masked_preview").is_some_and(|v| v != false) {
+    let meta: Meta = serde_json::from_str(metadata).map_err(|_| InvalidPayload)?;
+    if meta
+        .masked_preview
+        .is_some_and(|v| !v.is_null() && v != false)
+    {
         return Err(InvalidPayload);
     }
     let kind = row.get::<_, String>(0)?;
@@ -208,14 +222,14 @@ fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
         }
         item
     };
-    item.ocr_text = row.get(2)?;
+    item.ocr_text = row.get::<_, Option<String>>(2)?.unwrap_or_default();
     item.quick_paste_key = row.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty());
     item.source_app = row.get(5)?;
     let order: Option<i64> = row.get(9)?;
     // ClipboardX stores favorites in is_pinned. Only a pin slot changes list order.
     item.dont_auto_delete = row.get(6)?;
     item.is_sticky = order.is_some();
-    item.sticky_order = -(order.unwrap_or_default() as f64);
+    item.sticky_order = order.map_or(0.0, |o| if o == 0 { 0.0 } else { -(o as f64) });
     item.created_at_ms = row.get(7)?;
     item.last_used_at_ms = row.get(8)?;
     item.paste_count = row.get(10)?;
@@ -235,13 +249,15 @@ fn legacy(kind: &str, data: &[u8]) -> Result<ClipItem> {
         "image" => picture(data.to_vec()),
         "files" => {
             let raw = text(data)?;
-            if raw.matches(',').take(65_536).count() >= 65_536 {
-                return Err(InvalidPayload);
+            if raw.trim_start().starts_with('[') {
+                if raw.matches(',').take(65_536).count() >= 65_536 {
+                    return Err(InvalidPayload);
+                }
+                if let Ok(paths) = serde_json::from_str::<Vec<String>>(raw) {
+                    return files_iter(paths.iter().map(String::as_str));
+                }
             }
-            match serde_json::from_str::<Vec<String>>(raw) {
-                Ok(paths) => files(&paths.join("\n")),
-                Err(_) => files(raw),
-            }
+            files(raw)
         }
         "rich_text" => {
             #[derive(serde::Deserialize)]
@@ -279,31 +295,35 @@ pub(super) fn rich(item: &mut ClipItem, sub: &str, data: &[u8]) {
 }
 
 fn html_format(fragment: &[u8]) -> Vec<u8> {
+    use std::io::Write;
     const START: &[u8] = b"<html><body><!--StartFragment-->";
     const END: &[u8] = b"<!--EndFragment--></body></html>";
-    let header = |start: usize| {
-        let left = start + START.len();
-        let right = left + fragment.len();
-        let end = right + END.len();
-        format!(
-            "Version:1.0\r\nStartHTML:{start:010}\r\nEndHTML:{end:010}\r\nStartFragment:{left:010}\r\nEndFragment:{right:010}\r\n"
-        )
-    };
-    [
-        header(header(0).len()).as_bytes(),
-        START,
-        fragment,
-        END,
-        &[0],
-    ]
-    .concat()
+    // Fixed-width 10-digit offsets make the header length a compile-time constant (105 bytes).
+    const HEADER_LEN: usize = 105;
+    let left = HEADER_LEN + START.len();
+    let right = left + fragment.len();
+    let end = right + END.len();
+    let mut out = Vec::with_capacity(end + 1);
+    let _ = write!(
+        out,
+        "Version:1.0\r\nStartHTML:{HEADER_LEN:010}\r\nEndHTML:{end:010}\r\nStartFragment:{left:010}\r\nEndFragment:{right:010}\r\n"
+    );
+    out.extend_from_slice(START);
+    out.extend_from_slice(fragment);
+    out.extend_from_slice(END);
+    out.push(0);
+    out
 }
 
 fn files(paths: &str) -> Result<ClipItem> {
+    files_iter(paths.lines())
+}
+
+fn files_iter<'a>(paths: impl Iterator<Item = &'a str>) -> Result<ClipItem> {
     let mut data = vec![0u8; 20];
     data[0] = 20;
     data[16] = 1;
-    for (index, path) in paths.lines().filter(|s| !s.is_empty()).enumerate() {
+    for (index, path) in paths.filter(|s| !s.is_empty()).enumerate() {
         if index >= 65_536 || path.len() > 128 * 1024 || path.contains('\0') {
             return Err(InvalidPayload);
         }
@@ -343,10 +363,13 @@ pub(super) fn validate_picture(bytes: &[u8]) -> Result<(&'static str, u32, u32)>
             "PNG",
             Box::new(PngDecoder::with_limits(input, limits.clone()).map_err(|_| InvalidPayload)?),
         ),
-        ImageFormat::WebP => (
-            "WebP",
-            Box::new(WebPDecoder::new(input).map_err(|_| InvalidPayload)?),
-        ),
+        ImageFormat::WebP => {
+            let mut decoder = WebPDecoder::new(input).map_err(|_| InvalidPayload)?;
+            decoder
+                .set_limits(limits.clone())
+                .map_err(|_| InvalidPayload)?;
+            ("WebP", Box::new(decoder))
+        }
         _ => return Err(InvalidPayload),
     };
     let (width, height) = decoder.dimensions();
@@ -400,7 +423,11 @@ fn asset(root: &Path, folder: &str, digest: &str, ext: &str) -> Result<Vec<u8>> 
     if !path.starts_with(root) || !path.is_file() {
         return Err(InvalidPayload);
     }
-    let mut data = Vec::new();
+    let meta = fs::symlink_metadata(&path).map_err(|_| InvalidPayload)?;
+    if !meta.is_file() || meta.len() > MAX as u64 {
+        return Err(InvalidPayload);
+    }
+    let mut data = Vec::with_capacity(meta.len() as usize);
     fs::File::open(path)
         .and_then(|file| file.take(MAX as u64 + 1).read_to_end(&mut data))
         .map_err(|_| InvalidPayload)?;
@@ -418,14 +445,17 @@ fn blob(dir: &Path, hash: &str) -> Result<Vec<u8>> {
             .enumerate()
             .all(|(i, &byte)| u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16) == Ok(byte))
     };
+    // Check CXPZ first so compressed blobs only pay one SHA-256 pass instead of two.
+    if let Some(frame) = raw.strip_prefix(b"CXPZ")
+        && let Ok(decoded) = expand(frame)
+        && matches(&decoded)
+    {
+        return Ok(decoded);
+    }
     if matches(&raw) {
         return Ok(raw);
     }
-    let decoded = expand(raw.strip_prefix(b"CXPZ").ok_or(InvalidPayload)?)?;
-    if !matches(&decoded) {
-        return Err(InvalidPayload);
-    }
-    Ok(decoded)
+    Err(InvalidPayload)
 }
 
 // ClipboardX CXPZ stores a little-endian output length followed by tagged

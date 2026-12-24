@@ -33,8 +33,13 @@ fn skip(input: &mut dyn Read, n: usize) -> Result<()> {
 }
 
 fn bytes(input: &mut dyn Read, n: usize) -> Result<Vec<u8>> {
-    let mut data = vec![0; n];
-    input.read_exact(&mut data)?;
+    // Grow incrementally so a truncated stream with a huge declared length never
+    // forces a multi-MiB zeroed allocation upfront.
+    let mut data = Vec::with_capacity(n.min(64 * 1024));
+    let read = input.take(n as u64).read_to_end(&mut data)?;
+    if read != n {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
     Ok(data)
 }
 
@@ -284,18 +289,43 @@ fn record(input: &mut dyn Read) -> Result<Option<ClipItem>> {
 fn inflate(data: &[u8], budget: usize) -> Option<Vec<u8>> {
     let (size, encoded) = data.split_first_chunk::<4>()?;
     let size = u32::from_be_bytes(*size) as usize;
-    if size > budget || size == 0 {
+    if size > budget {
         return None;
     }
-    let mut decoded = vec![0; size];
+    // qCompress(QByteArray()) encodes empty arrays as 4 zero bytes with no zlib tail.
+    if size == 0 {
+        return encoded.is_empty().then(Vec::new);
+    }
+    // Decompress incrementally so an untrusted header cannot force an upfront
+    // multi-MiB allocation before zlib verifies the input stream.
+    let mut decoded = Vec::with_capacity(size.min(64 * 1024));
     let mut zlib = Decompress::new(true);
-    let status = zlib
-        .decompress(encoded, &mut decoded, FlushDecompress::Finish)
-        .ok()?;
-    (status == Status::StreamEnd
-        && zlib.total_out() == size as u64
-        && zlib.total_in() == encoded.len() as u64)
-        .then_some(decoded)
+    let mut buf = [0u8; 16 * 1024];
+    let mut in_pos = 0usize;
+    loop {
+        let before_in = zlib.total_in();
+        let before_out = zlib.total_out();
+        let status = zlib
+            .decompress(&encoded[in_pos..], &mut buf, FlushDecompress::None)
+            .ok()?;
+        let produced = (zlib.total_out() - before_out) as usize;
+        let consumed = (zlib.total_in() - before_in) as usize;
+        in_pos += consumed;
+        if decoded.len().checked_add(produced)? > size {
+            return None;
+        }
+        decoded.extend_from_slice(&buf[..produced]);
+        match status {
+            Status::StreamEnd => {
+                return (decoded.len() == size && in_pos == encoded.len()).then_some(decoded);
+            }
+            Status::Ok | Status::BufError => {
+                if produced == 0 && consumed == 0 {
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 fn expand(mime: &str) -> Option<String> {

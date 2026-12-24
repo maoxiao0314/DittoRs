@@ -116,6 +116,16 @@ enum ImportCommand {
 }
 
 impl ImportCommand {
+    fn out(&self) -> Option<&Path> {
+        match self {
+            Self::Ditto(a)
+            | Self::Jsonl(a)
+            | Self::CopyQ(a)
+            | Self::EcoPaste(a)
+            | Self::ClipboardX(a) => a.out.as_deref(),
+        }
+    }
+
     fn run(self, root: &Path) -> Result<(), Box<dyn Error>> {
         let (kind, args) = match self {
             Self::Ditto(args) => (ImportKind::Ditto, args),
@@ -160,7 +170,14 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
-    let root = match cli.data_dir.or_else(profile::configured_root) {
+    let explicit_out = match &cli.command {
+        Command::Import(cmd) => cmd.out().map(Path::to_path_buf),
+        _ => None,
+    };
+    let root = match explicit_out
+        .or(cli.data_dir)
+        .or_else(profile::configured_root)
+    {
         Some(dir) => dir,
         None if matches!(cli.command, Command::Bench { .. }) => ".dittors".into(),
         None => profile::default_root()?,
@@ -248,8 +265,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             )?;
             for hit in hits {
                 // A clipboard preview is untrusted terminal input. Keep each hit on one line.
-                let preview = hit.preview_text.replace(char::is_control, " ");
-                writeln!(out, "{}\t{preview}", hit.id)?;
+                if hit.preview_text.chars().any(char::is_control) {
+                    let preview = hit.preview_text.replace(char::is_control, " ");
+                    writeln!(out, "{}\t{preview}", hit.id)?;
+                } else {
+                    writeln!(out, "{}\t{}", hit.id, hit.preview_text)?;
+                }
             }
         }
         Command::Stats => {

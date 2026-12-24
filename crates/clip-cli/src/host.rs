@@ -46,9 +46,17 @@ impl Options {
             Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         };
         if let Some(hotkey) = self.hotkey {
-            config.hotkey = hotkey;
+            config.with_hotkey_override(hotkey)?;
         }
         Ok(config)
+    }
+}
+
+fn sanitize(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        std::borrow::Cow::Owned(text.replace(char::is_control, " "))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }
 
@@ -185,22 +193,28 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
     )?;
     if caps.foreground_app_detection && available {
         match Target::snapshot() {
-            Ok(target) => {
-                let rect = target.placement(640, 480)?;
-                let rule = config.rule(target.app());
-                writeln!(
-                    io::stdout(),
-                    "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
-                    target.app(),
-                    target.pid(),
-                    rect.x,
-                    rect.y,
-                    rect.width,
-                    rect.height,
-                    rule.keys,
-                    rule.delay_ms
-                )?;
-            }
+            Ok(target) => match target
+                .placement(Config::DEFAULT_SIZE.0 as i32, Config::DEFAULT_SIZE.1 as i32)
+            {
+                Ok(rect) => {
+                    let rule = config.rule(target.app());
+                    writeln!(
+                        io::stdout(),
+                        "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
+                        sanitize(target.app()),
+                        target.pid(),
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                        rule.keys,
+                        rule.delay_ms
+                    )?;
+                }
+                Err(error) => {
+                    let _ = writeln!(io::stderr(), "foreground_placement_unavailable={error}");
+                }
+            },
             Err(error) => {
                 let _ = writeln!(io::stderr(), "foreground_unavailable={error}");
             }
@@ -296,14 +310,21 @@ pub fn watch(
                 writeln!(io::stdout(), "ignored reason={reason}")?;
             }
             Event::Hotkey(target) => {
-                let placement = target.placement(640, 480)?;
-                writeln!(
-                    io::stdout(),
-                    "hotkey app={} anchor={},{}",
-                    target.app(),
-                    placement.x,
-                    placement.y
-                )?;
+                match target.placement(Config::DEFAULT_SIZE.0 as i32, Config::DEFAULT_SIZE.1 as i32)
+                {
+                    Ok(placement) => {
+                        writeln!(
+                            io::stdout(),
+                            "hotkey app={} anchor={},{}",
+                            sanitize(target.app()),
+                            placement.x,
+                            placement.y
+                        )?;
+                    }
+                    Err(error) => {
+                        let _ = writeln!(io::stderr(), "hotkey_placement_unavailable={error}");
+                    }
+                }
                 if let Some((sequence, item)) = last.take() {
                     let mode = if action == Action::Copy {
                         PasteMode::CopyOnly

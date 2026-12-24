@@ -3,19 +3,18 @@ mod qt;
 
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::{BufReader, Read},
     path::Path,
 };
 
 use clip_core::{
     formats,
-    model::{ClipFormat, ClipItem},
+    model::{ClipFormat, ClipItem, FormatKind},
 };
 use serde_json::Value;
 
-use crate::{ImportError, Result};
+use crate::{ImportError, Result, intake::MAX_IMPORT_BYTES as LIMIT};
 
-const LIMIT: usize = 25 * 1024 * 1024;
 type Emit<'a> = dyn FnMut(Option<ClipItem>) -> Result<bool> + 'a;
 
 pub(super) fn read(files: &[std::path::PathBuf], emit: &mut Emit<'_>) -> Result<()> {
@@ -68,10 +67,11 @@ fn read_file(path: &Path, emit: &mut Emit<'_>) -> Result<bool> {
         "dat" => qt::tab(&mut input, emit),
         "cpq" => qt::archive(&mut input, emit),
         "json" => {
-            if input.get_ref().metadata()?.len() > LIMIT as u64 {
+            let len = input.get_ref().metadata()?.len();
+            if len > LIMIT as u64 {
                 return Err(ImportError::InvalidPayload);
             }
-            let mut bytes = Vec::new();
+            let mut bytes = Vec::with_capacity(len as usize);
             input.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
             let mut root = json(&bytes).ok_or(ImportError::InvalidPayload)?;
             drop(bytes);
@@ -91,20 +91,10 @@ fn read_file(path: &Path, emit: &mut Emit<'_>) -> Result<bool> {
         }
         ext @ ("txt" | "jsonl") => {
             let mut line = Vec::new();
-            loop {
-                line.clear();
-                if input
-                    .by_ref()
-                    .take(LIMIT as u64 + 1)
-                    .read_until(b'\n', &mut line)?
-                    == 0
-                {
-                    return Ok(true);
-                }
-                let item = if line.len() > LIMIT {
-                    if !line.ends_with(b"\n") {
-                        input.skip_until(b'\n')?;
-                    }
+            while let Some(fits) =
+                crate::intake::read_bounded_line(&mut input, &mut line, LIMIT as u64)?
+            {
+                let item = if !fits {
                     None
                 } else if ext == "jsonl" {
                     json(&line).and_then(json_item)
@@ -112,13 +102,15 @@ fn read_file(path: &Path, emit: &mut Emit<'_>) -> Result<bool> {
                     std::str::from_utf8(&line)
                         .ok()
                         .map(|s| s.trim_end_matches(['\r', '\n']))
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| !s.is_empty() && !s.contains('\0'))
                         .map(ClipItem::text)
+                        .filter(|c| c.formats[0].data.len() <= LIMIT)
                 };
                 if !emit(item)? {
                     return Ok(false);
                 }
             }
+            Ok(true)
         }
         _ => Err(ImportError::Schema("CopyQ (.cpq/.dat/.json/.jsonl/.txt)")),
     }
@@ -152,9 +144,26 @@ fn json_item(value: Value) -> Option<ClipItem> {
     item(fields)
 }
 
+fn is_utf8_plain(name: &str) -> bool {
+    let Some((_, params)) = name.split_once(';') else {
+        return true;
+    };
+    params.split(';').all(|part| {
+        part.split_once('=').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("charset")
+                && v.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+        })
+    })
+}
+
 fn item(fields: Vec<(String, Vec<u8>)>) -> Option<ClipItem> {
-    let mut clip = ClipItem::text("");
-    clip.formats.clear();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut clip = ClipItem {
+        primary_kind: FormatKind::Custom,
+        created_at_ms: now,
+        last_used_at_ms: now,
+        ..ClipItem::default()
+    };
     for (name, data) in fields {
         if !name.contains('/') || name.contains('\0') || name.starts_with("FILE:") {
             return None;
@@ -167,11 +176,16 @@ fn item(fields: Vec<(String, Vec<u8>)>) -> Option<ClipItem> {
                 clip.source_title = Some(String::from_utf8(data).ok()?)
             }
             _ if mime.starts_with("application/x-copyq-") || data.is_empty() => continue,
-            "text/plain"
-                if !name.contains(';') || name.eq_ignore_ascii_case("text/plain;charset=utf-8") =>
-            {
-                let text = ClipItem::text(std::str::from_utf8(&data).ok()?);
+            "text/plain" if is_utf8_plain(&name) => {
+                let raw = std::str::from_utf8(&data).ok()?;
+                if raw.contains('\0') {
+                    return None;
+                }
                 if clip.preview_text.is_empty() {
+                    let text = ClipItem::text(raw);
+                    if clip.primary_kind == FormatKind::Custom {
+                        clip.primary_kind = FormatKind::Text;
+                    }
                     clip.preview_text = text.preview_text;
                     clip.formats.extend(text.formats);
                 }
