@@ -1,16 +1,30 @@
 # Changelog
 
-## Unreleased
+## v0.6.1 · Smaller profiles, faster filtered search and safer paste
 
-- The latest-text shortcut waits for accepted captures and refuses to paste an older clip when a read is pending or the new capture failed. Revoking capture removes newly published, unreferenced files.
-- The queue drops obsolete versions with a notice and retains entries on temporary failures. Releasing a drag during loading cancels that drag without interrupting another shortcut.
-- Retrying a Ditto import can repair missing or truncated Unicode payloads from older profiles, including short text now stored inline on new imports.
-- After jumping to the end of a search, paste and queue commands wait for the intended clips. Pinning or editing during that jump can no longer affect the previous row.
-- Short alias counts can use the existing alias index. History pages and counts remain available during attachment cleanup.
-- New Ditto imports store short Unicode text inline when the original bytes can be reproduced exactly. Search can match both the title and the body. Import handles legacy tables with a column named `rowid`.
-- Large histories spend less time refreshing custom shortcuts, checking retention limits and applying filters to common search phrases. Privacy checks process long multilingual text faster.
-- Preview skips cancelled work and keeps the original JSON when indentation would exceed the preview limit. Per-app delay rules can be reset to follow the global setting.
-- Preview and paste reject ambiguous inline and file-backed data. Backup and export check payload sizes before accepting a profile.
+**Windows 10 22H2 and Windows 11 · x64 and ARM64** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/README.md) · [中文使用说明](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/README_zh.md)
+
+Exit DittoRs from the tray before upgrading. Back up your profile before opening it with the new version. Existing attachments remain readable. The largest storage savings apply to new imports.
+
+### Performance
+
+- In [Windows Sandbox measurements](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/docs/BENCHMARKS.md), the x64 candidate unpacked to 28.58 MiB, down from 43.81 MiB. The same 10,000 imported clips used 3.28 MiB, down from 10.30 MiB. Short Unicode text can now stay in SQLite when the original format can be reconstructed exactly.
+- The clipboard listener and database start alongside graphics initialization. Median time to Windows input idle fell from 2,247 to 496 ms. The hidden window was ready at 1,220 ms. Opening during startup can still take longer than opening after idle.
+- History shows the first results while it counts the remaining matches. On 100,000 clips, three selected app, type and alias queries ran 4–24× faster than the first optimization snapshot. In a separate CLI test, importing 10,000 Ditto text clips took 0.69 s instead of 1.75 s.
+- Preview skips cancelled work, bounds JSON formatting and uses lighter syntax highlighting. History remains readable during attachment cleanup. Per-app delay rules can again inherit the global setting.
+
+### Fixes
+
+- The latest-text shortcut waits for accepted captures and refuses to paste an older clip if the new read or write fails.
+- Revoking a capture cleans up new files without removing shared attachments.
+- Retrying a Ditto import repairs missing or truncated Unicode attachments from older profiles. The importer also handles legacy tables with a column named `rowid`.
+- Releasing a drag before loading finishes cancels that drag without interrupting an unrelated shortcut.
+- The paste queue drops obsolete versions with a notice and keeps the current entry on temporary errors. After a jump to the end of a search, paste and queue actions wait for the intended selection.
+- Preview and paste reject conflicting inline and file-backed contents. Backup and export check payload sizes before accepting a profile.
+
+### Download verification
+
+The [privacy guide](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/PRIVACY.md) and [verification instructions](https://github.com/maoxiao0314/DittoRs/blob/v0.6.1/docs/SIGNING.md) clarify what stays local and how to check downloads. The installers and executables are unsigned. Verify the SHA-256 hashes and GitHub build attestations for both installers, both ZIPs and `SHA256SUMS.txt`.
 
 ## v0.6.0 · Windows ARM64, portable history and smaller builds
 

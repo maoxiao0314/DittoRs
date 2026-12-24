@@ -1051,7 +1051,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clip-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "clip-core",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "clip-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "clip-core",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "clip-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "jiff 1.1.1",
  "percent-encoding",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "clip-migrate"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "blake3",
  "clip-core",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "clip-store"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "clip-win32"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "blake3",
  "clip-core",

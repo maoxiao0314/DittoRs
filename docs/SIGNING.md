@@ -5,7 +5,7 @@ The Windows installers and executables currently have no Authenticode signature.
 Download the package and `SHA256SUMS.txt` from the same [release](https://github.com/maoxiao0314/DittoRs/releases). In PowerShell, replace the example filename with your download. Compare the SHA-256 hash with the line for that exact filename, then verify both files with the GitHub CLI.
 
 ```powershell
-$package = 'DittoRs-0.6.0-windows-x64.msi'
+$package = 'DittoRs-0.6.1-windows-x64.msi'
 Get-FileHash -Algorithm SHA256 -LiteralPath $package
 Get-Content -LiteralPath .\SHA256SUMS.txt
 
