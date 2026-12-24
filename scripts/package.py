@@ -16,6 +16,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def write_checksum(artifact: Path) -> bytes:
+    with artifact.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    line = f"{digest}  {artifact.name}\n".encode("ascii")
+    artifact.with_name(f"{artifact.name}.sha256").write_bytes(line)
+    print(digest, artifact.name)
+    return line
+
+
 def stage_markdown(path: str, stage: Path, files: tuple[str, ...], repo: str, tag: str) -> None:
     def rewrite(match: re.Match[str]) -> str:
         prefix, link = match.groups()
@@ -121,15 +130,7 @@ def main() -> None:
                 check=True,
             )
             artifacts.append(msi)
-        sums = []
-        for artifact in artifacts:
-            with artifact.open("rb") as f:
-                digest = hashlib.file_digest(f, "sha256").hexdigest()
-            checksum = stage / f"{artifact.name}.sha256"
-            line = f"{digest}  {artifact.name}\n".encode("ascii")
-            checksum.write_bytes(line)
-            sums.append(line)
-            print(digest, artifact.name)
+        sums = [write_checksum(artifact) for artifact in artifacts]
         manifest = stage / "SHA256SUMS.txt"
         manifest.write_bytes(b"".join(sums))
         for artifact in artifacts:

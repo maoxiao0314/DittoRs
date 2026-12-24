@@ -1,13 +1,16 @@
 """Exercise the release contract without using a working profile or shipping real binaries."""
 
+import configparser
 import hashlib
 import json
 import os
+import platform
 import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -69,11 +72,30 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(icon.get("SourceFile"), "assets/dittors.ico")
         self.assertEqual((ROOT / icon.get("SourceFile")).read_bytes()[:4], b"\0\0\1\0")
 
+    def assert_document_links(self, path, source, result, shipped, tag):
+        prefix = f"https://github.com/maoxiao0314/DittoRs/blob/{tag}/"
+        for before, after in zip(links(source), links(result), strict=True):
+            with self.subTest(document=path, target=before):
+                url = urlsplit(before)
+                if url.scheme or url.netloc or not url.path:
+                    self.assertEqual(after, before)
+                    continue
+                target = posixpath.normpath(
+                    posixpath.join(posixpath.dirname(path), url.path)
+                )
+                if target in shipped:
+                    self.assertEqual(after, before)
+                else:
+                    self.assertTrue((ROOT / target).is_file())
+                    base = prefix
+                    if target.startswith("assets/screenshots/"):
+                        base = f"https://raw.githubusercontent.com/maoxiao0314/DittoRs/{tag}/"
+                    self.assertEqual(after, base + target + before[len(url.path):])
+
     def test_release_document_links_in_zip_and_installer(self):
         with (ROOT / "Cargo.toml").open("rb") as manifest:
             package = tomllib.load(manifest)["workspace"]["package"]
         tag = "v" + package["version"]
-        prefix = f"{package['repository']}/blob/{tag}/"
         installer = ET.parse(ROOT / "scripts/dittors.wxs")
         installed = {node.get("Source") for node in installer.findall(".//{*}File")}
         with tempfile.TemporaryDirectory() as directory:
@@ -94,24 +116,89 @@ class PackageTest(unittest.TestCase):
                         continue
                     source = (ROOT / path).read_text(encoding="utf-8")
                     result = archive.read("DittoRs/" + path).decode("utf-8")
-                    for before, after in zip(links(source), links(result), strict=True):
-                        with self.subTest(document=path, target=before):
-                            url = urlsplit(before)
-                            if url.scheme or url.netloc or not url.path:
-                                self.assertEqual(after, before)
-                                continue
-                            target = posixpath.normpath(
-                                posixpath.join(posixpath.dirname(path), url.path)
-                            )
-                            if target in installed:
-                                self.assertEqual(after, before)
-                                self.assertIn("DittoRs/" + target, archive.namelist())
-                            else:
-                                self.assertTrue((ROOT / target).is_file())
-                                base = prefix
-                                if target.startswith("assets/screenshots/"):
-                                    base = f"https://raw.githubusercontent.com/maoxiao0314/DittoRs/{tag}/"
-                                self.assertEqual(after, base + target + before[len(url.path):])
+                    self.assert_document_links(path, source, result, installed, tag)
+
+    def test_linux_launcher_matches_the_desktop_app(self):
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(ROOT / "assets/dittors.desktop", encoding="utf-8")
+        entry = desktop["Desktop Entry"]
+        self.assertEqual(entry["Type"], "Application")
+        self.assertEqual(entry["Name"], "DittoRs")
+        self.assertEqual(entry["Exec"], "dittors --toggle")
+        self.assertEqual(entry["Icon"], "dittors")
+        self.assertEqual(entry["StartupWMClass"], "dittors")
+        self.assertIn("Utility", entry["Categories"].split(";"))
+        self.assertTrue(entry["Comment"] and entry["Comment[zh_CN]"])
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and platform.machine() == "x86_64" and shutil.which("dpkg-shlibdeps"),
+        "Linux x86_64 with dpkg-dev required",
+    )
+    def test_linux_packages(self):
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        tag = f"v{version}"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / "dist"
+            script = [sys.executable, str(ROOT / "scripts/package_linux.py"), "--bin-dir", root,
+                      "--out", dist, "--tag"]
+            binaries = ("dittors", "dittors-cli")
+            for name in binaries:
+                shutil.copyfile("/bin/true", root / name)
+            (root / "history.db").touch()
+            (root / "config.toml").touch()
+            self.assertNotEqual(subprocess.run([*script, "v0.0.0"], capture_output=True).returncode, 0)
+            with (root / "dittors-cli").open("r+b") as exe:
+                exe.seek(18)
+                exe.write(b"\xb7\0")  # AArch64
+            result = subprocess.run([*script, tag], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Expected an x86_64 Linux ELF", result.stderr)
+            self.assertFalse(list(dist.iterdir()))
+            shutil.copyfile("/bin/true", root / "dittors-cli")
+            result = subprocess.run([*script, tag], check=True, capture_output=True)
+            self.assertIn(b"GLIBC_", result.stdout)
+            archive = dist / f"dittors-{tag}-x86_64-unknown-linux-gnu.tar.gz"
+            deb = dist / f"dittors_{version}_amd64.deb"
+            for item in (archive, deb):
+                digest = hashlib.sha256(item.read_bytes()).hexdigest()
+                self.assertEqual((dist / f"{item.name}.sha256").read_text(), f"{digest}  {item.name}\n")
+            control = subprocess.check_output(["dpkg-deb", "--field", deb], text=True)
+            self.assertIn(f"Version: {version}\n", control)
+            self.assertIn("Architecture: amd64\n", control)
+            self.assertRegex(control, r"Depends: libc6 \(>= [0-9.]+\)")
+            self.assertIn("libvulkan1 | libegl1", control)
+            installed = root / "installed"
+            subprocess.run(["dpkg-deb", "--extract", deb, installed], check=True)
+            docs = ("README.md", "README_zh.md", "LICENSE")
+            paths = {
+                **{name: f"usr/bin/{name}" for name in binaries},
+                **{name: f"usr/share/doc/dittors/{name}" for name in docs},
+                "dittors.desktop": "usr/share/applications/dittors.desktop",
+                "dittors.svg": "usr/share/icons/hicolor/scalable/apps/dittors.svg",
+            }
+            self.assertCountEqual(
+                (str(p.relative_to(installed)) for p in installed.rglob("*") if p.is_file()),
+                paths.values(),
+            )
+            with tarfile.open(archive) as tar:
+                self.assertCountEqual(tar.getnames(), [
+                    "DittoRs", "DittoRs/portable.flag", *(f"DittoRs/{name}" for name in paths)
+                ])
+                self.assertTrue(tar.getmember("DittoRs").isdir())
+                self.assertEqual(tar.extractfile("DittoRs/portable.flag").read(), b"")
+                for name, path in paths.items():
+                    member = tar.getmember(f"DittoRs/{name}")
+                    self.assertTrue(member.isfile())
+                    self.assertEqual((member.uid, member.gid), (0, 0))
+                    self.assertEqual(member.mode, 0o755 if name in binaries else 0o644)
+                    actual = installed / path
+                    self.assertEqual(actual.stat().st_mode & 0o777, member.mode)
+                    self.assertEqual(actual.read_bytes(), tar.extractfile(member).read())
+                    if name.endswith(".md"):
+                        self.assert_document_links(name, (ROOT / name).read_text(encoding="utf-8"),
+                                                   actual.read_text(encoding="utf-8"), docs, tag)
 
     def test_scoop_update_verifies_zip_and_checksums_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
