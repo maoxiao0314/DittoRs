@@ -260,6 +260,26 @@ fn bridge(
     Ok(())
 }
 
+fn schedule_prune(delay: Duration, ui: &Sender<Message>, cx: &AsyncApp) -> Task<()> {
+    let ui = ui.clone();
+    let wait = cx.background_executor().timer(delay);
+    cx.background_spawn(async move {
+        wait.await;
+        let _ = ui.try_send(Message::Prune);
+    })
+}
+
+fn cancel_operation(
+    operation: &mut Operation,
+    id: Option<i64>,
+    view: &Entity<QuickPasteWindow>,
+    cx: &mut AsyncApp,
+) {
+    if operation.cancel(id) {
+        view.update(cx, |v, cx| v.queue_finished(false, cx));
+    }
+}
+
 fn trim_after_idle(popup: Popup, jobs: &Sender<Job>, cx: &AsyncApp) -> Task<()> {
     let jobs = jobs.clone();
     cx.spawn(async move |cx| {
@@ -525,14 +545,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     let mut picking = false;
     let mut discovered = false;
     // Let the first search and hidden frame finish before the first retention sweep.
-    let mut cleanup = {
-        let ui = ui.clone();
-        let wait = cx.background_executor().timer(Duration::from_secs(2));
-        Some(cx.background_spawn(async move {
-            wait.await;
-            let _ = ui.try_send(Message::Prune);
-        }))
-    };
+    let mut cleanup = Some(schedule_prune(Duration::from_secs(2), &ui, cx));
     let _age_check = {
         let ui = ui.clone();
         cx.spawn(async move |cx| {
@@ -622,9 +635,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::SessionLocked) => {
                 media.invalidate();
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
-                if operation.cancel(None) {
-                    view.update(cx, |v, cx| v.queue_finished(false, cx));
-                }
+                cancel_operation(&mut operation, None, &view, cx);
                 if secrets.send(secrets::Command::Lock).is_err() {
                     break;
                 }
@@ -633,8 +644,8 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::CancelDrag => operation.cancel_drag(),
             Message::CancelSelection => {
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
-                if operation.selection() && operation.cancel(None) {
-                    view.update(cx, |v, cx| v.queue_finished(false, cx));
+                if operation.selection() {
+                    cancel_operation(&mut operation, None, &view, cx);
                 }
             }
             Message::Startup(change) => paths.startup(change, ui.clone(), cx),
@@ -690,9 +701,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::System(Event::Configured(revision, next)) => {
                 media.invalidate();
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
-                if operation.cancel(None) {
-                    view.update(cx, |v, cx| v.queue_finished(false, cx));
-                }
+                cancel_operation(&mut operation, None, &view, cx);
                 if next.preview != config.preview {
                     let _ = ui.try_send(Message::Preview(next.preview));
                 }
@@ -843,9 +852,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     copy_valid.store(false, std::sync::atomic::Ordering::Release);
                     daemon.invalidate_captures();
                     media.invalidate();
-                    if operation.cancel(None) {
-                        view.update(cx, |v, cx| v.queue_finished(false, cx));
-                    }
+                    cancel_operation(&mut operation, None, &view, cx);
                 }
                 if secrets.send(command).is_err() {
                     let _ = ui.try_send(Message::Error(Error::Stopped.to_string()));
@@ -989,13 +996,12 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 {
                     media.invalidate();
                     copy_valid.store(false, std::sync::atomic::Ordering::Release);
-                    if operation.cancel(if operation.resolving_latest() {
+                    let target_id = if operation.resolving_latest() {
                         None
                     } else {
                         id
-                    }) {
-                        view.update(cx, |v, cx| v.queue_finished(false, cx));
-                    }
+                    };
+                    cancel_operation(&mut operation, target_id, &view, cx);
                 }
             }
             Message::System(event @ (Event::Hotkey(_) | Event::Settings(_) | Event::Wake(_))) => {
@@ -1108,9 +1114,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     previous.restore();
                 }
                 session += 1;
-                if operation.cancel(None) {
-                    view.update(cx, |v, cx| v.queue_finished(false, cx));
-                }
+                cancel_operation(&mut operation, None, &view, cx);
                 handle.update(cx, |_, window, cx| {
                     view.update(cx, |view, cx| {
                         view.reset(window, cx);
@@ -1408,12 +1412,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 cleanup = None;
                 if !importing && (config.max_items != 0 || config.max_days != 0) {
                     if operation.busy() {
-                        let ui = ui.clone();
-                        let wait = cx.background_executor().timer(Duration::from_millis(750));
-                        cleanup = Some(cx.background_spawn(async move {
-                            wait.await;
-                            let _ = ui.try_send(Message::Prune);
-                        }));
+                        cleanup = Some(schedule_prune(Duration::from_millis(750), &ui, cx));
                     } else {
                         writes.submit(&jobs, Job::Prune(config.max_items, config.max_days), &ui);
                     }
@@ -1424,17 +1423,10 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     && cleanup.is_none()
                     && (config.max_items != 0 || config.max_days != 0)
                 {
-                    let ui = ui.clone();
-                    let wait = cx.background_executor().timer(Duration::from_millis(750));
-                    cleanup = Some(cx.background_spawn(async move {
-                        wait.await;
-                        let _ = ui.try_send(Message::Prune);
-                    }));
+                    cleanup = Some(schedule_prune(Duration::from_millis(750), &ui, cx));
                 }
                 if let Message::Captured(id, image) = message {
-                    if operation.cancel(Some(id)) {
-                        view.update(cx, |v, cx| v.queue_finished(false, cx));
-                    }
+                    cancel_operation(&mut operation, Some(id), &view, cx);
                     view.update(cx, |v, cx| v.invalidate_clip(id, cx));
                     if capabilities().offline_ocr && image && config.ocr_enabled {
                         media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);

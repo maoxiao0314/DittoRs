@@ -240,11 +240,11 @@ impl QuickPasteWindow {
             "escape" => self.dismiss_private(window, cx),
             "l" if lock => self.lock_private(window, cx),
             "up" | "down" if !self.private.state.ids.is_empty() => {
-                let index = self
-                    .private
-                    .cursor
-                    .saturating_add_signed(if k == "up" { -1 } else { 1 })
-                    .min(self.private.state.ids.len() - 1);
+                let index = super::step_cursor(
+                    self.private.cursor,
+                    self.private.state.ids.len(),
+                    if k == "up" { -1 } else { 1 },
+                );
                 self.select_private(index, cx);
             }
             "enter" if primary => self.access_private(true, cx),

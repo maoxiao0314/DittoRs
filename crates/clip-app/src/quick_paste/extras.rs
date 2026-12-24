@@ -298,21 +298,11 @@ impl QuickPasteWindow {
                         )
                     })
                     .child(
-                        div()
-                            .id("close-preview")
-                            .cursor_pointer()
-                            .rounded(px(design::SMALL))
-                            .size(px(28.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(theme.list_active).text_color(theme.primary))
-                            .tooltip(|window, cx| Tooltip::new(t::collapse()).build(window, cx))
-                            .child(Icon::new(IconName::Close).with_size(px(15.)))
-                            .on_click(cx.listener(|this, _, _, _| {
+                        super::close_button("close-preview", t::collapse(), cx).on_click(
+                            cx.listener(|this, _, _, _| {
                                 let _ = this.ui.try_send(Message::Preview(false));
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(div().flex_1().min_h_0().w_full().pb(px(16.)).child(body))
@@ -393,10 +383,8 @@ impl QuickPasteWindow {
                         self.queue_cursor = next;
                     }
                 } else {
-                    self.queue_cursor = self
-                        .queue_cursor
-                        .saturating_add_signed(step)
-                        .min(self.queue.entries().len().saturating_sub(1));
+                    self.queue_cursor =
+                        super::step_cursor(self.queue_cursor, self.queue.entries().len(), step);
                 }
                 self.queue_scroll
                     .scroll_to_item(self.queue_cursor, ScrollStrategy::Nearest);
@@ -533,26 +521,11 @@ impl QuickPasteWindow {
                                     .child(t::queue_title(count)),
                             )
                             .child(
-                                div()
-                                    .id("queue-close")
-                                    .occlude()
-                                    .cursor_pointer()
-                                    .rounded(px(design::SMALL))
-                                    .size(px(28.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(theme.muted_foreground)
-                                    .hover(|s| s.bg(theme.list_hover).text_color(theme.primary))
+                                super::close_button("queue-close", t::settings::back(), cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.queue_panel = false;
                                         this.focus(window, cx);
-                                    }))
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(t::settings::back()).build(window, cx)
-                                    })
-                                    .child(Icon::new(IconName::Close).with_size(px(15.))),
+                                    })),
                             ),
                     )
                     .when(count == 0, |d| {

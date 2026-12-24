@@ -351,11 +351,11 @@ impl QuickPasteWindow {
                 };
                 match key {
                     "up" | "down" => {
-                        let step = if key == "up" { -1 } else { 1 };
-                        menu.cursor = menu
-                            .cursor
-                            .saturating_add_signed(step)
-                            .min(menu.choices.len().saturating_sub(1));
+                        menu.cursor = super::step_cursor(
+                            menu.cursor,
+                            menu.choices.len(),
+                            if key == "up" { -1 } else { 1 },
+                        );
                         menu.scroll
                             .scroll_to_item(menu.cursor, ScrollStrategy::Nearest);
                         cx.notify();

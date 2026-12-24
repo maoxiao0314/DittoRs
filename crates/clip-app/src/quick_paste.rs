@@ -72,6 +72,30 @@ impl SearchError {
     }
 }
 
+fn step_cursor(cursor: usize, len: usize, delta: isize) -> usize {
+    cursor
+        .saturating_add_signed(delta)
+        .min(len.saturating_sub(1))
+}
+
+fn close_button(id: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
+    let t = cx.theme();
+    div()
+        .id(id)
+        .occlude()
+        .cursor_pointer()
+        .rounded(px(design::SMALL))
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.muted_foreground)
+        .hover(|s| s.bg(t.list_active).text_color(t.primary))
+        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip).build(w, cx))
+        .child(Icon::new(IconName::Close).with_size(px(15.)))
+}
+
 // GPUI permits one hover style per control. Pick colors before installing it.
 fn action_button(label: &'static str, style: ButtonStyle, cx: &App) -> Stateful<Div> {
     let t = cx.theme();

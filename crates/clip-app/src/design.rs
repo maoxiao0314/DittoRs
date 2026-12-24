@@ -51,79 +51,47 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppIcon {
-    Braces,
-    Code,
-    Database,
-    Edit,
-    History,
-    KeepOpen,
-    Link,
-    Pin,
-    Queue,
-    Special,
-    Text,
-    Trash,
-    Vault,
+macro_rules! app_icons {
+    ($($variant:ident => $file:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum AppIcon { $($variant,)* }
+
+        impl AppIcon {
+            const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            pub const fn path(self) -> &'static str {
+                match self {
+                    $(Self::$variant => concat!("app-icons/", $file),)*
+                }
+            }
+
+            const fn bytes(self) -> &'static [u8] {
+                match self {
+                    $(Self::$variant => include_bytes!(concat!("../../../assets/icons/", $file)),)*
+                }
+            }
+
+            pub fn icon(self) -> Icon {
+                Icon::empty().path(SharedString::new_static(self.path()))
+            }
+        }
+    };
 }
 
-impl AppIcon {
-    const ALL: &[Self] = &[
-        Self::Braces,
-        Self::Code,
-        Self::Database,
-        Self::Edit,
-        Self::History,
-        Self::KeepOpen,
-        Self::Link,
-        Self::Pin,
-        Self::Queue,
-        Self::Special,
-        Self::Text,
-        Self::Trash,
-        Self::Vault,
-    ];
-
-    pub const fn path(self) -> &'static str {
-        match self {
-            Self::Braces => "app-icons/braces.svg",
-            Self::Code => "app-icons/code.svg",
-            Self::Database => "app-icons/database.svg",
-            Self::Edit => "app-icons/edit.svg",
-            Self::History => "app-icons/history.svg",
-            Self::KeepOpen => "app-icons/keep-open.svg",
-            Self::Link => "app-icons/link.svg",
-            Self::Pin => "app-icons/pin.svg",
-            Self::Queue => "app-icons/queue.svg",
-            Self::Special => "app-icons/special.svg",
-            Self::Text => "app-icons/text.svg",
-            Self::Trash => "app-icons/trash.svg",
-            Self::Vault => "app-icons/vault.svg",
-        }
-    }
-
-    const fn bytes(self) -> &'static [u8] {
-        match self {
-            Self::Braces => include_bytes!("../../../assets/icons/braces.svg"),
-            Self::Code => include_bytes!("../../../assets/icons/code.svg"),
-            Self::Database => include_bytes!("../../../assets/icons/database.svg"),
-            Self::Edit => include_bytes!("../../../assets/icons/edit.svg"),
-            Self::History => include_bytes!("../../../assets/icons/history.svg"),
-            Self::KeepOpen => include_bytes!("../../../assets/icons/keep-open.svg"),
-            Self::Link => include_bytes!("../../../assets/icons/link.svg"),
-            Self::Pin => include_bytes!("../../../assets/icons/pin.svg"),
-            Self::Queue => include_bytes!("../../../assets/icons/queue.svg"),
-            Self::Special => include_bytes!("../../../assets/icons/special.svg"),
-            Self::Text => include_bytes!("../../../assets/icons/text.svg"),
-            Self::Trash => include_bytes!("../../../assets/icons/trash.svg"),
-            Self::Vault => include_bytes!("../../../assets/icons/vault.svg"),
-        }
-    }
-
-    pub fn icon(self) -> Icon {
-        Icon::empty().path(SharedString::new_static(self.path()))
-    }
+app_icons! {
+    Braces => "braces.svg",
+    Code => "code.svg",
+    Database => "database.svg",
+    Edit => "edit.svg",
+    History => "history.svg",
+    KeepOpen => "keep-open.svg",
+    Link => "link.svg",
+    Pin => "pin.svg",
+    Queue => "queue.svg",
+    Special => "special.svg",
+    Text => "text.svg",
+    Trash => "trash.svg",
+    Vault => "vault.svg",
 }
 
 #[derive(Clone, Copy, Debug, Default)]
