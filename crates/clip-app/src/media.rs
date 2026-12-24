@@ -113,7 +113,6 @@ impl Media {
             .spawn(move || {
                 let mut rows = VecDeque::new();
                 while let Some(request) = next_request(&requests, &mut rows, || previews.close()) {
-                    let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
                     if matches!(&request,Request::Thumbnail{ticket,..} if ticket.strong_count()==0)
                     {
                         continue;
@@ -131,39 +130,51 @@ impl Media {
                                 continue;
                             }
                             let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
-                            let result = previews
-                                .get()
-                                .map_err(Into::into)
-                                .and_then(|db| preview::build(db, id, original, &theme, cached))
-                                .map(Box::new);
+                            let result = {
+                                let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                                previews
+                                    .get()
+                                    .map_err(Into::into)
+                                    .and_then(|db| preview::build(db, id, original, &theme, cached))
+                                    .map(Box::new)
+                            };
                             if active.strong_count() == 0 {
                                 continue;
                             }
                             Message::Inspected(ticket, result)
                         }
-                        Request::Thumbnail { id, ticket } => Message::Thumbnail(RowImage::Loaded(
-                            id,
-                            ticket,
-                            row_log.row(previews.get(), id),
-                        )),
+                        Request::Thumbnail { id, ticket } => {
+                            let row = {
+                                let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                                row_log.row(previews.get(), id)
+                            };
+                            Message::Thumbnail(RowImage::Loaded(id, ticket, row))
+                        }
                         Request::Export(id, path) => {
-                            match previews
-                                .get()
-                                .and_then(|db| db.picture(id, None))
-                                .map_err(Into::into)
-                                .and_then(|picture| write_image(&path, &picture.pixels))
-                            {
+                            let picture = {
+                                let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                                previews
+                                    .get()
+                                    .and_then(|db| db.picture(id, None))
+                                    .map_err(Into::into)
+                            };
+                            match picture.and_then(|picture| write_image(&path, &picture.pixels)) {
                                 Ok(()) => Message::Notice(t::editor::image_saved().into()),
                                 Err(_) => Message::Error(t::editor::export_failed().into()),
                             }
                         }
-                        Request::Pin(key) => match previews
-                            .get()
-                            .and_then(|db| db.selected_picture(key))
-                        {
-                            Ok(image) => Message::Pinned(key, preview::render_image(image.pixels)),
-                            Err(e) => Message::Error(e.to_string()),
-                        },
+                        Request::Pin(key) => {
+                            let picture = {
+                                let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+                                previews.get().and_then(|db| db.selected_picture(key))
+                            };
+                            match picture {
+                                Ok(image) => {
+                                    Message::Pinned(key, preview::render_image(image.pixels))
+                                }
+                                Err(e) => Message::Error(e.to_string()),
+                            }
+                        }
                     };
                     if updates.try_send(message).is_err() {
                         break;

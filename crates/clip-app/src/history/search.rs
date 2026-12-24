@@ -1,5 +1,6 @@
 use super::{Filter, Message, PAGE, highlights, recv_idle};
 use async_channel::Sender;
+use clip_core::model::{ClipLabel, FormatKind};
 pub use clip_store::HistoryExtent as Extent;
 use clip_store::{HistoryRow, Reader};
 use std::{
@@ -8,12 +9,78 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextMark {
+    #[default]
+    Text,
+    Url,
+    Color,
+    Json,
+    Sql,
+    Code,
+    Console,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowMeta {
+    pub mark: TextMark,
+    pub color: Option<u32>,
+}
+
+pub fn classify_text(summary: &str) -> (TextMark, Option<u32>) {
+    let text = summary.trim();
+    if clip_core::query::is_link(text) {
+        return (TextMark::Url, None);
+    }
+    if text.starts_with('{') || text.starts_with("[{") {
+        return (TextMark::Json, None);
+    }
+    if text.len() <= 96
+        && (text.starts_with('#') || text.ends_with(')'))
+        && let Some(rgba) = clip_core::color::parse(text)
+    {
+        return (TextMark::Color, Some(rgba));
+    }
+    if clip_core::query::is_command(text) {
+        return (TextMark::Console, None);
+    }
+    match clip_core::query::snippet_language(text) {
+        Some("sql") => (TextMark::Sql, None),
+        Some(_) => (TextMark::Code, None),
+        None => (TextMark::Text, None),
+    }
+}
+
+fn meta_for_page(rows: &[HistoryRow]) -> Vec<RowMeta> {
+    rows.iter()
+        .map(|row| match (row.kind, &row.preview) {
+            (FormatKind::Text, ClipLabel::Text(text)) => {
+                let (mark, color) = classify_text(text);
+                RowMeta { mark, color }
+            }
+            (kind, ClipLabel::Text(text)) if kind.is_text() => {
+                let trimmed = text.trim();
+                let color = (trimmed.len() <= 96
+                    && (trimmed.starts_with('#') || trimmed.ends_with(')')))
+                .then(|| clip_core::color::parse(trimmed))
+                .flatten();
+                RowMeta {
+                    mark: TextMark::Text,
+                    color,
+                }
+            }
+            _ => RowMeta::default(),
+        })
+        .collect()
+}
+
 pub struct Page {
     pub first: bool,
     pub offset: usize,
     pub extent: Extent,
     pub rows: Vec<HistoryRow>,
     pub highlights: Vec<Vec<std::ops::Range<usize>>>,
+    pub meta: Vec<RowMeta>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +120,7 @@ impl Request {
                         offset,
                         extent,
                         highlights: highlights::for_page(&rows, query),
+                        meta: meta_for_page(&rows),
                         rows,
                     });
                 Message::Page(self.version, page)

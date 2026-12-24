@@ -84,15 +84,6 @@ impl Queue {
         policy: SensitivePolicy,
     ) -> std::result::Result<(), &'static str> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let copy = (how == Recognition::Copy).then(|| {
-            (
-                self.epoch
-                    .copy
-                    .fetch_add(1, Ordering::AcqRel)
-                    .wrapping_add(1),
-                Host::clipboard_sequence(),
-            )
-        });
         pending.retain(|j| j.permit.active());
         if how == Recognition::Automatic
             && pending
@@ -115,6 +106,15 @@ impl Queue {
                 return Err(t::busy());
             }
         }
+        let copy = (how == Recognition::Copy).then(|| {
+            (
+                self.epoch
+                    .copy
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1),
+                Host::clipboard_sequence(),
+            )
+        });
         let permit = Permit {
             epoch: self.epoch.clone(),
             policy: self.epoch.policy.load(Ordering::Acquire),
@@ -219,12 +219,22 @@ fn recognize(
     job: &Job,
     decoder: &Mutex<()>,
 ) -> Result<(OcrSource, Zeroizing<String>, bool)> {
+    // Initialize the OCR engine before locking the shared image decoder so
+    // preview/thumbnail decodes are never stalled behind WinRT/Vision startup.
+    let preloaded_max = if job.how == Recognition::Copy {
+        None
+    } else {
+        Some(engine_for_frame(engine)?.max_dimension())
+    };
     let (source, picture) = {
         let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
         db.ocr_frame_for(job.id, job.selected, |cached| -> Result<_> {
             if job.how == Recognition::Copy && cached {
                 // Validate the decoded representation without starting WinRT.
                 return Ok(Some(1));
+            }
+            if let Some(max) = preloaded_max {
+                return Ok(Some(max));
             }
             Ok(Some(engine_for_frame(engine)?.max_dimension()))
         })?
@@ -328,6 +338,33 @@ mod tests {
         queue.invalidate();
         assert!(!first.permit.active());
         assert!(queue.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejected_copy_when_full_does_not_revoke_existing_copy_permit() {
+        let (queue, _rx) = Queue::channel();
+        for id in 0..LIMIT as i64 {
+            queue
+                .enqueue(
+                    id,
+                    Some(ReplayKey::default().with_id(id)),
+                    Recognition::Manual,
+                    SensitivePolicy::Skip,
+                )
+                .unwrap();
+        }
+        let first_epoch = queue.epoch.copy.load(Ordering::Acquire);
+        assert!(
+            queue
+                .enqueue(
+                    999,
+                    Some(ReplayKey::default().with_id(999)),
+                    Recognition::Copy,
+                    SensitivePolicy::Skip,
+                )
+                .is_err()
+        );
+        assert_eq!(queue.epoch.copy.load(Ordering::Acquire), first_epoch);
     }
 
     #[test]

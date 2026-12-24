@@ -8,7 +8,7 @@ use clip_platform::{DesktopTest as _, PopupWindow as _};
 use clip_store::Store;
 use gpui_kit::{
     AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, MouseMoveEvent,
-    PlatformInput, Result, ScrollDelta, ScrollEvent, Task, assets::Assets, point, px,
+    PlatformInput, Result, ScrollDelta, ScrollEvent, Task, point, px,
 };
 use std::{io, sync::mpsc};
 
@@ -40,39 +40,41 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         ..
     } = history::open(dir.path(), ui.clone(), work, Box::new(|_, _| Ok(())))?;
     let (done, outcome) = mpsc::channel();
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
-        crate::design::init(cx);
-        let mut config = clip_platform::Config::default();
-        for (mode, dark) in [
-            (clip_platform::ThemeMode::Dark, true),
-            (clip_platform::ThemeMode::Light, false),
-        ] {
-            config.theme = mode;
-            crate::design::apply(&config, cx.window_appearance(), cx);
-            let theme = gpui_kit::component::Theme::global(cx);
-            assert_eq!(theme.is_dark(), dark);
-            assert_eq!(theme.highlight_theme.appearance.is_dark(), dark);
-            assert_eq!(theme.mono_font_family, crate::design::mono().family);
-        }
-        let options = crate::overlay::popup_options(640., 480.);
-        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| {
-                QuickPasteWindow::new(
-                    search,
-                    groups,
-                    ui,
-                    clip_platform::Config::default(),
-                    window,
-                    cx,
-                )
+    gpui_kit::application()
+        .with_assets(crate::design::AppAssets)
+        .run(move |cx| {
+            crate::design::init(cx);
+            let mut config = clip_platform::Config::default();
+            for (mode, dark) in [
+                (clip_platform::ThemeMode::Dark, true),
+                (clip_platform::ThemeMode::Light, false),
+            ] {
+                config.theme = mode;
+                crate::design::apply(&config, cx.window_appearance(), cx);
+                let theme = gpui_kit::component::Theme::global(cx);
+                assert_eq!(theme.is_dark(), dark);
+                assert_eq!(theme.highlight_theme.appearance.is_dark(), dark);
+                assert_eq!(theme.mono_font_family, crate::design::mono().family);
+            }
+            let options = crate::overlay::popup_options(640., 480.);
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    QuickPasteWindow::new(
+                        search,
+                        groups,
+                        ui,
+                        clip_platform::Config::default(),
+                        window,
+                        cx,
+                    )
+                })
+            });
+            cx.spawn(async move |cx| {
+                let _ = done.send(exercise(opening, events, group, ids, cx).await);
+                cx.update(|cx| cx.quit());
             })
+            .detach();
         });
-        cx.spawn(async move |cx| {
-            let _ = done.send(exercise(opening, events, group, ids, cx).await);
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
     drop(jobs);
     assert!(writer.join().is_ok());
     outcome.recv()?
@@ -589,6 +591,7 @@ async fn exercise(
                 extent: history::Extent::Exact(history::PAGE),
                 rows: vec![],
                 highlights: vec![],
+                meta: vec![],
             };
             v.pages.push_back(distant());
             v.reset(window, cx);
@@ -1096,7 +1099,9 @@ fn hidden_resource_probe() -> Result<()> {
     let (search, groups) = (state.search, state.groups);
     let history_us = start.elapsed().as_micros();
     let idle_jobs = jobs.clone();
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
+    gpui_kit::application()
+        .with_assets(crate::design::AppAssets)
+        .run(move |cx| {
         let callback_us = start.elapsed().as_micros();
         crate::design::init(cx);
         let config = clip_platform::Config::default();

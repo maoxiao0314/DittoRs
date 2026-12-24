@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui_kit::{
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Sizable,
         input::{Input, InputState},
     },
     prelude::FluentBuilder as _,
@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 pub(super) struct Private {
     pub(super) open: bool,
     state: State,
+    revealed_text: Option<SharedString>,
     pub(super) password: Option<Entity<InputState>>,
     focus: Option<FocusHandle>,
     cursor: usize,
@@ -25,6 +26,11 @@ pub(super) struct Private {
 }
 
 impl Private {
+    fn clear_revealed(&mut self) {
+        self.state.revealed = None;
+        self.revealed_text = None;
+    }
+
     fn receive(&mut self, mut state: State) {
         if !state.permit.valid() || state.permit.generation < self.state.permit.generation {
             return;
@@ -41,6 +47,11 @@ impl Private {
         {
             state.revealed = None;
         }
+        self.revealed_text = state
+            .revealed
+            .as_ref()
+            .filter(|_| state.permit.valid())
+            .map(|(_, text)| SharedString::new(text.as_str()));
         self.state = state;
     }
 }
@@ -82,7 +93,7 @@ impl QuickPasteWindow {
         self.clear_images(window, cx);
         self.private.state.permit.revoke();
         self.private.state.permit.generation += 1;
-        self.private.state.revealed = None;
+        self.private.clear_revealed();
         self.private.state.unlocked = false;
         self.clear_password(window, cx);
         self.error = None;
@@ -168,7 +179,7 @@ impl QuickPasteWindow {
         self.private
             .scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
-        self.private.state.revealed = None;
+        self.private.clear_revealed();
         self.error = None;
         if self.private.state.unlocked {
             self.secret_command(Command::Touch);
@@ -191,7 +202,10 @@ impl QuickPasteWindow {
         if copy {
             self.secret_command(Command::Copy(self.private.state.permit.generation, id));
         } else if self.private.state.revealed.take().is_none() {
+            self.private.revealed_text = None;
             self.secret_command(Command::Reveal(self.private.state.permit.generation, id));
+        } else {
+            self.private.revealed_text = None;
         }
         cx.notify();
     }
@@ -202,9 +216,9 @@ impl QuickPasteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ctrl = key.modifiers.control;
+        let primary = design::primary_modifier(key.modifiers);
         let k = key.key.as_str();
-        let lock = ctrl && k == "l";
+        let lock = primary && k == "l";
         let password = self
             .private
             .password
@@ -233,10 +247,10 @@ impl QuickPasteWindow {
                     .min(self.private.state.ids.len() - 1);
                 self.select_private(index, cx);
             }
-            "enter" if ctrl => self.access_private(true, cx),
+            "enter" if primary => self.access_private(true, cx),
             "enter" if submit => self.unlock(window, cx),
             "enter" => self.access_private(false, cx),
-            "c" if ctrl => self.access_private(true, cx),
+            "c" if primary => self.access_private(true, cx),
             _ => {}
         }
     }
@@ -298,8 +312,8 @@ impl QuickPasteWindow {
         .flex_1()
         .min_h_0();
         let emblem = || {
-            Icon::empty()
-                .data(include_bytes!("../../../../assets/icons/vault.svg"))
+            design::AppIcon::Vault
+                .icon()
                 .with_size(px(24.))
                 .text_color(theme.primary)
         };
@@ -443,12 +457,13 @@ impl QuickPasteWindow {
                 .into_any_element();
         }
         let temporary = state.ids.get(private.cursor).is_some_and(|id| *id < 0);
-        let detail = match &state.revealed {
-            Some((_, text)) if state.permit.valid() => SharedString::new(text.as_str()),
-            Some(_) => t::expired().into(),
-            None if temporary => t::memory().into(),
-            None if !state.unlocked => t::prompt().into(),
-            None => t::select().into(),
+        let detail = match (&state.revealed, &private.revealed_text) {
+            (Some(_), Some(cached)) if state.permit.valid() => cached.clone(),
+            (Some((_, text)), None) if state.permit.valid() => SharedString::new(text.as_str()),
+            (Some(_), _) => t::expired().into(),
+            (None, _) if temporary => t::memory().into(),
+            (None, _) if !state.unlocked => t::prompt().into(),
+            (None, _) => t::select().into(),
         };
         let show = if state.revealed.is_some() {
             t::hide()

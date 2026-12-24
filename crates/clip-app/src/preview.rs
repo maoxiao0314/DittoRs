@@ -35,19 +35,20 @@ pub fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
 }
 
 struct Metadata {
-    app: Option<String>,
-    title: Option<String>,
-    created: Option<String>,
-    last_used: Option<String>,
-    sizes: String,
-    formats: Vec<(String, String)>,
+    app: Option<SharedString>,
+    title: Option<SharedString>,
+    created: Option<SharedString>,
+    last_used: Option<SharedString>,
+    sizes: SharedString,
+    formats: Vec<(SharedString, SharedString)>,
 }
 
-fn time(ms: i64) -> Option<String> {
+fn time(ms: i64) -> Option<SharedString> {
     Timestamp::from_millisecond(ms).ok().map(|t| {
         t.to_zoned_datetime(TimeZone::system())
             .strftime("%Y-%m-%d %H:%M:%S")
             .to_string()
+            .into()
     })
 }
 
@@ -62,26 +63,29 @@ impl Metadata {
                 raw += u128::from(f.raw_bytes);
                 stored += u128::from(f.stored_bytes);
                 (
-                    f.name,
-                    format!(
+                    SharedString::from(f.name),
+                    SharedString::from(format!(
                         "{} B → {} B · {}",
                         f.raw_bytes, f.stored_bytes, f.compression
-                    ),
+                    )),
                 )
             })
             .collect();
         Self {
-            app: details.source_app,
-            title: details.source_title,
+            app: details.source_app.map(SharedString::from),
+            title: details.source_title.map(SharedString::from),
             created: time(details.created_at_ms),
             last_used: time(details.last_used_at_ms),
-            sizes: format!("{raw} B → {stored} B"),
+            sizes: format!("{raw} B → {stored} B").into(),
             formats,
         }
     }
 
-    fn rows(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
-        let value = |s: &Option<String>| s.clone().unwrap_or_else(|| t::unknown().into());
+    fn rows(&self) -> impl Iterator<Item = (&'static str, SharedString)> + '_ {
+        let value = |s: &Option<SharedString>| {
+            s.clone()
+                .unwrap_or_else(|| SharedString::new_static(t::unknown()))
+        };
         [
             (t::source(), value(&self.app)),
             (t::created(), value(&self.created)),
@@ -230,17 +234,25 @@ impl Body {
         } else {
             None
         };
-        let mut styles: Vec<_> = language
+        // Precompute the 10-entry syntax palette once per preview instead of per token.
+        let dark = theme.appearance.is_dark();
+        let palette: [Option<HighlightStyle>; syntax::TokenKind::COUNT] =
+            std::array::from_fn(|i| {
+                theme
+                    .style
+                    .syntax
+                    .style(syntax::TokenKind::NAMES[i])
+                    .map(|mut style| {
+                        style.color = style.color.map(|color| syntax_color(color, dark));
+                        style
+                    })
+            });
+        let styles: Vec<_> = language
             .into_iter()
             .flat_map(|lang| syntax::tokens(&text, lang))
             .take(32_768)
-            .filter_map(|(range, name)| theme.style.syntax.style(name).map(|style| (range, style)))
+            .filter_map(|(range, kind)| palette[kind as usize].map(|style| (range, style)))
             .collect();
-        for (_, style) in &mut styles {
-            style.color = style
-                .color
-                .map(|color| syntax_color(color, theme.appearance.is_dark()));
-        }
         let mut blocks = Vec::new();
         let mut line_count = 0usize;
         let mut widest = 0;
@@ -425,7 +437,7 @@ impl Preview {
                                     .h(px(h as f32 * factor))
                                     .on_scroll(cx.listener(
                                         move |view, event: &ScrollEvent, _, cx| {
-                                            if event.modifiers.control {
+                                            if design::primary_modifier(event.modifiers) {
                                                 view.zoom_image(
                                                     id,
                                                     event.delta.pixel_delta(px(16.)).y.into(),

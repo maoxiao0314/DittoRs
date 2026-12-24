@@ -2,7 +2,7 @@ use super::{
     ButtonStyle, Command, Edit, Message, Paste, PasteMode, QuickPasteWindow, Sticky, action_button,
     actions::{TRANSFORMS, special},
 };
-use crate::i18n::popup as tr;
+use crate::{design::AppIcon, i18n::popup as tr};
 use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable, input::Input, scroll::ScrollableElement,
@@ -57,19 +57,11 @@ struct Choice {
 fn command_icon(command: Command) -> Icon {
     use Command::*;
     let icon = match command {
-        Open(None) => {
-            return Icon::empty().data(include_bytes!("../../../../assets/icons/history.svg"));
-        }
-        Special => {
-            return Icon::empty().data(include_bytes!("../../../../assets/icons/special.svg"));
-        }
-        QueuePanel | QueueAdd => {
-            return Icon::empty().data(include_bytes!("../../../../assets/icons/queue.svg"));
-        }
-        Vault => return Icon::empty().data(include_bytes!("../../../../assets/icons/vault.svg")),
-        Pin | PinImage => {
-            return Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg"));
-        }
+        Open(None) => return AppIcon::History.icon(),
+        Special => return AppIcon::Special.icon(),
+        QueuePanel | QueueAdd => return AppIcon::Queue.icon(),
+        Vault => return AppIcon::Vault.icon(),
+        Pin | PinImage => return AppIcon::Pin.icon(),
         KeepOpen | Preview => IconName::PanelRight,
         Menu => IconName::Ellipsis,
         Groups | Open(Some(_)) | MoveItems | MoveGroup => IconName::Folder,

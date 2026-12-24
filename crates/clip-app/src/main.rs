@@ -45,7 +45,7 @@ use clip_store::{Group, ReplayKey, vault::worker as secrets};
 #[cfg(target_os = "windows")]
 use clip_win32::Windows as Host;
 
-use gpui_kit::{assets::Assets, component::ActiveTheme, *};
+use gpui_kit::{component::ActiveTheme, *};
 use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
 use raw_window_handle::HasWindowHandle;
@@ -327,7 +327,7 @@ fn launch() -> Result<()> {
     })
     .with_quit_mode(QuitMode::Explicit);
     startup::mark("platform");
-    let app = app.with_assets(Assets);
+    let app = app.with_assets(design::AppAssets);
     startup::mark("assets");
     // Start watching only after acquiring the profile lock. GPU setup and the
     // store can proceed independently, and the daemon queues early hotkeys.
@@ -625,9 +625,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 if operation.cancel(None) {
                     view.update(cx, |v, cx| v.queue_finished(false, cx));
                 }
-                secrets
-                    .send(secrets::Command::Lock)
-                    .map_err(|_| Error::Stopped)?;
+                if secrets.send(secrets::Command::Lock).is_err() {
+                    break;
+                }
                 let _ = ui.try_send(Message::Escape);
             }
             Message::CancelDrag => operation.cancel_drag(),
@@ -698,13 +698,14 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 if (next.ephemeral_ttl, next.vault_timeout)
                     != (config.ephemeral_ttl, config.vault_timeout)
-                {
-                    secrets
+                    && secrets
                         .send(secrets::Command::Configure(
                             next.ephemeral_ttl,
                             next.vault_timeout,
                         ))
-                        .map_err(|_| Error::Stopped)?;
+                        .is_err()
+                {
+                    let _ = ui.try_send(Message::Error(Error::Stopped.to_string()));
                 }
                 if (next.max_items, next.max_days) != (config.max_items, config.max_days) {
                     let _ = ui.try_send(Message::Prune);
@@ -732,6 +733,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |v, cx| {
                         v.config = config.clone();
                         v.preferences_changed(cx);
+                        if palette_changed {
+                            v.theme_changed(cx);
+                        }
                     });
                     continue;
                 }
@@ -815,7 +819,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::Recognized(result) => {
                 writes.submit(&jobs, Job::Index(result), &ui);
             }
-            Message::CopyOcrResult(copy) => daemon.copy(copy.into_clipboard())?,
+            Message::CopyOcrResult(copy) => {
+                if let Err(e) = daemon.copy(copy.into_clipboard()) {
+                    let _ = ui.try_send(Message::Error(e.to_string()));
+                }
+            }
             Message::Indexed(id, empty, how) => {
                 view.update(cx, |v, cx| v.indexed(id, cx));
                 if how != media::Recognition::Automatic
@@ -825,7 +833,11 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     let _ = ui.try_send(Message::Notice(text.into()));
                 }
             }
-            Message::Copy(item) => daemon.copy(ClipboardCopy::Item(item))?,
+            Message::Copy(item) => {
+                if let Err(e) = daemon.copy(ClipboardCopy::Item(item)) {
+                    let _ = ui.try_send(Message::Error(e.to_string()));
+                }
+            }
             Message::SecretCommand(command) => {
                 if matches!(command, secrets::Command::Lock) {
                     copy_valid.store(false, std::sync::atomic::Ordering::Release);
@@ -835,7 +847,9 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         view.update(cx, |v, cx| v.queue_finished(false, cx));
                     }
                 }
-                secrets.send(command).map_err(|_| Error::Stopped)?;
+                if secrets.send(command).is_err() {
+                    let _ = ui.try_send(Message::Error(Error::Stopped.to_string()));
+                }
             }
             Message::Private(secrets::Update::State(state)) => {
                 #[cfg(target_os = "linux")]
@@ -848,11 +862,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 })?
             }
             Message::Private(secrets::Update::Copy(permit, text)) => {
-                if view.read_with(cx, |v, _| v.accepts(&permit)) {
-                    daemon.copy(ClipboardCopy::Secret(
+                if view.read_with(cx, |v, _| v.accepts(&permit))
+                    && let Err(e) = daemon.copy(ClipboardCopy::Secret(
                         text,
                         Box::new(move || permit.valid()),
-                    ))?;
+                    ))
+                {
+                    let _ = ui.try_send(Message::Error(e.to_string()));
                 }
             }
             Message::System(Event::Copied) => {
@@ -1096,7 +1112,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     view.update(cx, |v, cx| v.queue_finished(false, cx));
                 }
                 handle.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| view.reset(window, cx));
+                    view.update(cx, |view, cx| {
+                        view.reset(window, cx);
+                        #[cfg(target_os = "linux")]
+                        if Host::wayland() {
+                            view.unmount_wayland();
+                        }
+                    });
                     #[cfg(target_os = "linux")]
                     if Host::wayland() {
                         window.remove_window();
@@ -1161,11 +1183,14 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     }),
                 );
                 if latest {
-                    let (stage, loader, ui) = (stage.clone(), loader.clone(), ui.clone());
-                    daemon.after_captures(move |result| match result {
+                    let (stage, loader, ui_err) = (stage.clone(), loader.clone(), ui.clone());
+                    if let Err(e) = daemon.after_captures(move |result| match result {
                         Ok(()) => stage.send(Stage::Latest(loader, request)).is_ok(),
-                        Err(error) => ui.try_send(request.failure(error)).is_ok(),
-                    })?;
+                        Err(error) => ui_err.try_send(request.failure(error)).is_ok(),
+                    }) {
+                        operation.cancel(None);
+                        let _ = ui.try_send(Message::Error(e.to_string()));
+                    }
                 } else {
                     loader.send(request, &ui);
                 }
@@ -1231,14 +1256,16 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         copy_valid.store(false, std::sync::atomic::Ordering::Release);
                         copy_valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
                         let valid = copy_valid.clone();
-                        daemon.copy(ClipboardCopy::Guarded(
+                        if let Err(e) = daemon.copy(ClipboardCopy::Guarded(
                             item,
                             Box::new(move || {
                                 valid.load(std::sync::atomic::Ordering::Acquire)
                                     && sequence != 0
                                     && sequence == Host::clipboard_sequence()
                             }),
-                        ))?;
+                        )) {
+                            let _ = ui.try_send(Message::Error(e.to_string()));
+                        }
                         continue;
                     }
                     Action::Drag => {
@@ -1267,7 +1294,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 let cancel = guard.cancellation();
                 let actions = urgent.clone();
-                daemon.paste(previous, item, guard, mode, move || {
+                if let Err(e) = daemon.paste(previous, item, guard, mode, move || {
                     if direct {
                         return Ok(());
                     }
@@ -1277,7 +1304,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         .map_err(|_| Error::Stopped)?;
                     ack.recv_timeout(Duration::from_secs(2))
                         .map_err(|_| Error::Stopped)?
-                })?;
+                }) {
+                    if queued {
+                        view.update(cx, |v, cx| v.queue_finished(false, cx));
+                    }
+                    let _ = ui.try_send(Message::Error(e.to_string()));
+                    continue;
+                }
                 operation = Operation::Writing {
                     ids,
                     queued,
@@ -1307,7 +1340,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 idle = Some(trim_after_idle(popup, &jobs, cx));
                 let _ = done.send(Ok(()));
                 handle.update(cx, |_, window, cx| {
-                    view.update(cx, |view, cx| view.reset(window, cx));
+                    view.update(cx, |view, cx| {
+                        view.reset(window, cx);
+                        #[cfg(target_os = "linux")]
+                        if Host::wayland() {
+                            view.unmount_wayland();
+                        }
+                    });
                     #[cfg(target_os = "linux")]
                     if Host::wayland() {
                         window.remove_window();
@@ -1337,7 +1376,10 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 if let Some((ids, queued)) = operation.finish() {
                     if queued {
-                        let sent = outcome == PasteOutcome::Sent;
+                        // On copy-only hosts (e.g. Wayland without auto-paste), a clean
+                        // copy completes the queued step so the queue does not wedge on item 0.
+                        let sent = outcome == PasteOutcome::Sent
+                            || (!capabilities().auto_paste && outcome == PasteOutcome::Copied);
                         let progress = view.update(cx, |v, cx| v.queue_finished(sent, cx));
                         if let Some((done, total)) = progress {
                             let _ = ui.try_send(Message::Notice(t::queue_progress(done, total)));
@@ -1364,11 +1406,17 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
             Message::System(_) => {}
             Message::Prune => {
                 cleanup = None;
-                if !importing
-                    && !operation.busy()
-                    && (config.max_items != 0 || config.max_days != 0)
-                {
-                    writes.submit(&jobs, Job::Prune(config.max_items, config.max_days), &ui);
+                if !importing && (config.max_items != 0 || config.max_days != 0) {
+                    if operation.busy() {
+                        let ui = ui.clone();
+                        let wait = cx.background_executor().timer(Duration::from_millis(750));
+                        cleanup = Some(cx.background_spawn(async move {
+                            wait.await;
+                            let _ = ui.try_send(Message::Prune);
+                        }));
+                    } else {
+                        writes.submit(&jobs, Job::Prune(config.max_items, config.max_days), &ui);
+                    }
                 }
             }
             Message::Changed | Message::Captured(..) => {

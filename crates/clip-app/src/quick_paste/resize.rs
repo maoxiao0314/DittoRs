@@ -26,6 +26,7 @@ pub(super) struct Drag {
     start: Point<Pixels>,
     scale: f32,
     frame: ResizeFrame,
+    last: Option<NativeResize>,
 }
 
 impl Drag {
@@ -39,12 +40,14 @@ impl Drag {
 impl QuickPasteWindow {
     pub(super) fn resize_handle(&self, cx: &Context<Self>) -> Div {
         let motion = cx.listener(|this, event: &MouseMoveEvent, _, _| {
-            if let Some(drag) = &this.resizing
+            if let Some(drag) = &mut this.resizing
                 && event.dragging()
             {
-                let _ = this
-                    .ui
-                    .try_send(Message::Resize(drag.at(event.position), false));
+                let next = drag.at(event.position);
+                if drag.last != Some(next) {
+                    drag.last = Some(next);
+                    let _ = this.ui.try_send(Message::Resize(next, false));
+                }
             }
         });
         div()
@@ -68,6 +71,7 @@ impl QuickPasteWindow {
                         start: event.position,
                         scale: window.scale_factor(),
                         frame,
+                        last: None,
                     });
                     cx.stop_propagation();
                 }),

@@ -1,5 +1,5 @@
 use super::{ButtonStyle, Command, Message, Panel, QuickPasteWindow, action_button};
-use crate::design::{self, CORNER, FOOTER, GRID, SMALL};
+use crate::design::{self, AppIcon, CORNER, FOOTER, GRID, SMALL};
 use crate::i18n::popup as tr;
 use clip_core::{
     model::FormatKind,
@@ -151,14 +151,14 @@ impl QuickPasteWindow {
                 |header| {
                     header.child(tool(
                         Shortcut::PinnedOnly,
-                        Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
+                        AppIcon::Pin.icon(),
                         self.filter.query.terms.contains(&Term::Pin(true)),
                     ))
                 },
             )
             .child(tool(
                 Shortcut::KeepOpen,
-                Icon::empty().data(include_bytes!("../../../../assets/icons/keep-open.svg")),
+                AppIcon::KeepOpen.icon(),
                 self.keep_open,
             ))
             .child(tool(
@@ -172,8 +172,7 @@ impl QuickPasteWindow {
                     d.child(
                         tool(
                             Shortcut::QueuePanel,
-                            Icon::empty()
-                                .data(include_bytes!("../../../../assets/icons/queue.svg")),
+                            AppIcon::Queue.icon(),
                             self.queue_panel,
                         )
                         .relative()
@@ -193,7 +192,7 @@ impl QuickPasteWindow {
             )
             .child(tool(
                 Shortcut::Vault,
-                Icon::empty().data(include_bytes!("../../../../assets/icons/vault.svg")),
+                AppIcon::Vault.icon(),
                 self.private.open,
             ))
             .child(tool(
@@ -346,6 +345,9 @@ impl QuickPasteWindow {
         if self.queue_panel {
             &[
                 (Fixed("↑↓"), tr::select),
+                #[cfg(target_os = "macos")]
+                (Fixed("Cmd ↑↓"), tr::reorder),
+                #[cfg(not(target_os = "macos"))]
                 (Fixed("Ctrl ↑↓"), tr::reorder),
                 (Fixed("Del"), tr::clear),
                 (Fixed("Esc"), tr::back),

@@ -16,91 +16,131 @@ fn quoted(chars: &mut Chars<'_>, end: char) {
     }
 }
 
-fn sql_word(word: &str, next: &str) -> &'static str {
-    match word.to_ascii_lowercase().as_str() {
-        "select" | "insert" | "delete" | "update" | "set" | "values" | "into" | "from"
-        | "where" | "distinct" | "group" | "by" | "having" | "order" | "asc" | "desc" | "limit"
-        | "offset" | "with" | "recursive" | "as" | "union" | "all" | "except" | "intersect"
-        | "join" | "left" | "right" | "inner" | "outer" | "full" | "cross" | "on" | "using"
-        | "in" | "is" | "not" | "like" | "between" | "exists" | "and" | "or" | "case" | "when"
-        | "then" | "else" | "end" | "over" | "partition" | "create" | "alter" | "drop"
-        | "table" | "view" | "index" | "unique" | "primary" | "key" | "foreign" | "references"
-        | "default" | "check" | "constraint" | "if" | "returning" | "begin" | "commit"
-        | "rollback" | "transaction" => "keyword",
-        "true" | "false" | "null" => "constant",
-        "int" | "integer" | "varchar" | "text" | "real" | "float" | "double" | "numeric"
-        | "blob" | "bigint" | "decimal" | "date" | "timestamp" | "boolean" => "type",
-        _ if next.trim_start().starts_with('(') => "function",
-        _ => "variable",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum TokenKind {
+    Comment = 0,
+    String = 1,
+    Property = 2,
+    Label = 3,
+    Number = 4,
+    Keyword = 5,
+    Constant = 6,
+    Type = 7,
+    Function = 8,
+    Variable = 9,
+}
+
+impl TokenKind {
+    pub(super) const COUNT: usize = 10;
+    pub(super) const NAMES: [&'static str; Self::COUNT] = [
+        "comment", "string", "property", "label", "number", "keyword", "constant", "type",
+        "function", "variable",
+    ];
+}
+
+fn sql_word(word: &str, next: &str) -> TokenKind {
+    let mut lower = [0u8; 24];
+    if word.len() <= lower.len() && word.is_ascii() {
+        for (dst, &b) in lower.iter_mut().zip(word.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        match &lower[..word.len()] {
+            b"select" | b"insert" | b"delete" | b"update" | b"set" | b"values" | b"into"
+            | b"from" | b"where" | b"distinct" | b"group" | b"by" | b"having" | b"order"
+            | b"asc" | b"desc" | b"limit" | b"offset" | b"with" | b"recursive" | b"as"
+            | b"union" | b"all" | b"except" | b"intersect" | b"join" | b"left" | b"right"
+            | b"inner" | b"outer" | b"full" | b"cross" | b"on" | b"using" | b"in" | b"is"
+            | b"not" | b"like" | b"between" | b"exists" | b"and" | b"or" | b"case" | b"when"
+            | b"then" | b"else" | b"end" | b"over" | b"partition" | b"create" | b"alter"
+            | b"drop" | b"table" | b"view" | b"index" | b"unique" | b"primary" | b"key"
+            | b"foreign" | b"references" | b"default" | b"check" | b"constraint" | b"if"
+            | b"returning" | b"begin" | b"commit" | b"rollback" | b"transaction" => {
+                return TokenKind::Keyword;
+            }
+            b"true" | b"false" | b"null" => return TokenKind::Constant,
+            b"int" | b"integer" | b"varchar" | b"text" | b"real" | b"float" | b"double"
+            | b"numeric" | b"blob" | b"bigint" | b"decimal" | b"date" | b"timestamp"
+            | b"boolean" => return TokenKind::Type,
+            _ => {}
+        }
+    }
+    if next.trim_start().starts_with('(') {
+        TokenKind::Function
+    } else {
+        TokenKind::Variable
     }
 }
 
-fn code_word(lang: &str, word: &str, next: &str) -> &'static str {
+fn code_word(lang: &str, word: &str, next: &str) -> TokenKind {
+    const RUST: &[&str] = &[
+        "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
+        "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+        "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "type",
+        "unsafe", "use", "where", "while",
+    ];
+    const PYTHON: &[&str] = &[
+        "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def",
+        "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in",
+        "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try",
+        "while", "with", "yield",
+    ];
+    const JS: &[&str] = &[
+        "as",
+        "async",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "debugger",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "export",
+        "extends",
+        "finally",
+        "for",
+        "from",
+        "function",
+        "if",
+        "import",
+        "in",
+        "instanceof",
+        "let",
+        "new",
+        "of",
+        "return",
+        "static",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "try",
+        "typeof",
+        "var",
+        "void",
+        "while",
+        "with",
+        "yield",
+    ];
     let keywords: &[&str] = match lang {
-        "rust" => &[
-            "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-            "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
-            "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
-            "type", "unsafe", "use", "where", "while",
-        ],
-        "python" => &[
-            "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def",
-            "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
-            "in", "is", "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return",
-            "try", "while", "with", "yield",
-        ],
-        "javascript" => &[
-            "as",
-            "async",
-            "await",
-            "break",
-            "case",
-            "catch",
-            "class",
-            "const",
-            "continue",
-            "debugger",
-            "default",
-            "delete",
-            "do",
-            "else",
-            "export",
-            "extends",
-            "finally",
-            "for",
-            "from",
-            "function",
-            "if",
-            "import",
-            "in",
-            "instanceof",
-            "let",
-            "new",
-            "of",
-            "return",
-            "static",
-            "super",
-            "switch",
-            "this",
-            "throw",
-            "try",
-            "typeof",
-            "var",
-            "void",
-            "while",
-            "with",
-            "yield",
-        ],
+        "rust" => RUST,
+        "python" => PYTHON,
+        "javascript" => JS,
         _ => &[],
     };
     match word {
-        "null" | "true" | "false" | "True" | "False" | "None" | "undefined" => "constant",
-        _ if keywords.contains(&word) => "keyword",
+        "null" | "true" | "false" | "True" | "False" | "None" | "undefined" => TokenKind::Constant,
+        _ if keywords.binary_search(&word).is_ok() => TokenKind::Keyword,
         "bool" | "int" | "str" | "float" | "char" | "usize" | "isize" | "i8" | "i16" | "i32"
-        | "i64" | "i128" | "u8" | "u16" | "u32" | "u64" | "u128" | "f32" | "f64" => "type",
-        _ if next.trim_start().starts_with(['(', '!']) => "function",
-        _ if word.starts_with(char::is_uppercase) => "type",
-        _ => "variable",
+        | "i64" | "i128" | "u8" | "u16" | "u32" | "u64" | "u128" | "f32" | "f64" => TokenKind::Type,
+        _ if next.trim_start().starts_with(['(', '!']) => TokenKind::Function,
+        _ if word.starts_with(char::is_uppercase) => TokenKind::Type,
+        _ => TokenKind::Variable,
     }
 }
 
@@ -145,7 +185,7 @@ fn block_comment(chars: &mut Chars<'_>, nested: bool) {
 pub(super) fn tokens(
     text: &str,
     lang: &'static str,
-) -> impl Iterator<Item = (Range<usize>, &'static str)> {
+) -> impl Iterator<Item = (Range<usize>, TokenKind)> {
     let mut chars = text.chars();
     let sql = lang == "sql";
     let python = lang == "python";
@@ -162,15 +202,19 @@ pub(super) fn tokens(
                     || ((rust || js) && first == '/' && rest.starts_with('/')) =>
                 {
                     consume(&mut chars, |c| c != '\n' && c != '\r');
-                    "comment"
+                    TokenKind::Comment
                 }
                 '/' if !python && rest.starts_with('*') => {
                     block_comment(&mut chars, rust);
-                    "comment"
+                    TokenKind::Comment
                 }
                 '\'' | '"' | '`' | '[' if sql => {
                     quoted(&mut chars, if first == '[' { ']' } else { first });
-                    if first == '\'' { "string" } else { "variable" }
+                    if first == '\'' {
+                        TokenKind::String
+                    } else {
+                        TokenKind::Variable
+                    }
                 }
                 'r' if rust && rest.trim_start_matches('#').starts_with('"') => {
                     let hashes = &rest[..rest.len() - rest.trim_start_matches('#').len()];
@@ -181,27 +225,27 @@ pub(super) fn tokens(
                             break;
                         }
                     }
-                    "string"
+                    TokenKind::String
                 }
                 '\'' if rust
                     && rest.starts_with(|c: char| c == '_' || c.is_alphabetic())
                     && rest.chars().nth(1) != Some('\'') =>
                 {
                     consume(&mut chars, |c| c.is_alphanumeric() || c == '_');
-                    "label"
+                    TokenKind::Label
                 }
                 '\'' | '"' | '`' if first != '`' || js => {
                     string_literal(&mut chars, first, python);
                     if (lang == "json" || js) && chars.as_str().trim_start().starts_with(':') {
-                        "property"
+                        TokenKind::Property
                     } else {
-                        "string"
+                        TokenKind::String
                     }
                 }
                 '0' if rest.starts_with(['x', 'X']) => {
                     chars.next();
                     consume(&mut chars, |c| c.is_ascii_hexdigit());
-                    "number"
+                    TokenKind::Number
                 }
                 '0'..='9' | '.'
                     if first != '.' || rest.starts_with(|c: char| c.is_ascii_digit()) =>
@@ -218,7 +262,7 @@ pub(super) fn tokens(
                         }
                         consume(&mut chars, |c| c.is_ascii_digit());
                     }
-                    "number"
+                    TokenKind::Number
                 }
                 _ if first == '_' || first.is_alphabetic() => {
                     consume(&mut chars, |c| {
@@ -240,13 +284,13 @@ pub(super) fn tokens(
 
 #[cfg(test)]
 mod tests {
-    use super::tokens;
+    use super::{TokenKind, tokens};
 
     #[test]
     fn sql_tokens_keep_utf8_boundaries_quotes_comments_and_numbers() {
         let sql = "SeLeCt count (名字), 'it''s -- 2', \"a\"\"b\", [id], `路`, 0xFF, .5, 1.2e-3 -- 注释\r\nFROM 记录 /* where\n */ WHERE id IS NULL";
         let actual: Vec<_> = tokens(sql, "sql")
-            .map(|(range, style)| (&sql[range], style))
+            .map(|(range, style)| (&sql[range], TokenKind::NAMES[style as usize]))
             .collect();
         assert_eq!(
             actual,
@@ -327,7 +371,7 @@ mod tests {
             ),
         ] {
             let spans = tokens(code, lang)
-                .map(|(r, style)| (&code[r], style))
+                .map(|(r, style)| (&code[r], TokenKind::NAMES[style as usize]))
                 .collect::<Vec<_>>();
             for expected in checks {
                 assert!(spans.contains(&expected), "{lang} {expected:?} {spans:?}");

@@ -96,6 +96,7 @@ pub struct Thumbnails {
     // both in the decoder queue and when a late result reaches the UI.
     pending: HashMap<i64, Arc<()>>,
     inspecting: Option<Arc<()>>,
+    active_preview: Option<Key>,
     private: HashSet<i64>,
     // Uncacheable results and failed decodes live only for the visible row.
     transient: HashMap<i64, Option<Thumbnail>>,
@@ -111,6 +112,7 @@ impl Default for Thumbnails {
             stopped: false,
             pending: HashMap::new(),
             inspecting: None,
+            active_preview: None,
             private: HashSet::new(),
             transient: HashMap::new(),
         }
@@ -151,7 +153,12 @@ impl Thumbnails {
         }
         self.remove(key, &mut drop_image);
         while self.bytes + cost > self.limit || self.entries.len() >= 512 {
-            let Some((&oldest, _)) = self.entries.iter().min_by_key(|(_, (_, used))| *used) else {
+            let Some((&oldest, _)) = self
+                .entries
+                .iter()
+                .filter(|&(&k, _)| Some(k) != self.active_preview)
+                .min_by_key(|(_, (_, used))| *used)
+            else {
                 break;
             };
             self.remove(oldest, &mut drop_image);
@@ -258,6 +265,7 @@ impl Thumbnails {
 
     pub fn cancel_preview(&mut self) {
         self.inspecting = None;
+        self.active_preview = None;
     }
 
     pub fn inspect(
@@ -286,10 +294,11 @@ impl Thumbnails {
     }
 
     pub fn remember(&mut self, preview: &preview::Preview, cx: &mut App) {
-        if let Some(entry) = &preview.thumbnail {
-            self.insert((preview.id, PREVIEW_EDGE), entry.clone(), |image| {
-                cx.drop_image(image, None)
-            });
+        let key = (preview.id, PREVIEW_EDGE);
+        if let Some(entry) = &preview.thumbnail
+            && self.insert(key, entry.clone(), |image| cx.drop_image(image, None))
+        {
+            self.active_preview = Some(key);
         }
     }
 

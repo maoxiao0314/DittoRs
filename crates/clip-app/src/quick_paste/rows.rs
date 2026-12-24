@@ -1,66 +1,19 @@
 use super::*;
-use crate::i18n::popup as tr;
+use crate::{
+    design::AppIcon,
+    history::{RowMeta, TextMark, classify_text},
+    i18n::popup as tr,
+};
 use gpui_kit::component::tooltip::Tooltip;
 
-#[derive(Debug, PartialEq)]
-enum TextMark {
-    Text,
-    Url,
-    Color,
-    Json,
-    Sql,
-    Code,
-    Console,
-}
-
-fn text_mark(summary: &str) -> TextMark {
-    let text = summary.trim();
-    if clip_core::query::is_link(text) {
-        return TextMark::Url;
-    }
-    if text.starts_with('{') || text.starts_with("[{") {
-        return TextMark::Json;
-    }
-    if text.len() <= 96
-        && (text.starts_with('#') || text.ends_with(')'))
-        && clip_core::color::parse(text).is_some()
-    {
-        return TextMark::Color;
-    }
-    if clip_core::query::is_command(text) {
-        return TextMark::Console;
-    }
-    match crate::preview::snippet_language(text) {
-        Some("sql") => TextMark::Sql,
-        Some(_) => TextMark::Code,
-        None => TextMark::Text,
-    }
-}
-
-pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &Theme) -> (Icon, Hsla) {
-    let svg = |data: &'static [u8]| Icon::empty().data(data);
+pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &Theme) -> (Icon, Hsla) {
     match kind {
-        FormatKind::Text => match text_mark(summary) {
-            TextMark::Text => (
-                svg(include_bytes!("../../../../assets/icons/text.svg")),
-                t.blue,
-            ),
-            TextMark::Url => (
-                svg(include_bytes!("../../../../assets/icons/link.svg")),
-                t.cyan,
-            ),
-            TextMark::Json => (
-                svg(include_bytes!("../../../../assets/icons/braces.svg")),
-                t.magenta,
-            ),
-            TextMark::Code => (
-                svg(include_bytes!("../../../../assets/icons/code.svg")),
-                t.magenta,
-            ),
-            TextMark::Sql => (
-                svg(include_bytes!("../../../../assets/icons/database.svg")),
-                t.cyan,
-            ),
+        FormatKind::Text => match mark {
+            TextMark::Text => (AppIcon::Text.icon(), t.blue),
+            TextMark::Url => (AppIcon::Link.icon(), t.cyan),
+            TextMark::Json => (AppIcon::Braces.icon(), t.magenta),
+            TextMark::Code => (AppIcon::Code.icon(), t.magenta),
+            TextMark::Sql => (AppIcon::Database.icon(), t.cyan),
             TextMark::Color => (Icon::new(IconName::Palette), t.blue),
             TextMark::Console => (Icon::new(IconName::SquareTerminal), t.green),
         },
@@ -70,6 +23,15 @@ pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &Theme) -> (Icon, Hs
         FormatKind::Image => (Icon::new(IconName::GalleryVerticalEnd), t.green),
         FormatKind::Custom => (Icon::new(IconName::Frame), t.muted_foreground),
     }
+}
+
+pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &Theme) -> (Icon, Hsla) {
+    let mark = if kind == FormatKind::Text {
+        classify_text(summary).0
+    } else {
+        TextMark::Text
+    };
+    clip_icon_for_mark(kind, mark, t)
 }
 
 #[derive(Clone, Copy)]
@@ -142,17 +104,13 @@ impl QuickPasteWindow {
             .child(tool(
                 Pin,
                 if row.sticky { tr::unpin() } else { tr::pin() },
-                Icon::empty().data(include_bytes!("../../../../assets/icons/pin.svg")),
+                AppIcon::Pin.icon(),
             ))
             .when(crate::capabilities().clipboard_monitoring, |d| {
                 d.child(tool(Copy, tr::copy(), Icon::new(IconName::Copy)))
             })
             .when(row.kind.is_text(), |d| {
-                d.child(tool(
-                    Edit,
-                    t::editor::edit_text(),
-                    Icon::empty().data(include_bytes!("../../../../assets/icons/edit.svg")),
-                ))
+                d.child(tool(Edit, t::editor::edit_text(), AppIcon::Edit.icon()))
             })
             .when(
                 crate::capabilities().desktop_pin_overlay && row.kind == FormatKind::Image,
@@ -164,11 +122,7 @@ impl QuickPasteWindow {
                     ))
                 },
             )
-            .child(tool(
-                Remove,
-                tr::remove_clip(),
-                Icon::empty().data(include_bytes!("../../../../assets/icons/trash.svg")),
-            ))
+            .child(tool(Remove, tr::remove_clip(), AppIcon::Trash.icon()))
             .with_animation(("row-tools", id as u64), design::transition(), |el, k| {
                 el.opacity(0.4 + 0.6 * k)
             })
@@ -212,18 +166,28 @@ impl QuickPasteWindow {
         let selected = order.is_some() || self.selected == index && self.selection.ids.is_empty();
         let id = row.id;
         let replay = row.replay;
+        let page = self.page(index);
+        let slot = index % PAGE;
         let summary: SharedString = t::label(&row.preview).into();
-        let (icon, color) = clip_icon(row.kind, &summary, theme);
-        let spans = self
-            .page(index)
-            .and_then(|p| p.highlights.get(index % PAGE));
+        let RowMeta {
+            mark,
+            color: swatch,
+        } = page
+            .and_then(|p| p.meta.get(slot).copied())
+            .unwrap_or_else(|| {
+                let (mark, color) = if row.kind.is_text() {
+                    classify_text(&summary)
+                } else {
+                    (TextMark::Text, None)
+                };
+                RowMeta { mark, color }
+            });
+        let (icon, color) = clip_icon_for_mark(row.kind, mark, theme);
+        let spans = page.and_then(|p| p.highlights.get(slot));
         let highlight = HighlightStyle {
             background_color: Some(theme.primary.opacity(0.18)),
             ..Default::default()
         };
-        let swatch = (row.kind.is_text() && (summary.starts_with('#') || summary.ends_with(')')))
-            .then(|| clip_core::color::parse(&summary))
-            .flatten();
         let text = match spans {
             Some(hits) if !hits.is_empty() => StyledText::new(summary)
                 .with_highlights(hits.iter().cloned().map(|range| (range, highlight)))
@@ -278,7 +242,7 @@ impl QuickPasteWindow {
                         if this.hovered.replace(id) != Some(id) {
                             this.regions.list(cx);
                         }
-                        if !event.modifiers.control && !event.modifiers.shift {
+                        if !design::primary_modifier(event.modifiers) && !event.modifiers.shift {
                             this.hover_row(index, id, cx);
                         }
                     }
@@ -481,8 +445,8 @@ impl QuickPasteWindow {
             .when(hovered, |el| el.child(self.row_tools(index, row, cx)))
             .when(!hovered && row.sticky, |el| {
                 el.child(
-                    Icon::empty()
-                        .data(include_bytes!("../../../../assets/icons/pin.svg"))
+                    AppIcon::Pin
+                        .icon()
                         .with_size(px(16.))
                         .text_color(theme.warning),
                 )
@@ -608,7 +572,7 @@ fn relative_time(now: i64, at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::search::cache_page;
-    use super::{Extent, PAGE, Page, TextMark, VecDeque, relative_time, t, text_mark};
+    use super::{Extent, PAGE, Page, TextMark, VecDeque, classify_text, relative_time, t};
 
     #[test]
     fn content_marks_use_the_summary_without_parsing_full_documents() {
@@ -623,7 +587,7 @@ mod tests {
             ("cargo test", TextMark::Console),
             ("SELECT * FROM clips", TextMark::Sql),
         ] {
-            assert_eq!(text_mark(summary), expected, "{summary}");
+            assert_eq!(classify_text(summary).0, expected, "{summary}");
         }
     }
 
@@ -640,6 +604,7 @@ mod tests {
                     extent: Extent::Exact(12 * PAGE),
                     rows: vec![],
                     highlights: vec![],
+                    meta: vec![],
                 },
             );
         }

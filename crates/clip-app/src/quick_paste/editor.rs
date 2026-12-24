@@ -102,6 +102,32 @@ impl QuickPasteWindow {
         self.focus_text_edit(window, cx);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn unmount_text_edit(&mut self) {
+        if let Some(edit) = &mut self.text_edit {
+            // Wayland destroys the window handle on hide; cancel any window-bound
+            // async task so the editor cannot stay permanently stuck in "saving".
+            edit.pending = None;
+            edit.confirm = None;
+            if edit.input.is_none() {
+                self.text_edit = None;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn remount_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.text_edit
+            && let Some(old) = &edit.input
+        {
+            let text = old.read(cx).text().to_string();
+            let input = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+            edit.input = Some(input);
+            edit.confirm = None;
+            edit.pending = None;
+        }
+    }
+
     pub(super) fn focus_text_edit(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = self.text_edit.as_ref().and_then(|edit| edit.input.as_ref()) {
             input.update(cx, |state, cx| state.focus(window, cx));

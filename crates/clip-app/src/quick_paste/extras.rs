@@ -373,7 +373,7 @@ impl QuickPasteWindow {
     ) {
         window.prevent_default();
         cx.stop_propagation();
-        let ctrl = key.modifiers.control;
+        let primary = design::primary_modifier(key.modifiers);
         match key.key.as_str() {
             _ if super::actions::shortcut(&self.config, &key.key, key.modifiers)
                 == Some(super::Command::QueuePanel) =>
@@ -388,7 +388,7 @@ impl QuickPasteWindow {
             }
             "up" | "down" => {
                 let step = if key.key == "up" { -1 } else { 1 };
-                if ctrl {
+                if primary {
                     if let Some(next) = self.queue.shift(self.queue_cursor, step) {
                         self.queue_cursor = next;
                     }
@@ -518,8 +518,8 @@ impl QuickPasteWindow {
                             .window_control_area(WindowControlArea::Drag)
                             .gap(px(8.))
                             .child(
-                                Icon::empty()
-                                    .data(include_bytes!("../../../../assets/icons/queue.svg"))
+                                design::AppIcon::Queue
+                                    .icon()
                                     .with_size(px(18.))
                                     .text_color(theme.primary),
                             )

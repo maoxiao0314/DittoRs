@@ -1,11 +1,162 @@
-use std::{sync::OnceLock, time::Duration};
+use std::{borrow::Cow, sync::OnceLock, time::Duration};
 
 use clip_platform::{Config, ThemeMode};
 use gpui_kit::{
-    Animation, App, Font, FontFallbacks, FontFeatures, Hsla, WindowAppearance,
-    component::{Theme, ThemeMode as Appearance, ThemeRegistry},
+    Animation, App, AssetSource, Font, FontFallbacks, FontFeatures, Hsla, Modifiers, SharedString,
+    WindowAppearance,
+    component::{Icon, Theme, ThemeMode as Appearance, ThemeRegistry},
     font, px, rgb,
 };
+
+gpui_kit::assets::icon_assets!(
+    LucideAssets,
+    [
+        ArrowDown,
+        ArrowUp,
+        Asterisk,
+        CaseSensitive,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        CircleAlert,
+        CircleCheck,
+        Close,
+        Copy,
+        Delete,
+        Ellipsis,
+        Eye,
+        EyeOff,
+        File,
+        FileText,
+        Folder,
+        FolderOpen,
+        Frame,
+        GalleryVerticalEnd,
+        Globe,
+        HardDrive,
+        Heart,
+        Inbox,
+        Maximize,
+        Minus,
+        Palette,
+        PanelRight,
+        Pause,
+        Plus,
+        Replace,
+        Search,
+        Settings,
+        SquareTerminal,
+        TriangleAlert,
+        WholeWord,
+    ]
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppIcon {
+    Braces,
+    Code,
+    Database,
+    Edit,
+    History,
+    KeepOpen,
+    Link,
+    Pin,
+    Queue,
+    Special,
+    Text,
+    Trash,
+    Vault,
+}
+
+impl AppIcon {
+    const ALL: &[Self] = &[
+        Self::Braces,
+        Self::Code,
+        Self::Database,
+        Self::Edit,
+        Self::History,
+        Self::KeepOpen,
+        Self::Link,
+        Self::Pin,
+        Self::Queue,
+        Self::Special,
+        Self::Text,
+        Self::Trash,
+        Self::Vault,
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Braces => "app-icons/braces.svg",
+            Self::Code => "app-icons/code.svg",
+            Self::Database => "app-icons/database.svg",
+            Self::Edit => "app-icons/edit.svg",
+            Self::History => "app-icons/history.svg",
+            Self::KeepOpen => "app-icons/keep-open.svg",
+            Self::Link => "app-icons/link.svg",
+            Self::Pin => "app-icons/pin.svg",
+            Self::Queue => "app-icons/queue.svg",
+            Self::Special => "app-icons/special.svg",
+            Self::Text => "app-icons/text.svg",
+            Self::Trash => "app-icons/trash.svg",
+            Self::Vault => "app-icons/vault.svg",
+        }
+    }
+
+    const fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Braces => include_bytes!("../../../assets/icons/braces.svg"),
+            Self::Code => include_bytes!("../../../assets/icons/code.svg"),
+            Self::Database => include_bytes!("../../../assets/icons/database.svg"),
+            Self::Edit => include_bytes!("../../../assets/icons/edit.svg"),
+            Self::History => include_bytes!("../../../assets/icons/history.svg"),
+            Self::KeepOpen => include_bytes!("../../../assets/icons/keep-open.svg"),
+            Self::Link => include_bytes!("../../../assets/icons/link.svg"),
+            Self::Pin => include_bytes!("../../../assets/icons/pin.svg"),
+            Self::Queue => include_bytes!("../../../assets/icons/queue.svg"),
+            Self::Special => include_bytes!("../../../assets/icons/special.svg"),
+            Self::Text => include_bytes!("../../../assets/icons/text.svg"),
+            Self::Trash => include_bytes!("../../../assets/icons/trash.svg"),
+            Self::Vault => include_bytes!("../../../assets/icons/vault.svg"),
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        Icon::empty().path(SharedString::new_static(self.path()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(icon) = AppIcon::ALL.iter().find(|icon| icon.path() == path) {
+            return Ok(Some(Cow::Borrowed(icon.bytes())));
+        }
+        LucideAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut items = LucideAssets.list(path)?;
+        items.extend(
+            AppIcon::ALL
+                .iter()
+                .map(|icon| icon.path())
+                .filter(|name| name.starts_with(path))
+                .map(SharedString::new_static),
+        );
+        Ok(items)
+    }
+}
+
+pub fn primary_modifier(m: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    }
+}
 
 pub const GRID: f32 = 4.;
 pub const ROW: f32 = 50.;
@@ -271,11 +422,7 @@ mod tests {
 
     #[test]
     fn popup_icons_are_available_without_the_build_directory() -> gpui_kit::Result<()> {
-        use gpui_kit::{
-            AssetSource,
-            assets::Assets,
-            component::{IconName, IconNamed},
-        };
+        use gpui_kit::component::{IconName, IconNamed};
 
         for icon in [
             IconName::Search,
@@ -283,8 +430,12 @@ mod tests {
             IconName::Settings,
             IconName::Close,
         ] {
-            let bytes = Assets.load(&icon.path())?;
-            assert!(matches!(bytes, Some(std::borrow::Cow::Borrowed(svg)) if !svg.is_empty()));
+            let bytes = AppAssets.load(&icon.path())?;
+            assert!(matches!(bytes, Some(Cow::Borrowed(svg)) if !svg.is_empty()));
+        }
+        for icon in AppIcon::ALL {
+            let bytes = AppAssets.load(icon.path())?;
+            assert!(matches!(bytes, Some(Cow::Borrowed(svg)) if !svg.is_empty()));
         }
         Ok(())
     }

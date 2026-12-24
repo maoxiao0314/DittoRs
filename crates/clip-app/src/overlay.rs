@@ -121,10 +121,14 @@ impl PinOverlayWindow {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
-        if m.platform || m.alt {
+        let primary = crate::design::primary_modifier(m);
+        if m.alt
+            || (m.platform && !cfg!(target_os = "macos"))
+            || (m.control && cfg!(target_os = "macos"))
+        {
             return;
         }
-        match (key.key.as_str(), m.control, m.shift) {
+        match (key.key.as_str(), primary, m.shift) {
             ("escape", false, false) => self.close(window, cx),
             ("c", true, false) => {
                 let _ = self.ui.try_send(Message::CopySelected(self.key));
@@ -143,7 +147,7 @@ impl PinOverlayWindow {
         if delta == 0. {
             return;
         }
-        let alpha = event.modifiers.control.then(|| {
+        let alpha = crate::design::primary_modifier(event.modifiers).then(|| {
             self.alpha = if delta > 0. {
                 self.alpha.saturating_add(16)
             } else {

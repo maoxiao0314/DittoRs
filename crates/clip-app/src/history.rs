@@ -2,7 +2,7 @@ mod highlights;
 pub mod replay;
 use replay::{Loader, Source};
 mod search;
-pub use search::{Extent, Page, Read, Search};
+pub use search::{Extent, Page, Read, RowMeta, Search, TextMark, classify_text};
 
 use crate::i18n as t;
 use std::{
@@ -274,12 +274,21 @@ impl Writer {
                     }
                 }
                 Job::Capture(prepared, permit) => {
-                    let prepared = prepared?;
+                    let prepared = match prepared {
+                        Ok(prepared) => prepared,
+                        Err(clip_store::StoreError::HistoryChanged) => return Ok(None),
+                        Err(err) => return Err(err.into()),
+                    };
                     let image = prepared.is_image();
-                    let id = db.commit_capture(*prepared, || {
+                    match db.commit_capture(*prepared, || {
                         permit.as_ref().is_none_or(|p| p.is_current())
-                    })?;
-                    Message::Captured(id, image)
+                    }) {
+                        Ok(id) => Message::Captured(id, image),
+                        // An intentionally revoked capture (e.g. Vault Lock / pause / policy change)
+                        // is not a storage error and must not poison future Latest pastes.
+                        Err(clip_store::StoreError::HistoryChanged) => return Ok(None),
+                        Err(err) => return Err(err.into()),
+                    }
                 }
                 Job::Enqueue(keys) => Message::Queued(db.checked_labels(&keys)?),
                 Job::Index(result) => return result.commit(db, &self.ui),
@@ -633,6 +642,39 @@ mod tests {
         assert!(matches!(
             events.recv_blocking()?,
             Message::Loaded { operation: 3, item: Ok(item), .. } if item.preview_text == "current"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn revoked_capture_does_not_poison_latest_or_emit_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        db.insert_batch(&[ClipItem::text("existing")])?;
+        let (ui, events) = async_channel::unbounded();
+        let loader = Loader::start(&db, ui.clone())?;
+        let mut writer = Writer {
+            capture_failed: false,
+            ui,
+            active: HashMap::new(),
+            bind: Box::new(|_, _| Ok(())),
+        };
+        writer.process(
+            &mut db,
+            Job::Capture(Err(clip_store::StoreError::HistoryChanged), None),
+        );
+        assert!(!writer.capture_failed);
+        assert!(events.is_empty());
+        let request = replay::Writes::default().request(
+            1,
+            Source::Latest,
+            Paste::new(PasteMode::PlainText),
+            String::new(),
+        );
+        writer.process(&mut db, Job::Latest(loader, request));
+        assert!(matches!(
+            events.recv_blocking()?,
+            Message::Loaded { operation: 1, item: Ok(item), .. } if item.preview_text == "existing"
         ));
         Ok(())
     }

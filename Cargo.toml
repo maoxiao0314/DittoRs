@@ -72,7 +72,7 @@ chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1.9"
 getrandom = "0.4"
 thiserror = "2"
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -95,6 +95,7 @@ debug-assertions = false
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
 
 # Preserve the query planner, rendering loop and vectorized image kernels on hot paths.

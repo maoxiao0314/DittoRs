@@ -319,9 +319,15 @@ impl QuickPasteWindow {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn unmount_wayland(&mut self) {
+        self.unmount_text_edit();
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn remount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
         self.editor = cx.new(|cx| InputState::new(window, cx));
+        self.remount_text_edit(window, cx);
         self._subscriptions = Self::observe(&self.input, &self.ui, window, cx);
         self.regions.all(cx);
     }
@@ -683,7 +689,7 @@ impl QuickPasteWindow {
         self.regions.selection(cx);
         if m.shift {
             self.extend(index, cx);
-        } else if m.control {
+        } else if design::primary_modifier(m) {
             self.selection.toggle(index, key);
         } else {
             self.selection.clear(index);
