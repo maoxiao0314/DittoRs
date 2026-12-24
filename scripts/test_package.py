@@ -78,6 +78,20 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(icon.get("SourceFile"), "assets/dittors.ico")
         self.assertEqual((ROOT / icon.get("SourceFile")).read_bytes()[:4], b"\0\0\1\0")
 
+    def test_installer_owns_late_startup_without_deleting_other_run_entries(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        app = product.find(".//{*}Component[@Id='App']")
+        self.assertIsNone(app.find("{*}Condition"))
+        value = app.find("{*}RegistryValue[@Key='[StartupKey]']")
+        self.assertEqual(value.get("Name"), "DittoRS")
+        self.assertEqual(value.get("Value"), '"[INSTALLDIR]dittors.exe"')
+        selector = product.find("{*}SetProperty[@Id='StartupKey']")
+        self.assertEqual(selector.get("Value"), r"Software\Microsoft\Windows\CurrentVersion\Run")
+        self.assertIn("EXISTINGRUN ~= InstalledExe", selector.text)
+        self.assertIn("AUTOSTART = 1", selector.text)
+        for key in product.findall(".//{*}RemoveRegistryKey"):
+            self.assertEqual(key.get("Key"), r"Software\DittoRS\Installer")
+
     def test_installer_wizard_and_per_user_options(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
         props = {p.get("Id"): p.get("Value") for p in product.findall("{*}Property")}

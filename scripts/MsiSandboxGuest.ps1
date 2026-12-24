@@ -10,6 +10,7 @@ function Install($stage, $options) {
         if (!$p.WaitForExit(360000)) { throw "$stage timed out" }
     }
     Log "$stage msiexec=$($p.ExitCode)"
+    Copy-Item "C:\$stage.log" C:\Report\
     if ($p.ExitCode -ne 0) { throw "$stage failed" }
 }
 function Click-Control($control) {
@@ -95,6 +96,17 @@ try {
     $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DittoRs.lnk'
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'DittoRs'
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $late = "$env:LOCALAPPDATA\Startup test"
+    Install late "/i C:\new.msi INSTALLDIR=""$late"""
+    if ((Test-Path $desktop) -or (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore)) {
+        throw 'Unexpected desktop shortcut or startup before opting in'
+    }
+    if (!(Test-Path $run)) { New-Item -Path $run | Out-Null }
+    Set-ItemProperty $run DittoRS ('"' + $late + '\dittors.exe"')
+    Install lateRemove '/x C:\new.msi'
+    if (Test-Path "$late\dittors.exe") { throw 'Custom installation left behind' }
+    if (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore) { throw 'Startup enabled later left behind' }
+    Log 'Late startup removed'
     Log 'Starting interactive wizard test'
     Test-Wizard
     Copy-Item "$app\dittors-cli.exe" C:\verify.exe
@@ -125,7 +137,7 @@ try {
     Log "$_ $($_.ScriptStackTrace)"
     $result = 'FAIL'
 } finally {
-    foreach ($stage in 'old', 'upgrade', 'remove', 'custom', 'repair', 'uninstall', 'wizard', 'wizardRemove') {
+    foreach ($stage in 'late', 'lateRemove', 'old', 'upgrade', 'remove', 'custom', 'repair', 'uninstall', 'wizard', 'wizardRemove') {
         if (Test-Path "C:\$stage.log") { Copy-Item "C:\$stage.log" C:\Report\ }
     }
     Set-Content C:\Report\done $result

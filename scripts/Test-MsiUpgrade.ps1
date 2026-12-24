@@ -121,7 +121,20 @@ try {
 } finally {
     foreach ($code in @($installer.RelatedProducts($upgradeCode))) { Invoke-Installer /x $code }
 }
-if ((Test-Path "$custom\dittors.exe") -or (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore)) {
-    throw 'Uninstall left the user-enabled startup entry or custom installation behind.'
+if (Test-Path "$custom\dittors.exe") { throw 'Custom installation left behind.' }
+if (Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore) { throw 'User-enabled startup left behind.' }
+Assert-ProfileFiles $files
+
+# Removing this copy must not remove another copy's independently registered login command.
+$other = '"' + $stage + '\standalone\dittors.exe"'
+try {
+    Invoke-Installer /i $new 'AUTOSTART=1'
+    Set-ItemProperty $run DittoRS $other
+    Invoke-Installer /x $new
+    if ((Get-ItemPropertyValue $run DittoRS) -ne $other) { throw 'Removed another copy''s startup command.' }
+} finally {
+    if ((Get-ItemProperty $run -Name DittoRS -ErrorAction Ignore).DittoRS -eq $other) {
+        Remove-ItemProperty $run -Name DittoRS
+    }
 }
 Assert-ProfileFiles $files
