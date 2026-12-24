@@ -16,7 +16,7 @@ categories.workspace = true
 name = "dittors"
 path = "src/main.rs"
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -1,0 +1,25 @@
+#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION @NUMERIC@
+PRODUCTVERSION @NUMERIC@
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+{
+    BLOCK "StringFileInfo" {
+        BLOCK "000004b0" {
+            VALUE "FileDescription", "DittoRs Clipboard Manager"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "dittors"
+            VALUE "OriginalFilename", "dittors.exe"
+            VALUE "ProductName", "DittoRs"
+            VALUE "ProductVersion", "@VERSION@"
+        }
+    }
+    BLOCK "VarFileInfo" {
+        VALUE "Translation", 0, 0x04b0
+    }
+}
+1 ICON "../../assets/dittors.ico"
