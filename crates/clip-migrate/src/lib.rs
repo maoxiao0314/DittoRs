@@ -358,17 +358,19 @@ fn prepare(
                     }
                     Ok(())
                 };
-                let record = match prepare_record(source, stage, row_id, groups, &mut reserve) {
-                    Ok(record) => record,
-                    Err(e) if e.skippable() && id.is_some_and(|id| missing.contains(&id)) => {
-                        return Err(StoreError::InvalidBlob.into());
-                    }
-                    Err(e) if e.skippable() => {
-                        batch.skipped += 1;
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
+                let repair = id.is_some_and(|id| missing.contains(&id));
+                let record =
+                    match prepare_record(source, stage, row_id, groups, repair, &mut reserve) {
+                        Ok(record) => record,
+                        Err(e) if e.skippable() && repair => {
+                            return Err(StoreError::InvalidBlob.into());
+                        }
+                        Err(e) if e.skippable() => {
+                            batch.skipped += 1;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
                 let size = record.pending_bytes();
                 reserve(size.saturating_sub(reserved.get()))?;
                 batch.records.push(record);
@@ -399,6 +401,7 @@ fn prepare_record(
     batch: &ImportPreparation,
     row_id: i64,
     groups: bool,
+    repair: bool,
     reserve: &mut impl FnMut(usize) -> Result<()>,
 ) -> Result<Record> {
     let mut entry = source.entry(row_id, batch, reserve)?;
@@ -439,9 +442,13 @@ fn prepare_record(
             formats::fallback_text(&mut fallback, win_id, &prefix);
         }
         next = rows.next()?;
-        // The store checks byte-for-byte reconstruction before inlining. Keep the
-        // streaming path for a partial prefix or any additional representations.
-        if staged.is_empty() && next.is_none() && win_id == Some(13) && size == prefix.len() {
+        // Repairs need staged bytes even when a legacy CAS payload could now be inline.
+        if !repair
+            && staged.is_empty()
+            && next.is_none()
+            && win_id == Some(13)
+            && size == prefix.len()
+        {
             entry.item.formats.push(ClipFormat {
                 name,
                 win_format_id: win_id,

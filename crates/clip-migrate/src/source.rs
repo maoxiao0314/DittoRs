@@ -468,6 +468,73 @@ mod preparation_tests {
     }
 
     #[test]
+    fn retry_repairs_legacy_external_unicode_and_inline_metadata() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("Ditto.db");
+        let output = root.path().join("profile");
+        let db = Connection::open(&input)?;
+        db.execute_batch(
+            "CREATE TABLE Main(lID INTEGER PRIMARY KEY, mText TEXT, mNote TEXT);
+             CREATE TABLE Data(lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+             INSERT INTO Main VALUES(1,'中',NULL),(2,'中',printf('%070000d',0));
+             INSERT INTO Data SELECT lID,'CF_UNICODETEXT',X'2D4E0000' FROM Main;",
+        )?;
+        drop(db);
+
+        // Older imports stored even a single canonical Unicode format in CAS.
+        let source = Source::open(&input, &output)?;
+        let mut store = Store::open(&output)?;
+        let batch = store.import_batch(&source.key)?;
+        let mut item = ClipItem::text("中");
+        let f = item.formats.remove(0);
+        let staged = batch.stage(f.name, f.win_format_id, f.data.len(), f.data.as_slice())?;
+        batch.clip(
+            SourceRow {
+                id: 1,
+                parent: None,
+                metadata: "{}".into(),
+                large_fields: vec![],
+            },
+            item,
+            vec![staged],
+        )?;
+        batch.commit()?;
+        drop(source);
+        let first = import_ditto(&input, &output, None, |_| {})?;
+        assert_eq!((first.existing, first.imported), (1, 1));
+        let db = Connection::open(output.join("history.db"))?;
+        let hashes = db
+            .prepare("SELECT hash FROM blobs")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(hashes.len(), 2);
+        let mut files = vec![];
+        for hash in hashes {
+            let path = output
+                .join("blobs")
+                .join(&hash[..2])
+                .join(&hash[2..4])
+                .join(format!("{hash}.zst"));
+            let bytes = fs::read(&path)?;
+            if files.is_empty() {
+                fs::remove_file(&path)?;
+            } else {
+                fs::write(&path, [])?;
+            }
+            files.push((path, bytes));
+        }
+        let retry = import_ditto(&input, &output, None, |_| {})?;
+        assert_eq!((retry.existing, retry.imported), (2, 0));
+        for (path, bytes) in files {
+            assert_eq!(fs::read(path)?, bytes);
+        }
+        assert_eq!(store.formats(1)?[0].data, [45, 78, 0, 0]);
+        assert_eq!(store.formats(2)?[0].data, [45, 78, 0, 0]);
+        assert_eq!(store.reader()?.stats()?.references, 2);
+        Ok(())
+    }
+
+    #[test]
     fn retry_never_opens_formats_or_builds_parent_index() -> Result<()> {
         let root = tempfile::tempdir()?;
         let input = root.path().join("Ditto.db");
