@@ -2,12 +2,8 @@
 #import <Vision/Vision.h>
 
 static NSArray<NSString *> *languages(VNRecognizeTextRequest *request) {
-    if (@available(macOS 12.0, *)) {
-        return [request supportedRecognitionLanguagesAndReturnError:NULL];
-    }
-    return [VNRecognizeTextRequest supportedRecognitionLanguagesForTextRecognitionLevel:request.recognitionLevel
-                                                                              revision:request.revision
-                                                                                 error:NULL];
+    if (![request respondsToSelector:@selector(supportedRecognitionLanguagesAndReturnError:)]) return nil;
+    return [request supportedRecognitionLanguagesAndReturnError:NULL];
 }
 
 // Both entry points transfer one retained NSString to Rust. No NSError text
@@ -50,7 +46,8 @@ void *dittors_vision_read(const uint8_t *pixels, uint32_t width, uint32_t height
             }
             if (!preferred.count) return NULL;
             request.recognitionLanguages = preferred;
-            if (@available(macOS 13.0, *)) request.automaticallyDetectsLanguage = YES;
+            if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)])
+                request.automaticallyDetectsLanguage = YES;
             VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
             if (![handler performRequests:@[request] error:NULL]) return NULL;
             NSMutableArray *lines = [NSMutableArray array];

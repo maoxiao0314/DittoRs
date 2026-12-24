@@ -30,6 +30,8 @@ static const OSType signature = 'DtRs';
 static NSMutableDictionary<NSNumber *, DTRegistration *> *bindings;
 
 static OSStatus pressed(EventHandlerCallRef next, EventRef event, void *context) {
+    (void)next;
+    (void)context;
     EventHotKeyID key;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                           sizeof(key), NULL, &key) != noErr || key.signature != signature)

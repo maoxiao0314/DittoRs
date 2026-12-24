@@ -30,7 +30,7 @@ On Windows the [app build script](../crates/clip-app/build.rs) embeds the [icon]
 
 ## macOS backend
 
-The macOS source build targets Apple Silicon and Intel. The [macOS configuration](macos-config.example.toml) keeps Control + backtick for history. Command is the primary modifier for copy-only, settings, editing and numbered paste. Option maps to Alt. Use `dittors-cli doctor` to inspect Accessibility, hotkey registration, Vision languages, the profile lock and login startup.
+The macOS CI build targets macOS 13 or newer on Apple Silicon and Intel (`MACOSX_DEPLOYMENT_TARGET=13.0`). The [macOS configuration](macos-config.example.toml) keeps Control + backtick for history. Command is the primary modifier for copy-only, settings, editing and numbered paste. Option maps to Alt. Use `dittors-cli doctor` to inspect Accessibility, hotkey registration, Vision languages, the profile lock and login startup.
 
 | Capability | macOS behavior |
 | --- | --- |

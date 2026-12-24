@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdbool.h>
 #include <unistd.h>
 
@@ -183,8 +184,8 @@ bool dt_window_action(uintptr_t token, DTAction action, DTFrame bounds, uint8_t 
             w.ignoresMouseEvents = YES;
             [w orderFrontRegardless];
         } else {
-            if (@available(macOS 14, *)) [NSApp activate];
-            else [NSApp activateIgnoringOtherApps:YES];
+            if (![NSRunningApplication.currentApplication activateWithOptions:0])
+                [NSApp activateIgnoringOtherApps:YES];
             [w makeKeyAndOrderFront:nil];
         }
     });
@@ -198,7 +199,7 @@ int dt_save_image(uintptr_t token, char *path, size_t capacity) {
         NSSavePanel *panel = NSSavePanel.savePanel;
         if (!panel) { result = -1; return; }
         panel.nameFieldStringValue = @"DittoRs.png";
-        panel.allowedFileTypes = @[@"png", @"webp"];
+        panel.allowedContentTypes = @[UTTypePNG, UTTypeWebP];
         if ([panel runModal] == NSModalResponseOK) {
             result = [panel.URL getFileSystemRepresentation:path maxLength:capacity] ? 1 : -1;
         }

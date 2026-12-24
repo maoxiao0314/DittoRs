@@ -19,6 +19,7 @@ fn main() {
         "ApplicationServices",
         "CoreGraphics",
         "CoreText",
+        "UniformTypeIdentifiers",
         "Vision",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
