@@ -14,6 +14,9 @@ jobs:
   linux:
     uses: ./.github/workflows/linux-package.yml
 
+  macos:
+    uses: ./.github/workflows/macos-package.yml
+
   package:
     needs: checks
     runs-on: windows-latest
@@ -38,12 +41,8 @@ jobs:
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary)
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
           }
-      - name: Check package manager metadata against the candidate files
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          python scripts/update_scoop.py
-          ./scripts/New-WinGetManifest.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1)) -ReleaseDir target/dist
+      - name: Check the Scoop layout against the candidate ZIPs
+        run: python scripts/update_scoop.py
       - name: Verify Windows CLI, portable data and installer
         shell: pwsh
         run: |
@@ -100,12 +99,15 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: windows-packages
-          path: target/dist/
+          path: |
+            target/dist/*.msi
+            target/dist/*.zip
+            target/dist/*.sha256
           if-no-files-found: error
           compression-level: 0
 
   provenance:
-    needs: [package, linux]
+    needs: [package, linux, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -117,18 +119,18 @@ jobs:
           pattern: '*-packages'
           merge-multiple: true
           path: dist
-      - name: Assemble one checksum list from the six verified packages
+      - name: Assemble one checksum list from the eight verified packages
         shell: bash
         working-directory: dist
         run: |
-          files=(*.msi *.zip *.deb *.tar.gz)
-          test "${#files[@]}" -eq 6
+          files=(*.msi *.zip *.deb *.tar.gz *.dmg)
+          test "${#files[@]}" -eq 8
           for file in "${files[@]}"; do
             sha256sum "$file" | cmp - "$file.sha256"
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
-      - name: Attest Windows and Linux packages, sidecars and combined checksums
+      - name: Attest Windows, Linux and macOS packages, sidecars and checksums
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           create-storage-record: false
@@ -137,6 +139,7 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.tar.gz
+            dist/*.dmg
             dist/*.sha256
             dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
@@ -167,6 +170,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $tag = $env:GITHUB_REF_NAME
           python scripts/update_scoop.py --dist dist
+          python scripts/update_homebrew.py --dist dist
           $notes = (Get-Content -Raw CHANGELOG.md) -split '(?m)^## ' |
             Where-Object { $_.StartsWith("$tag ") }
           if (!$notes) { throw "Missing release notes for $tag" }
@@ -174,7 +178,8 @@ jobs:
           $files = @(
             "dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi",
             "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-arm64.msi",
-            "dittors-$tag-x86_64-unknown-linux-gnu.tar.gz", "dittors_$($tag.Substring(1))_amd64.deb"
+            "dittors-$tag-x86_64-unknown-linux-gnu.tar.gz", "dittors_$($tag.Substring(1))_amd64.deb",
+            "DittoRs-$($tag.Substring(1))-macos-arm64.dmg", "DittoRs-$($tag.Substring(1))-macos-x86_64.dmg"
           )
           $sums = Get-Content dist/SHA256SUMS.txt
           if ($sums.Count -ne $files.Count) { throw 'Unexpected checksum count' }

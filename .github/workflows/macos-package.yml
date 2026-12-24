@@ -1,0 +1,95 @@
+name: macOS packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install the published cask on main
+        if: github.ref == 'refs/heads/main' && hashFiles('Casks/dittors.rb') != ''
+        run: |
+          brew tap maoxiao0314/dittors "$GITHUB_WORKSPACE"
+          if brew command trust >/dev/null 2>&1; then
+            brew trust --cask maoxiao0314/dittors/dittors
+          fi
+          brew install --cask maoxiao0314/dittors/dittors
+          test -x /Applications/DittoRs.app/Contents/MacOS/dittors
+          dittors-cli --version
+          dittors-cli --data-dir "$RUNNER_TEMP/cask-profile" doctor
+      - name: Check native SDK and install the Intel target
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target x86_64-apple-darwin
+      - name: Test private NSPasteboards, profile IPC, Carbon, LaunchAgents and Vision
+        env:
+          DITTORS_TEST_CARBON: '1'
+        run: cargo test --locked -p clip-macos -- --nocapture
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+      - name: Build and diagnose the native Apple Silicon binaries
+        run: |
+          cargo build --locked --release --workspace
+          target/release/dittors-cli --data-dir "$RUNNER_TEMP/diagnostics" doctor
+      - name: Cross-compile the Intel binaries and check both architectures
+        run: |
+          cargo build --locked --release --workspace --target x86_64-apple-darwin
+          for exe in dittors dittors-cli; do
+            for path in "target/release/$exe" "target/x86_64-apple-darwin/release/$exe"; do
+              arch=arm64
+              if [[ "$path" == *x86_64* ]]; then arch=x86_64; fi
+              lipo "$path" -verify_arch "$arch"
+              echo "$arch $exe $(stat -f %z "$path") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: Sign the apps and verify both mounted disk images
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/package_macos.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/package_macos.py
+          fi
+      - name: Check Homebrew syntax and style against the candidate and published casks
+        run: |
+          candidate="$RUNNER_TEMP/Casks/dittors.rb"
+          python3 scripts/update_homebrew.py --candidate --output "$candidate"
+          ruby -c "$candidate"
+          brew style "$candidate"
+          if [[ -f Casks/dittors.rb ]]; then
+            ruby -c Casks/dittors.rb
+            brew style Casks/dittors.rb
+          fi
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: macos-packages
+          path: |
+            target/dist/*.dmg
+            target/dist/*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
