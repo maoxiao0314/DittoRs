@@ -242,6 +242,15 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
             "{ok}"
         );
     }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            ok.contains("host=macos clipboard_protocol=NSPasteboard accessibility_trusted="),
+            "{ok}"
+        );
+        assert!(ok.contains("ocr_available="), "{ok}");
+        assert!(ok.contains("instance_running=false"), "{ok}");
+    }
     std::fs::write(dir.join("history.db"), b"bad").unwrap();
     assert!(!run(dir, &["doctor"]).status.success());
 }
@@ -346,9 +355,9 @@ fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
     assert!(!dir.join("history.db").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn linux_profile_precedence_is_explicit_env_portable_xdg_then_home() {
+fn unix_profile_precedence_is_explicit_env_portable_then_desktop_default() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let exe = root.join("dittors-cli");
@@ -372,12 +381,23 @@ fn linux_profile_precedence_is_explicit_env_portable_xdg_then_home() {
     };
     let xdg = ("XDG_DATA_HOME", "xdg");
     let data = ("DITTORS_DATA_DIR", "env");
+    #[cfg(target_os = "linux")]
+    {
+        check(
+            &[],
+            &[],
+            root.join(".local/share/dittors").to_str().unwrap(),
+        );
+        check(&[xdg], &[], root.join("xdg/dittors").to_str().unwrap());
+    }
+    #[cfg(target_os = "macos")]
     check(
+        &[xdg],
         &[],
-        &[],
-        root.join(".local/share/dittors").to_str().unwrap(),
+        root.join("Library/Application Support/DittoRs")
+            .to_str()
+            .unwrap(),
     );
-    check(&[xdg], &[], root.join("xdg/dittors").to_str().unwrap());
     std::fs::write(root.join("portable.flag"), "").unwrap();
     check(&[xdg], &[], root.join("data").to_str().unwrap());
     check(&[xdg, data], &[], root.join("env").to_str().unwrap());

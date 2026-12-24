@@ -504,11 +504,7 @@ impl QuickPasteWindow {
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "{} {}",
-                                if self.config.keymap.numbers == NumberKeys::Ctrl {
-                                    "Ctrl"
-                                } else {
-                                    "Alt"
-                                },
+                                self.config.keymap.numbers.label(),
                                 index + 1
                             )),
                     )

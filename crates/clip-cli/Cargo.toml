@@ -30,5 +30,8 @@ clip-win32.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 clip-linux.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+clip-macos.workspace = true
+
 [dev-dependencies]
 rusqlite.workspace = true

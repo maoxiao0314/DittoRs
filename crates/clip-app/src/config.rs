@@ -15,6 +15,9 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::{Event, Message, preferences::Change};
 
+#[cfg(target_os = "macos")]
+pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/macos-config.example.toml");
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
 /// The text of the exact disk revision accepted by the running daemon.

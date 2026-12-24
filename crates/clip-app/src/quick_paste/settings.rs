@@ -525,7 +525,7 @@ impl QuickPasteWindow {
             }
             "backspace" if action.optional() => None,
             "backspace" => return self.warn(t::required().into(), cx),
-            "control" | "shift" | "alt" | "win" => return,
+            "control" | "shift" | "alt" | "win" | "cmd" | "option" | "super" => return,
             value => match super::actions::chord(value, key.modifiers) {
                 Ok(key) => Some(key),
                 Err(e) => return self.warn(e.to_string(), cx),
@@ -814,8 +814,17 @@ impl QuickPasteWindow {
                     .child(
                         track(cx).children(
                             [
+                                #[cfg(target_os = "macos")]
+                                (NumberKeys::Cmd, "⌘ 1–9"),
                                 (NumberKeys::Ctrl, "Ctrl 1–9"),
-                                (NumberKeys::Alt, "Alt 1–9"),
+                                (
+                                    NumberKeys::Alt,
+                                    if cfg!(target_os = "macos") {
+                                        "⌥ 1–9"
+                                    } else {
+                                        "Alt 1–9"
+                                    },
+                                ),
                                 (NumberKeys::Off, t::off()),
                             ]
                             .map(|(value, name)| {
@@ -839,7 +848,17 @@ impl QuickPasteWindow {
 
     fn paste_preferences(&self, cx: &Context<Self>) -> Div {
         let c = &self.config;
-        sections()
+        let panel = sections();
+        #[cfg(target_os = "macos")]
+        let panel = panel.child(hint(
+            if crate::Host::accessibility_trusted() {
+                t::accessibility_on()
+            } else {
+                t::accessibility_off()
+            },
+            cx,
+        ));
+        panel
             .child(
                 group(IconName::FileText, t::paste_default(), cx)
                     .child(self.toggle(t::plain(), fields::plain_text(), c.plain_text, cx))

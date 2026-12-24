@@ -1,4 +1,4 @@
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -33,6 +33,8 @@ use clip_core::{
 };
 #[cfg(target_os = "linux")]
 use clip_linux::Linux as Host;
+#[cfg(target_os = "macos")]
+use clip_macos::MacOS as Host;
 use clip_migrate::{ImportError, ImportKind, Progress};
 use clip_platform::{
     Clipboard as _, ClipboardCopy, Config, Controls as _, Desktop, Error, Foreground as _,
@@ -303,7 +305,7 @@ fn launch() -> Result<()> {
     let paths = Paths::open()?;
     #[cfg(windows)]
     let ownership = Host::acquire(&paths.current)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let ownership = Host::acquire_with(&paths.current, paths.show == Some(true))?;
     let InstanceResult::Primary(instance) = ownership else {
         return Ok(());
@@ -311,8 +313,12 @@ fn launch() -> Result<()> {
     startup::mark("mutex");
     #[cfg(target_os = "linux")]
     Host::check_display()?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let app = gpui_kit::application();
+    #[cfg(target_os = "macos")]
+    let app = app
+        .with_windowing(WindowingRequest::Headless)
+        .with_quit_mode(QuitMode::Explicit);
     #[cfg(target_os = "linux")]
     let app = gpui_kit::platform::linux(if Host::wayland() {
         WindowingModes::WAYLAND
@@ -361,7 +367,11 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let (ui, messages) = async_channel::unbounded();
     // Queue the initial launch before IPC can deliver a second --toggle during warmup.
     #[cfg(target_os = "linux")]
-    if paths.show.is_some() || Host::wayland() {
+    let show = paths.show.is_some() || Host::wayland();
+    #[cfg(target_os = "macos")]
+    let show = paths.show.is_some();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if show {
         let _ = ui.try_send(Message::System(Event::Wake(Target::snapshot())));
     }
     let (jobs, work) = async_channel::bounded(8);
@@ -734,6 +744,8 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         v.preferences_changed(cx);
                         if language_changed {
                             v.apply_language(next_language, window, cx);
+                            #[cfg(target_os = "macos")]
+                            controls.refresh_menu();
                         }
                         if palette_changed {
                             v.theme_changed(cx);
@@ -1423,7 +1435,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                             v.warn(text, cx)
                         }
                     });
-                } else if !capabilities().auto_paste
+                } else if (cfg!(target_os = "linux") && !capabilities().auto_paste)
                     || hud.show(text.clone(), !notice, cx).await.is_err()
                 {
                     controls.notify(&text);

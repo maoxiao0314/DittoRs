@@ -18,6 +18,10 @@ pub fn transition() -> Animation {
 }
 
 const UI: &[&str] = &[
+    #[cfg(target_os = "macos")]
+    "Helvetica Neue",
+    #[cfg(target_os = "macos")]
+    "PingFang SC",
     #[cfg(target_os = "linux")]
     "Noto Sans",
     #[cfg(target_os = "linux")]
@@ -30,6 +34,10 @@ const UI: &[&str] = &[
     "Segoe UI",
 ];
 const MONO: &[&str] = &[
+    #[cfg(target_os = "macos")]
+    "Menlo",
+    #[cfg(target_os = "macos")]
+    "PingFang SC",
     "JetBrains Mono",
     #[cfg(target_os = "linux")]
     "DejaVu Sans Mono",
@@ -107,6 +115,8 @@ pub fn init(cx: &mut App) {
     let mut theme = Theme::default();
     theme.font_family = if cfg!(windows) {
         "Segoe UI"
+    } else if cfg!(target_os = "macos") {
+        "Helvetica Neue"
     } else {
         "sans-serif"
     }

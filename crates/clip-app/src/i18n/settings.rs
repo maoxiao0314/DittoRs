@@ -86,7 +86,7 @@ clip_core::messages! {
     privacy_help => "Detection only checks newly copied text and may miss credentials. Imported history and images are not automatically encrypted.", "仅检查新复制的文本，无法保证识别所有凭据。导入的历史与图片不会自动加密。";
     ocr => "Text recognition", "图片识别";
     ocr_auto => "Recognize text in new images automatically", "自动识别新图片中的文字";
-    ocr_help => "Uses Windows OCR offline. You can still run OCR on an individual image when this is off.", "使用本机 Windows OCR。关闭后仍可手动识别单张图片。";
+    ocr_help => "Uses on-device text recognition. You can still run OCR on an individual image when this is off.", "在本机离线识别。关闭后仍可手动识别单张图片。";
     migration => "Migrate history", "迁移历史";
     ditto_file => "Ditto.db…", "Ditto.db…";
     jsonl_file => "JSONL…", "JSONL…";
@@ -137,10 +137,22 @@ clip_core::messages! {
     startup_error(error: impl Display) => "Could not access Windows startup settings. {error}", "无法访问启动项，{error}";
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 clip_core::messages! {
     startup => "Start when I sign in", "登录时启动";
     startup_error(error: impl Display) => "Could not access startup settings. {error}", "无法访问启动项，{error}";
+}
+
+#[cfg(target_os = "macos")]
+clip_core::messages! {
+    type_help => "Enter a shortcut such as Cmd+Option+F8. Saving checks for conflicts.", "可直接输入快捷键，如 Cmd+Option+F8。保存时会检查冲突。";
+    process_help => "Use a bundle identifier such as com.apple.Terminal, or the process name for an unbundled app.", "填写应用标识符，如 com.apple.Terminal。无标识符的应用填写进程名。";
+    accessibility_on => "Accessibility access is on. DittoRs can paste into the previous app.", "已授权辅助功能，可自动粘贴到上一个应用。";
+    accessibility_off => "Accessibility access is off. Press ⌘V after copying, or allow DittoRs in System Settings → Privacy & Security → Accessibility.", "辅助功能未授权。复制后请按 ⌘V，或在系统设置 → 隐私与安全性 → 辅助功能中允许 DittoRs。";
+}
+
+#[cfg(target_os = "linux")]
+clip_core::messages! {
     type_help => "If the desktop intercepts a shortcut, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若桌面截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
     process_help => "Use the process name, such as kitty. Case is ignored.", "填写进程名，如 kitty，忽略大小写。";
 }

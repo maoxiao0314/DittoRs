@@ -366,6 +366,9 @@ impl QuickPasteWindow {
                 || self.filter.scope.alias.is_some())
         {
             &[
+                #[cfg(target_os = "macos")]
+                (Fixed("Cmd A"), tr::select_query),
+                #[cfg(not(target_os = "macos"))]
                 (Fixed("Ctrl A"), tr::select_query),
                 (Fixed("Esc"), tr::close),
             ]

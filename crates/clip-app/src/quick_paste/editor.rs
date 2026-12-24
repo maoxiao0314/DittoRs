@@ -30,10 +30,11 @@ enum Action {
 
 fn edit_key(key: &Keystroke, composing: bool) -> Option<Action> {
     let m = key.modifiers;
-    if composing || m.platform || m.function || m.alt {
+    if composing || (m.platform && (!cfg!(target_os = "macos") || m.control)) || m.function || m.alt
+    {
         return None;
     }
-    match (key.key.as_str(), m.control, m.shift) {
+    match (key.key.as_str(), m.control || m.platform, m.shift) {
         ("escape", false, false) => Some(Action::Cancel),
         ("s", true, false) => Some(Action::Save),
         ("s", true, true) => Some(Action::SaveAs),
@@ -315,5 +316,10 @@ mod tests {
         assert_eq!(edit_key(&key("escape"), true), None);
         assert_eq!(edit_key(&key("ctrl-s"), true), None);
         assert_eq!(edit_key(&key("ctrl-alt-s"), false), None);
+        assert_eq!(
+            edit_key(&key("cmd-s"), false),
+            cfg!(target_os = "macos").then_some(Action::Save)
+        );
+        assert_eq!(edit_key(&key("cmd-ctrl-s"), false), None);
     }
 }

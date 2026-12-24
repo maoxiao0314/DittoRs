@@ -2,7 +2,7 @@ use crate::i18n::popup as tr;
 use std::collections::HashMap;
 
 use clip_core::model::PasteTransform;
-use clip_platform::{Config, Hotkey as Chord, NumberKeys, PasteMode, Shortcut};
+use clip_platform::{Config, Hotkey as Chord, PasteMode, Shortcut};
 use clip_store::{Group, ReplayKey, Sticky};
 use gpui_kit::Modifiers;
 
@@ -55,35 +55,31 @@ pub(super) fn chord(key: &str, m: Modifiers) -> clip_platform::Result<Chord> {
 
 pub(super) fn shortcut(config: &Config, key: &str, m: Modifiers) -> Option<Command> {
     use Command::*;
-    if m.platform || m.function {
+    if (!cfg!(target_os = "macos") && m.platform) || m.function {
         return None;
     }
-    let navigation = match (key, m.control, m.alt, m.shift) {
-        ("up", false, false, shift) => Move(-1, shift),
-        ("down", false, false, shift) => Move(1, shift),
-        ("pageup", false, false, shift) => PageBy(-1, shift),
-        ("pagedown", false, false, shift) => PageBy(1, shift),
-        ("home", true, false, shift) => Move(isize::MIN, shift),
-        ("end", true, false, shift) => Move(isize::MAX, shift),
-        ("escape", false, false, false) => Escape,
+    let navigation = match (key, m.control, m.alt, m.shift, m.platform) {
+        ("up", false, false, shift, false) => Move(-1, shift),
+        ("down", false, false, shift, false) => Move(1, shift),
+        ("pageup", false, false, shift, false) => PageBy(-1, shift),
+        ("pagedown", false, false, shift, false) => PageBy(1, shift),
+        ("home", true, false, shift, false) => Move(isize::MIN, shift),
+        ("end", true, false, shift, false) => Move(isize::MAX, shift),
+        ("escape", false, false, false, false) => Escape,
         _ => {
+            let binding = chord(key, m).ok()?;
             if !m.shift
                 && let [digit @ b'1'..=b'9'] = key.as_bytes()
             {
                 let index = usize::from(digit - b'1');
-                if m.control && m.alt {
+                if m.control && m.alt && !m.platform {
                     return Some(Jump(index));
                 }
-                if (m.control && config.keymap.numbers == NumberKeys::Ctrl)
-                    || (m.alt && config.keymap.numbers == NumberKeys::Alt)
-                {
+                if config.keymap.numbers.matches_modifier(binding) {
                     return Some(Choose(Some(index), Paste::new(PasteMode::Original)));
                 }
             }
-            return command(
-                config.keymap.action(chord(key, m).ok()?)?,
-                config.plain_text,
-            );
+            return command(config.keymap.action(binding)?, config.plain_text);
         }
     };
     Some(navigation)
@@ -264,6 +260,7 @@ mod tests {
     use super::*;
     use Command::*;
     use PasteMode::*;
+    use clip_platform::NumberKeys;
 
     #[test]
     fn navigation_and_editing_are_exact_chords() {
@@ -274,6 +271,12 @@ mod tests {
             control: true,
             ..plain
         };
+        let primary = Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..plain
+        };
+        assert_eq!(shortcut(",", primary), Some(Settings));
         let alt = Modifiers { alt: true, ..plain };
         let shift = Modifiers {
             shift: true,
@@ -299,7 +302,7 @@ mod tests {
             (plain, Original),
             (shift, PlainText),
             (alt, AllFormats),
-            (ctrl, CopyOnly),
+            (primary, CopyOnly),
         ] {
             assert_eq!(shortcut("enter", m), Some(Choose(None, Paste::new(mode))));
         }
@@ -311,7 +314,7 @@ mod tests {
             assert_eq!(shortcut(&digit.to_string(), alt), None);
             {
                 assert_eq!(
-                    shortcut(&digit.to_string(), ctrl),
+                    shortcut(&digit.to_string(), primary),
                     Some(Choose(Some(digit - 1), Paste::new(Original)))
                 );
             }
@@ -371,7 +374,20 @@ mod tests {
         let mut config = Config::parse("plain_text=true\n[keymap]\npreview='F8'\nnumbers='alt'")?;
         assert_eq!(shortcut(&config, "f3", plain), None);
         assert_eq!(shortcut(&config, "f8", plain), Some(Preview));
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(shortcut(&config, "f2", plain), Some(EditText));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            shortcut(
+                &config,
+                "e",
+                Modifiers {
+                    platform: true,
+                    ..plain
+                }
+            ),
+            Some(EditText)
+        );
         assert_eq!(
             shortcut(
                 &config,

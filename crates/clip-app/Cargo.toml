@@ -44,5 +44,9 @@ toml_edit.workspace = true
 [target.'cfg(windows)'.dev-dependencies]
 clip-win32 = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+clip-macos.workspace = true
+gpui-kit.workspace = true
+
 [dev-dependencies]
 rusqlite.workspace = true

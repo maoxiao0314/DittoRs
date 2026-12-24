@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod host;
 #[cfg(target_os = "linux")]
 use clip_linux::Linux as Host;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+use clip_macos::MacOS as Host;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use clip_platform::{Platform as _, unsupported::Unsupported as Host};
 #[cfg(target_os = "windows")]
 use clip_win32::Windows as Host;
@@ -40,12 +42,12 @@ enum Command {
     Restore { archive: PathBuf },
     /// Check SQLite, blob integrity and desktop services.
     Doctor {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         #[command(flatten)]
         settings: host::Options,
     },
     /// Watch new clipboard updates. Only metadata is printed, nothing is persisted.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     WatchStdout {
         #[command(flatten)]
         settings: host::Options,
@@ -171,7 +173,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?)?,
         Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?)?,
         Command::Doctor {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             settings,
         } => {
             writeln!(
@@ -184,14 +186,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             if let Err(e) = &health {
                 let _ = writeln!(io::stderr(), "storage_error={e}");
             }
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             {
                 let config = settings.load(&dir)?;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 host::profile(&dir)?;
                 host::doctor(config)?;
             }
-            #[cfg(not(any(windows, target_os = "linux")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             if !Host::CAPABILITIES.clipboard_monitoring {
                 writeln!(
                     io::stdout(),
@@ -201,7 +203,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             health?;
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         Command::WatchStdout {
             settings,
             on_hotkey,

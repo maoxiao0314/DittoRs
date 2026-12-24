@@ -16,22 +16,22 @@ pub struct Paths {
     root: PathBuf,
     pub current: PathBuf,
     explicit: Option<PathBuf>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub show: Option<bool>,
 }
 
 impl Paths {
     pub fn open() -> Result<Self> {
         let mut args = env::args_os().skip(1).peekable();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let launch = |arg: &std::ffi::OsString| match arg.to_str() {
             Some("--show") => Some(false),
             Some("--toggle") => Some(true),
             _ => None,
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut show = args.peek().and_then(launch);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if show.is_some() {
             args.next();
         }
@@ -49,7 +49,7 @@ impl Paths {
             Some(root) => root.clone(),
             None => profile::default_root()?,
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if show.is_none()
             && let Some(mode) = args.peek().and_then(launch)
         {
@@ -74,7 +74,7 @@ impl Paths {
             root,
             current,
             explicit,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             show,
         })
     }

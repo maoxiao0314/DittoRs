@@ -127,7 +127,16 @@ clip_core::messages! {
     delete_hint(initial: &str) => "Deleting “{initial}” moves its clips and subgroups up one level.", "删除「{initial}」后，子组和条目将保留在上一级。";
     duplicate_names => "Paths and IDs distinguish groups with the same name.", "同名分组按独立的路径和编号区分。";
     alias_help => "Search for /q followed by the full alias to paste. Leave blank to remove.", "在搜索框输入 /q 和完整别名，即可粘贴。留空解绑。";
-    hotkey_help => "Try Ctrl+Alt+F10. Press Enter to save, or leave blank to remove.", "例如 Ctrl+Alt+F10。按 Enter 保存，留空解绑。";
     delete => "Delete", "确认删除";
     save => "Save", "保存";
+}
+
+#[cfg(not(target_os = "macos"))]
+clip_core::messages! {
+    hotkey_help => "Try Ctrl+Alt+F10. Press Enter to save, or leave blank to remove.", "例如 Ctrl+Alt+F10。按 Enter 保存，留空解绑。";
+}
+
+#[cfg(target_os = "macos")]
+clip_core::messages! {
+    hotkey_help => "Try Cmd+Option+F10 (⌘ ⌥ F10). Press Enter to save, or leave blank to remove.", "例如 Cmd+Option+F10（⌘ ⌥ F10）。按 Enter 保存，留空解绑。";
 }

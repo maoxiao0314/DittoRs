@@ -90,6 +90,14 @@ fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
             )?;
         }
     }
+    #[cfg(target_os = "macos")]
+    writeln!(
+        io::stdout(),
+        "host=macos clipboard_protocol=NSPasteboard accessibility_trusted={} hotkey={hotkey} registered={} tray={}",
+        Host::accessibility_trusted(),
+        status.hotkey_error.is_none(),
+        status.tray
+    )?;
     #[cfg(windows)]
     writeln!(
         io::stdout(),
@@ -104,7 +112,7 @@ fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn profile(dir: &Path) -> io::Result<()> {
     match Host::instance_running(dir) {
         Ok(running) => writeln!(io::stdout(), "instance_running={running}")?,
@@ -125,6 +133,9 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
             io::stdout(),
             "permissions elevated={elevated} integrity_rid={integrity}"
         )?;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
         if Host::capabilities().offline_ocr {
             let languages = std::thread::Builder::new()
                 .name("ocr-probe".into())
@@ -236,6 +247,20 @@ pub fn watch(
     let mut captured = 0u64;
     let mut ignored = 0u64;
     loop {
+        #[cfg(target_os = "macos")]
+        let event = {
+            // AppKit drives Carbon in the GUI. The console must service its own event queue.
+            if seconds.is_some_and(|s| start.elapsed() >= Duration::from_secs(s.get().into())) {
+                break;
+            }
+            Host::dispatch_cli_events();
+            match events.recv_timeout(Duration::from_millis(25)) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
         let event = if let Some(seconds) = seconds {
             let duration = Duration::from_secs(seconds.get().into());
             let Some(left) = duration.checked_sub(start.elapsed()) else {
