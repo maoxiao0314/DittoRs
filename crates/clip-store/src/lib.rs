@@ -49,7 +49,7 @@ pub enum StoreError {
     Database(#[from] rusqlite::Error),
     #[error("{}: {}", i18n::image(), .0)]
     Image(#[from] image::ImageError),
-    #[error("{}: {}", i18n::blobs(), .0)]
+    #[error("{}: {}", i18n::blobs(), blob_error(.0))]
     Io(#[from] std::io::Error),
     #[error("{}", i18n::invalid_clip())]
     InvalidClip,
@@ -57,6 +57,26 @@ pub enum StoreError {
     InvalidBlob,
     #[error("{}: {}", i18n::source_read(), .0)]
     SourceRead(std::io::Error),
+}
+
+// The compact Zstd build keeps error codes but drops native strings. Preserve
+// the original io::Error as the source, including errors from the backing file.
+fn blob_error(error: &std::io::Error) -> String {
+    use zstd::zstd_safe::zstd_sys::ZSTD_ErrorCode::*;
+    let Some(codec) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<zstd::Error>())
+    else {
+        return error.to_string();
+    };
+    if codec.is(ZSTD_error_checksum_wrong) || codec.is(ZSTD_error_corruption_detected) {
+        i18n::corrupt_frame()
+    } else if codec.is(ZSTD_error_prefix_unknown) || codec.is(ZSTD_error_srcSize_wrong) {
+        i18n::bad_frame()
+    } else {
+        i18n::codec_error()
+    }
+    .to_owned()
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;

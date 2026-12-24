@@ -1,12 +1,7 @@
 mod parent;
 
-#[cfg(target_os = "linux")]
-use clip_linux::broker;
-#[cfg(target_os = "macos")]
-use clip_macos::broker;
+use crate::native::broker;
 use clip_store::vault::{KeySlot, ipc::Stream};
-#[cfg(windows)]
-use clip_win32::broker;
 use std::{
     env, io,
     path::{Path, PathBuf},

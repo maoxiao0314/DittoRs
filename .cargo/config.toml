@@ -4,3 +4,12 @@ rustflags = ["-C", "link-arg=/STACK:8388608", "-C", "target-feature=+crt-static"
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "link-arg=/STACK:8388608", "-C", "target-feature=+crt-static"]
+
+# With panic=abort the Linux releases do not need Rust backtrace tables.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "force-unwind-tables=no"]
+
+# DittoRs profiles use FTS5. Source imports read ordinary Main/Data tables
+# without invoking auxiliary virtual tables from other applications.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE"

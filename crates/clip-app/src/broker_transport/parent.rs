@@ -9,7 +9,7 @@ use std::{
 };
 
 #[cfg(windows)]
-use clip_win32::broker::Endpoint;
+use crate::native::broker::Endpoint;
 
 #[cfg(unix)]
 struct Endpoint {
@@ -40,10 +40,7 @@ impl Endpoint {
     fn accept(&self, expected: u32) -> io::Result<Option<Stream>> {
         match self.listener.accept() {
             Ok((stream, _)) => {
-                #[cfg(target_os = "linux")]
-                clip_linux::broker::verify_peer(&stream, expected)?;
-                #[cfg(target_os = "macos")]
-                clip_macos::broker::verify_peer(&stream, expected)?;
+                crate::native::broker::verify_peer(&stream, expected)?;
                 stream.set_nonblocking(false)?;
                 Ok(Some(stream))
             }

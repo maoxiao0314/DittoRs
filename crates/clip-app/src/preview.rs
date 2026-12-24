@@ -2,11 +2,14 @@ mod syntax;
 
 use std::{ops::Range, sync::Arc};
 
+#[cfg(windows)]
+use crate::native::format_local_timestamp;
 use crate::ui::{ActiveTheme, scroll::ScrollableElement, theme::SyntaxPalette};
 use clip_core::{color, model::FormatKind, transform};
+#[cfg(unix)]
+use clip_platform::format_local_timestamp;
 use clip_store::{Reader, media::Details};
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{QuickPasteWindow, design, i18n as t};
 
@@ -41,12 +44,7 @@ struct Metadata {
 }
 
 fn time(ms: i64) -> Option<SharedString> {
-    Timestamp::from_millisecond(ms).ok().map(|t| {
-        t.to_zoned_datetime(TimeZone::system())
-            .strftime("%Y-%m-%d %H:%M:%S")
-            .to_string()
-            .into()
-    })
+    format_local_timestamp(ms).map(Into::into)
 }
 
 impl Metadata {

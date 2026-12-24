@@ -23,7 +23,7 @@ use std::{
 use crate::ui::{
     ActiveTheme, AppTheme, Icon, IconName,
     input::{InputEvent, InputState},
-    scroll::{Scrollbar, ScrollbarMode},
+    scroll::Scrollbar,
 };
 use async_channel::Sender;
 use clip_core::{

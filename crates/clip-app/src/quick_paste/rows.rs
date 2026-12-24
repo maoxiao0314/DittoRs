@@ -544,7 +544,7 @@ impl QuickPasteWindow {
                 this.hover_task = None;
             }))
             .child(list)
-            .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Scrolling))
+            .child(Scrollbar::vertical(&self.scroll))
             .into_any_element()
     }
 }

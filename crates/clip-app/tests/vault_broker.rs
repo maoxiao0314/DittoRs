@@ -2,10 +2,16 @@
 #[path = "../src/broker_transport/parent.rs"]
 mod parent;
 
+#[cfg(target_os = "linux")]
+use clip_linux as native;
+#[cfg(target_os = "macos")]
+use clip_macos as native;
 use clip_store::vault::{
     Vault,
     ipc::{Header, Op, Stream},
 };
+#[cfg(windows)]
+use clip_win32 as native;
 use std::{
     io::{self, Write},
     path::Path,

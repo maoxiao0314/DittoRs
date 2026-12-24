@@ -1740,3 +1740,11 @@ fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<
     assert_eq!(backup::inspect(dir.path())?.orphans, 0);
     Ok(())
 }
+
+#[test]
+fn zstd_frame_errors_remain_diagnosable() {
+    let error = zstd::decode_all(&b"not a frame"[..]).unwrap_err();
+    let error = StoreError::from(error);
+    assert!(error.to_string().contains("Zstd"));
+    assert!(!error.to_string().contains("strings stripped"));
+}

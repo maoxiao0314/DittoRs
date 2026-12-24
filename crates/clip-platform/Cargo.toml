@@ -20,12 +20,15 @@ clip-core.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-toml.workspace = true
+toml_edit.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 blake3.workspace = true
 rustix.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 tempfile.workspace = true

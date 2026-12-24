@@ -35,7 +35,11 @@ use clip_core::{
     model::{ClipItem, ClipLabel},
 };
 #[cfg(target_os = "linux")]
+use clip_linux as native;
+#[cfg(target_os = "linux")]
 use clip_linux::Linux as Host;
+#[cfg(target_os = "macos")]
+use clip_macos as native;
 #[cfg(target_os = "macos")]
 use clip_macos::MacOS as Host;
 use clip_migrate::{ImportError, ImportKind, Progress};
@@ -45,6 +49,8 @@ use clip_platform::{
     geometry::logical_size,
 };
 use clip_store::{Group, ReplayKey, vault::worker as secrets};
+#[cfg(windows)]
+use clip_win32 as native;
 #[cfg(target_os = "windows")]
 use clip_win32::Windows as Host;
 

@@ -14,7 +14,10 @@ mod pump;
 mod save_dialog;
 mod startup;
 mod target;
+mod time;
 mod worker;
+
+pub use time::format_local_timestamp;
 
 use std::{
     collections::BTreeMap,

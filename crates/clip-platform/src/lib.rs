@@ -7,6 +7,10 @@ pub mod geometry;
 mod host;
 pub mod i18n;
 mod keymap;
+#[cfg(unix)]
+mod time;
+#[cfg(unix)]
+pub use time::format_local_timestamp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix;
 #[cfg(any(not(windows), test))]

@@ -5,7 +5,7 @@ use clip_platform::{Colors, Config, ThemeMode};
 use gpui_kit::{
     Animation, App, AssetSource, Font, FontFallbacks, FontFeatures, Hsla, Modifiers, SharedString,
     WindowAppearance,
-    base::{ScrollbarStyles, ScrollbarTheme, Theme, ThemeAppearance},
+    base::{Theme, ThemeAppearance},
     font, rgb,
 };
 
@@ -263,12 +263,6 @@ pub fn apply(config: &Config, system: WindowAppearance, cx: &mut App) {
     };
     base.tokens.colors.foreground = theme.foreground;
     base.tokens.colors.background = theme.background;
-    base.scrollbar = ScrollbarTheme::new().with_styles(
-        ScrollbarStyles::default()
-            .thumb(|s| s.bg(theme.scrollbar_thumb))
-            .thumb_hover(|s| s.bg(theme.scrollbar_thumb_hover))
-            .thumb_active(|s| s.bg(theme.primary)),
-    );
     cx.set_global(theme);
     cx.refresh_windows();
 }

@@ -253,6 +253,7 @@ impl Media {
 }
 
 fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
+    use image::codecs::{png::PngEncoder, webp::WebPEncoder};
     let format = image::ImageFormat::from_path(path)?;
     let Some(parent) = path
         .parent()
@@ -263,7 +264,11 @@ fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     {
         let mut writer = std::io::BufWriter::new(file.as_file_mut());
-        pixels.write_to(&mut writer, format)?;
+        if format == image::ImageFormat::Png {
+            pixels.write_with_encoder(PngEncoder::new(&mut writer))?;
+        } else {
+            pixels.write_with_encoder(WebPEncoder::new_lossless(&mut writer))?;
+        }
         writer.flush()?;
     }
     file.persist(path)?;

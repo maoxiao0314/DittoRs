@@ -301,7 +301,7 @@ impl Config {
     pub const MIN_SIZE: (u32, u32) = (520, 360);
     pub const MAX_SIZE: (u32, u32) = (8192, 8192);
     pub fn parse(text: &str) -> Result<Self> {
-        let mut s: Settings = toml::from_str(text).map_err(|e| {
+        let mut s: Settings = toml_edit::de::from_str(text).map_err(|e| {
             // Parser diagnostics can echo an entire line of private configuration into a toast.
             let message = match e.span() {
                 Some(span) => {
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(Config::parse("theme='dark'")?.language, Locale::Auto);
         assert_eq!(Config::default().language, Locale::Auto);
         for language in [Locale::Auto, Locale::En, Locale::ZhCn] {
-            let text = toml::to_string(&Preference { language }).unwrap();
+            let text = toml_edit::ser::to_string(&Preference { language }).unwrap();
             assert_eq!(Config::parse(&text)?.language, language);
         }
         assert_eq!(Locale::En.resolve(0x0804), Language::En);

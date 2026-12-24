@@ -30,7 +30,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Build x86_64 Linux binaries and check glibc requirements
         run: |
-          cargo build --locked --release --workspace
+          bash scripts/build-linux-release.sh
           for binary in target/release/dittors{,-cli}; do
             ldd "$binary" | tee "$RUNNER_TEMP/ldd"
             if grep -q 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi

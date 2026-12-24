@@ -5,6 +5,9 @@ clip_core::messages! {
     database => "History database", "历史数据库";
     image => "Image decoding", "图像解码";
     blobs => "Blob storage", "数据块存储";
+    corrupt_frame => "Corrupt Zstd frame or checksum", "Zstd 数据帧或校验和损坏";
+    bad_frame => "Invalid or truncated Zstd frame", "Zstd 数据帧无效或不完整";
+    codec_error => "Zstd codec failed", "Zstd 编解码失败";
     invalid_clip => "A clip needs at least one named format", "条目需要至少一个有名称的格式";
     invalid_blob => "Blob length or BLAKE3 digest mismatch", "数据块长度或 BLAKE3 摘要不匹配";
     source_read => "Could not read a source payload", "无法读取源数据";

@@ -1,17 +1,15 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
-use std::{
-    cell::{Cell, RefCell},
-    io::{self, BufRead, Cursor, Read, Seek, SeekFrom},
-};
+#[path = "html.rs"]
+mod html;
+
+use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom};
 
 use clip_core::{
     formats::{decode_text, image_order, is_dib},
     model::FormatKind,
 };
-use html5ever::tokenizer::{
-    BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
-};
+use html::html_text;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, codecs::bmp::BmpDecoder};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
@@ -213,11 +211,10 @@ impl Reader {
                         Err(StoreError::InvalidBlob) => continue,
                         result => result?,
                     };
-                    let decoded = decode_text(name, &bytes, None);
                     details.text = if matches!(name, "HTML Format" | "text/html") {
-                        html_text(&decoded)
+                        html_text(&bytes)
                     } else {
-                        decoded
+                        decode_text(name, &bytes, None)
                     };
                     break;
                 }
@@ -454,70 +451,6 @@ fn decode_reader<'a>(
         height,
         pixels,
     })
-}
-
-#[derive(Default)]
-struct VisibleText {
-    text: RefCell<String>,
-    hidden: Cell<usize>,
-}
-
-impl TokenSink for VisibleText {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
-        let mut text = self.text.borrow_mut();
-        match token {
-            Token::CharacterTokens(s) if self.hidden.get() == 0 => text.push_str(&s),
-            Token::TagToken(tag) => match &*tag.name {
-                "script" | "style" | "title" | "template" | "noscript" => {
-                    if tag.kind == StartTag {
-                        self.hidden.set(self.hidden.get().saturating_add(1));
-                        if &*tag.name != "template" {
-                            return TokenSinkResult::RawData(RawKind::Rawtext);
-                        }
-                    } else {
-                        self.hidden.set(self.hidden.get().saturating_sub(1));
-                    }
-                }
-                "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3"
-                    if self.hidden.get() == 0 && !text.ends_with('\n') =>
-                {
-                    text.push('\n')
-                }
-                "td" | "th"
-                    if self.hidden.get() == 0 && tag.kind == StartTag && !text.ends_with('\n') =>
-                {
-                    text.push('\t')
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        TokenSinkResult::Continue
-    }
-}
-
-fn html_text(html: &str) -> String {
-    let fragment = html
-        .split_once("<!--StartFragment-->")
-        .map(|(_, rest)| {
-            rest.split_once("<!--EndFragment-->")
-                .map_or(rest, |(body, _)| body)
-        })
-        .unwrap_or_else(|| {
-            if html.starts_with("Version:") {
-                html.trim_start_matches(|c| c != '<')
-            } else {
-                html
-            }
-        });
-    let input = BufferQueue::default();
-    input.push_back(fragment.into());
-    let parser = Tokenizer::new(VisibleText::default(), Default::default());
-    let _ = parser.feed(&input);
-    parser.end();
-    parser.sink.text.into_inner().trim().to_owned()
 }
 
 #[cfg(test)]
