@@ -373,3 +373,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "html_fuzz_tests.rs"]
+mod fuzz_tests;

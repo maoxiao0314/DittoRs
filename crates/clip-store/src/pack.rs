@@ -652,3 +652,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "pack_fuzz_tests.rs"]
+mod fuzz_tests;

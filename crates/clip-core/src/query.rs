@@ -425,3 +425,7 @@ mod tests {
         assert_eq!(Query::parse("a\0b"), Err(QueryError::Nul));
     }
 }
+
+#[cfg(test)]
+#[path = "query_fuzz_tests.rs"]
+mod fuzz_tests;

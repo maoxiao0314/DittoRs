@@ -76,13 +76,17 @@ jobs:
       - run: desktop-file-validate assets/dittors.desktop
       - run: shellcheck scripts/Test-Linux.sh
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+      - run: cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
       - run: cargo test --locked --workspace
       - run: cargo build --locked -p clip-app -p clip-cli
       - name: X11 clipboard, tray, shortcuts and paste in Xvfb
         run: bash scripts/Test-Linux.sh
       - name: Wayland clipboard in headless Sway
         run: bash scripts/Test-Linux.sh --wayland
+      - name: Check Linux x64 release sizes and short searches
+        run: |
+          bash scripts/build-linux-release.sh --offline
+          python3 scripts/check-footprint.py linux target/release
 
   macos:
     if: github.ref_type != 'tag'
@@ -148,6 +152,9 @@ jobs:
           cargo --config "target.$env:TARGET.rustflags=$maps" build --locked --release --workspace --target "$env:TARGET"
       - name: Check machine type, runtime imports and binary sizes
         run: ./scripts/Test-ReleaseBinaries.ps1 -BinDir "target/$env:TARGET/release" -Architecture ${{ matrix.arch }}
+      - name: Check Windows x64 release sizes and short searches
+        if: matrix.arch == 'x64'
+        run: python scripts/check-footprint.py windows "target/$env:TARGET/release"
       - name: Check binary versions against the release tag
         if: github.ref_type == 'tag'
         run: |
@@ -185,6 +192,7 @@ jobs:
           }
           python -m unittest discover -s scripts
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
       - run: cargo test --locked --workspace
       - run: cargo build --locked --workspace
       - name: Upgrade the published v0.2.0 MSI on a clean profile

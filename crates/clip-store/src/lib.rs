@@ -4,6 +4,9 @@ pub mod backup;
 mod blob;
 mod capture;
 mod cjk_index;
+#[cfg(test)]
+#[path = "../../tests/xorshift.rs"]
+mod corpus;
 mod dib;
 mod i18n;
 pub mod import;

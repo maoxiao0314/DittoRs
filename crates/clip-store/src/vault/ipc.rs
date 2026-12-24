@@ -321,3 +321,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ipc_fuzz_tests.rs"]
+mod fuzz_tests;

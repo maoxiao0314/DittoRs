@@ -238,3 +238,83 @@ fn json_budget_counts_structure_without_rejecting_punctuation_in_text() {
     fs::write(&path, serde_json::to_vec(&crowded).unwrap()).unwrap();
     assert_eq!(decode(&path).unwrap().len(), 1);
 }
+
+#[path = "../../../tests/xorshift.rs"]
+mod corpus;
+
+#[test]
+fn deterministic_fuzz_copyq_streams() -> Result<()> {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    let mut next = corpus::xorshift64(0x0043_6f70_7951);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&[b'a'; 65536])?;
+    let compressed = encoder.finish()?;
+    for case in 0..corpus::CASES {
+        let value = next();
+        let mut data = Vec::new();
+        match case % 4 {
+            0 | 1 => {
+                // A real zlib stream with a false output length or a damaged checksum.
+                let size = match case % 8 {
+                    0 => LIMIT as u32 + 1 + value as u32 % 65536,
+                    4 => 1 + value as u32 % 65535,
+                    _ => 65536,
+                };
+                let mut body = size.to_be_bytes().to_vec();
+                body.extend(&compressed);
+                if case % 4 == 1 {
+                    let at = body.len() - 4;
+                    for (byte, mask) in body[at..].iter_mut().zip((value as u32 | 1).to_be_bytes())
+                    {
+                        *byte ^= mask;
+                    }
+                }
+                data.extend(2_u32.to_be_bytes());
+                record(&mut data, &[("4", true, &body)]);
+                record(&mut data, &[("4", false, b"next")]);
+                let mut rows = Vec::new();
+                qt::tab(&mut data.as_slice(), &mut |row| {
+                    rows.push(row.map(|c| c.preview_text));
+                    Ok(true)
+                })?;
+                assert_eq!(rows, [None, Some("next".into())], "case {case}");
+                continue;
+            }
+            2 => {
+                field(&mut data, b"CopyQ v2");
+                string(&mut data, &format!("tab{value}😀"));
+                if value & 1 == 0 {
+                    data.truncate(data.len() - 1 - value as usize % 4);
+                } else {
+                    // A high surrogate at the end of an otherwise complete tab name.
+                    data.truncate(data.len() - 2);
+                    let n = (data.len() - 16) as u32;
+                    data[12..16].copy_from_slice(&n.to_be_bytes());
+                    data.extend(0_u32.to_be_bytes());
+                }
+            }
+            _ => {
+                field(&mut data, b"CopyQ v3");
+                data.extend(2_u32.to_be_bytes());
+                string(&mut data, &format!("setting{value}"));
+                // Complete nested QVariantLists followed by a valid empty tabs list.
+                for _ in 0..17 + value % 64 {
+                    data.extend([0, 0, 0, 9, 0, 0, 0, 0, 1]);
+                }
+                data.extend([0, 0, 0, 1, 0, 1]);
+                string(&mut data, "tabs");
+                data.extend([0, 0, 0, 9, 0, 0, 0, 0, 0]);
+            }
+        }
+        let mut emitted = 0;
+        let result = qt::archive(&mut data.as_slice(), &mut |_| {
+            emitted += 1;
+            Ok(true)
+        });
+        assert!(result.is_err(), "case {case}");
+        assert_eq!(emitted, 0, "case {case}");
+    }
+    Ok(())
+}
