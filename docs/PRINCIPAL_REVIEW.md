@@ -386,3 +386,208 @@ For the Windows host pass, the runner selected each JSON test executable and lau
 | **Total** | **434** | **475** |
 
 The Apple check covered the Rust platform and macOS crates for `aarch64-apple-darwin`. No macOS SDK or host was available to link and exercise AppKit, Carbon, Retina, Vision or Apple broker behavior. Automated input tests cover UTF-16, marked text and composition, with a physical Chinese IME session still untested. These checks establish compatibility for the exercised cases. They cannot certify every user history, desktop environment or external application's behavior.
+
+## 8. Phase 5–8 verification on 24 December 2026
+
+The final code is `09e740a` on `arch/phase5-8-polish`, based on Route A `2a48bd0`. Both desktop binaries meet their size targets. The single-character and two-character cold queries passed the 1.5 ms gate on both native filesystems. The headless owner's resident set exceeded the 10 MiB estimate on both systems. The approved Phase 6 exception applies only to the production line count. The results cover the tested formats and environments. A physical Chinese IME session remains unverified.
+
+### 8.1 Changes and acceptance gates
+
+The Linux total includes the portable Rust tests. The Windows host total includes the Win32 tests. Python tests are counted separately. Each harness is counted once, including opted-in tests on isolated displays and the Windows host. Nested helper processes and repeated runs do not inflate these totals.
+
+| Phase | Commit | Portable | Linux | Windows host | Win32 | Python |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 | `1cce25e` | 248 | 445 | 486 | 66 | 19 |
+| 6 | `5fb408f` | 250 | 450 | 491 | 66 | 19 |
+| 7 | `af304a9` | 257 | 473 | 512 | 66 | 19 |
+| 8 | `09e740a` | 262 | 478 | 517 | 66 | 22 |
+
+- **Phase 5.** The visible-text scanner skips hidden subtrees, handles malformed bytes and supports 2,231 HTML entity names and legacy spellings. The store dropped its direct `html5ever` dependency. Configuration parsing now uses `toml_edit`. The GUI uses a local scrollbar. The Windows preview uses native time conversion in `clip-win32`. Unix uses the host zoneinfo files through Jiff. The workspace Jiff declaration enables only `std`. On Unix, `clip-platform` also enables `tz-system` and `tzdb-zoneinfo`. GPUI still brings in an older HTML parser and a 207,040-byte bundled time zone table in the Windows GUI. Neither CLI contains that table.
+- **Phase 6.** Common worker startup, shutdown and paste completion moved into the platform engine. Controller, settings, editing and storage code were split and consolidated. The accepted result was **−653** production lines in Phase 6 and **−81** across Phases 5 and 6. No test deletion was used to reach the count.
+- **Phase 7.** Transactions now record which clips changed. The native process can keep listening while the GUI exits. JSON transformations use `serde_json`. The bundled SQLite build omits unused SQL JSON functions, dbstat, soundex and loadable extensions in addition to the Phase 5 removal of FTS3/4 and RTree. FTS5, foreign keys and WAL remain enabled.
+- **Phase 8.** Five deterministic xorshift64 suites cover DTP2 records and payload verification, 4 KiB Vault frames, CopyQ Qt and deflate streams, HTML, and query parsing. Each suite uses 2,048 malformed inputs. All 10,240 cases completed and the format-specific assertions passed.
+
+The five suites took **0.54 s on Linux** and **1.09 s on Windows** in separate single-threaded runs, summing the test harness timings and excluding compilation. The three-second budget applies to these suites. The full workspace runs take longer. The corpus is deterministic and finite.
+
+Every phase passed formatting, all-target Clippy with warnings denied, production Clippy denying `unwrap_used`, `expect_used` and `panic`, Linux tests, Windows host tests and the Apple adapter cross-check. The macOS check covered compilation and linting of the platform and adapter crates. No macOS host or remote GitHub Actions run was used.
+
+### 8.2 Release artifacts
+
+All sizes are bytes unless marked MiB (1,048,576 bytes). The supplied v0.8.0 Windows pair and Linux CLI were rechecked against the immutable files. The v0.8.0 Linux GUI is the isolated `d09364b` rebuild described in §7.2. Principal is `9916ce9`. All four Route A digests matched §7.2.
+
+| Binary | v0.8.0 | Principal | Route A | Final | Final MiB | Cap MiB | vs Route A | vs v0.8.0 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `dittors` | 31,401,120 | 28,094,496 | 23,564,576 | 18,812,720 | 17.941 | 19.5 | -20.2% | -40.1% |
+| `dittors-cli` | 8,237,584 | 7,721,232 | 7,901,712 | 5,282,720 | 5.038 | 5.25 | -33.1% | -35.9% |
+| `dittors.exe` | 23,552,000 | 17,182,208 | 12,745,216 | 10,959,872 | 10.452 | 10.5 | -14.0% | -53.5% |
+| `dittors-cli.exe` | 6,304,256 | 5,541,376 | 5,728,768 | 4,431,360 | 4.226 | 4.5 | -22.6% | -29.7% |
+
+The GUI caps come from the Phase 5 targets. The CLI caps reserve a small margin over the measured releases. The Phase 5 Windows and Linux GUIs were 10,925,056 and 18,783,120 bytes. Size optimization, fat LTO and a single code generation unit apply to the release build. The Windows linker used its existing reference elimination and folding defaults. The linker reported missing CRT debug symbols (LNK4099).
+
+Linux uses `scripts/build-linux-release.sh` with GNU ld. Disabling forced unwind tables alone left records from the precompiled Rust standard library. The release-only linker script discards Rust object unwind records for the aborting binaries and retains native records. GUI `.eh_frame` fell from 2,223,068 bytes on Route A to 143,248 bytes in Phase 5 and 132,184 bytes in the final build.
+
+| Build | Artifact | SHA-256 |
+|---|---|---|
+| v0.8.0 | `dittors` | `5b695e95d3f87f070e422675e81b01cc31034593eb48faa9b6db297539a92718` |
+| v0.8.0 | `dittors-cli` | `b49a7891141a0ec29b88faddbe895f5b5de2579ee29f851fa431bbc6d58541c4` |
+| v0.8.0 | `dittors.exe` | `1f41707c9cadb135d637b88b5c5c80e1bc1d636773c6c862b8734c841186e35a` |
+| v0.8.0 | `dittors-cli.exe` | `e63059a53a852f0d8942215dd48cd2fe9b1fae0993f4340122526aa34791320f` |
+| Principal | `dittors` | `5563d47da7a9ace222f0dfabeea434245b453e00747fd19ed48d470c875226f2` |
+| Principal | `dittors-cli` | `ff3a713964b99201787ad9e49ece421fccd869d0b2e625252a7c90c4be8724c2` |
+| Principal | `dittors.exe` | `28ac8ad2b258e4312c823725144a18a3a748cb9bfc11bdccca07473e910859ff` |
+| Principal | `dittors-cli.exe` | `ac1d8c476e8097940baae01859268852313f54844c2cd500429d655aca963b78` |
+| Route A | `dittors` | `3b64267448c2fab1202300ed2d2a148821f6572d1a5b52c98ab61c85a0a20575` |
+| Route A | `dittors-cli` | `15554efdfc5bb4d519ecaf9e685dc3902e27528554ed3ae1b6f3452f3225a80e` |
+| Route A | `dittors.exe` | `07d43f8269968b77c552a9af950a829a03ced6ea172f23142b42bd1f79aa3d6d` |
+| Route A | `dittors-cli.exe` | `e1f0574ebd02ee0b5f7fa8190d0390b938262322eba125744fd83350c9008750` |
+| Final | `dittors` | `f4f490be536a832ec1bf81a3b9aec2ad851c78104d2b8d2eb935bd6a96e60589` |
+| Final | `dittors-cli` | `95b787519d850db43e2b656ce0c676349d4911b703c08dc9122ee6fc6f87ae3e` |
+| Final | `dittors.exe` | `902f55889a3ef69f41cf2481dab78a06a799fd1f1ee5551ff29c57ccfc064b90` |
+| Final | `dittors-cli.exe` | `7a766324cbaadfbe38976fe4d832fa5316f8cd36bb9c41f0c1b67c26182528fe` |
+
+### 8.3 Persistent short searches
+
+A write transaction records affected IDs in `short_dirty` and updates a shared revision. The writer reads the changed clip bodies and merges posting deltas. It publishes a complete authenticated `.short-terms-v2` image after commit. This saves reading the full history on every search but adds work to imports. A late or interrupted publication cannot satisfy a newer revision. Readers check the profile key, revision and authentication tag. A missing, foreign or corrupted image can be rebuilt from SQLite. `PRAGMA data_version` invalidates the connection cache across writers.
+
+The image stores keyed identifiers for single characters and pairs and compressed row deltas. A high-cardinality vocabulary can spill to a contentless FTS5 table of keyed terms in the same database, with at most 8,388,608 logical entries. Above that budget, or for unsupported identifiers, exact SQL remains available. The 4 MiB image budget does not bound the size of that table or total process memory. Treat both the file and database as sensitive metadata.
+
+**Cold and warm probes.** Each Linux CLI imported the same synthetic 20,000-row Ditto source, with one match for `无` and 5,000 for `中文`. The workload is defined in [the independent-process test](../crates/clip-cli/tests/cold_short.rs). Each probe started from a fresh copy of that version's closed database and any index the writer had created. A second process issued the same query. Values are medians across nine independent pairs. Cold means first search on a fresh profile with the OS page cache left intact. Each cell gives **cold / warm** in ms. Page timings include selection of up to 20 previews. Totals use `--count-only --limit 20000`.
+
+| Linux CLI measurement | v0.8.0 | Principal | Route A | Final |
+|---|---:|---:|---:|---:|
+| page 无, query | 3.899 / 3.940 | 4.001 / 3.901 | 8.345 / 0.213 | 0.246 / 0.226 |
+| page 无, process wall | 6.030 / 5.799 | 6.108 / 5.995 | 10.495 / 2.138 | 2.091 / 1.805 |
+| page 中文, query | 0.083 / 0.071 | 0.082 / 0.072 | 0.140 / 0.117 | 0.129 / 0.121 |
+| page 中文, process wall | 1.759 / 1.556 | 1.827 / 1.543 | 1.891 / 1.637 | 1.737 / 1.601 |
+| total 无, query | 2.931 / 2.829 | 2.901 / 2.838 | 7.216 / 0.080 | 0.094 / 0.078 |
+| total 无, process wall | 4.698 / 4.490 | 4.713 / 4.438 | 9.151 / 1.754 | 1.730 / 1.658 |
+| total 中文, query | 2.835 / 2.747 | 2.908 / 2.729 | 7.587 / 0.088 | 0.097 / 0.084 |
+| total 中文, process wall | 4.663 / 4.396 | 4.825 / 4.520 | 9.638 / 1.803 | 1.822 / 1.619 |
+
+The CLI timer starts after opening the store. The process wall measurements also include executable startup, database opening, output and exit. The original 14.373 ms result in §7.3 used a Principal database without an index image. The new matrix uses each version's own import path so that work moved to the writer is included in the import results.
+
+**All six pairs.** Each row below ran [compare-search.py](../scripts/compare-search.py) with `--count 20000`. The script copies a closed synthetic history, checks 33 query and count outputs across alternating processes, and reports medians of nine measured passes after one warm-up. Entries show **earlier → later** query times in ms. The first two timings are for pages of up to 20 rows. The last two use count-only queries limited to 20,000. [Full paired data](phase5-8-search.tsv) includes both timers for all 198 comparisons.
+
+| Paired CLIs | Equal | 无 | 中文 | 无 total | 中文 total |
+|---|---:|---:|---:|---:|---:|
+| v0.8.0 → Principal | 33 / 33 | 7.446 → 7.199 | 0.239 → 0.220 | 5.639 → 5.506 | 5.100 → 5.195 |
+| v0.8.0 → Route A | 33 / 33 | 9.250 → 0.297 | 0.247 → 0.322 | 5.584 → 0.107 | 5.301 → 0.109 |
+| v0.8.0 → Final | 33 / 33 | 8.189 → 0.275 | 0.191 → 0.247 | 5.999 → 0.112 | 4.715 → 0.096 |
+| Principal → Route A | 33 / 33 | 7.994 → 0.270 | 0.212 → 0.292 | 5.861 → 0.114 | 5.180 → 0.102 |
+| Principal → Final | 33 / 33 | 7.098 → 0.239 | 0.186 → 0.256 | 5.102 → 0.095 | 4.705 → 0.100 |
+| Route A → Final | 33 / 33 | 0.219 → 0.237 | 0.252 → 0.268 | 0.088 → 0.093 | 0.090 → 0.096 |
+
+In the paired Route A and Final run, the warm single-character and two-character pages took 0.018 and 0.016 ms longer respectively. The largest increase for a page was 0.453 ms for `type:link`. The main improvement is the first short search after import.
+
+**Release gate.** [check-footprint.py](../scripts/check-footprint.py) creates three separate imports for each term and checks the cold and warm medians against a strict 1.5 ms ceiling. Each CLI runs in its own process. The returned count, image header, file digest and modification time must also pass. These limited counts can stop at 20. They differ from the full totals above.
+
+| System | 无 cold | 无 warm | 中文 cold | 中文 warm | Rust probe 无 cold | Rust probe 中文 cold |
+|---|---:|---:|---:|---:|---:|---:|
+| Linux | 0.153 | 0.129 | 0.099 | 0.087 | 0.122 | 0.156 |
+| Windows x64 | 0.565 | 0.508 | 0.472 | 0.469 | 0.632 | 0.582 |
+
+The Windows executable was staged byte-for-byte on NTFS. During Phase 7, loading the CLI across the WSL UNC share produced 2.975 and 3.057 ms for the first `无` query. The identical local executable took 0.510 ms on that probe. The timing gate measures the native installation path.
+
+### 8.4 Migration and backup
+
+Wall times in ms use the same seed, dimensions, input digests and restore checks as §7.4. The four Linux CLIs ran in rotating order for seven rounds. The table uses the median of rounds two through seven.
+
+| Linux operation | v0.8.0 | Principal | Route A | Final | vs Route A |
+|---|---:|---:|---:|---:|---:|
+| 5,000 Ditto text rows | 99.493 | 98.113 | 105.364 | 122.460 | +16.2% |
+| 30 PNGs | 20.088 | 13.243 | 12.031 | 12.629 | +5.0% |
+| 1,000-blob tar backup | 28.343 | 26.086 | 23.425 | 23.805 | +1.6% |
+
+All three operations took longer in the final run. The largest difference was 17.096 ms for the 5,000 text rows, where the writer now builds the short index.
+
+The standalone `bench --count 10000` took 780.764 ms for insertion. The `剪贴板` and `中文` queries each returned 20 hits in 0.690 and 0.262 ms. Compatibility probes opened and restored synthetic v0.8.0 and Principal histories, verified 512 original loose-object hashes and added 115 packed objects. The mixed archive restored with 627 blobs, nine equivalent queries and a successful JSONL export. A separate legacy-source test preserved FTS3/4 and RTree auxiliary data in the source while importing ordinary rows. These checks cover the tested history formats and upgrade paths.
+
+**24 GB Ditto backup, bounded Phase 7 sample.** Only the release CLI read the source, with SQLite `mode=ro&immutable=1` and `--limit 10000`. No source copy was made. Search used count-only output. The measurement wrapper accepted aggregate fields only and removed `/tmp/dittors-real-bench` in its cleanup path. The final test suite and CI use synthetic histories only.
+
+| Sample statistic | Result |
+|---|---:|
+| Scanned / imported / skipped | 10,000 / 10,000 / 0 |
+| Formats / blobs | 22,861 / 22,039 |
+| Input / unique / stored payload bytes | 10,521,982,204 / 10,508,961,022 / 527,317,305 |
+| Deduplication / compression / combined savings | 0.12% / 94.98% / 94.99% |
+| Import wall time / maximum RSS (`/usr/bin/time -v`) | 31.961 s / 91,700 KiB |
+| Single-character first / warm median | 0.189 / 0.189 ms |
+| Two-character first / warm median | 0.196 / 0.194 ms |
+| Three-character first / warm median | 1.151 / 0.216 ms |
+| Doctor | SQLite, foreign keys, WAL and CAS passed, zero orphans |
+
+The final Linux CLI and the CLI used for the last sample have identical SHA-256 digests. The warm medians use five later processes after each first search. An earlier memory-only run took 27.974 s to import and 8.988 ms on the two-character cold query. The spill path reduced cold latency at a write-time cost. The figures describe the bounded sample only. Stored bytes count payloads and exclude SQLite indexes and other profile metadata.
+
+### 8.5 Optional native owner and on-demand UI
+
+The default `idle_unload_ui_secs = 0` keeps the preloaded single-process popup. A positive value selects the split at launch. Explicit `--daemon` with zero configured uses a 60-second timeout. In split mode the owner keeps the profile lock, native clipboard listener, hotkeys, tray where supported, capture writer, OCR and Vault Broker. It does not initialize a GPUI application, renderer or font atlas. It starts an authenticated `--ui-worker` on demand. The worker has its own history connections for browsing and editing. The first wake after unloading pays the renderer startup cost.
+
+The owner and worker verify peer process identities on private local pipes. A separate lifetime pipe lets a worker detect owner death even with a full input queue. Retirement requires the latest activation ticket. A pending paste, a live pin, a queued paste or an editor draft keeps the worker alive. The owner validates the original foreground identity for paste and owns the accepted configuration. Disconnect revokes interactive OCR jobs and Vault access. Automatic OCR continues in the owner.
+
+The opt-in lifecycle tests used a fresh synthetic profile, disabled OCR and zero capture budgets. Each platform sampled the owner five times at 400 ms intervals after startup, before the first wake, with no UI worker. Values below are medians in MiB.
+
+| Native owner | RSS or working set | Private | Private accounting |
+|---|---:|---:|---:|
+| Linux X11 | 17.031 | 14.406 | Private_Clean + Private_Dirty |
+| Windows x64 | 18.973 | 4.207 | PrivateMemorySize64 |
+
+Linux uses `smaps_rollup`. Windows uses `WorkingSet64` for residency and private committed bytes for the other column. These private measures are different. Neither resident set met the 10 MiB estimate. Samples cover only the idle owner, excluding the transient worker and any later Vault activity.
+
+Both hosts passed rejection of a standalone worker, first wake, forced child termination, relaunch, idle unload, later wake and cleanup on owner death. Xvfb exercised capture before the first wake, target focus, synthetic clipboard replay and Ctrl+V. Windows WinForms verified focus, exact pasted text, sequence change and owner PID. The WinForms KeyDown observer did not see Ctrl+V. A Phase 7 Notepad run also verified focus, text and ownership. The final repeat used only WinForms. The Linux suite also ran the isolated Sway clipboard test.
+
+### 8.6 Production and test line counts
+
+Each cell is **production / test**. The same physical-line classifier as §7.5 counts Rust, Objective-C and headers under `crates/`, including comments and blank lines. Shared test support is shown separately. Python, workflow YAML, data tables and SQL are outside this measure.
+
+| Crate | v0.8.0 | Principal | Route A | Final | Δ vs Route A | Δ vs v0.8.0 |
+|---|---:|---:|---:|---:|---:|---:|
+| `clip-app` | 13,228 / 3,971 | 13,560 / 4,037 | 15,446 / 4,611 | 17,726 / 5,258 | +2,280 / +647 | +4,498 / +1,287 |
+| `clip-cli` | 778 / 407 | 820 / 407 | 820 / 407 | 820 / 499 | +0 / +92 | +42 / +92 |
+| `clip-core` | 1,731 / 1,243 | 1,923 / 1,264 | 1,923 / 1,264 | 1,957 / 1,307 | +34 / +43 | +226 / +64 |
+| `clip-linux` | 3,591 / 640 | 3,655 / 643 | 3,670 / 716 | 3,551 / 717 | -119 / +1 | -40 / +77 |
+| `clip-macos` | 2,149 / 377 | 2,250 / 377 | 2,390 / 388 | 2,291 / 389 | -99 / +1 | +142 / +12 |
+| `clip-migrate` | 2,468 / 1,754 | 2,624 / 1,754 | 2,881 / 1,835 | 2,881 / 1,915 | +0 / +80 | +413 / +161 |
+| `clip-platform` | 1,935 / 820 | 2,072 / 820 | 2,888 / 1,242 | 3,049 / 1,304 | +161 / +62 | +1,114 / +484 |
+| `clip-store` | 5,071 / 3,272 | 5,531 / 3,277 | 7,288 / 4,054 | 7,868 / 4,635 | +580 / +581 | +2,797 / +1,363 |
+| `clip-win32` | 3,985 / 1,703 | 4,102 / 1,703 | 4,025 / 1,710 | 3,952 / 1,727 | -73 / +17 | -33 / +24 |
+| Shared tests | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 12 | +0 / +12 | +0 / +12 |
+| **Total** | 34,936 / 14,187 | 36,537 / 14,282 | 41,331 / 16,227 | 44,095 / 17,763 | +2,764 / +1,536 | +9,159 / +3,576 |
+
+| Stage | Production / test | Δ in stage | Δ vs Route A |
+|---|---:|---:|---:|
+| Phase 5 | 41,903 / 16,417 | +572 / +190 | +572 / +190 |
+| Phase 6 | 41,250 / 16,544 | -653 / +127 | -81 / +317 |
+| Phase 7 | 44,091 / 17,470 | +2,841 / +926 | +2,760 / +1,243 |
+| Phase 8 | 44,095 / 17,763 | +4 / +293 | +2,764 / +1,536 |
+
+The optional process split and persistent index account for most of the Phase 7 increase. Phase 8's four additional lines classified as production are separators around test modules. The longest final source file is `crates/clip-app/src/quick_paste.rs`, with 945 physical lines including tests. Final production code is 2,764 lines above Route A.
+
+### 8.7 Reproduction
+
+The verification used Rust 1.100.1, edition 2024, cargo-xwin 0.25.0, the locked dependency graph, LLVM 23 and the precompiled D3D11 shaders from §7.6. Local dependency resolution and builds ran offline. Windows tests ran under WSL Interop from `/mnt/c/Windows/Temp` with `--nocapture --test-threads=1` and closed standard input. The CI workflow now checks all targets with warnings denied and separately denies unwrap, expect and panic in production libraries and binaries. The size and latency gate runs on Linux and Windows x64.
+
+Run these commands with the local prerequisites from §7.6 and populated offline caches.
+
+```bash
+export RUSTC_WRAPPER="" PATH="/usr/lib/llvm-23/bin:$PATH"
+export PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig
+export CARGO_NET_OFFLINE=true RUSTFLAGS="-L /tmp/xkb-link"
+cargo fmt --all -- --check
+packages=(-p clip-core -p clip-store -p clip-migrate -p clip-platform -p clip-linux -p clip-cli -p clip-app)
+strict=(--lib --bins -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic)
+cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+cargo clippy --locked "${packages[@]}" "${strict[@]}"
+cargo test --locked "${packages[@]}"
+cargo test --locked -p clip-core -p clip-store -p clip-migrate --lib deterministic_fuzz -- --test-threads=1
+bash scripts/build-linux-release.sh --offline
+python3 scripts/check-footprint.py linux target/release
+python3 -m unittest discover -s scripts
+unset RUSTFLAGS
+win=(--locked --workspace --target x86_64-pc-windows-msvc)
+cargo xwin clippy "${win[@]}" --all-targets -- -D warnings
+cargo xwin clippy "${win[@]}" "${strict[@]}"
+cargo xwin test "${win[@]}" --no-run --message-format=json
+cargo xwin build --locked --release -p clip-app -p clip-cli --target x86_64-pc-windows-msvc
+```
+
+Run the Windows test executables selected from Cargo's JSON output as in §7.6. With the x64 binaries on a Windows-local drive, run `python scripts/check-footprint.py windows <release-directory>`. The cross-host `--size-only` option skips timing. The separate `cold_short` integration test takes `DITTORS_RELEASE_CLI`. The ignored `daemon_mode` desktop test takes `DITTORS_TEST_DAEMON=1` and an optional absolute `DITTORS_TEST_BINARY`. Use an isolated display or a disposable test desktop for clipboard and focus checks.

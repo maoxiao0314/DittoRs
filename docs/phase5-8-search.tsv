@@ -1,0 +1,199 @@
+base	candidate	query	limit	base_ms	base_wall_ms	new_ms	new_wall_ms
+v0.8.0	Principal	(all)	20	0.048	1.545	0.047	1.578
+v0.8.0	Principal	剪贴板	20	0.758	2.259	0.77	2.366
+v0.8.0	Principal	9999	20	0.204	1.763	0.191	1.945
+v0.8.0	Principal	xyz_missing	20	0.165	1.794	0.155	1.907
+v0.8.0	Principal	中文	20	0.239	2.047	0.22	2.15
+v0.8.0	Principal	无	20	7.446	9.38	7.199	9.358
+v0.8.0	Principal	alias:be	20	0.385	1.92	0.375	2.012
+v0.8.0	Principal	ocr:编译	20	0.264	1.843	0.266	2.029
+v0.8.0	Principal	中文 alias:be	20	0.726	2.422	0.706	2.507
+v0.8.0	Principal	type:code	20	0.18	1.728	0.176	1.882
+v0.8.0	Principal	type:link	20	5.736	7.727	5.833	8.055
+v0.8.0	Principal	app:code 中文	20	1.397	2.944	1.38	2.981
+v0.8.0	Principal	type:text pin:true app:code	20	0.885	2.362	0.872	2.475
+v0.8.0	Principal	type:text 剪贴板	20	0.886	2.345	0.883	2.5
+v0.8.0	Principal	file:模块1 type:img	20	1.555	3.158	1.608	3.335
+v0.8.0	Principal	file:模块1 ocr:无	20	1.655	3.377	1.682	3.488
+v0.8.0	Principal	keep:true	20	0.038	1.5	0.035	1.614
+v0.8.0	Principal	pin:true 剪贴板	20	0.571	2.062	0.577	2.199
+v0.8.0	Principal	note:待复核	20	0.562	2.196	0.561	2.358
+v0.8.0	Principal	type:img 剪贴板	20	3.462	5.756	3.525	5.913
+v0.8.0	Principal	剪贴板 [count]	20	0.116	1.831	0.118	1.961
+v0.8.0	Principal	9999 [count]	20	0.137	1.848	0.136	1.968
+v0.8.0	Principal	app:code 中文 [count]	20	0.198	1.837	0.201	1.992
+v0.8.0	Principal	(all) [count]	20000	0.117	1.778	0.107	1.933
+v0.8.0	Principal	中文 [count]	20000	5.1	7.283	5.195	7.535
+v0.8.0	Principal	无 [count]	20000	5.639	7.644	5.506	7.736
+v0.8.0	Principal	alias:be [count]	20000	0.133	1.601	0.134	1.762
+v0.8.0	Principal	alias:无 [count]	20000	0.121	1.555	0.125	1.696
+v0.8.0	Principal	ocr:编译 [count]	20000	2.462	4.317	2.451	4.393
+v0.8.0	Principal	中文 alias:be [count]	20000	2.568	4.463	2.576	4.558
+v0.8.0	Principal	keep:true [count]	20000	0.033	1.485	0.033	1.604
+v0.8.0	Principal	type:code [count]	20000	4.779	6.569	4.775	6.784
+v0.8.0	Principal	type:link [count]	20000	3.638	5.538	3.678	5.851
+v0.8.0	Route A	(all)	20	0.093	2.808	0.1	3.078
+v0.8.0	Route A	剪贴板	20	1.24	3.901	1.181	4.221
+v0.8.0	Route A	9999	20	0.31	2.48	0.267	2.714
+v0.8.0	Route A	xyz_missing	20	0.215	2.175	0.203	2.323
+v0.8.0	Route A	中文	20	0.247	2.13	0.322	2.373
+v0.8.0	Route A	无	20	9.25	11.747	0.297	2.598
+v0.8.0	Route A	alias:be	20	0.569	2.664	0.542	2.966
+v0.8.0	Route A	ocr:编译	20	0.388	2.419	0.478	2.75
+v0.8.0	Route A	中文 alias:be	20	0.912	3.034	1.025	3.447
+v0.8.0	Route A	type:code	20	0.326	2.962	0.305	3.167
+v0.8.0	Route A	type:link	20	7.841	10.69	8.095	11.221
+v0.8.0	Route A	app:code 中文	20	1.815	4.032	2.009	4.318
+v0.8.0	Route A	type:text pin:true app:code	20	1.125	3.153	1.14	3.309
+v0.8.0	Route A	type:text 剪贴板	20	1.142	3.187	1.137	3.435
+v0.8.0	Route A	file:模块1 type:img	20	1.851	3.855	1.834	3.952
+v0.8.0	Route A	file:模块1 ocr:无	20	1.713	3.431	0.196	2.05
+v0.8.0	Route A	keep:true	20	0.038	1.563	0.041	1.662
+v0.8.0	Route A	pin:true 剪贴板	20	0.617	2.153	0.604	2.307
+v0.8.0	Route A	note:待复核	20	0.519	2.073	0.526	2.303
+v0.8.0	Route A	type:img 剪贴板	20	3.061	4.982	3.038	5.045
+v0.8.0	Route A	剪贴板 [count]	20	0.098	1.564	0.101	1.752
+v0.8.0	Route A	9999 [count]	20	0.114	1.588	0.116	1.729
+v0.8.0	Route A	app:code 中文 [count]	20	0.202	1.851	0.311	2.046
+v0.8.0	Route A	(all) [count]	20000	0.116	1.802	0.112	1.958
+v0.8.0	Route A	中文 [count]	20000	5.301	7.341	0.109	2.114
+v0.8.0	Route A	无 [count]	20000	5.584	7.569	0.107	2.034
+v0.8.0	Route A	alias:be [count]	20000	0.14	1.677	0.142	1.86
+v0.8.0	Route A	alias:无 [count]	20000	0.124	1.625	0.124	1.787
+v0.8.0	Route A	ocr:编译 [count]	20000	2.478	4.253	2.617	4.585
+v0.8.0	Route A	中文 alias:be [count]	20000	2.846	5.019	2.862	5.227
+v0.8.0	Route A	keep:true [count]	20000	0.039	1.729	0.041	1.826
+v0.8.0	Route A	type:code [count]	20000	5.099	7.016	5.241	7.266
+v0.8.0	Route A	type:link [count]	20000	3.624	5.496	3.643	5.631
+v0.8.0	Final	(all)	20	0.051	1.673	0.057	1.777
+v0.8.0	Final	剪贴板	20	0.853	2.409	0.985	2.723
+v0.8.0	Final	9999	20	0.184	1.668	0.186	1.868
+v0.8.0	Final	xyz_missing	20	0.139	1.625	0.139	1.71
+v0.8.0	Final	中文	20	0.191	1.679	0.247	1.907
+v0.8.0	Final	无	20	8.189	10.306	0.275	2.28
+v0.8.0	Final	alias:be	20	0.525	2.545	0.533	2.673
+v0.8.0	Final	ocr:编译	20	0.353	2.251	0.487	2.493
+v0.8.0	Final	中文 alias:be	20	0.843	2.798	1.017	3.062
+v0.8.0	Final	type:code	20	0.204	1.961	0.221	2.108
+v0.8.0	Final	type:link	20	6.24	8.288	6.631	8.87
+v0.8.0	Final	app:code 中文	20	1.644	3.556	2.154	4.231
+v0.8.0	Final	type:text pin:true app:code	20	1.093	2.954	1.433	3.426
+v0.8.0	Final	type:text 剪贴板	20	1.175	3.008	1.325	3.296
+v0.8.0	Final	file:模块1 type:img	20	1.888	3.908	2.043	4.126
+v0.8.0	Final	file:模块1 ocr:无	20	1.767	3.54	0.232	2.023
+v0.8.0	Final	keep:true	20	0.038	1.576	0.04	1.743
+v0.8.0	Final	pin:true 剪贴板	20	0.61	2.147	0.777	2.453
+v0.8.0	Final	note:待复核	20	0.503	2.061	0.57	2.171
+v0.8.0	Final	type:img 剪贴板	20	2.974	4.823	3.244	5.053
+v0.8.0	Final	剪贴板 [count]	20	0.095	1.557	0.095	1.633
+v0.8.0	Final	9999 [count]	20	0.112	1.539	0.116	1.658
+v0.8.0	Final	app:code 中文 [count]	20	0.166	1.599	0.271	1.813
+v0.8.0	Final	(all) [count]	20000	0.094	1.541	0.097	1.695
+v0.8.0	Final	中文 [count]	20000	4.715	6.79	0.096	1.798
+v0.8.0	Final	无 [count]	20000	5.999	8.346	0.112	2.159
+v0.8.0	Final	alias:be [count]	20000	0.168	1.981	0.17	2.123
+v0.8.0	Final	alias:无 [count]	20000	0.158	1.99	0.17	2.155
+v0.8.0	Final	ocr:编译 [count]	20000	2.831	4.869	3.062	5.293
+v0.8.0	Final	中文 alias:be [count]	20000	3.096	5.542	3.386	5.905
+v0.8.0	Final	keep:true [count]	20000	0.043	1.887	0.045	2.069
+v0.8.0	Final	type:code [count]	20000	6.593	9.262	6.945	9.757
+v0.8.0	Final	type:link [count]	20000	4.421	6.791	4.799	7.311
+Principal	Route A	(all)	20	0.052	1.649	0.057	1.72
+Principal	Route A	剪贴板	20	0.788	2.407	0.801	2.425
+Principal	Route A	9999	20	0.185	1.75	0.192	1.788
+Principal	Route A	xyz_missing	20	0.167	1.823	0.153	1.817
+Principal	Route A	中文	20	0.212	1.921	0.292	1.988
+Principal	Route A	无	20	7.994	10.149	0.27	2.206
+Principal	Route A	alias:be	20	0.501	2.341	0.473	2.305
+Principal	Route A	ocr:编译	20	0.275	2.008	0.403	2.125
+Principal	Route A	中文 alias:be	20	0.71	2.416	0.815	2.491
+Principal	Route A	type:code	20	0.173	1.744	0.178	1.776
+Principal	Route A	type:link	20	5.731	7.76	5.688	7.727
+Principal	Route A	app:code 中文	20	1.582	3.586	1.763	3.791
+Principal	Route A	type:text pin:true app:code	20	1.032	2.808	1.025	2.895
+Principal	Route A	type:text 剪贴板	20	1.024	2.941	1.031	2.844
+Principal	Route A	file:模块1 type:img	20	1.761	3.615	1.826	3.742
+Principal	Route A	file:模块1 ocr:无	20	1.734	3.509	0.195	1.871
+Principal	Route A	keep:true	20	0.035	1.586	0.041	1.646
+Principal	Route A	pin:true 剪贴板	20	0.605	2.246	0.637	2.3
+Principal	Route A	note:待复核	20	0.554	2.201	0.554	2.28
+Principal	Route A	type:img 剪贴板	20	3.461	5.691	3.454	5.752
+Principal	Route A	剪贴板 [count]	20	0.122	1.922	0.127	1.99
+Principal	Route A	9999 [count]	20	0.141	1.952	0.137	1.945
+Principal	Route A	app:code 中文 [count]	20	0.197	1.864	0.327	2.073
+Principal	Route A	(all) [count]	20000	0.101	1.74	0.108	1.752
+Principal	Route A	中文 [count]	20000	5.18	7.266	0.102	2.009
+Principal	Route A	无 [count]	20000	5.861	8.025	0.114	2.164
+Principal	Route A	alias:be [count]	20000	0.145	1.907	0.154	1.871
+Principal	Route A	alias:无 [count]	20000	0.137	1.826	0.138	1.9
+Principal	Route A	ocr:编译 [count]	20000	2.943	5.135	3.055	5.412
+Principal	Route A	中文 alias:be [count]	20000	3.073	5.454	3.217	5.637
+Principal	Route A	keep:true [count]	20000	0.04	1.88	0.046	1.943
+Principal	Route A	type:code [count]	20000	5.906	8.276	6.001	8.485
+Principal	Route A	type:link [count]	20000	3.924	5.964	3.907	5.991
+Principal	Final	(all)	20	0.051	1.588	0.054	1.619
+Principal	Final	剪贴板	20	0.786	2.397	0.973	2.578
+Principal	Final	9999	20	0.193	1.728	0.193	1.797
+Principal	Final	xyz_missing	20	0.137	1.677	0.142	1.711
+Principal	Final	中文	20	0.186	1.77	0.256	1.836
+Principal	Final	无	20	7.098	8.933	0.239	1.877
+Principal	Final	alias:be	20	0.364	1.893	0.378	1.895
+Principal	Final	ocr:编译	20	0.245	1.742	0.353	1.89
+Principal	Final	中文 alias:be	20	0.667	2.197	0.797	2.339
+Principal	Final	type:code	20	0.164	1.647	0.183	1.664
+Principal	Final	type:link	20	5.486	7.462	6.02	7.932
+Principal	Final	app:code 中文	20	1.418	3.082	1.834	3.488
+Principal	Final	type:text pin:true app:code	20	1.041	2.825	1.299	3.084
+Principal	Final	type:text 剪贴板	20	1.034	2.819	1.228	2.976
+Principal	Final	file:模块1 type:img	20	1.746	3.694	1.854	3.702
+Principal	Final	file:模块1 ocr:无	20	1.729	3.61	0.194	1.858
+Principal	Final	keep:true	20	0.035	1.582	0.038	1.6
+Principal	Final	pin:true 剪贴板	20	0.627	2.305	0.775	2.448
+Principal	Final	note:待复核	20	0.613	2.244	0.662	2.368
+Principal	Final	type:img 剪贴板	20	3.585	5.932	3.831	6.235
+Principal	Final	剪贴板 [count]	20	0.109	1.741	0.106	1.797
+Principal	Final	9999 [count]	20	0.118	1.668	0.123	1.71
+Principal	Final	app:code 中文 [count]	20	0.182	1.747	0.304	1.891
+Principal	Final	(all) [count]	20000	0.106	1.667	0.096	1.645
+Principal	Final	中文 [count]	20000	4.705	6.621	0.1	1.734
+Principal	Final	无 [count]	20000	5.102	6.937	0.095	1.706
+Principal	Final	alias:be [count]	20000	0.135	1.654	0.143	1.675
+Principal	Final	alias:无 [count]	20000	0.12	1.593	0.125	1.659
+Principal	Final	ocr:编译 [count]	20000	2.501	4.422	2.764	4.618
+Principal	Final	中文 alias:be [count]	20000	2.509	4.396	2.808	4.588
+Principal	Final	keep:true [count]	20000	0.032	1.49	0.033	1.548
+Principal	Final	type:code [count]	20000	4.846	6.784	4.929	6.733
+Principal	Final	type:link [count]	20000	3.541	5.433	3.659	5.49
+Route A	Final	(all)	20	0.053	1.63	0.055	1.62
+Route A	Final	剪贴板	20	0.79	2.4	0.954	2.465
+Route A	Final	9999	20	0.178	1.716	0.179	1.676
+Route A	Final	xyz_missing	20	0.133	1.592	0.132	1.609
+Route A	Final	中文	20	0.252	1.805	0.268	1.89
+Route A	Final	无	20	0.219	1.766	0.237	1.786
+Route A	Final	alias:be	20	0.368	1.912	0.379	1.931
+Route A	Final	ocr:编译	20	0.345	1.892	0.363	1.891
+Route A	Final	中文 alias:be	20	0.77	2.348	0.832	2.413
+Route A	Final	type:code	20	0.174	1.694	0.18	1.682
+Route A	Final	type:link	20	5.696	7.839	6.149	8.093
+Route A	Final	app:code 中文	20	1.528	3.208	1.882	3.493
+Route A	Final	type:text pin:true app:code	20	1.007	2.752	1.247	2.925
+Route A	Final	type:text 剪贴板	20	1.063	2.92	1.267	3.142
+Route A	Final	file:模块1 type:img	20	1.958	4.044	2.059	4.098
+Route A	Final	file:模块1 ocr:无	20	0.213	2.019	0.233	2.034
+Route A	Final	keep:true	20	0.041	1.709	0.04	1.665
+Route A	Final	pin:true 剪贴板	20	0.647	2.397	0.835	2.511
+Route A	Final	note:待复核	20	0.586	2.382	0.679	2.486
+Route A	Final	type:img 剪贴板	20	3.434	5.765	3.714	5.914
+Route A	Final	剪贴板 [count]	20	0.109	1.749	0.108	1.796
+Route A	Final	9999 [count]	20	0.12	1.72	0.124	1.716
+Route A	Final	app:code 中文 [count]	20	0.301	1.933	0.291	1.851
+Route A	Final	(all) [count]	20000	0.11	1.708	0.104	1.644
+Route A	Final	中文 [count]	20000	0.09	1.636	0.096	1.658
+Route A	Final	无 [count]	20000	0.088	1.676	0.093	1.69
+Route A	Final	alias:be [count]	20000	0.144	1.731	0.145	1.745
+Route A	Final	alias:无 [count]	20000	0.128	1.675	0.136	1.767
+Route A	Final	ocr:编译 [count]	20000	2.856	5.042	3.048	5.108
+Route A	Final	中文 alias:be [count]	20000	3.028	5.239	3.287	5.482
+Route A	Final	keep:true [count]	20000	0.056	2.115	0.062	2.062
+Route A	Final	type:code [count]	20000	5.943	8.172	6.048	8.302
+Route A	Final	type:link [count]	20000	3.858	5.857	3.879	5.812

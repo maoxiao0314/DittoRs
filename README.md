@@ -174,6 +174,12 @@ Under **Settings → Shortcuts**, click a binding and press the new keys. Esc ca
 
 Hiding the window keeps your text draft in memory until you exit DittoRs. Press Esc twice to discard changes. In the editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. On macOS, ⌘S and ⇧⌘S also work. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
 
+### Unload the popup while idle
+
+To release the renderer when the popup is hidden, set `idle_unload_ui_secs = 60` at the top level of `config.toml` and restart DittoRs. The native owner keeps listening for copies and shortcuts. The next wake starts the UI again, so it takes longer. Editor drafts, pins and queued pastes keep the UI alive.
+
+The default value of `0` keeps the popup preloaded. You can also start `dittors --daemon` for one split-mode session. It uses a 60-second timeout if the configured value is zero.
+
 ## Import from Ditto
 
 Use an offline, fully flushed `Ditto.db` backup. An empty history offers a read-only import when it finds a local database. You can also choose a file with `Ctrl+O` or run the following in PowerShell from the program directory. The first command samples the newest 1,000 clips. The second resumes from the same unchanged snapshot.
