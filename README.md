@@ -47,7 +47,7 @@ Exit the tray app before upgrading. Run the new MSI or keep the existing `data` 
 
 Both x64 and ARM64 builds link the Visual C++ runtime statically. The minimum target is Windows 10 22H2 (build 19045). Desktop tests run on Windows 11 x64. Windows 10 has [compatibility and simulated fallback tests](docs/WINDOWS_PITFALLS.md). ARM64 has cross-build, PE and installer checks. Device testing on Windows 10 and ARM64 is still pending.
 
-The downloads have no Authenticode signature. Compare the PowerShell `Get-FileHash` result with `SHA256SUMS.txt` and [verify the GitHub build provenance](docs/SIGNING.md).
+Current releases have no Authenticode signature. Compare the download’s SHA-256 hash with `SHA256SUMS.txt` and use `gh attestation verify` to [verify its build provenance](docs/SIGNING.md). We may revisit free code signing for open source projects as the community grows.
 
 ### Scoop
 
@@ -59,20 +59,6 @@ scoop install dittors/dittors
 ```
 
 Open **DittoRs** from Start. Exit the tray app before running `scoop update dittors`. Scoop keeps the entire `data` folder, including history, settings and the vault. The MSI and Scoop editions use separate profiles. Back up before switching.
-
-## Code signing policy
-
-**Application under review.** DittoRs releases are currently unsigned. The following credit applies once the SignPath Foundation approves the application.
-
-> Free code signing provided by SignPath.io, certificate by SignPath Foundation.
-
-Only Windows MSI installers and executable files built by GitHub Actions from official release tags in [this repository](https://github.com/maoxiao0314/DittoRs) will be eligible for signing.
-
-**Committers, Reviewers, and Approvers** · [@maoxiao0314](https://github.com/maoxiao0314) (project owner)
-
-The owner uses multi-factor authentication (MFA) on both GitHub and SignPath. A maintainer must review every external pull request before merging it. The approver must manually approve each signing request.
-
-[Privacy policy](PRIVACY.md) · [Signing documentation](docs/SIGNING.md#code-signing-policy)
 
 ## Find and paste
 
@@ -136,6 +122,8 @@ In builds from this branch, choose **Settings → Data → Migrate history** to 
 Use `dittors-cli.exe export-jsonl history.jsonl` to exchange ordinary history. Keep the JSONL and its `.assets` folder together. Both are unencrypted. The vault is excluded.
 
 ## Privacy and recovery
+
+[Privacy policy](PRIVACY.md)
 
 **Ordinary history, screenshots and their backups are unencrypted.** The default policy skips detected credentials in live text. You can switch to `ephemeral` for temporary memory storage or initialize the vault and select `vault`. Detection can miss secrets. Existing clips and imports stay in ordinary history.
 

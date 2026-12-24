@@ -47,7 +47,7 @@ DittoRs 是用 Rust 和 GPUI 编写的 **Windows 10 22H2 / 11** 原生剪贴板�
 
 x64 和 ARM64 版均静态链接 Visual C++ 运行库，支持 Windows 10 22H2（19045）及以上版本。已在 Windows 11 x64 实测，Windows 10 完成了[兼容性审查与模拟测试](docs/WINDOWS_PITFALLS.md)，ARM64 已交叉编译并检查 PE 和安装包。尚未在 Windows 10 或 ARM64 设备上实测。
 
-当前版本未做 Authenticode 签名。可用 PowerShell 的 `Get-FileHash` 比对 `SHA256SUMS.txt`，并[验证 GitHub 构建来源](docs/SIGNING.md)。
+当前发布的安装包和可执行文件未做 Authenticode 签名。请将下载文件的 SHA-256 与 `SHA256SUMS.txt` 比对，并用 `gh attestation verify` [核验构建来源](docs/SIGNING.md)。社区规模达到条件后，我们会再考虑申请开源项目免费代码签名。
 
 ### Scoop
 
@@ -122,6 +122,8 @@ scoop install dittors/dittors
 用 `dittors-cli.exe export-jsonl history.jsonl` 导出普通历史。请将 JSONL 和同名的 `.assets` 文件夹一起保存。两者均未加密，导出内容不包含保险库。
 
 ## 隐私与恢复
+
+[隐私政策](PRIVACY.md)
 
 **普通历史、截图和备份中的普通内容均未加密。** 默认策略跳过实时文本中识别出的凭据。可切换到 `ephemeral` 在内存中限时暂存，或先创建保险库，再选择 `vault`。检测可能漏判。已有历史和导入记录仍保存在普通历史中。
 

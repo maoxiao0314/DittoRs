@@ -4,7 +4,7 @@ Bug reports, documentation fixes, regression tests and code changes are welcome.
 
 For a bug, include your Windows build, source and target apps, keyboard layout, display scaling and a small reproduction. Use sample text. Follow the [private reporting guide](SECURITY.md) for privacy or security issues.
 
-Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, include the workload, machine and [measurements](docs/BENCHMARKS.md). See [release verification and signing](docs/SIGNING.md) for the packaging workflow.
+Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, include the workload, machine and [measurements](docs/BENCHMARKS.md). See [release verification](docs/SIGNING.md) for the packaging workflow.
 
 ## Run from source on Windows
 
