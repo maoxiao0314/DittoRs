@@ -592,3 +592,70 @@ cargo xwin build --locked --release -p clip-app -p clip-cli --target x86_64-pc-w
 ```
 
 Run the Windows test executables selected from Cargo's JSON output as in §7.6. With the x64 binaries on a Windows-local drive, run `python scripts/check-footprint.py windows <release-directory>`. The cross-host `--size-only` option skips timing. The separate `cold_short` integration test takes `DITTORS_RELEASE_CLI`. The ignored `daemon_mode` desktop test takes `DITTORS_TEST_DAEMON=1` and an optional absolute `DITTORS_TEST_BINARY`. Use an isolated display or a disposable test desktop for clipboard and focus checks.
+
+## 9. Sync with main (v0.9.0 / `8388f3d`) and merge readiness
+
+### 9.1 Integration
+
+Merge `af1fbd4` joins `afe08b2` on `arch/phase5-8-polish` (first parent) and `8388f3d` on `main` (second parent). It brings in all ten commits since `d09364b`. The tag `v0.9.0` points to `7b3bca5`. The following commit `8388f3d` updates Scoop and Homebrew. The snapshots `perf/principal-polish` and `arch/route-a-overhaul` remain at `9916ce9` and `2a48bd0` respectively.
+
+Of 102 paths changed on main, 55 overlapped the architecture work and 47 changed only on main. Git reported conflicts in 25 files. Of the 47 main-only paths, 42 match main byte for byte. The other five are the privacy engine, the Privacy and About views, the update checker and the architecture guide. A comparison by crate and Rust test name found all 20 additions from main and all 128 from the architecture branch.
+
+- **Capture and privacy.** Each capture carries a compiled rule snapshot and a revocable permit from the shared Sans-I/O engine. Reloading revokes in-flight work. Win32, X11, Wayland and macOS check privacy markers before reading payloads by default. The writer rechecks edits against the latest rules, including both the source and the replacement. The masked tester clears the sample on leaving the tab. The storage path retains DTP2 packs, incremental `.short-terms-v2` publication, parallel streaming migration and Vault AAD v2.
+- **Window and shutdown.** The shared edge definitions support native Win32 hit testing with signed screen coordinates and compositor resizing on Wayland. The optional daemon distinguishes native termination from idle retirement. It revokes private work, requests UI shutdown, reaps the worker and joins the supervised Vault worker. The macOS owner pumps pending main-thread callbacks while joining the history threads. Shutdown skips new shortcut registrations. `idle_unload_ui_secs` still defaults to zero.
+- **Settings and updates.** The six settings tabs, onboarding and masked inputs use the local GPUI controls and embedded icons. The three native trays reflect the paused state. Only the owner checks for updates. Automatic checks are off by default. The parser uses the stable numeric version tag and ignores response URLs and commands. Diagnostics contain only the build version, OS, architecture, DPI, backend, protocol and coarse storage status, with no profile path, clipboard content, Vault data or IPC credentials.
+- **CI and packaging.** The published-release path verifies the distribution manifests. Code changes take the full path, including strict Clippy, the deterministic suites and both x64 footprint gates. The v0.9.0 installer, sandbox, upgrade, packaging, screenshot scripts, channel manifests, screenshots and changelog match main.
+
+### 9.2 Local verification
+
+The checks used Rust 1.100.1, edition 2024, cargo-xwin 0.25.0 and the LLVM 23, XKB and D3D11 setup in §8.7. Dependency resolution ran offline and locked. All nine workspace packages report 0.9.0. Only synthetic profiles were used. Counts exclude repeated runs and the nested one-test summary from the Windows single-instance subprocess.
+
+| Check | Default passed | Opt-in passed | Unique passed | Failed |
+|---|---:|---:|---:|---:|
+| Linux, seven packages | 495 | 9 | 504 | 0 |
+| Windows x64, workspace through WSL Interop | 539 | 4 | 543 | 0 |
+| Python, `unittest discover -s scripts` | 24 | — | 24 | 0 |
+
+The four portable packages passed 275 default tests, included above. Windows ran 16 test executables with closed stdin and `--nocapture --test-threads=1`, including 69 Win32 tests. Both hosts passed the five deterministic suites in §8.1, each with 2,048 generated cases for a total of 10,240 cases per host. Separate single-threaded reruns took 1.15 s on Linux and 1.84 s on Windows, summed across the three harnesses.
+
+- Linux opt-in tests covered five X11 and D-Bus tests, one headless Sway test, the daemon lifecycle, 100,000-row staged search and independent-process short searches. Xvfb exercised shortcuts, focus, paste and synthetic clipboard replay. Sway captured one synthetic item and ignored zero.
+- Windows opt-in tests covered the daemon lifecycle, staged search, the hidden 10,000-row resource probe and independent-process short searches. A cancelled session end left both processes running. A confirmed `WM_ENDSESSION` sent only to the synthetic worker ended both with exit code zero. Both hosts exercised crash recovery, idle retirement, reactivation and owner death. Separate Broker tests exercised shutdown with an unlocked session and revocation of outstanding copies.
+- Windows debug and release probes also targeted the single-process popup. It survived cancellation and exited with code zero on confirmation. In isolated Xvfb sessions with an open synthetic Vault, SIGTERM ended the Linux single-process app and the daemon with exit code zero. The owner reaped the Broker in both modes and the UI worker in split mode. The probes verified that each child PID had disappeared.
+- The Windows desktop check on `af1fbd4` covered 32 views at 144 DPI across two languages and two themes, including the editor and six settings tabs. All 256 resize hits and 64 caption and control checks passed. Separate runs captured four narrow layouts and eight corner composites. WinForms and Notepad received exact synthetic text, regained focus and verified the clipboard owner and sequence change. The WinForms KeyDown observer did not see Ctrl+V. The paste probe replaced the Windows clipboard with synthetic JSON. The script tested dragging and corner composition separately after a combined debug run reported a title hit mismatch.
+- Formatting, locked offline metadata, `cargo deny`, ShellCheck and all six Clippy runs passed. Each platform had an all-targets run denying warnings and a production library/binary run denying `unwrap_used`, `expect_used` and `panic`. Linux used the seven requested packages, Windows the full MSVC workspace, and Apple Silicon the Rust platform and macOS crates with `blake3/pure`. Four YAML workflows passed duplicate-key, dependency and cycle checks. The nine CI jobs have seven dependency edges. Replaying the scope step selected `published=v0.9.0` for the manifest update and full CI for the integration.
+- The Windows linker reported LNK4099 for unavailable CRT debug symbols. Linux debug Broker tests reported reduced page locking (OS error 12 under a 64 MiB lock limit). Neither Linux release shutdown probe reported a page-lock failure. The six Clippy runs emitted no warnings.
+
+### 9.3 Release size and search
+
+The reference executables are the Phase 8 x64 builds from §8. The integrated binaries include `5c69fa9`. The Linux release used `bash scripts/build-linux-release.sh --offline`. Windows used `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc`. Both hosts ran `scripts/check-footprint.py` natively with timing enabled. The Windows run staged SHA-256-verified copies on a local Windows volume.
+
+| Binary | Phase 8 bytes | Integrated bytes | Change | MiB | Cap (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Linux GUI | 18,812,720 | 18,890,544 | +77,824 (+0.41%) | 18.015 | 19.5 |
+| Linux CLI | 5,282,720 | 5,553,056 | +270,336 (+5.12%) | 5.296 | 5.35 |
+| Windows GUI | 10,959,872 | 11,061,760 | +101,888 (+0.93%) | 10.549 | 10.6 |
+| Windows CLI | 4,431,360 | 4,451,840 | +20,480 (+0.46%) | 4.246 | 4.5 |
+
+Only two caps changed. At the merge commit, the Linux CLI exceeded its former 5.25 MiB cap by 48,032 bytes and the Windows GUI exceeded 10.5 MiB by 51,712 bytes. Both caps rose by 0.10 MiB. The sets of external packages and versions in the normal dependency trees matched Phase 8 for all four binaries. Linux CLI read-only data grew by 214,336 bytes, chiefly from the Unicode property tables needed by privacy expressions such as `\p{Han}`. Windows GUI resources grew by 19,560 bytes, including the paused icon. Both Windows import lists matched Phase 8 (26 GUI and 11 CLI DLLs). The x64 machine and static CRT checks passed.
+
+The unchanged threshold is **below 1.5 ms** for each median. Each term used three 20,000-row synthetic imports. Cold is the first query after import, warm the next query in another process. The OS cache was left intact. The gate checked counts, the LIKE plan and the index digest and modification time. Times below are cold / warm medians in milliseconds.
+
+| Host | Term | §8 historical | Phase 8 paired | Integrated paired | Integrated gate |
+|---|---|---:|---:|---:|---:|
+| Linux | 无 | 0.153 / 0.129 | 0.108 / 0.116 | 0.111 / 0.104 | 0.125 / 0.121 |
+| Linux | 中文 | 0.099 / 0.087 | 0.121 / 0.099 | 0.125 / 0.097 | 0.133 / 0.118 |
+| Windows | 无 | 0.565 / 0.508 | 0.582 / 0.597 | 0.530 / 0.481 | 0.444 / 0.412 |
+| Windows | 中文 | 0.472 / 0.469 | 0.514 / 0.477 | 0.459 / 0.418 | 0.429 / 0.371 |
+
+Under load, the Windows single-character cold median reached 2.306 ms and failed the gate before the index fix. An alternating comparison also put the Phase 8 executable over budget at 2.062 ms. Profiling showed two file opens and repeated small reads. Commit `5c69fa9` checks the same Windows handle used for reading, rejects reparse points and caps buffering at 128 KiB inside the existing 512 KiB reserve. It keeps the revision, size, allocation, duplicate, MAC and EOF checks. The new regression ran on both hosts, including symlinks, multi-buffer reads, trailing bytes and oversized images. These short timings vary with host load.
+
+The paired columns use an additional run that alternated the archived and integrated CLI binaries on each host with identical synthetic inputs. Windows medians fell by 9–19% in this comparison. Linux cold medians rose by 0.003–0.004 ms and warm medians fell by 0.002–0.012 ms. The historical column comes from §8 under different system load. The separate Linux 10,000-row CLI benchmark returned 20 rows in 1.152 ms for FTS5 and 0.462 ms for LIKE, both below 15 ms.
+
+### 9.4 Merge Readiness Checklist
+
+- [x] `main` is an ancestor. The local merge preview produces the integration tree. No unresolved entries, conflict markers or whitespace errors remain.
+- [x] The offline tests, opt-ins, six lint passes, local CI routing, four x64 binaries and all eight search medians passed. The release screenshots and distribution inputs from main are preserved.
+- [x] Dependency and FFI boundaries were checked against Phase 8. The application forbids unsafe Rust. GPUI Kit 1.1.0 still selects GPUI 0.3.0 without `gpui-component` in the normal builds. The store has no direct `html5ever` dependency. The workspace Jiff declaration still enables only `std`. As in §8, the GUI retains GPUI's transitive HTML parser and the Windows GUI retains one 207,040-byte time-zone table. A binary scan found the same single copy as in Phase 8 and none in either CLI or the Linux GUI.
+- [ ] **Existing exception for review.** The literal Win32-only unsafe requirement remains unmet. The macOS adapter retains 25 Rust unsafe blocks for its native bridge, the same count as `afe08b2`. The other 129 are in `clip-win32`. Each has a safety comment. The Apple bridge stays in its own backend to preserve the target-specific dependency boundary.
+- [ ] **Target platforms.** Run the native macOS build and tests for the Objective-C bridge, menu, Carbon, Vision, resize and shutdown. Verify Windows ARM64, mixed-DPI transitions, a physical Chinese IME, real session termination and the installer sandbox and upgrade scenarios on suitable hosts.
+- [ ] **Hosted release checks.** Run GitHub Actions, verify attestations and package-manager installs, and check the live opt-in update endpoint separately. Local verification made no push, publication or live update request.
