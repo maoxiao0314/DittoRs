@@ -1,6 +1,7 @@
 use super::{Message, QuickPasteWindow};
 use crate::preferences::Change;
-use clip_win32::{NativeResize, ResizeFrame};
+use clip_platform::PopupWindow as _;
+use clip_platform::{NativeResize, ResizeFrame};
 use gpui_kit::{component::ActiveTheme, *};
 
 const GRIP: f32 = 16.;

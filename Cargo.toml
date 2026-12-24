@@ -4,6 +4,7 @@ members = [
     "crates/clip-core",
     "crates/clip-store",
     "crates/clip-migrate",
+    "crates/clip-platform",
     "crates/clip-win32",
     "crates/clip-cli",
     "crates/clip-app",
@@ -26,6 +27,7 @@ categories = ["gui", "command-line-utilities"]
 clip-core = { path = "crates/clip-core" }
 clip-store = { path = "crates/clip-store" }
 clip-migrate = { path = "crates/clip-migrate" }
+clip-platform = { path = "crates/clip-platform" }
 clip-win32 = { path = "crates/clip-win32" }
 
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }

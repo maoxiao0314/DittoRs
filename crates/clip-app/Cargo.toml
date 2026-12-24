@@ -23,6 +23,7 @@ winresource.workspace = true
 async-channel.workspace = true
 clip-core.workspace = true
 clip-migrate.workspace = true
+clip-platform.workspace = true
 clip-store.workspace = true
 clip-win32.workspace = true
 gpui-kit.workspace = true

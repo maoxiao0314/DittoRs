@@ -1,4 +1,5 @@
 use crate::i18n as t;
+use clip_platform::PopupWindow as _;
 use std::{sync::Arc, time::Duration};
 
 use async_channel::Sender;
@@ -29,7 +30,7 @@ pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
 fn show(
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,
-    display: impl FnOnce(clip_win32::Popup) -> clip_win32::Result<()>,
+    display: impl FnOnce(crate::Popup) -> clip_platform::Result<()>,
 ) -> Result<()> {
     // Native visibility and DPI changes can synchronously re-enter GPUI.
     let result = handle

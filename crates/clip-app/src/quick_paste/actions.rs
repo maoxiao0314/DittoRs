@@ -2,8 +2,8 @@ use crate::i18n::popup as tr;
 use std::collections::HashMap;
 
 use clip_core::model::PasteTransform;
+use clip_platform::{Config, Hotkey as Chord, NumberKeys, PasteMode, Shortcut};
 use clip_store::{Group, ReplayKey, Sticky};
-use clip_win32::{Config, Hotkey as Chord, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::Modifiers;
 
 use crate::history::Paste;
@@ -49,7 +49,7 @@ pub(super) enum Command {
     Escape,
 }
 
-pub(super) fn chord(key: &str, m: Modifiers) -> clip_win32::Result<Chord> {
+pub(super) fn chord(key: &str, m: Modifiers) -> clip_platform::Result<Chord> {
     Chord::from_key(key, m.control, m.alt, m.shift, m.platform)
 }
 
@@ -92,6 +92,9 @@ pub(super) fn shortcut(config: &Config, key: &str, m: Modifiers) -> Option<Comma
 pub(super) fn command(action: Shortcut, plain_default: bool) -> Option<Command> {
     use Command::*;
     use Shortcut as S;
+    if !crate::CAPABILITIES.supports_shortcut(action) {
+        return None;
+    }
     Some(match action {
         S::History | S::Queue | S::PlainLatest | S::Pause => return None,
         S::Next => Move(1, false),
@@ -338,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn remaps_replace_old_keys_and_reverse_plain_default() -> clip_win32::Result<()> {
+    fn remaps_replace_old_keys_and_reverse_plain_default() -> clip_platform::Result<()> {
         let plain = Modifiers::default();
         let alt = Modifiers { alt: true, ..plain };
         let mut config = Config::parse("plain_text=true\n[keymap]\npreview='F8'\nnumbers='alt'")?;

@@ -1,6 +1,6 @@
 use std::{sync::OnceLock, time::Duration};
 
-use clip_win32::{Config, ThemeMode};
+use clip_platform::{Config, ThemeMode};
 use gpui_kit::{
     Animation, App, Font, FontFallbacks, FontFeatures, Hsla, WindowAppearance,
     component::{Theme, ThemeMode as Appearance, ThemeRegistry},

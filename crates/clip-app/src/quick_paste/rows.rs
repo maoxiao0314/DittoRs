@@ -152,13 +152,16 @@ impl QuickPasteWindow {
                     Icon::empty().data(include_bytes!("../../../../assets/icons/edit.svg")),
                 ))
             })
-            .when(row.kind == FormatKind::Image, |d| {
-                d.child(tool(
-                    Float,
-                    tr::pin_desktop(),
-                    Icon::new(IconName::GalleryVerticalEnd),
-                ))
-            })
+            .when(
+                crate::CAPABILITIES.desktop_pin_overlay && row.kind == FormatKind::Image,
+                |d| {
+                    d.child(tool(
+                        Float,
+                        tr::pin_desktop(),
+                        Icon::new(IconName::GalleryVerticalEnd),
+                    ))
+                },
+            )
             .child(tool(
                 Remove,
                 tr::remove_clip(),

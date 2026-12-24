@@ -9,11 +9,11 @@ use std::{
 };
 
 use async_channel::Sender;
-use clip_win32::Config;
+use clip_platform::Config;
 use gpui_kit::Result;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::{Message, preferences::Change};
+use crate::{Event, Message, preferences::Change};
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
@@ -47,7 +47,7 @@ impl SettingsWatcher {
     pub fn change(&self, id: u64, change: Change) -> Result<()> {
         self.requests
             .send(Some((id, change)))
-            .map_err(|_| clip_win32::Error::Stopped)?;
+            .map_err(|_| clip_platform::Error::Stopped)?;
         Ok(())
     }
 }
@@ -55,7 +55,7 @@ impl SettingsWatcher {
 pub fn watch(
     dir: &Path,
     mut settings: Settings,
-    apply: impl Fn(Config) -> clip_win32::Result<()> + Send + 'static,
+    apply: impl Fn(Config) -> clip_platform::Result<()> + Send + 'static,
     ui: Sender<Message>,
 ) -> Result<SettingsWatcher> {
     let path = dir.join("config.toml");
@@ -83,7 +83,7 @@ pub fn watch(
     // Catch edits made while the daemon was starting, before the watcher existed.
     requests
         .send(None)
-        .map_err(|_| clip_win32::Error::Stopped)?;
+        .map_err(|_| clip_platform::Error::Stopped)?;
     thread::Builder::new()
         .name("config-reload".into())
         .spawn(move || {
@@ -110,7 +110,7 @@ pub fn watch(
                     if let Some((_, edit)) = change {
                         if settings.disk != source {
                             return Err(
-                                clip_win32::Error::Invalid(t::settings::external_edit()).into()
+                                clip_platform::Error::Invalid(t::settings::external_edit()).into(),
                             );
                         }
                         return edit
@@ -130,7 +130,7 @@ pub fn watch(
                             active: config.clone(),
                             disk: text,
                         };
-                        Message::Configured(revision, Box::new(config))
+                        Message::System(Event::Configured(revision, Box::new(config)))
                     }
                     Ok(None) => continue,
                     Err(e) => match revision {
@@ -206,8 +206,8 @@ mod tests {
         while !(rejected && reloaded) && start.elapsed() < Duration::from_secs(4) {
             match events.try_recv() {
                 Ok(Message::PreferenceFailed(12, _)) => rejected = true,
-                Ok(Message::Configured(None, cfg)) => {
-                    reloaded = cfg.theme == clip_win32::ThemeMode::Dark
+                Ok(Message::System(Event::Configured(None, cfg))) => {
+                    reloaded = cfg.theme == clip_platform::ThemeMode::Dark
                 }
                 Ok(_) => break,
                 Err(_) => thread::sleep(Duration::from_millis(10)),
@@ -229,7 +229,7 @@ mod tests {
             initial,
             |config| {
                 if config.hotkey.to_string() == "Ctrl+F6" {
-                    return Err(clip_win32::Error::Invalid("busy"));
+                    return Err(clip_platform::Error::Invalid("busy"));
                 }
                 Ok(())
             },
@@ -268,29 +268,32 @@ mod tests {
         "#,
         )?;
         fs::rename(temporary, path)?;
-        let Message::Configured(None, config) = next() else {
+        let Message::System(Event::Configured(None, config)) = next() else {
             panic!("reload failed")
         };
         assert_eq!(config.hotkey.to_string(), "Ctrl+F9");
-        assert_eq!(config.theme, clip_win32::ThemeMode::Dark);
+        assert_eq!(config.theme, clip_platform::ThemeMode::Dark);
         assert_eq!(config.language, clip_core::i18n::Locale::ZhCn);
         assert_eq!(config.colors.accent.map(|c| c.0), Some(0x97b6f4));
         assert_eq!(config.separator, " | ");
-        assert_eq!(config.rule("PWSH.EXE").keys, clip_win32::PasteKeys::CtrlV);
+        assert_eq!(
+            config.rule("PWSH.EXE").keys,
+            clip_platform::PasteKeys::CtrlV
+        );
         assert_eq!(config.rule("pwsh.exe").delay_ms, 85);
         watcher.change(1, Change::Toggle("plain_text", true))?;
         watcher.change(2, Change::Toggle("hide_on_blur", false))?;
-        assert!(matches!(next(), Message::Configured(Some(1), c) if c.plain_text));
+        assert!(matches!(next(), Message::System(Event::Configured(Some(1), c)) if c.plain_text));
         assert!(
-            matches!(next(), Message::Configured(Some(2), c) if c.plain_text && !c.hide_on_blur)
+            matches!(next(), Message::System(Event::Configured(Some(2), c)) if c.plain_text && !c.hide_on_blur)
         );
         watcher.change(3, Change::Toggle("plain_text", true))?;
-        assert!(matches!(next(), Message::Configured(Some(3), c) if c.plain_text));
+        assert!(matches!(next(), Message::System(Event::Configured(Some(3), c)) if c.plain_text));
         watcher.change(4, Change::Text("hotkey", "Ctrl+F6".into()))?;
         assert!(matches!(next(), Message::PreferenceFailed(4, reason) if reason.contains("busy")));
         watcher.change(5, Change::Text("language", "en".into()))?;
         assert!(
-            matches!(next(), Message::Configured(Some(5), c) if c.language == clip_core::i18n::Locale::En)
+            matches!(next(), Message::System(Event::Configured(Some(5), c)) if c.language == clip_core::i18n::Locale::En)
         );
         let saved = settings(dir.path())?.active;
         assert_eq!(saved.language, clip_core::i18n::Locale::En);

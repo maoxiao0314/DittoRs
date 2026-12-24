@@ -20,6 +20,7 @@ path = "src/main.rs"
 clap.workspace = true
 clip-core.workspace = true
 clip-migrate.workspace = true
+clip-platform.workspace = true
 clip-store.workspace = true
 tempfile.workspace = true
 

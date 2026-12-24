@@ -7,11 +7,7 @@ use crate::{
     Anchor, Error, Result, i18n,
     keymap::{Hotkey, Keymap, KeymapSettings, Shortcut},
 };
-use clip_core::{
-    i18n::{Language, Locale},
-    policy::CapturePolicy,
-    privacy::SensitivePolicy,
-};
+use clip_core::{i18n::Locale, policy::CapturePolicy, privacy::SensitivePolicy};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -250,11 +246,6 @@ struct AppRule {
     keys: Option<PasteKeys>,
     delay_ms: Option<u32>,
     debounce_ms: Option<u32>,
-}
-
-pub fn resolve_language(locale: Locale) -> Language {
-    // SAFETY: The API takes no pointers and returns a LANGID by value.
-    locale.resolve(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
 }
 
 impl Config {
@@ -525,8 +516,8 @@ mod tests {
             let text = toml::to_string(&Preference { language }).unwrap();
             assert_eq!(Config::parse(&text)?.language, language);
         }
-        assert_eq!(resolve_language(Locale::En), Language::En);
-        assert_eq!(resolve_language(Locale::ZhCn), Language::ZhCn);
+        assert_eq!(Locale::En.resolve(0x0804), Language::En);
+        assert_eq!(Locale::ZhCn.resolve(0x0409), Language::ZhCn);
         let error = Config::parse("# settings\nlanguage='unrecognized-value'")
             .unwrap_err()
             .to_string();
@@ -580,7 +571,7 @@ mod tests {
         Ok(())
     }
     use super::*;
-    use clip_core::model::FormatKind;
+    use clip_core::{i18n::Language, model::FormatKind};
 
     #[test]
     fn conflicting_process_names_are_rejected_before_a_rule_can_be_shadowed() -> Result<()> {

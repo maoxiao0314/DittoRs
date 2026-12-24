@@ -5,7 +5,7 @@ use clip_core::{
     model::FormatKind,
     query::{Query, Term},
 };
-use clip_win32::Shortcut;
+use clip_platform::Shortcut;
 use gpui_kit::{
     component::{ActiveTheme, Icon, IconName, Sizable, input::Input, tooltip::Tooltip},
     prelude::FluentBuilder as _,
@@ -487,12 +487,17 @@ impl QuickPasteWindow {
             .children(
                 hints
                     .iter()
-                    .map(|(key, label)| {
+                    .filter_map(|(key, label)| {
                         let key: SharedString = match key {
                             HintKey::Fixed(s) => (*s).into(),
+                            HintKey::Binding(action)
+                                if !crate::CAPABILITIES.supports_shortcut(*action) =>
+                            {
+                                return None;
+                            }
                             HintKey::Binding(action) => self.key_label(*action).into(),
                         };
-                        (key, label())
+                        Some((key, label()))
                     })
                     .filter(|(key, label)| {
                         let width = px(12. + GRID * 3. + 2.)

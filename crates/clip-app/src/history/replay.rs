@@ -1,11 +1,12 @@
 //! Only pending, relevant commands delay a read. The UI never waits on the
 //! writer and a failed prerequisite cannot fall through to an adjacent clip.
 use super::{Edit, Job, Paste, WorkerReader, recv_idle};
+use crate::CapturePermit;
 use crate::{Message, i18n as t};
 use async_channel::{Receiver, Sender};
 use clip_core::{model::ClipItem, transform};
+use clip_platform::{PasteMode, Permit as _};
 use clip_store::{PreparedCapture, Reader, ReplayKey, ReplayMode, Store, StoreError};
-use clip_win32::{CapturePermit, PasteMode};
 use gpui_kit::Result;
 use std::{
     path::PathBuf,
@@ -128,7 +129,7 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn failure(&self, error: clip_win32::Error) -> Message {
+    pub fn failure(&self, error: clip_platform::Error) -> Message {
         Message::Loaded {
             operation: self.operation,
             mode: self.paste.mode,
@@ -143,13 +144,13 @@ impl Request {
             // before it could acknowledge this command.
             let _ = dep.done.recv_blocking();
             if !dep.committed.load(Ordering::Acquire) {
-                return Err(clip_win32::Error::Invalid(t::dependency_failed()).into());
+                return Err(clip_platform::Error::Invalid(t::dependency_failed()).into());
             }
         }
         match &self.source {
             Source::Selection(keys) => load(reader, keys, self.paste, &self.separator),
             Source::Hotkey(id) => load(reader, &[reader.key(*id)?], self.paste, &self.separator),
-            Source::Latest => Err(clip_win32::Error::Invalid(t::no_history()).into()),
+            Source::Latest => Err(clip_platform::Error::Invalid(t::no_history()).into()),
         }
     }
 }
@@ -217,7 +218,7 @@ impl Loader {
             let request = match e {
                 mpsc::TrySendError::Full(r) | mpsc::TrySendError::Disconnected(r) => r,
             };
-            let _ = ui.try_send(request.failure(clip_win32::Error::Invalid(t::busy())));
+            let _ = ui.try_send(request.failure(clip_platform::Error::Invalid(t::busy())));
         }
     }
 }

@@ -82,8 +82,12 @@ impl QuickPasteWindow {
             })
             .when(kind == FormatKind::Image, |d| {
                 d.child(button(t::editor::save_image(), Command::SaveImage))
-                    .child(button(t::popup::overlay(), Command::PinImage))
-                    .child(button(t::recognize(), Command::Ocr))
+                    .when(crate::CAPABILITIES.desktop_pin_overlay, |d| {
+                        d.child(button(t::popup::overlay(), Command::PinImage))
+                    })
+                    .when(crate::CAPABILITIES.offline_ocr, |d| {
+                        d.child(button(t::recognize(), Command::Ocr))
+                    })
                     .when_some(original, |d, full| {
                         d.child(button(if full { t::fit() } else { "1:1" }, Command::Zoom))
                     })

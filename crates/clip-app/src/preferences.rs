@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use clip_win32::{
+use clip_platform::{
     Config, Error, Hotkey, PasteKeys, Shortcut, config_fields as fields, normalize_process,
 };
 use gpui_kit::Result;
@@ -18,7 +18,7 @@ pub enum Change {
     Text(&'static str, String),
     Toggle(&'static str, bool),
     Binding(Shortcut, Option<Hotkey>),
-    NumberKeys(clip_win32::NumberKeys),
+    NumberKeys(clip_platform::NumberKeys),
     ResetKeys,
     Size(u32, u32),
     Limits {
@@ -147,7 +147,7 @@ impl Change {
                 set(
                     section(&mut doc, fields::keymap())?,
                     "numbers",
-                    clip_win32::NumberKeys::default().as_str(),
+                    clip_platform::NumberKeys::default().as_str(),
                 );
             }
             Self::Size(width, height) => {
@@ -182,7 +182,7 @@ impl Change {
         path: &Path,
         source: &str,
         active: &Config,
-        apply: &impl Fn(Config) -> clip_win32::Result<()>,
+        apply: &impl Fn(Config) -> clip_platform::Result<()>,
     ) -> Result<(Config, String)> {
         let next = self.edit(source)?;
         let config = Config::parse(&next)?;

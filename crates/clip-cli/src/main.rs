@@ -2,6 +2,10 @@
 
 #[cfg(windows)]
 mod host;
+#[cfg(not(windows))]
+use clip_platform::{Platform as _, unsupported::Unsupported as Host};
+#[cfg(target_os = "windows")]
+use clip_win32::Windows as Host;
 
 use std::{
     error::Error,
@@ -181,11 +185,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             #[cfg(windows)]
             host::doctor(settings.load(&dir)?)?;
             #[cfg(not(windows))]
-            writeln!(
-                io::stdout(),
-                "host={} win32=unavailable run the MSVC executable on Windows",
-                std::env::consts::OS
-            )?;
+            if !Host::CAPABILITIES.clipboard_monitoring {
+                writeln!(
+                    io::stdout(),
+                    "host={} win32=unavailable run the MSVC executable on Windows",
+                    std::env::consts::OS
+                )?;
+            }
             health?;
         }
         #[cfg(windows)]

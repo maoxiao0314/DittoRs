@@ -8,10 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::Host;
 use clap::ValueEnum;
-use clip_win32::{
-    Config, Daemon, Event, Hotkey, PasteGuard, PasteMode, Shortcut, Status, snapshot,
+use clip_platform::{
+    Clipboard as _, Config, Desktop, Diagnostics, Foreground as _, Hotkey, PasteMode, Platform,
+    Shortcut, Status,
 };
+
+type Event = clip_platform::Event<Host>;
+type PasteGuard = clip_platform::PasteGuard<Host>;
+type Target = <Host as Desktop>::Target;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Action {
@@ -61,27 +67,29 @@ fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
 }
 
 pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
-    let (elevated, integrity) = clip_win32::process_permissions()?;
+    let (elevated, integrity) = Host::process_permissions()?;
     writeln!(
         io::stdout(),
         "permissions elevated={elevated} integrity_rid={integrity}"
     )?;
-    let languages = std::thread::Builder::new()
-        .name("ocr-probe".into())
-        .spawn(clip_win32::ocr::installed_languages)?
-        .join()
-        .map_err(|_| "OCR probe failed")?;
-    match languages {
-        Ok(tags) => writeln!(
-            io::stdout(),
-            "ocr_enabled={} ocr_available={} ocr_languages={}",
-            config.ocr_enabled,
-            !tags.is_empty(),
-            tags.join(",")
-        )?,
-        Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
+    if Host::CAPABILITIES.offline_ocr {
+        let languages = std::thread::Builder::new()
+            .name("ocr-probe".into())
+            .spawn(Host::installed_languages)?
+            .join()
+            .map_err(|_| "OCR probe failed")?;
+        match languages {
+            Ok(tags) => writeln!(
+                io::stdout(),
+                "ocr_enabled={} ocr_available={} ocr_languages={}",
+                config.ocr_enabled,
+                !tags.is_empty(),
+                tags.join(",")
+            )?,
+            Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
+        }
     }
-    let (status, conflicts) = Daemon::probe(&config)?;
+    let Diagnostics { status, conflicts } = Host::probe(&config)?;
     registrations(config.hotkey, &status)?;
     for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
         let Some(key) = config.shortcut(action) else {
@@ -106,28 +114,34 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
         config.policy.max_total_bytes,
         config.plain_text
     )?;
-    match snapshot() {
-        Ok(target) => {
-            let rect = target.placement(640, 480)?;
-            let rule = config.rule(&target.app);
-            writeln!(
-                io::stdout(),
-                "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
-                target.app,
-                target.pid,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                rule.keys,
-                rule.delay_ms
-            )?;
-        }
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "foreground_unavailable={error}");
+    if Host::CAPABILITIES.foreground_app_detection {
+        match Target::snapshot() {
+            Ok(target) => {
+                let rect = target.placement(640, 480)?;
+                let rule = config.rule(target.app());
+                writeln!(
+                    io::stdout(),
+                    "foreground={} pid={} anchor={},{} bounds={}x{} keys={:?} delay_ms={}",
+                    target.app(),
+                    target.pid(),
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    rule.keys,
+                    rule.delay_ms
+                )?;
+            }
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "foreground_unavailable={error}");
+            }
         }
     }
-    if status.hotkey_error.is_some() || !conflicts.is_empty() || !status.session || !status.tray {
+    if status.hotkey_error.is_some()
+        || !conflicts.is_empty()
+        || !status.session
+        || (Host::CAPABILITIES.system_tray && !status.tray)
+    {
         return Err("Windows registration incomplete".into());
     }
     Ok(())
@@ -139,9 +153,10 @@ pub fn watch(
     seconds: Option<NonZeroU32>,
 ) -> Result<(), Box<dyn Error>> {
     let hotkey = config.hotkey;
-    let mut daemon = Daemon::start(config)?;
+    let mut daemon = Host::watch(config)?;
     daemon.stop_on_ctrl_c()?;
-    registrations(hotkey, &daemon.status)?;
+    registrations(hotkey, daemon.status())?;
+    let events = daemon.take_events()?;
     writeln!(
         io::stdout(),
         "watching pid={} on_hotkey={action:?} output=metadata-only",
@@ -157,13 +172,13 @@ pub fn watch(
             let Some(left) = duration.checked_sub(start.elapsed()) else {
                 break;
             };
-            match daemon.events.recv_timeout(left) {
+            match events.recv_timeout(left) {
                 Ok(e) => e,
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(e) => return Err(e.into()),
             }
         } else {
-            daemon.events.recv()?
+            events.recv()?
         };
         match event {
             Event::Captured { sequence, item, .. } => {
@@ -191,7 +206,7 @@ pub fn watch(
                 writeln!(
                     io::stdout(),
                     "hotkey app={} anchor={},{}",
-                    target.app,
+                    target.app(),
                     placement.x,
                     placement.y
                 )?;
@@ -201,7 +216,13 @@ pub fn watch(
                     } else {
                         PasteMode::Original
                     };
-                    daemon.paste(target, item, PasteGuard::replay(sequence), mode, || Ok(()))?;
+                    daemon.paste(
+                        target,
+                        item,
+                        PasteGuard::replay(sequence),
+                        Host::CAPABILITIES.paste_mode(mode),
+                        || Ok(()),
+                    )?;
                 } else if action != Action::Inspect {
                     writeln!(io::stdout(), "no eligible capture")?;
                 }
@@ -230,6 +251,7 @@ pub fn watch(
             Event::Recovered(reason) => writeln!(io::stdout(), "recovered reason={reason}")?,
             Event::Paused(paused) => writeln!(io::stdout(), "paused={paused}")?,
             Event::SessionLocked
+            | Event::Configured(..)
             | Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }

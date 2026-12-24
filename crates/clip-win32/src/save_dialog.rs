@@ -15,19 +15,20 @@ use windows::{
     core::w,
 };
 
-use crate::{Popup, Result};
+use crate::Result;
 
-impl Popup {
-    /// Run on a dedicated worker so the native modal loop never occupies GPUI.
-    pub fn save_image_path(&self) -> Result<Option<PathBuf>> {
-        let owner = self.hwnd()?;
-        // SAFETY: This thread owns the STA and drops every COM object before uninitializing.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-        let result = choose_image(owner);
-        // SAFETY: Balances the successful CoInitializeEx on this thread.
-        unsafe { CoUninitialize() };
-        result
-    }
+/// Run on a dedicated worker so the native modal loop never occupies GPUI.
+pub(super) fn choose(owner: HWND) -> Result<Option<PathBuf>> {
+    // SAFETY: This thread owns the STA and drops every COM object before uninitializing.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(crate::native)?
+    };
+    let result = choose_image(owner);
+    // SAFETY: Balances the successful CoInitializeEx on this thread.
+    unsafe { CoUninitialize() };
+    result
 }
 
 fn choose_image(owner: HWND) -> Result<Option<PathBuf>> {
@@ -35,33 +36,43 @@ fn choose_image(owner: HWND) -> Result<Option<PathBuf>> {
     // and all filter strings remain valid throughout the modal dialog.
     unsafe {
         let dialog: IFileSaveDialog =
-            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetOptions(
-            dialog.GetOptions()?
-                | FOS_FORCEFILESYSTEM
-                | FOS_OVERWRITEPROMPT
-                | FOS_STRICTFILETYPES
-                | FOS_DONTADDTORECENT,
-        )?;
-        dialog.SetFileTypes(&[
-            COMDLG_FILTERSPEC {
-                pszName: w!("PNG"),
-                pszSpec: w!("*.png"),
-            },
-            COMDLG_FILTERSPEC {
-                pszName: w!("WebP"),
-                pszSpec: w!("*.webp"),
-            },
-        ])?;
-        dialog.SetDefaultExtension(w!("png"))?;
-        dialog.SetFileName(w!("DittoRs"))?;
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).map_err(crate::native)?;
+        dialog
+            .SetOptions(
+                dialog.GetOptions().map_err(crate::native)?
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_OVERWRITEPROMPT
+                    | FOS_STRICTFILETYPES
+                    | FOS_DONTADDTORECENT,
+            )
+            .map_err(crate::native)?;
+        dialog
+            .SetFileTypes(&[
+                COMDLG_FILTERSPEC {
+                    pszName: w!("PNG"),
+                    pszSpec: w!("*.png"),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("WebP"),
+                    pszSpec: w!("*.webp"),
+                },
+            ])
+            .map_err(crate::native)?;
+        dialog
+            .SetDefaultExtension(w!("png"))
+            .map_err(crate::native)?;
+        dialog.SetFileName(w!("DittoRs")).map_err(crate::native)?;
         if let Err(error) = dialog.Show(Some(owner)) {
             if error.code() == ERROR_CANCELLED.to_hresult() {
                 return Ok(None);
             }
-            return Err(error.into());
+            return Err(crate::native(error));
         }
-        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = dialog
+            .GetResult()
+            .map_err(crate::native)?
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(crate::native)?;
         // The shell returns a task-allocated, NUL-terminated UTF-16 string.
         let owned = OsString::from_wide(path.as_wide());
         CoTaskMemFree(Some(path.0.cast()));

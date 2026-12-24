@@ -42,25 +42,19 @@ use windows::{
     core::{Owned, PWSTR},
 };
 
-use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Result, i18n};
+use crate::{Error, PasteKeys, PasteOutcome, PasteRule, Placement, Result, i18n};
+use clip_platform::Foreground as _;
+use clip_platform::geometry::{Point, Rect, clamp};
 
 #[derive(Clone, Debug)]
 pub struct Target {
-    pub captured_at: Instant,
+    pub(crate) captured_at: Instant,
     window: isize,
     focus: Option<isize>,
     tid: u32,
     pub(crate) anchor: POINT,
-    pub app: String,
-    pub pid: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placement {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
+    pub(crate) app: String,
+    pub(crate) pid: u32,
 }
 
 pub fn enable_dpi() -> Result<()> {
@@ -68,7 +62,7 @@ pub fn enable_dpi() -> Result<()> {
     // SAFETY: The context is a documented constant. Set it before creating any windows.
     unsafe {
         if !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), desired).as_bool() {
-            SetProcessDpiAwarenessContext(desired)?;
+            SetProcessDpiAwarenessContext(desired).map_err(crate::native)?;
         }
     }
     Ok(())
@@ -83,7 +77,11 @@ pub(crate) fn identity(hwnd: HWND) -> Option<(u32, u32)> {
 
 fn process(pid: u32) -> Result<Owned<HANDLE>> {
     // SAFETY: On success we own a real process handle and transfer it once to Owned.
-    Ok(unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?) })
+    Ok(unsafe {
+        Owned::new(
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(crate::native)?,
+        )
+    })
 }
 
 fn app_name(pid: u32) -> Result<String> {
@@ -97,7 +95,8 @@ fn app_name(pid: u32) -> Result<String> {
             PROCESS_NAME_WIN32,
             PWSTR(path.as_mut_ptr()),
             &mut len,
-        )?
+        )
+        .map_err(crate::native)?
     };
     let name = path[..len as usize]
         .rsplit(|&c| c == b'\\' as u16)
@@ -147,7 +146,7 @@ fn anchor(hwnd: HWND, info: Option<&GUITHREADINFO>) -> Result<POINT> {
             return Ok(point);
         }
         let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect)?;
+        GetWindowRect(hwnd, &mut rect).map_err(crate::native)?;
         Ok(POINT {
             x: rect.left.midpoint(rect.right),
             y: rect.top.midpoint(rect.bottom),
@@ -190,7 +189,20 @@ pub fn snapshot() -> Result<Target> {
     })
 }
 
-pub(crate) fn monitor_at(point: POINT) -> Result<(HMONITOR, RECT)> {
+pub(crate) fn screen_point(POINT { x, y }: POINT) -> Point {
+    Point { x, y }
+}
+
+pub(crate) fn screen_rect(rect: RECT) -> Rect {
+    Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+pub(crate) fn monitor_at(point: POINT) -> Result<(HMONITOR, Rect)> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -198,29 +210,30 @@ pub(crate) fn monitor_at(point: POINT) -> Result<(HMONITOR, RECT)> {
     // SAFETY: MonitorFromPoint borrows no memory. The output structure is writable and sized.
     unsafe {
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info).ok()?;
-        Ok((monitor, info.rcWork))
+        GetMonitorInfoW(monitor, &mut info)
+            .ok()
+            .map_err(crate::native)?;
+        Ok((monitor, screen_rect(info.rcWork)))
     }
 }
 
-pub(crate) fn clamp(point: POINT, work: RECT, width: i32, height: i32) -> Result<Placement> {
-    let width = width.min(work.right.saturating_sub(work.left));
-    let height = height.min(work.bottom.saturating_sub(work.top));
-    if width <= 0 || height <= 0 {
-        return Err(Error::Invalid(i18n::work_area()));
+impl clip_platform::Foreground for Target {
+    fn snapshot() -> Result<Self> {
+        snapshot()
     }
-    Ok(Placement {
-        x: point.x.clamp(work.left, work.right - width),
-        y: point.y.clamp(work.top, work.bottom - height),
-        width,
-        height,
-    })
-}
+    fn app(&self) -> &str {
+        &self.app
+    }
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+    fn captured_at(&self) -> Instant {
+        self.captured_at
+    }
 
-impl Target {
     /// Explorer may briefly have no foreground window. A detached target can
     /// position history but can never pass the identity checks for SendInput.
-    pub fn detached() -> Self {
+    fn detached() -> Self {
         let mut anchor = POINT::default();
         // SAFETY: The pointer is valid for this synchronous call.
         let _ = unsafe { GetCursorPos(&mut anchor) };
@@ -236,12 +249,12 @@ impl Target {
     }
 
     /// All dimensions and returned screen coordinates are physical pixels.
-    pub fn placement(&self, width: i32, height: i32) -> Result<Placement> {
+    fn placement(&self, width: i32, height: i32) -> Result<Placement> {
         let (_, work) = monitor_at(self.anchor)?;
-        clamp(self.anchor, work, width, height)
+        clamp(screen_point(self.anchor), work, width, height)
     }
 
-    pub(crate) fn is_foreground(&self) -> bool {
+    fn is_foreground(&self) -> bool {
         let hwnd = HWND(self.window as _);
         identity(hwnd) == Some((self.tid, self.pid))
             // SAFETY: Compare a borrowed foreground handle without retaining it.
@@ -249,7 +262,7 @@ impl Target {
             && self.focus.is_none_or(|focus| same_focus(focus, gui_info(self.tid).as_ref()))
     }
 
-    pub fn restore(&self) -> bool {
+    fn restore(&self) -> bool {
         let hwnd = HWND(self.window as _);
         if identity(hwnd) != Some((self.tid, self.pid)) {
             return false;
@@ -257,7 +270,9 @@ impl Target {
         // SAFETY: We rechecked the captured process and thread. Windows decides activation rights.
         unsafe { GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool() }
     }
+}
 
+impl Target {
     pub(crate) fn center(&self) -> POINT {
         let hwnd = HWND(self.window as _);
         let mut rect = RECT::default();
@@ -350,14 +365,15 @@ pub fn process_permissions() -> Result<(bool, u32)> {
     // SAFETY: The current process is borrowed, and the token and typed output live through the query.
     unsafe {
         let current = GetCurrentProcess();
-        OpenProcessToken(current, TOKEN_QUERY, &mut *token)?;
+        OpenProcessToken(current, TOKEN_QUERY, &mut *token).map_err(crate::native)?;
         GetTokenInformation(
             *token,
             TokenElevation,
             Some((&raw mut elevation).cast()),
             size_of::<TOKEN_ELEVATION>() as u32,
             &mut len,
-        )?;
+        )
+        .map_err(crate::native)?;
         Ok((elevation.TokenIsElevated != 0, integrity(current)?))
     }
 }
@@ -376,14 +392,15 @@ fn integrity(process: HANDLE) -> Result<u32> {
     let mut len = 0;
     // SAFETY: Both handles and the aligned label + maximum SID buffer live through the RID read.
     unsafe {
-        OpenProcessToken(process, TOKEN_QUERY, &mut *token)?;
+        OpenProcessToken(process, TOKEN_QUERY, &mut *token).map_err(crate::native)?;
         GetTokenInformation(
             *token,
             TokenIntegrityLevel,
             Some((&raw mut level).cast()),
             size_of::<Level>() as u32,
             &mut len,
-        )?;
+        )
+        .map_err(crate::native)?;
         let sid = level.label.Label.Sid;
         if sid.0.is_null() || !IsValidSid(sid).as_bool() {
             return Err(Error::Invalid(i18n::integrity_sid()));
@@ -503,37 +520,6 @@ mod tests {
         for class in ["CabinetWClass", "Notepad", ""] {
             assert!(!taskbar_class(class));
         }
-    }
-
-    #[test]
-    fn physical_bounds_handle_portrait_left_display_and_taskbar() -> Result<()> {
-        let work = RECT {
-            left: -1032,
-            top: -760,
-            right: 0,
-            bottom: 1120,
-        };
-        assert_eq!(
-            clamp(POINT { x: -5, y: 1090 }, work, 720, 900)?,
-            Placement {
-                x: -720,
-                y: 220,
-                width: 720,
-                height: 900
-            }
-        );
-        assert_eq!(
-            clamp(POINT { x: -1080, y: -800 }, work, 1440, 2200)?,
-            Placement {
-                x: -1032,
-                y: -760,
-                width: 1032,
-                height: 1880
-            }
-        );
-        assert!(clamp(POINT::default(), work, 0, 5).is_err());
-        assert!(clamp(POINT::default(), RECT::default(), 80, 90).is_err());
-        Ok(())
     }
 
     #[test]

@@ -69,7 +69,7 @@ fn registered() -> Result<Option<Vec<u16>>> {
     if result == ERROR_FILE_NOT_FOUND {
         return Ok(None);
     }
-    result.ok()?;
+    result.ok().map_err(crate::native)?;
     data.truncate(bytes as usize / size_of::<u16>());
     Ok(Some(data))
 }
@@ -104,9 +104,12 @@ pub fn set_enabled(value: bool, dir: Option<&Path>) -> Result<()> {
                 Some(line.as_ptr().cast()),
                 size_of_val(line.as_slice()) as u32,
             )
-            .ok()?;
+            .ok()
+            .map_err(crate::native)?;
         } else {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME).ok()?;
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME)
+                .ok()
+                .map_err(crate::native)?;
         }
     }
     Ok(())
@@ -121,12 +124,12 @@ pub fn wait_for_exit(pid: u32) -> Result<()> {
         let process = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             Ok(handle) => Owned::new(handle),
             Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(()),
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(crate::native(err)),
         };
         match WaitForSingleObject(*process, 30_000) {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT => Err(Error::Invalid(i18n::restore_timeout())),
-            _ => Err(windows::core::Error::from_thread().into()),
+            _ => Err(crate::native(windows::core::Error::from_thread())),
         }
     }
 }

@@ -1,3 +1,4 @@
+use clip_platform::PopupWindow as _;
 mod actions;
 mod chrome;
 mod editor;
@@ -24,8 +25,8 @@ use clip_core::{
     model::FormatKind,
     query::{Query, QueryError},
 };
+use clip_platform::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
 use clip_store::{Group, HistoryRow, ReplayKey, Sticky};
-use clip_win32::{Density, MiddleClick, NumberKeys, PasteMode, Shortcut};
 use gpui_kit::{
     component::{
         ActiveTheme, Icon, IconName, Sizable, Theme,
@@ -103,7 +104,7 @@ enum Choice {
 }
 
 pub struct QuickPasteWindow {
-    pub config: clip_win32::Config,
+    pub config: clip_platform::Config,
     regions: regions::Regions,
     debounce: search::Debounce,
     thumbs: crate::media::Thumbnails,
@@ -170,7 +171,7 @@ impl QuickPasteWindow {
         search: Search,
         groups: Vec<Group>,
         ui: Sender<Message>,
-        config: clip_win32::Config,
+        config: clip_platform::Config,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -182,7 +183,7 @@ impl QuickPasteWindow {
             }
         });
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
-            if this.config.theme == clip_win32::ThemeMode::System {
+            if this.config.theme == clip_platform::ThemeMode::System {
                 crate::design::apply(&this.config, window.appearance(), cx);
                 this.theme_changed(cx);
             }
@@ -1024,7 +1025,8 @@ impl Render for QuickPasteWindow {
                 if !event.dragging() {
                     this.cancel_drag();
                     this.drag_source = None;
-                } else if let Some((id, from)) = this.drag_source
+                } else if crate::CAPABILITIES.drag_out
+                    && let Some((id, from)) = this.drag_source
                     && ((event.position.x - from.x).abs() > px(6.)
                         || (event.position.y - from.y).abs() > px(6.))
                 {

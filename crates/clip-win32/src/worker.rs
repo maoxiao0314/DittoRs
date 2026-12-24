@@ -1,3 +1,4 @@
+use clip_platform::Foreground as _;
 use std::{
     sync::{
         Arc, Mutex,
@@ -13,6 +14,7 @@ use clip_core::{
     policy::CapturePolicy,
     privacy,
 };
+use clip_platform::Permit;
 use jiff::Timestamp;
 use windows::Win32::Foundation::HWND;
 
@@ -151,8 +153,8 @@ pub struct CapturePermit {
 /// A separate quota for sensitive captures waiting for the private worker.
 pub struct SecretPermit(CapturePermit);
 
-impl SecretPermit {
-    pub fn is_current(&self) -> bool {
+impl Permit for SecretPermit {
+    fn is_current(&self) -> bool {
         self.0.is_current()
     }
 }
@@ -182,14 +184,16 @@ impl CapturePermit {
         self.bytes > CAPTURE_BYTES
     }
 
-    pub fn is_current(&self) -> bool {
-        self.gate.generation() == Some(self.generation)
-    }
-
     fn shrink(&mut self, bytes: usize) {
         let mut usage = self.budget.0.lock().unwrap_or_else(|err| err.into_inner());
         usage.bytes -= self.bytes - bytes;
         self.bytes = bytes;
+    }
+}
+
+impl Permit for CapturePermit {
+    fn is_current(&self) -> bool {
+        self.gate.generation() == Some(self.generation)
     }
 }
 
@@ -521,7 +525,7 @@ impl Worker<'_> {
                     // The clipboard sequence already names the unread clip. A replay
                     // of the preceding row could otherwise pass the sequence guard.
                     if retry.is_some() || read_failed {
-                        if !submit(Err(crate::Error::Invalid(i18n::paste_changed()))) {
+                        if !submit(Err(crate::Error::ClipboardChanged)) {
                             let _ = self.events.send(Event::Stopped);
                             break;
                         }
@@ -1262,7 +1266,8 @@ mod tests {
                 assert_eq!(outcome, PasteOutcome::Copied);
                 assert_eq!(*order.borrow(), ["write", "hide"]);
             } else {
-                assert_eq!(outcome.notice(), Some(crate::i18n::elevated()));
+                assert_eq!(outcome, PasteOutcome::Elevated);
+                assert!(outcome.notice().is_some());
                 assert_eq!(*order.borrow(), ["write", "hide", "send"]);
             }
         }

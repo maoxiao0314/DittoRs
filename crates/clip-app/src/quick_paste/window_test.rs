@@ -4,6 +4,7 @@ use clip_core::{
     i18n::Language,
     model::{ClipItem, ClipLabel, GroupNode, PasteTransform},
 };
+use clip_platform::{DesktopTest as _, PopupWindow as _};
 use clip_store::Store;
 use gpui_kit::{
     AnyWindowHandle, AppContext, AsyncApp, Entity, Focusable, Keystroke, MouseMoveEvent,
@@ -41,10 +42,10 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
     let (done, outcome) = mpsc::channel();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         crate::design::init(cx);
-        let mut config = clip_win32::Config::default();
+        let mut config = clip_platform::Config::default();
         for (mode, dark) in [
-            (clip_win32::ThemeMode::Dark, true),
-            (clip_win32::ThemeMode::Light, false),
+            (clip_platform::ThemeMode::Dark, true),
+            (clip_platform::ThemeMode::Light, false),
         ] {
             config.theme = mode;
             crate::design::apply(&config, cx.window_appearance(), cx);
@@ -60,7 +61,7 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
                     search,
                     groups,
                     ui,
-                    clip_win32::Config::default(),
+                    clip_platform::Config::default(),
                     window,
                     cx,
                 )
@@ -508,7 +509,7 @@ async fn exercise(
         view.update(cx, |v, cx| {
             v.pending_choice = Some(Choice::Paste(
                 Some(1),
-                history::Paste::new(clip_win32::PasteMode::Original),
+                history::Paste::new(clip_platform::PasteMode::Original),
             ));
             v.prompt(super::Field::Remove(ids[1]), String::new(), window, cx);
             assert!(v.pending_choice.is_none());
@@ -549,9 +550,9 @@ async fn exercise(
         reply.try_send(Ok(text.into()))?;
         reply.closed().await;
         let mode = if as_new { "light" } else { "dark" };
-        let theme = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
+        let theme = clip_platform::Config::parse(&format!("theme = '{mode}'"))?;
         for dpi in [96, 120, 144] {
-            popup.simulate_dpi(dpi, false)?;
+            crate::Host::simulate_dpi(popup, dpi, false)?;
             for language in [Language::ZhCn, Language::En] {
                 handle.update(cx, |_, window, cx| {
                     crate::design::apply(&theme, window.appearance(), cx);
@@ -633,10 +634,10 @@ async fn exercise(
         v.config.single_click = false;
         v.middle_click(0, ids[2]);
         assert!(events.is_empty());
-        v.config.middle_click = clip_win32::MiddleClick::PlainText;
+        v.config.middle_click = clip_platform::MiddleClick::PlainText;
         v.middle_click(0, ids[2]);
-        assert!(matches!(events.try_recv(), Ok(Message::Choose(_, p)) if p.mode == clip_win32::PasteMode::PlainText));
-        v.config.middle_click = clip_win32::MiddleClick::Pin;
+        assert!(matches!(events.try_recv(), Ok(Message::Choose(_, p)) if p.mode == clip_platform::PasteMode::PlainText));
+        v.config.middle_click = clip_platform::MiddleClick::Pin;
         v.middle_click(0, ids[2]);
         assert!(matches!(events.try_recv(), Ok(Message::Edit(Edit::Pin(id, _))) if id == ids[2]));
     });
@@ -679,7 +680,7 @@ async fn exercise(
     });
     press("ctrl-shift-q", cx)?;
     view.update(cx, |v, _| {
-        v.config = clip_win32::Config::parse("[keymap]\nqueue_panel='Ctrl+F8'").unwrap();
+        v.config = clip_platform::Config::parse("[keymap]\nqueue_panel='Ctrl+F8'").unwrap();
     });
     press("ctrl-shift-q", cx)?;
     assert!(view.read_with(cx, |v, _| v.queue_panel));
@@ -687,7 +688,7 @@ async fn exercise(
     press("ctrl-f8", cx)?;
     assert!(view.read_with(cx, |v, _| !v.queue_panel));
     press("ctrl-f8", cx)?;
-    view.update(cx, |v, _| v.config = clip_win32::Config::default());
+    view.update(cx, |v, _| v.config = clip_platform::Config::default());
     press("ctrl-down", cx)?;
     view.update(cx, |v, cx| {
         assert_eq!(v.queue.reserve().map(|key| key.id), Some(ids[1]));
@@ -833,7 +834,7 @@ async fn exercise(
     press("right", cx)?;
     {
         use crate::preferences::Change;
-        use clip_win32::Shortcut;
+        use clip_platform::Shortcut;
         let start = |action, cx: &mut AsyncApp| -> Result<()> {
             handle.update(cx, |_, w, cx| {
                 view.update(cx, |v, cx| v.start_recording(action, w, cx));
@@ -862,7 +863,7 @@ async fn exercise(
         })?;
         start(Shortcut::Pause, cx)?;
         view.update(cx, |v, cx| {
-            v.record_registered(&clip_win32::Event::PauseHotkey, cx)
+            v.record_registered(&crate::Event::PauseHotkey, cx)
         });
         assert!(view.read_with(cx, |v, _| !v.recording()));
         start(Shortcut::PlainLatest, cx)?;
@@ -891,9 +892,9 @@ async fn exercise(
     assert!(events.is_empty());
     for dpi in [96, 120, 144] {
         // Native resizes can re-enter GPUI, so issue them outside the update.
-        let (width, height) = popup.simulate_dpi(dpi, false)?;
+        let (width, height) = crate::Host::simulate_dpi(popup, dpi, false)?;
         for mode in ["light", "dark"] {
-            let config = clip_win32::Config::parse(&format!("theme = '{mode}'"))?;
+            let config = clip_platform::Config::parse(&format!("theme = '{mode}'"))?;
             for (language, placeholder, fallback) in [
                 (Language::ZhCn, "搜索剪贴板历史", "图片 · 640 × 480"),
                 (
@@ -935,7 +936,7 @@ async fn exercise(
                     if tab == 0 {
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {
-                                v.start_recording(clip_win32::Shortcut::Edit, w, cx)
+                                v.start_recording(clip_platform::Shortcut::Edit, w, cx)
                             });
                             w.draw(cx).clear(cx);
                             assert!(view.read(cx).recording());
@@ -1014,7 +1015,7 @@ async fn exercise(
         assert!(v.ids().is_empty() && v.get(v.selected).is_none());
         v.choose(Choice::Paste(
             Some(0),
-            history::Paste::new(clip_win32::PasteMode::Original),
+            history::Paste::new(clip_platform::PasteMode::Original),
         ));
         assert!(events.is_empty(), "an invisible row must never be pasted");
     });
@@ -1032,7 +1033,7 @@ async fn exercise(
         return Err(io::Error::other("alias search was not activated").into());
     }
     for dpi in [96, 120, 144] {
-        popup.simulate_dpi(dpi, false)?;
+        crate::Host::simulate_dpi(popup, dpi, false)?;
         for query in [
             "type:text group:LongGroupNameForLayoutChecks pin:true",
             "pin:bad",
@@ -1071,25 +1072,13 @@ async fn exercise(
 #[test]
 #[ignore = "requires a closed synthetic 10k DITTORS_HIDDEN_DB, run with --ignored --nocapture"]
 fn hidden_resource_probe() -> Result<()> {
-    use std::{
-        os::windows::process::CommandExt,
-        process::Command,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
     fn sample(stage: &str) -> Result<()> {
         let pid = std::process::id();
-        let command = format!(
-            "$p=Get-Process -Id {pid}; $p.Refresh(); Write-Output \"ws=$($p.WorkingSet64) private=$($p.PrivateMemorySize64) handles=$($p.HandleCount)\""
-        );
-        let out = Command::new("powershell.exe")
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .args(["-NoProfile", "-NonInteractive", "-Command", &command])
-            .output()?;
-        assert!(out.status.success());
         eprintln!(
             "stage={stage} pid={pid} {}",
-            String::from_utf8(out.stdout)?.trim()
+            crate::Host::process_sample()?.trim()
         );
         Ok(())
     }
@@ -1110,9 +1099,9 @@ fn hidden_resource_probe() -> Result<()> {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         let callback_us = start.elapsed().as_micros();
         crate::design::init(cx);
-        let config = clip_win32::Config::default();
+        let config = clip_platform::Config::default();
         crate::design::apply(&config, cx.window_appearance(), cx);
-        let (w, h) = clip_win32::Popup::logical_size(config.popup_size(), config.preview);
+        let (w, h) = clip_platform::geometry::logical_size(config.popup_size(), config.preview);
         let options = crate::overlay::popup_options(w as f32, h as f32);
         assert!(!options.show && !options.focus);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {

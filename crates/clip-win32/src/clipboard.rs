@@ -1,8 +1,5 @@
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +27,7 @@ use windows::{
     core::{Owned, PCWSTR},
 };
 
-use crate::{Error, Popup, Result, Target, i18n};
+use crate::{Error, PasteGuard, Result, i18n};
 
 // Only standardized formats whose handles are HGLOBAL may enter this path.
 const STANDARD: &[(u32, &str)] = &[
@@ -142,7 +139,7 @@ impl Clipboard {
                 id = EnumClipboardFormats(id);
                 if id == 0 {
                     if GetLastError() != ERROR_SUCCESS {
-                        return Err(windows::core::Error::from_thread().into());
+                        return Err(crate::native(windows::core::Error::from_thread()));
                     }
                     return Ok(formats);
                 }
@@ -300,7 +297,7 @@ fn format_id(format: &ClipFormat) -> Result<u32> {
     // SAFETY: The NUL-terminated UTF-16 buffer is alive for this registration.
     let id = unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) };
     if id == 0 {
-        return Err(windows::core::Error::from_thread().into());
+        return Err(crate::native(windows::core::Error::from_thread()));
     }
     Ok(id)
 }
@@ -311,119 +308,16 @@ fn allocate(bytes: &[u8]) -> Result<Owned<HGLOBAL>> {
     }
     // SAFETY: Write exactly the allocation length while locked. Owned frees untransferred handles.
     unsafe {
-        let mem = Owned::new(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?);
+        let mem = Owned::new(
+            GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len()).map_err(crate::native)?,
+        );
         let ptr = GlobalLock(*mem).cast::<u8>();
         if ptr.is_null() {
-            return Err(windows::core::Error::from_thread().into());
+            return Err(crate::native(windows::core::Error::from_thread()));
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         let _ = GlobalUnlock(*mem);
         Ok(mem)
-    }
-}
-
-enum Origin {
-    Replay,
-    Secret(Box<dyn Fn() -> bool + Send>),
-    Popup(Popup),
-    Direct(Target),
-}
-
-/// Shared by the app and the worker until one claims the pending operation.
-#[derive(Clone, Default)]
-pub struct PasteCancellation(Arc<AtomicU8>);
-
-impl PasteCancellation {
-    const PENDING: u8 = 0;
-    const CANCELLED: u8 = 1;
-    const WRITING: u8 = 2;
-
-    fn claim(&self, state: u8) -> bool {
-        self.0
-            .compare_exchange(Self::PENDING, state, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    /// Returns true only if this call prevented publication.
-    pub fn cancel(&self) -> bool {
-        self.claim(Self::CANCELLED)
-    }
-}
-
-pub struct PasteGuard {
-    cancellation: PasteCancellation,
-    expected: u32,
-    origin: Origin,
-}
-
-impl PasteGuard {
-    pub fn cancellation(&self) -> PasteCancellation {
-        self.cancellation.clone()
-    }
-
-    fn begin_write(&self, current: u32) -> Result<()> {
-        self.check(current)?;
-        if !self.cancellation.claim(PasteCancellation::WRITING) {
-            return Err(Error::Invalid(i18n::cancelled()));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn secret(expected: u32, permitted: Box<dyn Fn() -> bool + Send>) -> Self {
-        Self {
-            expected,
-            cancellation: PasteCancellation::default(),
-            origin: Origin::Secret(permitted),
-        }
-    }
-
-    pub fn replay(sequence: u32) -> Self {
-        Self {
-            expected: sequence,
-            cancellation: PasteCancellation::default(),
-            origin: Origin::Replay,
-        }
-    }
-
-    pub fn selection(popup: Popup) -> Self {
-        Self {
-            expected: sequence(),
-            cancellation: PasteCancellation::default(),
-            origin: Origin::Popup(popup),
-        }
-    }
-
-    pub fn direct(sequence: u32, target: Target) -> Self {
-        Self {
-            expected: sequence,
-            cancellation: PasteCancellation::default(),
-            origin: Origin::Direct(target),
-        }
-    }
-
-    pub(crate) fn is_direct(&self) -> bool {
-        matches!(self.origin, Origin::Direct(_))
-    }
-
-    fn check(&self, current: u32) -> Result<()> {
-        if self.expected != current || (current == 0 && !matches!(self.origin, Origin::Popup(_))) {
-            return Err(Error::Invalid(i18n::copy_changed()));
-        }
-        let active = match &self.origin {
-            Origin::Replay => true,
-            Origin::Secret(permitted) => {
-                if !permitted() {
-                    return Err(Error::Invalid(i18n::expired()));
-                }
-                true
-            }
-            Origin::Popup(p) => p.is_visible() && p.is_foreground(),
-            Origin::Direct(target) => target.is_foreground(),
-        };
-        if !active {
-            return Err(Error::Invalid(i18n::copy_focus()));
-        }
-        Ok(())
     }
 }
 
@@ -479,7 +373,7 @@ pub(crate) fn write(
     }
     guard.begin_write(sequence())?;
     // SAFETY: The guard holds an exclusive open with a non-null clipboard owner.
-    unsafe { EmptyClipboard()? };
+    unsafe { EmptyClipboard().map_err(crate::native)? };
     let result = prepared.into_iter().try_for_each(|(id, mem)| {
         // SAFETY: This unlocked movable allocation passes to Windows only on success.
         unsafe { SetClipboardData(id, Some(HANDLE(mem.0)))? };
@@ -498,7 +392,7 @@ pub(crate) fn write(
     // SAFETY: Compare the borrowed HWND with the live daemon window without dereferencing it.
     let owned = unsafe { GetClipboardOwner() }.ok() == Some(owner);
     let seq = writes.record(locked, closed, owned.then(sequence));
-    result?;
+    result.map_err(crate::native)?;
     Ok(seq)
 }
 

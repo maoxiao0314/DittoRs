@@ -1,3 +1,4 @@
+use clip_platform::Foreground as _;
 use std::{
     collections::VecDeque,
     sync::{
@@ -36,7 +37,7 @@ use windows::{
 
 use crate::{
     Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
-    hotkeys::{Binding, Bindings},
+    hotkeys::{Binding, Bindings, native_chord},
     i18n, snapshot, taskbar_foreground,
     worker::{CaptureGate, Work},
 };
@@ -67,7 +68,7 @@ impl Mode {
                 MWMO_INPUTAVAILABLE,
             )
         } {
-            WAIT_FAILED => Err(windows::core::Error::from_thread().into()),
+            WAIT_FAILED => Err(crate::native(windows::core::Error::from_thread())),
             result => Ok(result == WAIT_OBJECT_0 && wake.is_some()),
         }
     }
@@ -123,29 +124,34 @@ impl Controls {
         let (tx, rx) = mpsc::channel();
         let mut queue = requests.lock().map_err(|_| Error::Stopped)?;
         // SAFETY: Only a wakeup is posted. The synchronized queue owns all request data.
-        unsafe { PostMessageW(Some(HWND(self.owner as _)), CONTROL, WPARAM(0), LPARAM(0))? };
+        unsafe {
+            PostMessageW(Some(HWND(self.owner as _)), CONTROL, WPARAM(0), LPARAM(0))
+                .map_err(crate::native)?
+        };
         queue.push_back((op, tx));
         Ok(rx)
     }
+}
 
+impl clip_platform::Controls for Controls {
     /// Wait for the message thread to commit or reject the hotkey. Call off the UI thread.
-    pub fn bind(&self, id: i64, hotkey: Option<Hotkey>) -> Result<()> {
+    fn bind(&self, id: i64, hotkey: Option<Hotkey>) -> Result<()> {
         self.submit(Operation::Bind(id, hotkey))?
             .recv()
             .map_err(|_| Error::Stopped)?
     }
 
-    pub fn reload(&self, config: Config) -> Result<()> {
+    fn reload(&self, config: Config) -> Result<()> {
         self.submit(Operation::Reload(Box::new(config)))?
             .recv()
             .map_err(|_| Error::Stopped)?
     }
 
-    pub fn toggle_pause(&self) {
+    fn toggle_pause(&self) {
         let _ = self.submit(Operation::TogglePause);
     }
 
-    pub fn notify(&self, text: &str) {
+    fn notify(&self, text: &str) {
         let _ = self.submit(Operation::Notify(text.into()));
     }
 }
@@ -215,7 +221,7 @@ impl Thread {
         // SAFETY: The static callback holds no borrowed state and is removed in Drop.
         if let Err(err) = unsafe { SetConsoleCtrlHandler(Some(console), true) } {
             CONSOLE_THREAD.store(0, Ordering::Release);
-            return Err(err.into());
+            return Err(crate::native(err));
         }
         self.console = true;
         Ok(())
@@ -387,16 +393,16 @@ fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
     let mut point = POINT::default();
     // SAFETY: The pump owns hwnd and the unattached popup menu. AppendMenuW copies each UTF-16 label during the call.
     unsafe {
-        GetCursorPos(&mut point)?;
-        let menu = Owned::new(CreatePopupMenu()?);
+        GetCursorPos(&mut point).map_err(crate::native)?;
+        let menu = Owned::new(CreatePopupMenu().map_err(crate::native)?);
         let append = |id: i32, label: &str| {
             AppendMenuW(*menu, MF_STRING, id as usize, &HSTRING::from(label))
         };
         for (id, label) in tray_items(paused) {
-            append(id, label)?;
+            append(id, label).map_err(crate::native)?;
         }
-        AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
-        append(QUIT, i18n::quit())?;
+        AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null()).map_err(crate::native)?;
+        append(QUIT, i18n::quit()).map_err(crate::native)?;
         let _ = SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
             *menu,
@@ -413,7 +419,7 @@ fn tray_menu(hwnd: HWND, paused: bool) -> Result<i32> {
 }
 
 fn windows_history(hotkey: Hotkey) -> bool {
-    hotkey.modifiers == MOD_WIN.0 && hotkey.vk == u32::from(VK_V.0)
+    native_chord(hotkey) == (MOD_WIN.0, u32::from(VK_V.0))
 }
 
 pub(crate) fn conflict(hotkey: Hotkey) -> String {
@@ -470,11 +476,11 @@ impl Windows {
     fn create(hotkey: Hotkey, mode: &Mode) -> Result<Self> {
         // SAFETY: The module is borrowed for this process's lifetime. Class name lives until Drop.
         let (instance, class, taskbar) = unsafe {
-            let module = GetModuleHandleW(None)?;
+            let module = GetModuleHandleW(None).map_err(crate::native)?;
             let class = HSTRING::from(format!("DittoRs.{}", GetCurrentThreadId()));
             let taskbar = taskbar_created();
             if taskbar == 0 {
-                return Err(windows::core::Error::from_thread().into());
+                return Err(crate::native(windows::core::Error::from_thread()));
             }
             (HINSTANCE(module.0), class, taskbar)
         };
@@ -486,7 +492,7 @@ impl Windows {
         };
         // SAFETY: All pointers refer to the owned class name or a static callback.
         if unsafe { RegisterClassW(&wc) } == 0 {
-            return Err(windows::core::Error::from_thread().into());
+            return Err(crate::native(windows::core::Error::from_thread()));
         }
         let mut this = Self {
             instance,
@@ -522,11 +528,11 @@ impl Windows {
                 )
             }
         };
-        this.listener = create_window(Some(HWND_MESSAGE))?;
+        this.listener = create_window(Some(HWND_MESSAGE)).map_err(crate::native)?;
         // A message-only window cannot receive broadcasts such as TaskbarCreated.
-        this.shell = create_window(None)?;
+        this.shell = create_window(None).map_err(crate::native)?;
         // SAFETY: Both windows are live and owned by the current thread.
-        unsafe { AddClipboardFormatListener(this.listener)? };
+        unsafe { AddClipboardFormatListener(this.listener).map_err(crate::native)? };
         this.listening = true;
         let registration = this
             .bindings
@@ -574,7 +580,7 @@ impl Windows {
             if self.listening && self.session && self.tray {
                 let _ = KillTimer(Some(self.shell), RETRY);
             } else if SetTimer(Some(self.shell), RETRY, 2000, None) == 0 {
-                return Err(windows::core::Error::from_thread().into());
+                return Err(crate::native(windows::core::Error::from_thread()));
             }
         }
         Ok(())
@@ -784,6 +790,7 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clip_platform::Controls as _;
 
     #[test]
     fn tray_settings_and_logs_are_available_even_when_paused() {

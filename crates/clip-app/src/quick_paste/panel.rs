@@ -181,7 +181,7 @@ impl QuickPasteWindow {
                 }
             }
             M::Actions => {
-                use clip_win32::Shortcut as S;
+                use clip_platform::Shortcut as S;
                 let mut add = |label, action| {
                     if let Some(command) = super::actions::command(action, self.config.plain_text) {
                         rows.push(entry(label, &self.key_label(action), command));
@@ -234,11 +234,8 @@ impl QuickPasteWindow {
                     add(tr::delete_group, S::Delete);
                 }
                 add(tr::import_ditto, S::Import);
-                if let Some(pos) = rows.iter().position(|c| c.command == PinImage) {
-                    rows.insert(
-                        pos + 1,
-                        entry(crate::i18n::editor::save_image, "", SaveImage),
-                    );
+                if let Some(pos) = rows.iter().position(|c| c.command == Zoom) {
+                    rows.insert(pos, entry(crate::i18n::editor::save_image, "", SaveImage));
                 }
             }
         }

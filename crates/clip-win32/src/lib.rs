@@ -2,187 +2,81 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod clipboard;
-mod config;
-pub mod drag;
+mod drag;
 mod drop_files;
 mod hotkeys;
 mod i18n;
 mod instance;
-mod keymap;
-pub mod ocr;
+mod ocr;
 mod popup;
 mod pump;
 mod save_dialog;
-pub mod startup;
+mod startup;
 mod target;
 mod worker;
 
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
-    time::Instant,
 };
 
-use clip_core::model::ClipItem;
-use thiserror::Error;
-
-pub use clipboard::{PasteCancellation, PasteGuard, sequence as clipboard_sequence};
-pub use config::{
-    Colors, Config, Density, MiddleClick, PasteKeys, PasteRule, ThemeMode, config_fields,
-    normalize_process, resolve_language,
+use clip_core::{
+    i18n::{Language, Locale},
+    model::ClipItem,
 };
-pub use instance::Instance;
-pub use keymap::{Hotkey, Keymap, NumberKeys, Shortcut};
-pub use popup::{Anchor, NativeResize, Popup, ResizeFrame, show_error};
-pub use pump::Controls;
-pub use target::{
-    Placement, Target, enable_dpi, process_permissions, snapshot, taskbar_foreground,
+use clip_platform::{
+    Anchor, Clipboard, ClipboardCopy, Config, Controls as _, Desktop, Diagnostics, Error, Hotkey,
+    InstanceResult, Keymap, NativeResize, PasteKeys, PasteMode, PasteOutcome, PasteRule, Placement,
+    Platform, PlatformCapabilities, ResizeFrame, Result, Shortcut, Status,
 };
+use instance::Instance;
+use popup::Popup;
+use pump::Controls;
+use target::{Target, enable_dpi, snapshot, taskbar_foreground};
 use worker::Work;
-pub use worker::{CapturePermit, SecretPermit};
 
-#[derive(Debug, Error)]
-pub enum Error {
-    #[error("Windows: {0}")]
-    Win(#[from] windows::core::Error),
-    #[error("{}: {}", i18n::configuration(), .0)]
-    Config(String),
-    #[error("{0}")]
-    Invalid(&'static str),
-    #[error("{}", i18n::busy())]
-    Busy,
-    #[error("{}: {}", i18n::no_worker(), .0)]
-    Thread(#[from] std::io::Error),
-    #[error("{}", i18n::stopped())]
-    Stopped,
+pub struct Windows;
+
+type Event = clip_platform::Event<Windows>;
+type Captured = clip_platform::Captured<Windows>;
+type PasteGuard = clip_platform::PasteGuard<Windows>;
+
+#[cold]
+fn native(error: windows::core::Error) -> Error {
+    Error::Native(format!("Windows: {error}"))
 }
 
-pub type Result<T> = std::result::Result<T, Error>;
+impl Platform for Windows {
+    const CAPABILITIES: PlatformCapabilities = PlatformCapabilities {
+        clipboard_monitoring: true,
+        global_hotkeys: true,
+        auto_paste: true,
+        foreground_app_detection: true,
+        per_app_paste_rules: true,
+        offline_ocr: true,
+        desktop_pin_overlay: true,
+        login_startup: true,
+        system_tray: true,
+        drag_out: true,
+    };
+    type Instance = Instance;
+    type Daemon = Daemon;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasteMode {
-    AllFormats,
-    Original,
-    PlainText,
-    CopyOnly,
-}
-
-impl PasteMode {
-    /// Freeze the user's default when a paste starts, before loading any blobs.
-    pub fn resolve(self, plain_text: bool) -> Self {
-        match self {
-            Self::Original if plain_text => Self::PlainText,
-            Self::Original => Self::AllFormats,
-            explicit => explicit,
-        }
+    fn acquire(directory: &Path) -> Result<InstanceResult<Instance>> {
+        Ok(match Instance::acquire(directory)? {
+            Some(owner) => InstanceResult::Primary(owner),
+            None => InstanceResult::WokeExisting,
+        })
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasteOutcome {
-    Sent,
-    Copied,
-    Elevated,
-    FocusLost,
-    ModifiersHeld,
-    InputBlocked,
-    ClipboardChanged,
-}
-
-impl PasteOutcome {
-    pub fn notice(self) -> Option<&'static str> {
-        match self {
-            Self::Sent | Self::Copied => None,
-            Self::Elevated => Some(i18n::elevated()),
-            Self::FocusLost => Some(i18n::focus_lost()),
-            Self::ModifiersHeld => Some(i18n::held()),
-            Self::InputBlocked => Some(i18n::blocked()),
-            Self::ClipboardChanged => Some(i18n::paste_changed()),
-        }
-    }
-}
-
-pub enum Captured {
-    Regular(Box<ClipItem>, usize, CapturePermit),
-    Sensitive(clip_core::privacy::Secret, SecretPermit),
-}
-
-pub enum ClipboardCopy {
-    Item(Box<ClipItem>),
-    Guarded(Box<ClipItem>, Box<dyn Fn() -> bool + Send>),
-    Secret(zeroize::Zeroizing<String>, Box<dyn Fn() -> bool + Send>),
-}
-
-pub enum Event {
-    CaptureOversize,
-    SessionLocked,
-    Captured {
-        sequence: u32,
-        item: Box<ClipItem>,
-        permit: CapturePermit,
-    },
-    Ignored(&'static str),
-    TrayToggle {
-        target: Result<Target>,
-        shell_press: Option<Instant>,
-    },
-    Wake(Result<Target>),
-    Settings(Result<Target>),
-    OpenLogs,
-    Hotkey(Target),
-    PauseHotkey,
-    PlainHotkey {
-        target: Target,
-        sequence: u32,
-    },
-    QueueHotkey {
-        target: Target,
-        sequence: u32,
-    },
-    ItemHotkey {
-        id: i64,
-        target: Target,
-        sequence: u32,
-    },
-    ImportDitto,
-    Paused(bool),
-    Copied,
-    Pasted {
-        sequence: u32,
-        item: Box<ClipItem>,
-        outcome: PasteOutcome,
-    },
-    PasteFailed(Error),
-    Recovered(&'static str),
-    Warning(Error),
-    Stopped,
-}
-
-pub struct Status {
-    pub hotkey_error: Option<String>,
-    pub tray: bool,
-    pub session: bool,
-}
-
-pub struct Daemon {
-    pub events: Receiver<Event>,
-    pub status: Status,
-    commands: Sender<Work>,
-    gate: worker::CaptureGate,
-    stopping: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-    pump: pump::Thread,
-    _instance: Option<Arc<Instance>>,
-}
-
-impl Daemon {
     /// Check registration and release everything without opening the clipboard.
-    pub fn probe(config: &Config) -> Result<(Status, BTreeMap<Shortcut, String>)> {
+    fn probe(config: &Config) -> Result<Diagnostics> {
         enable_dpi()?;
         let (events, _) = mpsc::channel();
         let (commands, _) = mpsc::channel();
@@ -199,23 +93,84 @@ impl Daemon {
                 conflicts.insert(action, error.to_string());
             }
         }
-        Ok((status, conflicts))
+        Ok(Diagnostics { status, conflicts })
     }
 
-    pub fn start(config: Config) -> Result<Self> {
-        Self::launch(config, None)
+    fn watch(config: Config) -> Result<Daemon> {
+        Daemon::launch(config, None)
+    }
+}
+
+impl Desktop for Windows {
+    type Target = Target;
+    type Popup = Popup;
+    type Permit = worker::CapturePermit;
+    type SecretPermit = worker::SecretPermit;
+    type Ocr = ocr::Engine;
+
+    fn enable_dpi() -> Result<()> {
+        enable_dpi()
     }
 
-    /// Called on the clipboard worker after releasing the clipboard. Return false to stop.
-    /// Close a bounded receiver before dropping the daemon to unblock any pending send.
-    pub fn start_app(
-        config: Config,
-        instance: Instance,
-        capture: impl Fn(Captured) -> bool + Send + 'static,
-    ) -> Result<Self> {
-        Self::launch(config, Some((instance, Box::new(capture))))
+    fn resolve_language(locale: Locale) -> Language {
+        // SAFETY: The API takes no pointers and returns a LANGID by value.
+        locale.resolve(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
     }
 
+    fn show_error(message: &str) {
+        popup::show_error(message)
+    }
+    fn taskbar_foreground() -> bool {
+        taskbar_foreground()
+    }
+    fn clipboard_sequence() -> u32 {
+        clipboard::sequence()
+    }
+    fn process_permissions() -> Result<(bool, u32)> {
+        target::process_permissions()
+    }
+    fn installed_languages() -> Result<Vec<String>> {
+        ocr::installed_languages()
+    }
+    fn start_drag(
+        item: Box<ClipItem>,
+        on_error: impl FnOnce(Error) + Send + 'static,
+    ) -> Result<()> {
+        drag::start(item, on_error)
+    }
+
+    fn open_logs(path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(path)?;
+        let windows = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
+        std::process::Command::new(PathBuf::from(windows).join("explorer.exe"))
+            .arg(path)
+            .spawn()?;
+        Ok(())
+    }
+
+    fn startup_enabled(dir: Option<&Path>) -> Result<bool> {
+        startup::enabled(dir)
+    }
+    fn set_startup(value: bool, dir: Option<&Path>) -> Result<()> {
+        startup::set_enabled(value, dir)
+    }
+    fn wait_for_exit(pid: u32) -> Result<()> {
+        startup::wait_for_exit(pid)
+    }
+}
+
+pub struct Daemon {
+    events: Option<Receiver<Event>>,
+    status: Status,
+    commands: Sender<Work>,
+    gate: worker::CaptureGate,
+    stopping: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    pump: pump::Thread,
+    _instance: Option<Arc<Instance>>,
+}
+
+impl Daemon {
     fn launch(config: Config, app: Option<(Instance, worker::CaptureSink)>) -> Result<Self> {
         enable_dpi()?;
         let gate = worker::CaptureGate::default();
@@ -240,7 +195,7 @@ impl Daemon {
                 worker::run(owner, config, rx, events_tx, &cancel, worker_gate, capture)
             })?;
         Ok(Self {
-            events,
+            events: Some(events),
             status,
             commands,
             gate,
@@ -250,23 +205,41 @@ impl Daemon {
             _instance: instance,
         })
     }
+}
 
-    pub fn controls(&self) -> Controls {
+impl Clipboard<Windows> for Daemon {
+    type Controls = Controls;
+
+    fn status(&mut self) -> &mut Status {
+        &mut self.status
+    }
+
+    /// Called on the clipboard worker after releasing the clipboard. Return false to stop.
+    /// Close a bounded receiver before dropping the daemon to unblock any pending send.
+    fn start_app(
+        config: Config,
+        instance: Instance,
+        capture: impl Fn(Captured) -> bool + Send + 'static,
+    ) -> Result<Self> {
+        Self::launch(config, Some((instance, Box::new(capture))))
+    }
+
+    fn controls(&self) -> Controls {
         self.pump.controls.clone()
     }
 
-    pub fn take_events(&mut self) -> Receiver<Event> {
-        std::mem::replace(&mut self.events, mpsc::channel().1)
+    fn take_events(&mut self) -> Result<Receiver<Event>> {
+        self.events.take().ok_or(Error::Stopped)
     }
 
     /// Discard in-flight captures on private lock, preserving the pause state.
-    pub fn invalidate_captures(&self) {
+    fn invalidate_captures(&self) {
         self.gate.invalidate();
     }
 
     /// Called after accepted snapshots are handed off, or immediately with an
     /// error if a read is unresolved. Never block on error. False stops the service.
-    pub fn after_captures(
+    fn after_captures(
         &self,
         submit: impl FnOnce(Result<()>) -> bool + Send + 'static,
     ) -> Result<()> {
@@ -276,7 +249,7 @@ impl Daemon {
     }
 
     /// Reserve capture capacity now. Build and classify the file list off the UI thread.
-    pub fn drop_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
+    fn drop_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
         let files = self.gate.files(paths)?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::Stopped);
@@ -286,7 +259,7 @@ impl Daemon {
             .map_err(|_| Error::Stopped)
     }
 
-    pub fn copy(&self, content: ClipboardCopy) -> Result<()> {
+    fn copy(&self, content: ClipboardCopy) -> Result<()> {
         let content = match content {
             ClipboardCopy::Guarded(item, permitted) => {
                 ClipboardCopy::Guarded(item, self.gate.protect(permitted))
@@ -304,12 +277,12 @@ impl Daemon {
             .map_err(|_| Error::Stopped)
     }
 
-    pub fn stop_on_ctrl_c(&mut self) -> Result<()> {
+    fn stop_on_ctrl_c(&mut self) -> Result<()> {
         self.pump.stop_on_ctrl_c()
     }
 
     /// Pass the original sequence for live replays. Finish hiding the popup in the callback.
-    pub fn paste(
+    fn paste(
         &self,
         target: Target,
         item: Box<ClipItem>,
@@ -337,5 +310,21 @@ impl Drop for Daemon {
         if let Some(thread) = self.worker.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_keeps_all_desktop_features_and_explicit_language_overrides() {
+        let caps = Windows::CAPABILITIES;
+        assert!(caps.clipboard_monitoring && caps.auto_paste && caps.system_tray);
+        assert!(caps.foreground_app_detection && caps.per_app_paste_rules);
+        assert!(caps.drag_out && caps.login_startup);
+        assert!(Shortcut::ALL.iter().all(|&key| caps.supports_shortcut(key)));
+        assert_eq!(Windows::resolve_language(Locale::En), Language::En);
+        assert_eq!(Windows::resolve_language(Locale::ZhCn), Language::ZhCn);
     }
 }

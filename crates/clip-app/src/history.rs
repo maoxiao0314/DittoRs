@@ -19,8 +19,8 @@ use clip_core::{
     query::{Query, QueryError},
 };
 use clip_migrate::ImportKind;
+use clip_platform::{Hotkey, PasteMode, Permit as _, PopupWindow as _};
 use clip_store::{Group, PreparedCapture, Reader, ReplayKey, Scope, Sticky, Store};
-use clip_win32::{Hotkey, PasteMode};
 use gpui_kit::Result;
 
 use crate::{
@@ -92,10 +92,10 @@ pub enum Edit {
 pub enum Job {
     Capture(
         clip_store::Result<Box<PreparedCapture>>,
-        Option<clip_win32::CapturePermit>,
+        Option<crate::CapturePermit>,
     ),
     Prune(usize, u32),
-    Reclaim(clip_win32::Popup),
+    Reclaim(crate::Popup),
     Ordered(
         Box<Job>,
         Sender<()>,
@@ -118,7 +118,7 @@ pub struct History {
     pub stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-type Bind = dyn Fn(i64, Option<Hotkey>) -> clip_win32::Result<()> + Send;
+type Bind = dyn Fn(i64, Option<Hotkey>) -> clip_platform::Result<()> + Send;
 
 struct Writer {
     capture_failed: bool,
@@ -257,7 +257,7 @@ impl Writer {
                 }
                 Job::Latest(loader, mut request) => {
                     if self.capture_failed {
-                        request.failure(clip_win32::Error::Invalid(t::dependency_failed()))
+                        request.failure(clip_platform::Error::Invalid(t::dependency_failed()))
                     } else {
                         match db.latest_key() {
                             Ok(Some(id)) => {
@@ -266,11 +266,10 @@ impl Writer {
                                 return Ok(None);
                             }
                             Ok(None) => {
-                                request.failure(clip_win32::Error::Invalid(t::no_history()))
+                                request.failure(clip_platform::Error::Invalid(t::no_history()))
                             }
-                            Err(_) => {
-                                request.failure(clip_win32::Error::Invalid(t::dependency_failed()))
-                            }
+                            Err(_) => request
+                                .failure(clip_platform::Error::Invalid(t::dependency_failed())),
                         }
                     }
                 }
@@ -526,7 +525,7 @@ mod tests {
             ui,
             active: HashMap::new(),
             bind: Box::new(|_, key| match key {
-                None => Err(clip_win32::Error::Invalid("test failure")),
+                None => Err(clip_platform::Error::Invalid("test failure")),
                 Some(_) => Ok(()),
             }),
         };
@@ -923,7 +922,7 @@ mod tests {
             active: HashMap::new(),
             bind: Box::new(move |_, key| {
                 if key.is_some_and(|k| k.to_string() == "Ctrl+F6") {
-                    return Err(clip_win32::Error::Invalid("busy"));
+                    return Err(clip_platform::Error::Invalid("busy"));
                 }
                 *observed.lock().unwrap() = key;
                 Ok(())

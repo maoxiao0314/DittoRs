@@ -5,20 +5,11 @@ use std::{
 };
 
 use async_channel::Sender;
+use clip_platform::{Config, Desktop as _, Error};
 use clip_store::{backup, profile};
-use clip_win32::{Config, Error, startup};
 use gpui_kit::{AppContext, AsyncApp, PathPromptOptions, Result};
 
-use crate::{Message, i18n::settings as t};
-
-pub fn open_logs(path: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(path)?;
-    let windows = env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
-    process::Command::new(PathBuf::from(windows).join("explorer.exe"))
-        .arg(path)
-        .spawn()?;
-    Ok(())
-}
+use crate::{Host, Message, i18n::settings as t};
 
 #[derive(Clone)]
 pub struct Paths {
@@ -54,7 +45,7 @@ impl Paths {
             let (Some(pid), Some(name), None) = (pid, name, args.next()) else {
                 return Err(invalid.into());
             };
-            startup::wait_for_exit(pid)?;
+            Host::wait_for_exit(pid)?;
             profile::activate(&root, &name)?;
         }
         let current = profile::active(&root)?;
@@ -90,9 +81,9 @@ impl Paths {
         cx.background_spawn(async move {
             let status = (|| {
                 if let Some(value) = change {
-                    startup::set_enabled(value, path.as_deref())?;
+                    Host::set_startup(value, path.as_deref())?;
                 }
-                startup::enabled(path.as_deref())
+                Host::startup_enabled(path.as_deref())
             })();
             let _ = ui.try_send(Message::StartupStatus(status));
         })

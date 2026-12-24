@@ -1,10 +1,10 @@
 use super::QuickPasteWindow;
-use crate::{Message, design, i18n::settings as t, preferences::Change, settings::Archive};
+use crate::{Event, Message, design, i18n::settings as t, preferences::Change, settings::Archive};
 use clip_core::{i18n::Locale, privacy::SensitivePolicy};
 use clip_migrate::ImportKind;
-use clip_win32::{
-    Anchor, Config, Density, Event, Hotkey, MiddleClick, NumberKeys, PasteKeys, Shortcut,
-    ThemeMode, config_fields as fields, normalize_process,
+use clip_platform::{
+    Anchor, Config, Density, Hotkey, MiddleClick, NumberKeys, PasteKeys, Shortcut, ThemeMode,
+    config_fields as fields, normalize_process,
 };
 use gpui_kit::{
     component::{
@@ -95,8 +95,8 @@ impl Draft {
         }
     }
 
-    fn change(&self, config: &Config, cx: &App) -> clip_win32::Result<Change> {
-        use clip_win32::Error;
+    fn change(&self, config: &Config, cx: &App) -> clip_platform::Result<Change> {
+        use clip_platform::Error;
         let value = |field: &Entity<InputState>| field.read(cx).value().trim().to_owned();
         match self {
             Self::Rule {
@@ -283,7 +283,9 @@ impl QuickPasteWindow {
         self.thumbs.retain_rows([], &self.ui, window, cx, false);
         self.settings.focus = Some(cx.focus_handle());
         self.show_tab(self.settings.tab, window, cx);
-        self.startup(None, cx);
+        if crate::CAPABILITIES.login_startup {
+            self.startup(None, cx);
+        }
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -297,7 +299,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub fn startup_status(&mut self, result: clip_win32::Result<bool>, cx: &mut Context<Self>) {
+    pub fn startup_status(&mut self, result: clip_platform::Result<bool>, cx: &mut Context<Self>) {
         match result {
             Ok(value) => self.settings.startup = Some(value),
             Err(e) => self.warn(t::startup_error(e), cx),
@@ -685,17 +687,19 @@ impl QuickPasteWindow {
                         cx,
                     )))
                     .child(self.toggle(t::badges(), fields::show_numbers(), c.show_numbers, cx))
-                    .child(
-                        row().child(t::startup()).child(
-                            Switch::new("startup")
-                                .accessibility_label(t::startup())
-                                .checked(self.settings.startup == Some(true))
-                                .disabled(self.settings.startup.is_none())
-                                .on_change(
-                                    cx.listener(|this, v: &bool, _, cx| this.startup(Some(*v), cx)),
-                                ),
-                        ),
-                    ),
+                    .when(crate::CAPABILITIES.login_startup, |group| {
+                        group.child(
+                            row().child(t::startup()).child(
+                                Switch::new("startup")
+                                    .accessibility_label(t::startup())
+                                    .checked(self.settings.startup == Some(true))
+                                    .disabled(self.settings.startup.is_none())
+                                    .on_change(cx.listener(|this, v: &bool, _, cx| {
+                                        this.startup(Some(*v), cx)
+                                    })),
+                            ),
+                        )
+                    }),
             )
             .child(
                 group(IconName::SquareTerminal, t::interaction(), cx)
@@ -739,7 +743,9 @@ impl QuickPasteWindow {
                 Shortcut::ALL
                     .iter()
                     .copied()
-                    .filter(|action| action.global() == global)
+                    .filter(|&action| {
+                        action.global() == global && crate::CAPABILITIES.supports_shortcut(action)
+                    })
                     .map(|action| {
                         if let Some(edit @ Draft::Shortcut(current, _)) = &self.settings.edit
                             && *current == action
@@ -812,7 +818,9 @@ impl QuickPasteWindow {
                     )
                     .child(self.change_button(t::reset_keys(), Change::ResetKeys, cx)),
             )
-            .child(bindings(true, t::hotkeys()))
+            .when(crate::CAPABILITIES.global_hotkeys, |d| {
+                d.child(bindings(true, t::hotkeys()))
+            })
             .child(bindings(false, t::local_keys()))
     }
 
@@ -830,92 +838,88 @@ impl QuickPasteWindow {
                         cx,
                     )),
             )
+            .when(crate::CAPABILITIES.per_app_paste_rules, |p| {
+                p.child(self.paste_rules(cx))
+            })
+    }
+
+    fn paste_rules(&self, cx: &Context<Self>) -> Div {
+        let c = &self.config;
+        group(IconName::Settings, t::rules(), cx)
             .child(
-                group(IconName::Settings, t::rules(), cx)
-                    .child(
-                        row().child(hint(t::rules_help(), cx)).child(
-                            button(t::add_rule(), cx).on_click(
-                                cx.listener(|this, _, w, cx| this.edit_rule(None, w, cx)),
-                            ),
-                        ),
-                    )
-                    .when_some(self.settings.edit.as_ref(), |group, edit| {
-                        group.when(
-                            matches!(edit, Draft::Rule { existing: None, .. }),
-                            |group| group.child(self.preference_editor(edit, cx)),
-                        )
-                    })
-                    .children(c.app_rules().map(|(app, rule)| {
-                        if let Some(
-                            edit @ Draft::Rule {
-                                existing: Some(name),
-                                ..
-                            },
-                        ) = &self.settings.edit
-                            && name == app
-                        {
-                            return div()
-                                .id(SharedString::from(name.clone()))
-                                .child(self.preference_editor(edit, cx));
-                        }
-                        let edit = SharedString::from(app.to_owned());
-                        let builtin = c.builtin_rule_modified(app);
-                        let debounce = c.debounce_ms(app);
-                        let remove = if builtin.is_some() {
-                            Change::DisableRule(app.into())
-                        } else {
-                            Change::ResetRule(app.into())
-                        };
-                        row()
-                            .id(edit.clone())
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .font(design::mono())
-                                    .text_size(px(12.))
-                                    .flex_1()
-                                    .min_w(px(112.))
-                                    .id("rule-name")
-                                    .truncate()
-                                    .tooltip({
-                                        let name = edit.clone();
-                                        move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(name.clone())
-                                                .build(window, cx)
-                                        }
-                                    })
-                                    .child(edit.clone()),
-                            )
-                            .child(
-                                control("edit-rule", cx)
-                                    .child(t::timings(rule.keys.as_str(), rule.delay_ms, debounce))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.edit_rule(Some(edit.to_string()), w, cx)
-                                    })),
-                            )
-                            .when(builtin == Some(true), |el| {
-                                el.child(self.change_button(
-                                    t::reset(),
-                                    Change::ResetRule(app.into()),
-                                    cx,
-                                ))
-                            })
-                            .child(self.change_button(t::remove(), remove, cx))
-                    }))
-                    .children(c.disabled_rules().map(|app| {
-                        let name = SharedString::from(app.to_owned());
-                        row()
-                            .id(name.clone())
-                            .child(name)
-                            .child(hint(t::disabled(), cx))
-                            .child(self.change_button(
-                                t::reset(),
-                                Change::ResetRule(app.into()),
-                                cx,
-                            ))
-                    })),
+                row().child(hint(t::rules_help(), cx)).child(
+                    button(t::add_rule(), cx)
+                        .on_click(cx.listener(|this, _, w, cx| this.edit_rule(None, w, cx))),
+                ),
             )
+            .when_some(self.settings.edit.as_ref(), |group, edit| {
+                group.when(
+                    matches!(edit, Draft::Rule { existing: None, .. }),
+                    |group| group.child(self.preference_editor(edit, cx)),
+                )
+            })
+            .children(c.app_rules().map(|(app, rule)| {
+                if let Some(
+                    edit @ Draft::Rule {
+                        existing: Some(name),
+                        ..
+                    },
+                ) = &self.settings.edit
+                    && name == app
+                {
+                    return div()
+                        .id(SharedString::from(name.clone()))
+                        .child(self.preference_editor(edit, cx));
+                }
+                let edit = SharedString::from(app.to_owned());
+                let builtin = c.builtin_rule_modified(app);
+                let debounce = c.debounce_ms(app);
+                let remove = if builtin.is_some() {
+                    Change::DisableRule(app.into())
+                } else {
+                    Change::ResetRule(app.into())
+                };
+                row()
+                    .id(edit.clone())
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .font(design::mono())
+                            .text_size(px(12.))
+                            .flex_1()
+                            .min_w(px(112.))
+                            .id("rule-name")
+                            .truncate()
+                            .tooltip({
+                                let name = edit.clone();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(name.clone())
+                                        .build(window, cx)
+                                }
+                            })
+                            .child(edit.clone()),
+                    )
+                    .child(
+                        control("edit-rule", cx)
+                            .child(t::timings(rule.keys.as_str(), rule.delay_ms, debounce))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.edit_rule(Some(edit.to_string()), w, cx)
+                            })),
+                    )
+                    .when(builtin == Some(true), |el| {
+                        el.child(self.change_button(t::reset(), Change::ResetRule(app.into()), cx))
+                    })
+                    .child(self.change_button(t::remove(), remove, cx))
+            }))
+            .children(c.disabled_rules().map(|app| {
+                let name = SharedString::from(app.to_owned());
+                row()
+                    .id(name.clone())
+                    .child(name)
+                    .child(hint(t::disabled(), cx))
+                    .child(self.change_button(t::reset(), Change::ResetRule(app.into()), cx))
+            }))
     }
 
     fn privacy_preferences(&self, cx: &Context<Self>) -> Div {
@@ -972,11 +976,13 @@ impl QuickPasteWindow {
                             ))
                     })),
             )
-            .child(
-                group(IconName::Frame, t::ocr(), cx)
-                    .child(self.toggle(t::ocr_auto(), fields::ocr_enabled(), c.ocr_enabled, cx))
-                    .child(hint(t::ocr_help(), cx)),
-            )
+            .when(crate::CAPABILITIES.offline_ocr, |panel| {
+                panel.child(
+                    group(IconName::Frame, t::ocr(), cx)
+                        .child(self.toggle(t::ocr_auto(), fields::ocr_enabled(), c.ocr_enabled, cx))
+                        .child(hint(t::ocr_help(), cx)),
+                )
+            })
     }
 
     fn data_preferences(&self, cx: &Context<Self>) -> Div {
@@ -1362,7 +1368,7 @@ mod tests {
         let (next, text) = parse_limits(["250", "30", "25", "5"]).unwrap().save(
             &path,
             source,
-            &clip_win32::Config::parse(source)?,
+            &clip_platform::Config::parse(source)?,
             &|_| Ok(()),
         )?;
         assert_eq!((next.max_items, next.max_days), (250, 30));

@@ -1,4 +1,7 @@
 use super::*;
+use crate::Host;
+use clip_platform::{Desktop, OcrEngine as _};
+type Engine = <Host as Desktop>::Ocr;
 use clip_store::media::OcrSource;
 use std::sync::{
     Mutex,
@@ -31,7 +34,7 @@ impl Permit {
     fn can_copy(&self) -> bool {
         self.active()
             && self.copy.is_some_and(|(_, sequence)| {
-                sequence != 0 && sequence == clip_win32::clipboard_sequence()
+                sequence != 0 && sequence == Host::clipboard_sequence()
             })
     }
 }
@@ -87,7 +90,7 @@ impl Queue {
                     .copy
                     .fetch_add(1, Ordering::AcqRel)
                     .wrapping_add(1),
-                clip_win32::clipboard_sequence(),
+                Host::clipboard_sequence(),
             )
         });
         pending.retain(|j| j.permit.active());
@@ -285,9 +288,9 @@ pub struct OcrCopy {
 }
 
 impl OcrCopy {
-    pub fn into_clipboard(self) -> clip_win32::ClipboardCopy {
+    pub fn into_clipboard(self) -> clip_platform::ClipboardCopy {
         let Self { text, permit } = self;
-        clip_win32::ClipboardCopy::Guarded(
+        clip_platform::ClipboardCopy::Guarded(
             Box::new(ClipItem::text(&text)),
             Box::new(move || permit.can_copy()),
         )

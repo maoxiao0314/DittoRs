@@ -20,17 +20,24 @@ struct Apartment(PhantomData<Rc<()>>);
 impl Apartment {
     fn enter() -> Result<Self> {
         // SAFETY: Enter MTA on this worker; Drop balances each successful initialization.
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED).map_err(crate::native)? };
         Ok(Self(PhantomData))
     }
 }
 
 pub fn installed_languages() -> Result<Vec<String>> {
     let _apartment = Apartment::enter()?;
-    let languages = OcrEngine::AvailableRecognizerLanguages()?;
+    let languages = OcrEngine::AvailableRecognizerLanguages().map_err(crate::native)?;
     let mut tags = Vec::new();
-    for i in 0..languages.Size()? {
-        tags.push(languages.GetAt(i)?.LanguageTag()?.to_string_lossy());
+    for i in 0..languages.Size().map_err(crate::native)? {
+        tags.push(
+            languages
+                .GetAt(i)
+                .map_err(crate::native)?
+                .LanguageTag()
+                .map_err(crate::native)?
+                .to_string_lossy(),
+        );
     }
     tags.sort_by_key(|tag| rank(tag));
     Ok(tags)
@@ -59,26 +66,36 @@ fn rank(tag: &str) -> u8 {
     }
 }
 
-impl Engine {
+impl clip_platform::OcrEngine for Engine {
+    type Image = RgbaImage;
     /// Call on a dedicated worker. Recognition waits for the local WinRT operation.
-    pub fn new() -> Result<Self> {
+    fn new() -> Result<Self> {
         // SAFETY: This pseudo-handle refers to the calling worker and must not be closed.
         unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)?;
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)
+                .map_err(crate::native)?;
         }
         let apartment = Apartment::enter()?;
-        let languages = OcrEngine::AvailableRecognizerLanguages()?;
+        let languages = OcrEngine::AvailableRecognizerLanguages().map_err(crate::native)?;
         let mut candidates = Vec::new();
-        for i in 0..languages.Size()? {
-            let language = languages.GetAt(i)?;
-            candidates.push((rank(&language.LanguageTag()?.to_string_lossy()), language));
+        for i in 0..languages.Size().map_err(crate::native)? {
+            let language = languages.GetAt(i).map_err(crate::native)?;
+            candidates.push((
+                rank(
+                    &language
+                        .LanguageTag()
+                        .map_err(crate::native)?
+                        .to_string_lossy(),
+                ),
+                language,
+            ));
         }
         candidates.sort_by_key(|(order, _)| *order);
         let recognizer = candidates
             .iter()
             .find_map(|(_, lang)| OcrEngine::TryCreateFromLanguage(lang).ok())
             .ok_or(Error::Invalid(i18n::no_ocr()))?;
-        let limit = OcrEngine::MaxImageDimension()?;
+        let limit = OcrEngine::MaxImageDimension().map_err(crate::native)?;
         Ok(Self {
             recognizer,
             limit,
@@ -86,23 +103,27 @@ impl Engine {
         })
     }
 
-    pub fn max_dimension(&self) -> u32 {
+    fn max_dimension(&self) -> u32 {
         self.limit
     }
 
     /// Pass an owned frame to release its RGBA storage before creating WinRT copies.
-    pub fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
+    fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
         let (w, h, gray) = grayscale(pixels.borrow(), self.limit)?;
         drop(pixels);
-        let buffer = CryptographicBuffer::CreateFromByteArray(&gray)?;
+        let buffer = CryptographicBuffer::CreateFromByteArray(&gray).map_err(crate::native)?;
         drop(gray);
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Gray8, w, h)?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Gray8, w, h)
+            .map_err(crate::native)?;
         drop(buffer);
         let text = self
             .recognizer
-            .RecognizeAsync(&bitmap)?
-            .join()?
-            .Text()?
+            .RecognizeAsync(&bitmap)
+            .map_err(crate::native)?
+            .join()
+            .map_err(crate::native)?
+            .Text()
+            .map_err(crate::native)?
             .to_string_lossy();
         Ok(join_han(&text))
     }
@@ -154,6 +175,7 @@ fn join_han(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clip_platform::OcrEngine as _;
     use windows::{
         Win32::Graphics::Gdi::*,
         core::{Owned, w},
@@ -211,14 +233,10 @@ mod tests {
         // SAFETY: Render a fixed synthetic phrase in a private, top-down memory DIB. Flush
         // drawing and release the DC before reading the bitmap; no live screen or clipboard access.
         unsafe {
-            let bitmap = Owned::new(CreateDIBSection(
-                None,
-                &info,
-                DIB_RGB_COLORS,
-                &mut bits,
-                None,
-                0,
-            )?);
+            let bitmap = Owned::new(
+                CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                    .map_err(crate::native)?,
+            );
             let font = Owned::new(CreateFontW(
                 -62,
                 0,
@@ -244,7 +262,7 @@ mod tests {
             let drawn = TextOutW(dc, 24, 18, &text.encode_utf16().collect::<Vec<_>>());
             let _ = GdiFlush();
             let _ = DeleteDC(dc);
-            drawn.ok()?;
+            drawn.ok().map_err(crate::native)?;
             let buffer = std::slice::from_raw_parts(bits.cast::<u8>(), 560 * 120 * 4);
             Ok(RgbaImage::from_fn(560, 120, |x, y| {
                 let i = (y * 560 + x) as usize * 4;
@@ -262,8 +280,10 @@ mod tests {
         };
         let tag = engine
             .recognizer
-            .RecognizerLanguage()?
-            .LanguageTag()?
+            .RecognizerLanguage()
+            .map_err(crate::native)?
+            .LanguageTag()
+            .map_err(crate::native)?
             .to_string_lossy();
         let expected = match rank(&tag) {
             0 => "中文截图",

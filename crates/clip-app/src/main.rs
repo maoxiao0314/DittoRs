@@ -19,7 +19,6 @@ mod settings;
 mod startup;
 
 use std::{
-    io,
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
@@ -33,27 +32,42 @@ use clip_core::{
     model::{ClipItem, ClipLabel},
 };
 use clip_migrate::{ImportError, ImportKind, Progress};
-use clip_store::{Group, ReplayKey, vault::worker as secrets};
-use clip_win32::{
-    Captured, ClipboardCopy, Config, Daemon, Error, Event, Instance, PasteGuard, PasteMode,
-    PasteOutcome, Popup, Target, enable_dpi, show_error,
+use clip_platform::{
+    Clipboard as _, ClipboardCopy, Config, Controls as _, Desktop, Error, Foreground as _,
+    InstanceResult, PasteMode, PasteOutcome, Permit as _, Platform, PopupWindow as _,
+    geometry::logical_size,
 };
+use clip_store::{Group, ReplayKey, vault::worker as secrets};
+#[cfg(target_os = "windows")]
+use clip_win32::Windows as Host;
+
 use gpui_kit::{assets::Assets, component::ActiveTheme, *};
 use history::{Edit, History, Job, Page, Paste};
 use quick_paste::QuickPasteWindow;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 
 use settings::{Archive, Completed, Paths};
 
+const CAPABILITIES: clip_platform::PlatformCapabilities = Host::CAPABILITIES;
+
+type Instance = <Host as Platform>::Instance;
+type Daemon = <Host as Platform>::Daemon;
+type Target = <Host as Desktop>::Target;
+type Popup = <Host as Desktop>::Popup;
+type CapturePermit = <Host as Desktop>::Permit;
+type Event = clip_platform::Event<Host>;
+type Captured = clip_platform::Captured<Host>;
+type PasteGuard = clip_platform::PasteGuard<Host>;
+
 enum Message {
     Startup(Option<bool>),
-    StartupStatus(clip_win32::Result<bool>),
+    StartupStatus(clip_platform::Result<bool>),
     RevealConfig,
     Archive(Archive),
     Archived(Result<Completed>),
     System(Event),
     Preview(bool),
-    Resize(clip_win32::NativeResize, bool),
+    Resize(clip_platform::NativeResize, bool),
     Inspect(media::Request),
     Removed(i64),
     Thumbnail(media::RowImage),
@@ -79,7 +93,6 @@ enum Message {
     Queued(Vec<(ReplayKey, ClipLabel)>),
     Drag(ReplayKey),
     DropFiles(Vec<PathBuf>),
-    Configured(Option<u64>, Box<Config>),
     Change(u64, preferences::Change),
     PreferenceFailed(u64, String),
     Changed,
@@ -95,7 +108,7 @@ enum Message {
         mode: PasteMode,
         item: Result<Box<ClipItem>>,
     },
-    HideAfterWrite(u64, mpsc::Sender<clip_win32::Result<()>>),
+    HideAfterWrite(u64, mpsc::Sender<clip_platform::Result<()>>),
     Import(ImportKind),
     ImportCopyQFolder,
     ImportDetected(PathBuf),
@@ -154,7 +167,7 @@ enum TrayBlur {
 fn watch_taskbar(cx: &AsyncApp) -> Task<Instant> {
     cx.spawn(async move |cx| {
         let started = Instant::now();
-        while started.elapsed() < SHELL_SESSION_LIMIT && clip_win32::taskbar_foreground() {
+        while started.elapsed() < SHELL_SESSION_LIMIT && Host::taskbar_foreground() {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
@@ -204,8 +217,8 @@ fn bridge(
     ui: Sender<Message>,
     control: Sender<Message>,
     log: PathBuf,
-) -> io::Result<()> {
-    let events = daemon.take_events();
+) -> Result<()> {
+    let events = daemon.take_events()?;
     thread::Builder::new()
         .name("clipboard-events".into())
         .spawn(move || {
@@ -256,7 +269,7 @@ fn trim_after_idle(popup: Popup, jobs: &Sender<Job>, cx: &AsyncApp) -> Task<()> 
     })
 }
 
-fn popup_action(result: clip_win32::Result<()>, ui: &Sender<Message>) -> bool {
+fn popup_action(result: clip_platform::Result<()>, ui: &Sender<Message>) -> bool {
     if let Err(error) = result {
         let _ = ui.try_send(Message::Error(error.to_string()));
         return false;
@@ -267,24 +280,21 @@ fn popup_action(result: clip_win32::Result<()>, ui: &Sender<Message>) -> bool {
 fn native_popup(window: &mut Window) -> Result<Popup> {
     let handle =
         HasWindowHandle::window_handle(window).map_err(|_| Error::Invalid(t::no_window()))?;
-    let RawWindowHandle::Win32(hwnd) = handle.as_raw() else {
-        return Err(Error::Invalid(t::no_handle()).into());
-    };
-    Ok(Popup::new(hwnd.hwnd.get())?)
+    Ok(Popup::from_handle(handle.as_raw())?)
 }
 
 fn main() {
     startup::begin();
-    set_language(clip_win32::resolve_language(Locale::Auto));
+    set_language(Host::resolve_language(Locale::Auto));
     if let Err(err) = launch() {
-        show_error(&t::fatal(err));
+        Host::show_error(&t::fatal(err));
     }
 }
 
 fn launch() -> Result<()> {
-    enable_dpi()?;
+    Host::enable_dpi()?;
     let paths = Paths::open()?;
-    let Some(instance) = Instance::acquire(&paths.current)? else {
+    let InstanceResult::Primary(instance) = Host::acquire(&paths.current)? else {
         return Ok(());
     };
     startup::mark("mutex");
@@ -303,7 +313,7 @@ fn launch() -> Result<()> {
         startup::mark("kit");
         cx.spawn(async move |cx| {
             if let Err(err) = run(backend, cx).await {
-                show_error(&t::fatal(err));
+                Host::show_error(&t::fatal(err));
             }
             cx.update(|cx| cx.quit());
         })
@@ -335,7 +345,7 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let settings = config::settings(&dir)?;
     startup::mark("config");
     let config = settings.active.clone();
-    set_language(clip_win32::resolve_language(config.language));
+    set_language(Host::resolve_language(config.language));
     let updates = ui.clone();
     let secrets = secrets::start(
         &dir,
@@ -419,7 +429,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     startup::mark("theme");
     let mut preview = config.preview;
     let mut base_size = config.popup_size();
-    let (width, height) = Popup::logical_size(base_size, preview);
+    let (width, height) = logical_size(base_size, preview);
     let options = overlay::popup_options(width as f32, height as f32);
     let actions = ui.clone();
     let initial = config.clone();
@@ -441,7 +451,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
     // Lay out and shape the first frame while hidden, without presenting or activating it.
     handle.update(cx, |_, window, cx| window.draw(cx).clear(cx))?;
     startup::mark("first_frame");
-    if let Some(reason) = daemon.status.hotkey_error.take() {
+    if let Some(reason) = daemon.status().hotkey_error.take() {
         let _ = ui.try_send(Message::Error(reason));
     }
 
@@ -496,7 +506,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
         let message = if let Ok(message) = control.try_recv() {
             message
         } else if !busy && let Some(settings) = pending_open.take() {
-            let target = clip_win32::snapshot();
+            let target = Target::snapshot();
             Message::System(if settings {
                 Event::Settings(target)
             } else {
@@ -578,7 +588,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 let path = paths.current.clone();
                 let ui = ui.clone();
                 cx.background_spawn(async move {
-                    if let Err(e) = settings::open_logs(&path) {
+                    if let Err(e) = Host::open_logs(&path) {
                         let _ = ui.try_send(Message::Error(t::settings::logs_failed(e)));
                     }
                 })
@@ -622,7 +632,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 view.update(cx, |v, cx| v.preference_failed(id, cx));
                 let _ = ui.try_send(Message::Error(reason));
             }
-            Message::Configured(revision, next) => {
+            Message::System(Event::Configured(revision, next)) => {
                 media.invalidate();
                 copy_valid.store(false, std::sync::atomic::Ordering::Release);
                 if operation.cancel(None) {
@@ -645,7 +655,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     let _ = ui.try_send(Message::Prune);
                 }
                 let palette_changed = (config.theme, config.colors) != (next.theme, next.colors);
-                let next_language = clip_win32::resolve_language(next.language);
+                let next_language = Host::resolve_language(next.language);
                 let language_changed = next_language != language();
                 if language_changed {
                     hud.dismiss(cx);
@@ -653,7 +663,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 if config.popup_size() != next.popup_size() && base_size != next.popup_size() {
                     base_size = next.popup_size();
                     if popup.is_visible() {
-                        popup_action(popup.resize(Popup::logical_size(base_size, preview)), &ui);
+                        popup_action(popup.resize(logical_size(base_size, preview)), &ui);
                     }
                 }
                 config = *next;
@@ -696,7 +706,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 view.update(cx, |v, cx| v.set_preview(enabled, cx));
                 if popup.is_visible()
-                    && !popup_action(popup.resize(Popup::logical_size(base_size, enabled)), &ui)
+                    && !popup_action(popup.resize(logical_size(base_size, enabled)), &ui)
                 {
                     view.update(cx, |v, cx| v.set_preview(preview, cx));
                     continue;
@@ -782,7 +792,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     let _ = ui.try_send(Message::Error(t::busy().into()));
                     continue;
                 }
-                let copy = Action::Copy(clip_win32::clipboard_sequence());
+                let copy = Action::Copy(Host::clipboard_sequence());
                 let (action, source) = match message {
                     Message::CopySelected(key) => (copy, Source::Selection(vec![key])),
                     Message::Drag(key)
@@ -915,13 +925,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     | Event::Settings(Ok(snapshot))
                     | Event::Wake(Ok(snapshot)) => snapshot,
                     Event::Settings(Err(_)) | Event::Wake(Err(_)) => {
-                        clip_win32::snapshot().unwrap_or_else(|_| Target::detached())
+                        Target::snapshot().unwrap_or_else(|_| Target::detached())
                     }
                     _ => continue,
                 };
                 idle.take();
                 if !active {
-                    trace.open(session + 1, snapshot.captured_at);
+                    trace.open(session + 1, snapshot.captured_at());
                 }
                 handle.update(cx, |_, window, cx| {
                     gpui_kit::base::apply_system_reduce_motion(cx);
@@ -939,11 +949,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 base_size = config.popup_size();
                 if !popup_action(
-                    popup.show(
-                        &snapshot,
-                        config.anchor,
-                        Popup::logical_size(base_size, preview),
-                    ),
+                    popup.show(&snapshot, config.anchor, logical_size(base_size, preview)),
                     &ui,
                 ) {
                     handle.update(cx, |_, window, cx| {
@@ -972,7 +978,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     continue;
                 }
                 let restore = matches!(message, Message::Escape) && popup.is_foreground();
-                let shell = matches!(message, Message::Blur) && clip_win32::taskbar_foreground();
+                let shell = matches!(message, Message::Blur) && Host::taskbar_foreground();
                 if !popup_action(popup.hide(), &ui) {
                     continue;
                 }
@@ -1124,7 +1130,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                             Box::new(move || {
                                 valid.load(std::sync::atomic::Ordering::Acquire)
                                     && sequence != 0
-                                    && sequence == clip_win32::clipboard_sequence()
+                                    && sequence == Host::clipboard_sequence()
                             }),
                         ))?;
                         continue;
@@ -1132,7 +1138,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                     Action::Drag => {
                         if popup.is_visible() && popup.is_foreground() {
                             let updates = ui.clone();
-                            if let Err(error) = clip_win32::drag::start(item, move |error| {
+                            if let Err(error) = Host::start_drag(item, move |error| {
                                 let _ = updates.try_send(Message::Error(t::drag_failed(error)));
                             }) {
                                 let _ = ui.try_send(Message::Error(t::drag_failed(error)));
@@ -1155,17 +1161,23 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 }
                 let cancel = guard.cancellation();
                 let actions = urgent.clone();
-                daemon.paste(previous, item, guard, mode, move || {
-                    if direct {
-                        return Ok(());
-                    }
-                    let (done, ack) = mpsc::channel();
-                    actions
-                        .try_send(Message::HideAfterWrite(finished, done))
-                        .map_err(|_| Error::Stopped)?;
-                    ack.recv_timeout(Duration::from_secs(2))
-                        .map_err(|_| Error::Stopped)?
-                })?;
+                daemon.paste(
+                    previous,
+                    item,
+                    guard,
+                    CAPABILITIES.paste_mode(mode),
+                    move || {
+                        if direct {
+                            return Ok(());
+                        }
+                        let (done, ack) = mpsc::channel();
+                        actions
+                            .try_send(Message::HideAfterWrite(finished, done))
+                            .map_err(|_| Error::Stopped)?;
+                        ack.recv_timeout(Duration::from_secs(2))
+                            .map_err(|_| Error::Stopped)?
+                    },
+                )?;
                 operation = Operation::Writing {
                     ids,
                     queued,
@@ -1266,7 +1278,7 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                         view.update(cx, |v, cx| v.queue_finished(false, cx));
                     }
                     view.update(cx, |v, cx| v.invalidate_clip(id, cx));
-                    if image && config.ocr_enabled {
+                    if CAPABILITIES.offline_ocr && image && config.ocr_enabled {
                         media.recognize(id, media::Recognition::Automatic, config.sensitive_policy);
                     }
                 }
@@ -1350,7 +1362,7 @@ mod tests {
         let (done, ack) = std::sync::mpsc::channel();
         assert!(
             urgent
-                .try_send(Message::System(clip_win32::Event::SessionLocked))
+                .try_send(Message::System(crate::Event::SessionLocked))
                 .is_ok()
         );
         assert!(urgent.try_send(Message::HideAfterWrite(7, done)).is_ok());
@@ -1360,7 +1372,7 @@ mod tests {
         };
         assert!(matches!(
             next(),
-            Poll::Ready(Some(Message::System(clip_win32::Event::SessionLocked)))
+            Poll::Ready(Some(Message::System(crate::Event::SessionLocked)))
         ));
         let Poll::Ready(Some(Message::HideAfterWrite(7, acknowledge))) = next() else {
             panic!()

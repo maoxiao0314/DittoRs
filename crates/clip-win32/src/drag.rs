@@ -25,7 +25,7 @@ struct Apartment;
 impl Apartment {
     fn enter() -> Result<Self> {
         // SAFETY: This thread initializes an STA and balances success with OleUninitialize.
-        unsafe { OleInitialize(None)? };
+        unsafe { OleInitialize(None).map_err(crate::native)? };
         Ok(Self)
     }
 }
@@ -52,7 +52,8 @@ fn data_object(item: &ClipItem) -> Result<IDataObject> {
         return Err(Error::Invalid(i18n::drag_empty()));
     }
     // SAFETY: The Shell provides IDataObject in the current STA, with no initial PIDLs.
-    let object: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };
+    let object: IDataObject =
+        unsafe { SHCreateDataObject(None, None, None).map_err(crate::native)? };
     for (id, memory) in clipboard::prepare(&item.formats)? {
         let format = descriptor(id as u16);
         let medium = STGMEDIUM {
@@ -61,7 +62,11 @@ fn data_object(item: &ClipItem) -> Result<IDataObject> {
             ..Default::default()
         };
         // SAFETY: The moveable HGLOBAL is unlocked. The object owns it only after success.
-        unsafe { object.SetData(&format, &medium, true)? };
+        unsafe {
+            object
+                .SetData(&format, &medium, true)
+                .map_err(crate::native)?
+        };
         let _ = Owned::into_raw(memory);
     }
     Ok(object)
@@ -74,7 +79,7 @@ fn run(item: Box<ClipItem>) -> Result<()> {
     // SAFETY: Do not start a late drag after the initiating mouse button was released.
     if unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0 {
         // SAFETY: Shell supplies the drop source. IDataObject stays in this STA for the modal loop.
-        unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT_COPY)? };
+        unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT_COPY).map_err(crate::native)? };
     }
     Ok(())
 }
@@ -108,7 +113,11 @@ mod tests {
         let data = data_object(&item)?;
         for (id, _) in clipboard::prepare(&item.formats)? {
             // SAFETY: Both the COM object and local descriptor remain live on this STA.
-            unsafe { data.QueryGetData(&descriptor(id as u16)).ok()? };
+            unsafe {
+                data.QueryGetData(&descriptor(id as u16))
+                    .ok()
+                    .map_err(crate::native)?
+            };
         }
         Ok(())
     }

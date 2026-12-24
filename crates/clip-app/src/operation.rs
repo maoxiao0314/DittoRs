@@ -1,7 +1,7 @@
 //! Exactly one history action can own the UI or a FIFO reservation. After a
 //! write has been handed to Win32, only its terminal event releases that slot.
 use crate::{Pending, history::replay::Request};
-use clip_win32::PasteCancellation;
+use clip_platform::PasteCancellation;
 
 pub enum Action {
     Paste(Pending),
@@ -125,7 +125,8 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clip_win32::{PasteGuard, Target};
+    use crate::{PasteGuard, Target};
+    use clip_platform::Foreground as _;
 
     #[test]
     fn cancelled_drag_ignores_the_late_payload() {

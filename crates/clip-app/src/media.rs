@@ -22,8 +22,8 @@ use clip_core::{
     policy::detect_sensitive,
     privacy::{Secret, SensitivePolicy},
 };
+use clip_platform::PopupWindow as _;
 use clip_store::{Reader, ReplayKey, Store};
-use clip_win32::ocr::Engine;
 use gpui_kit::{Result, component::highlighter::HighlightTheme};
 
 use crate::{
@@ -180,7 +180,7 @@ impl Media {
 
     pub fn request(&self, request: Request) {
         if let Err(mpsc::SendError(request)) = self.render.send(request) {
-            let error = clip_win32::Error::Invalid(t::media_stopped());
+            let error = clip_platform::Error::Invalid(t::media_stopped());
             let message = match request {
                 Request::Inspect { ticket, .. } => Message::Inspected(ticket, Err(error.into())),
                 Request::Thumbnail { .. } => {
@@ -196,7 +196,7 @@ impl Media {
         }
     }
 
-    pub fn save_image(&self, id: i64, popup: clip_win32::Popup) {
+    pub fn save_image(&self, id: i64, popup: crate::Popup) {
         let ui = self.ui.clone();
         let render = self.render.clone();
         let spawn = thread::Builder::new()
@@ -246,7 +246,7 @@ fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
         .parent()
         .filter(|_| matches!(format, image::ImageFormat::Png | image::ImageFormat::WebP))
     else {
-        return Err(clip_win32::Error::Invalid(t::editor::export_failed()).into());
+        return Err(clip_platform::Error::Invalid(t::editor::export_failed()).into());
     };
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     {
@@ -272,8 +272,8 @@ impl MediaLog {
 
     fn warn(&mut self, error: &(dyn std::error::Error + 'static)) {
         // Decoder and IO diagnostics can include arbitrary clipboard bytes and local paths.
-        let reason = match error.downcast_ref::<clip_win32::Error>() {
-            Some(clip_win32::Error::Invalid(reason)) => *reason,
+        let reason = match error.downcast_ref::<clip_platform::Error>() {
+            Some(clip_platform::Error::Invalid(reason)) => *reason,
             Some(_) => "Windows OCR unavailable",
             None if error.is::<clip_store::StoreError>() => "cannot read source image",
             None => "recognition failed",

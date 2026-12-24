@@ -34,14 +34,14 @@ impl Instance {
         // SAFETY: Both names live through their calls. Each successful creation returns a
         // new, non-inheritable handle transferred exactly once to OwnedHandle.
         unsafe {
-            let event = CreateEventW(None, false, false, &event_name)?;
+            let event = CreateEventW(None, false, false, &event_name).map_err(crate::native)?;
             let wake = OwnedHandle::from_raw_handle(event.0);
             SetLastError(ERROR_SUCCESS);
-            let mutex = CreateMutexW(None, false, &mutex_name)?;
+            let mutex = CreateMutexW(None, false, &mutex_name).map_err(crate::native)?;
             let duplicate = GetLastError() == ERROR_ALREADY_EXISTS;
             let mutex = OwnedHandle::from_raw_handle(mutex.0);
             if duplicate {
-                SetEvent(event)?;
+                SetEvent(event).map_err(crate::native)?;
                 return Ok(None);
             }
             Ok(Some(Self {

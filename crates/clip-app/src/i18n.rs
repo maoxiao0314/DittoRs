@@ -61,7 +61,6 @@ clip_core::messages! {
         "\n原始 {raw} → 落盘 {stored} · 去重 {dedup:.1}% · 压缩节省 {compressed:.1}%";
 
     no_window => "GPUI window unavailable", "无法访问 GPUI 窗口";
-    no_handle => "Windows window handle unavailable", "无法获取 Windows 窗口句柄";
     fatal(error: impl Display) => "DittoRs cannot continue.\n{error:#}", "DittoRs 无法继续运行\n{error:#}";
     reloaded => "Settings reloaded", "配置已重载";
     watch_failed(error: impl Display) => "Cannot watch config.toml. {error}", "配置监听失败，{error}";

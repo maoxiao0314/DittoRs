@@ -1056,6 +1056,7 @@ dependencies = [
  "async-channel",
  "clip-core",
  "clip-migrate",
+ "clip-platform",
  "clip-store",
  "clip-win32",
  "gpui-kit",
@@ -1077,6 +1078,7 @@ dependencies = [
  "clap",
  "clip-core",
  "clip-migrate",
+ "clip-platform",
  "clip-store",
  "clip-win32",
  "rusqlite",
@@ -1118,6 +1120,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clip-platform"
+version = "0.6.1"
+dependencies = [
+ "clip-core",
+ "raw-window-handle",
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "zeroize",
+]
+
+[[package]]
 name = "clip-store"
 version = "0.6.1"
 dependencies = [
@@ -1144,12 +1158,11 @@ version = "0.6.1"
 dependencies = [
  "blake3",
  "clip-core",
+ "clip-platform",
  "image",
  "jiff 1.1.1",
- "serde",
+ "raw-window-handle",
  "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
  "windows 0.101.0",
  "zeroize",
 ]
