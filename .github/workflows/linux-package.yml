@@ -1,0 +1,81 @@
+name: Linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  amd64:
+    # Build against the oldest supported Ubuntu runtime, including the native libraries.
+    runs-on: ubuntu-22.04
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libfontconfig1-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-x11-dev binutils dpkg-dev desktop-file-utils
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build x86_64 Linux binaries and check glibc requirements
+        run: |
+          cargo build --locked --release --workspace
+          for binary in target/release/dittors{,-cli}; do
+            ldd "$binary" | tee "$RUNNER_TEMP/ldd"
+            if grep -q 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            highest=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+            echo "$binary requires $highest"
+            dpkg --compare-versions "${highest#GLIBC_}" le 2.35
+          done
+      - name: Package and check the portable profile
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          test "$(target/release/dittors-cli --version)" = "dittors-cli $version"
+          python3 scripts/package_linux.py --tag "v$version"
+          cd target/dist
+          sha256sum --check --strict ./*.sha256
+          tar -xzf "dittors-v$version-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/DittoRs/dittors-cli" --data-dir "$RUNNER_TEMP/DittoRs/data" bench --count 12
+          "$RUNNER_TEMP/DittoRs/dittors-cli" stats | grep '^clips=12 blobs=12 '
+          test -f "$RUNNER_TEMP/DittoRs/data/history.db"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install, diagnose and purge the Debian package
+        run: |
+          deb="./target/dist/dittors_${VERSION}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          sudo apt-get install -y "$deb"
+          trap 'sudo apt-get purge -y dittors' EXIT
+          test "$(dittors-cli --version)" = "dittors-cli $VERSION"
+          test -x /usr/bin/dittors
+          test -f /usr/share/icons/hicolor/scalable/apps/dittors.svg
+          desktop-file-validate /usr/share/applications/dittors.desktop
+          export DITTORS_DATA_DIR="$RUNNER_TEMP/installed-profile"
+          dittors-cli bench --count 12
+          dittors-cli doctor | tee "$RUNNER_TEMP/doctor.log"
+          grep -q '^sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok' "$RUNNER_TEMP/doctor.log"
+          sudo apt-get purge -y dittors
+          trap - EXIT
+          test ! -e /usr/bin/dittors
+          test ! -e /usr/bin/dittors-cli
+          test ! -e /usr/share/applications/dittors.desktop
+          test -f "$DITTORS_DATA_DIR/history.db"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: linux-packages
+          path: target/dist/
+          if-no-files-found: error
+          compression-level: 0

@@ -1,4 +1,4 @@
-name: Windows release
+name: Release
 
 on:
   push:
@@ -10,6 +10,9 @@ permissions:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+
+  linux:
+    uses: ./.github/workflows/linux-package.yml
 
   package:
     needs: checks
@@ -102,7 +105,7 @@ jobs:
           compression-level: 0
 
   provenance:
-    needs: package
+    needs: [package, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -111,16 +114,37 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: windows-packages
+          pattern: '*-packages'
+          merge-multiple: true
           path: dist
-      - name: Attest final Windows packages and checksums
+      - name: Assemble one checksum list from the six verified packages
+        shell: bash
+        working-directory: dist
+        run: |
+          files=(*.msi *.zip *.deb *.tar.gz)
+          test "${#files[@]}" -eq 6
+          for file in "${files[@]}"; do
+            sha256sum "$file" | cmp - "$file.sha256"
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+      - name: Attest Windows and Linux packages, sidecars and combined checksums
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           create-storage-record: false
           subject-path: |
             dist/*.msi
             dist/*.zip
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.sha256
             dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-distribution
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
 
   publish:
     needs: provenance
@@ -133,7 +157,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: windows-packages
+          name: verified-distribution
           path: dist
       - name: Verify checksums and publish
         env:
@@ -149,7 +173,8 @@ jobs:
           ($notes -split '\r?\n', 2)[1].Trim() | Set-Content -Encoding utf8 release-notes.md
           $files = @(
             "dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi",
-            "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-arm64.msi"
+            "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-arm64.msi",
+            "dittors-$tag-x86_64-unknown-linux-gnu.tar.gz", "dittors_$($tag.Substring(1))_amd64.deb"
           )
           $sums = Get-Content dist/SHA256SUMS.txt
           if ($sums.Count -ne $files.Count) { throw 'Unexpected checksum count' }

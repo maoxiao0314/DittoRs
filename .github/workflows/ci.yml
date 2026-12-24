@@ -53,19 +53,41 @@ jobs:
           $stats = & $cli stats
           if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Scoop profile mismatch: $stats" }
 
-  portable:
+  linux:
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Install desktop build and isolated display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev \
+            libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev \
+            desktop-file-utils shellcheck dbus-daemon fonts-dejavu-core mesa-vulkan-drivers libvulkan1 \
+            xvfb xauth xdotool x11-utils xclip sway wl-clipboard
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all -- --check
       - run: python3 -m unittest discover -s scripts
-      - run: cargo clippy --locked -p clip-core -p clip-store -p clip-migrate -p clip-platform -p clip-cli --all-targets -- -D warnings
-      - run: cargo test --locked -p clip-core -p clip-store -p clip-migrate -p clip-platform -p clip-cli
+      - run: desktop-file-validate assets/dittors.desktop
+      - run: shellcheck scripts/Test-Linux.sh
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked -p clip-app -p clip-cli
+      - name: X11 clipboard, tray, shortcuts and paste in Xvfb
+        run: bash scripts/Test-Linux.sh
+      - name: Wayland clipboard in headless Sway
+        run: bash scripts/Test-Linux.sh --wayland
+
+  linux-package:
+    # The tag workflow builds this once alongside its Windows packages.
+    if: github.ref_type != 'tag'
+    uses: ./.github/workflows/linux-package.yml
 
   msrv:
     strategy:
