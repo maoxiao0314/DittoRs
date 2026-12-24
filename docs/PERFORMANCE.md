@@ -1,6 +1,6 @@
 # Measuring DittoRs
 
-See the [startup, storage and installation breakdown](FOOTPRINT.md) for Windows Sandbox measurements and the [paired efficiency review](EFFICIENCY.md) for search, migration and retention results.
+See the [startup, storage and installation breakdown](FOOTPRINT.md), the [paired efficiency review](EFFICIENCY.md) and the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验) for results and limitations.
 
 ## Compare two Windows builds
 

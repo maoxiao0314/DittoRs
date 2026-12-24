@@ -1,5 +1,9 @@
 # Windows x64 startup, storage and footprint
 
+The development build below is the initial footprint work captured in
+`6bbd4ca`. See the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验)
+for the later search, import and clipboard changes.
+
 ## Paired results, December 23, 2026
 
 Three runs per build, each in its own clean x64 Windows Sandbox, alternating
