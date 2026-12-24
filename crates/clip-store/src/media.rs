@@ -1,12 +1,14 @@
 //! Read-only media access for preview, overlays and OCR workers.
 
 use std::{
-    borrow::Cow,
     cell::{Cell, RefCell},
-    io::Cursor,
+    io::{self, BufRead, Cursor, Read, Seek, SeekFrom},
 };
 
-use clip_core::model::FormatKind;
+use clip_core::{
+    formats::{decode_text, image_order, is_dib},
+    model::FormatKind,
+};
 use html5ever::tokenizer::{
     BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
@@ -28,17 +30,8 @@ pub struct FormatInfo {
 }
 
 impl FormatInfo {
-    fn is_dib(name: &str) -> Option<bool> {
-        match name.to_ascii_uppercase().as_str() {
-            "CF_DIB" | "CF_DIBV5" => Some(true),
-            "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "WEBP" | "IMAGE/WEBP" | "BMP"
-            | "IMAGE/BMP" | "GIF" | "IMAGE/GIF" => Some(false),
-            _ => None,
-        }
-    }
-
     pub fn is_image(&self) -> bool {
-        Self::is_dib(&self.name).is_some()
+        is_dib(&self.name).is_some()
     }
 }
 
@@ -157,31 +150,35 @@ impl Reader {
 
     pub fn details(&self, id: i64) -> Result<Details> {
         let _lease = blob::snapshot(&self.blobs)?;
-        let formats = self.formats(id)?;
-        let mut details = self
-            .db
-            .prepare_cached(
-                "SELECT primary_kind,preview_text,ocr_text,source_app,source_title,
-                    created_at_ms,last_used_at_ms,file_paths,
-                    CASE typeof(content_hash) WHEN 'blob' THEN lower(hex(content_hash)) ELSE content_hash END
-                    FROM clips WHERE id=?",
-            )?
-            .query_row([id], |row| {
-                let kind = kind(&row.get::<_, String>(0)?);
-                Ok(Details {
-                    id,
-                    kind,
-                    content_hash: row.get(8)?,
-                    text: row.get(if kind == FormatKind::Files { 7 } else { 1 })?,
-                    ocr_text: row.get(2)?,
-                    source_app: row.get(3)?,
-                    source_title: row.get(4)?,
-                    created_at_ms: row.get(5)?,
-                    last_used_at_ms: row.get(6)?,
-                    formats,
-                })
-            })?;
-        if let Some(format) = crate::inline_format(&self.db, id)? {
+        let (mut details, inline) = crate::in_read_tx(&self.db, || {
+            let formats = self.formats(id)?;
+            let details = self
+                .db
+                .prepare_cached(
+                    "SELECT primary_kind,preview_text,ocr_text,source_app,source_title,
+                        created_at_ms,last_used_at_ms,file_paths,
+                        CASE typeof(content_hash) WHEN 'blob' THEN lower(hex(content_hash)) ELSE content_hash END
+                        FROM clips WHERE id=?",
+                )?
+                .query_row([id], |row| {
+                    let kind = kind(&row.get::<_, String>(0)?);
+                    Ok(Details {
+                        id,
+                        kind,
+                        content_hash: row.get(8)?,
+                        text: row.get(if kind == FormatKind::Files { 7 } else { 1 })?,
+                        ocr_text: row.get(2)?,
+                        source_app: row.get(3)?,
+                        source_title: row.get(4)?,
+                        created_at_ms: row.get(5)?,
+                        last_used_at_ms: row.get(6)?,
+                        formats,
+                    })
+                })?;
+            let inline = crate::inline_format(&self.db, id)?;
+            Ok((details, inline))
+        })?;
+        if let Some(format) = inline {
             details.formats.push(FormatInfo {
                 name: format.name,
                 raw_bytes: format.data.len() as u64,
@@ -205,18 +202,11 @@ impl Reader {
                     .find(|f| f.name.eq_ignore_ascii_case(name))
                 {
                     let bytes = self.read_format(format)?;
-                    details.text = if name == "CF_UNICODETEXT" {
-                        clip_core::formats::decoded_wide(&bytes)
-                            .take_while(|&c| c != '\0')
-                            .collect()
+                    let decoded = decode_text(name, &bytes, None);
+                    details.text = if matches!(name, "HTML Format" | "text/html") {
+                        html_text(&decoded)
                     } else {
-                        let end = bytes.iter().position(|&v| v == 0).unwrap_or(bytes.len());
-                        let text = String::from_utf8_lossy(&bytes[..end]);
-                        if matches!(name, "HTML Format" | "text/html") {
-                            html_text(&text)
-                        } else {
-                            text.into_owned()
-                        }
+                        decoded
                     };
                     break;
                 }
@@ -295,12 +285,12 @@ impl Reader {
         formats.sort_by_key(|format| image_order(&format.name));
         let mut error = StoreError::Edit(i18n::unsupported_image());
         for format in formats {
-            let Some(dib) = FormatInfo::is_dib(&format.name) else {
+            let Some(dib) = is_dib(&format.name) else {
                 continue;
             };
             match self
                 .read_format(&format)
-                .and_then(|data| decode_payload(Cow::Owned(data), dib, max_edge))
+                .and_then(|data| decode_payload(&data, dib, max_edge))
             {
                 Ok(image) => return Ok((image, format)),
                 Err(e) => error = e,
@@ -310,38 +300,102 @@ impl Reader {
     }
 }
 
-fn image_order(name: &str) -> u8 {
-    match name.to_ascii_uppercase().as_str() {
-        "PNG" | "IMAGE/PNG" => 0,
-        "CF_DIBV5" => 1,
-        "CF_DIB" => 2,
-        _ => 3,
-    }
-}
-
 pub(crate) fn capture_pixels(item: &clip_core::model::ClipItem) -> Option<Picture> {
     let mut formats: Vec<_> = item.formats.iter().collect();
     formats.sort_by_key(|f| image_order(&f.name));
     formats.into_iter().find_map(|f| {
-        let dib = FormatInfo::is_dib(&f.name)?;
-        decode_payload(Cow::Borrowed(&f.data), dib, None).ok()
+        let dib = is_dib(&f.name)?;
+        decode_payload(&f.data, dib, None).ok()
     })
 }
 
-fn decode_payload(mut data: Cow<'_, [u8]>, dib: bool, max_edge: Option<u32>) -> Result<Picture> {
+/// Zero-copy `Read + Seek` view presenting a synthesized 56-byte V3 BITMAPINFOHEADER
+/// directly in front of the pixel slice without cloning the entire DIB buffer.
+struct PrefixedSlice<'a> {
+    prefix: [u8; 56],
+    tail: &'a [u8],
+    pos: usize,
+}
+
+impl Read for PrefixedSlice<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut written = 0;
+        if self.pos < self.prefix.len() {
+            let avail = &self.prefix[self.pos..];
+            let n = avail.len().min(buf.len());
+            buf[..n].copy_from_slice(&avail[..n]);
+            self.pos += n;
+            written += n;
+        }
+        if written < buf.len() {
+            let tail_pos = self.pos - self.prefix.len();
+            if tail_pos < self.tail.len() {
+                let avail = &self.tail[tail_pos..];
+                let n = avail.len().min(buf.len() - written);
+                buf[written..written + n].copy_from_slice(&avail[..n]);
+                self.pos += n;
+                written += n;
+            }
+        }
+        Ok(written)
+    }
+}
+
+impl BufRead for PrefixedSlice<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.pos < self.prefix.len() {
+            Ok(&self.prefix[self.pos..])
+        } else {
+            let tail_pos = self.pos - self.prefix.len();
+            Ok(self.tail.get(tail_pos..).unwrap_or(&[]))
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        let total = self.prefix.len() + self.tail.len();
+        self.pos = self.pos.saturating_add(amt).min(total);
+    }
+}
+
+impl Seek for PrefixedSlice<'_> {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let total = self.prefix.len() + self.tail.len();
+        let next = match style {
+            SeekFrom::Start(n) => i64::try_from(n).ok(),
+            SeekFrom::End(off) => i64::try_from(total).ok().and_then(|t| t.checked_add(off)),
+            SeekFrom::Current(off) => i64::try_from(self.pos)
+                .ok()
+                .and_then(|p| p.checked_add(off)),
+        }
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?;
+        self.pos = next;
+        Ok(next as u64)
+    }
+}
+
+fn decode_payload(data: &[u8], dib: bool, max_edge: Option<u32>) -> Result<Picture> {
     // Present a V3 header directly before the pixels for both Windows layouts.
-    // Keep the original DIB untouched for replay.
+    // Keep the original DIB untouched for replay without cloning pixel bytes.
     if dib
         && data.len() as u64 <= MAX_PAYLOAD
-        && let Some(offset) = crate::dib::bitfield_pixels(&data)
+        && let Some(offset) = crate::dib::bitfield_pixels(data)
     {
-        let start = offset - 56;
-        let buffer = data.to_mut();
-        buffer.copy_within(..56, start);
-        buffer[start..start + 4].copy_from_slice(&56u32.to_le_bytes());
-        return decode(&buffer[start..], true, max_edge);
+        let mut prefix = [0u8; 56];
+        prefix.copy_from_slice(&data[..56]);
+        prefix[..4].copy_from_slice(&56u32.to_le_bytes());
+        return decode_reader(
+            PrefixedSlice {
+                prefix,
+                tail: &data[offset..],
+                pos: 0,
+            },
+            data.len() as u64,
+            true,
+            max_edge,
+        );
     }
-    decode(&data, dib, max_edge)
+    decode(data, dib, max_edge)
 }
 
 pub fn decode_image(data: &[u8], max_edge: Option<u32>) -> Result<Picture> {
@@ -349,15 +403,23 @@ pub fn decode_image(data: &[u8], max_edge: Option<u32>) -> Result<Picture> {
 }
 
 fn decode(data: &[u8], dib: bool, max_edge: Option<u32>) -> Result<Picture> {
-    if max_edge == Some(0) || data.len() as u64 > MAX_PAYLOAD {
+    decode_reader(Cursor::new(data), data.len() as u64, dib, max_edge)
+}
+
+fn decode_reader<'a>(
+    cursor: impl BufRead + Seek + 'a,
+    len: u64,
+    dib: bool,
+    max_edge: Option<u32>,
+) -> Result<Picture> {
+    if max_edge == Some(0) || len > MAX_PAYLOAD {
         return Err(StoreError::Edit(i18n::image_size()));
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
     limits.max_alloc = Some(MAX_PAYLOAD);
-    let cursor = Cursor::new(data);
-    let decoder: Box<dyn ImageDecoder + '_> = if dib {
+    let decoder: Box<dyn ImageDecoder + 'a> = if dib {
         Box::new(BmpDecoder::new_without_file_header(cursor)?)
     } else {
         let mut reader = ImageReader::new(cursor).with_guessed_format()?;
@@ -386,7 +448,7 @@ fn decode(data: &[u8], dib: bool, max_edge: Option<u32>) -> Result<Picture> {
 #[derive(Default)]
 struct VisibleText {
     text: RefCell<String>,
-    hidden: Cell<bool>,
+    hidden: Cell<usize>,
 }
 
 impl TokenSink for VisibleText {
@@ -395,18 +457,28 @@ impl TokenSink for VisibleText {
     fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
         let mut text = self.text.borrow_mut();
         match token {
-            Token::CharacterTokens(s) if !self.hidden.get() => text.push_str(&s),
+            Token::CharacterTokens(s) if self.hidden.get() == 0 => text.push_str(&s),
             Token::TagToken(tag) => match &*tag.name {
                 "script" | "style" | "title" | "template" | "noscript" => {
-                    self.hidden.set(tag.kind == StartTag);
-                    if self.hidden.get() {
-                        return TokenSinkResult::RawData(RawKind::Rawtext);
+                    if tag.kind == StartTag {
+                        self.hidden.set(self.hidden.get().saturating_add(1));
+                        if &*tag.name != "template" {
+                            return TokenSinkResult::RawData(RawKind::Rawtext);
+                        }
+                    } else {
+                        self.hidden.set(self.hidden.get().saturating_sub(1));
                     }
                 }
-                "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3" if !text.ends_with('\n') => {
+                "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3"
+                    if self.hidden.get() == 0 && !text.ends_with('\n') =>
+                {
                     text.push('\n')
                 }
-                "td" | "th" if tag.kind == StartTag && !text.ends_with('\n') => text.push('\t'),
+                "td" | "th"
+                    if self.hidden.get() == 0 && tag.kind == StartTag && !text.ends_with('\n') =>
+                {
+                    text.push('\t')
+                }
                 _ => {}
             },
             _ => {}
@@ -594,7 +666,7 @@ mod tests {
 
     #[test]
     fn html_is_inert_and_keeps_visible_lines_and_decoded_entities() {
-        let html = "Version:1.0\nSourceURL:file://example\n<html><!--StartFragment--><style>body{}</style><b>甲 &amp; 乙</b><br><script>if (a < b) f()</script><a href='url'>示例</a><!--EndFragment-->ignored</html>";
+        let html = "Version:1.0\nSourceURL:file://example\n<html><!--StartFragment--><style>body{}</style><b>甲 &amp; 乙</b><br><script>if (a < b) f()</script><template><style>a{}</style>hidden</template><a href='url'>示例</a><!--EndFragment-->ignored</html>";
         assert_eq!(html_text(html), "甲 & 乙\n示例");
     }
 

@@ -37,6 +37,25 @@ impl Locale {
             Self::Auto | Self::En => Language::En,
         }
     }
+
+    pub fn resolve_tag(self, tag: Option<&str>) -> Language {
+        match self {
+            Self::En => Language::En,
+            Self::ZhCn => Language::ZhCn,
+            Self::Auto => match tag {
+                Some(raw)
+                    if raw.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("zh"))
+                        && raw
+                            .as_bytes()
+                            .get(2)
+                            .is_none_or(|b| matches!(b, b'-' | b'_' | b'.' | b'@')) =>
+                {
+                    Language::ZhCn
+                }
+                _ => Language::En,
+            },
+        }
+    }
 }
 
 impl Language {

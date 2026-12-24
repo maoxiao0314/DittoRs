@@ -63,7 +63,8 @@ pub fn snippet_language(start: &str) -> Option<&'static str> {
     let first = start
         .lines()
         .take(12)
-        .find(|s| !s.trim().is_empty() && !s.starts_with("//") && !s.starts_with("# "))
+        .map(str::trim_start)
+        .find(|s| !s.is_empty() && !s.starts_with("//") && !s.starts_with("# "))
         .unwrap_or(start);
     // All recognized keywords fit in eight ASCII bytes. A long token can
     // still contain an arrow or start with a call, so keep the fallbacks.
@@ -188,7 +189,14 @@ impl Query {
                         chars.next();
                         token.push('"');
                     }
-                    '"' if quoted || token.ends_with(':') => quoted = !quoted,
+                    '"' if quoted => {
+                        quoted = false;
+                        // Stop at the closing quote if another token starts immediately.
+                        if chars.peek().is_some_and(|(_, next)| !next.is_whitespace()) {
+                            break;
+                        }
+                    }
+                    '"' if token.ends_with(':') => quoted = true,
                     c if !quoted && c.is_whitespace() => break,
                     _ => token.push(c),
                 }
@@ -308,6 +316,10 @@ mod tests {
             ("中文\n() => 1", Some("javascript")),
             ("  \u{3000}lET x = () => 1", Some("javascript")),
             ("// 中文\nFn main()", Some("rust")),
+            (
+                "// line 1\n  // indented comment\nfn main() {}",
+                Some("rust"),
+            ),
             ("SELECT中文", None),
             ("SELECT\u{3000}中文", Some("sql")),
             ("#!/usr/bin/env python", Some("python")),
@@ -385,6 +397,10 @@ mod tests {
                 Term::Pin(false),
                 Term::Kind(Files),
             ]
+        );
+        assert_eq!(
+            Query::parse(r#"group:"a b"pin:true"#).unwrap().terms,
+            [Term::Group("a b".into()), Term::Pin(true)]
         );
         assert!(Query::parse("  \"\" ").unwrap().terms.is_empty());
     }

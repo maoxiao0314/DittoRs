@@ -18,11 +18,19 @@ pub fn configured_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn portable_dir() -> Result<Option<PathBuf>> {
+    let exe = env::current_exe()?;
+    Ok(exe
+        .with_file_name("portable.flag")
+        .try_exists()?
+        .then(|| exe.with_file_name("data")))
+}
+
 #[cfg(windows)]
 pub fn default_root() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    if exe.with_file_name("portable.flag").try_exists()? {
-        return Ok(exe.with_file_name("data"));
+    if let Some(dir) = portable_dir()? {
+        return Ok(dir);
     }
     env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("DittoRS"))
@@ -31,9 +39,8 @@ pub fn default_root() -> Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub fn default_root() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    if exe.with_file_name("portable.flag").try_exists()? {
-        return Ok(exe.with_file_name("data"));
+    if let Some(dir) = portable_dir()? {
+        return Ok(dir);
     }
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -55,9 +62,8 @@ pub fn default_root() -> Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 pub fn default_root() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    if exe.with_file_name("portable.flag").try_exists()? {
-        return Ok(exe.with_file_name("data"));
+    if let Some(dir) = portable_dir()? {
+        return Ok(dir);
     }
     let home = env::var_os("HOME")
         .map(PathBuf::from)

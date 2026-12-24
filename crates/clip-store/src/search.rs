@@ -154,7 +154,7 @@ impl Reader {
         exact: bool,
     ) -> Result<(HistoryExtent, Vec<HistoryRow>)> {
         self.read_at(revision, || {
-            let mut rows = self.history_in(query, scope, offset, limit.saturating_add(1))?;
+            let mut rows = self.history_rows_in(query, scope, offset, limit.saturating_add(1))?;
             let end = offset.saturating_add(rows.len());
             let extent = if rows.len() <= limit && (offset == 0 || !rows.is_empty()) {
                 HistoryExtent::Exact(end)
@@ -164,6 +164,10 @@ impl Reader {
                 HistoryExtent::AtLeast(end)
             };
             rows.truncate(limit);
+            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+            for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
+                row.replay = key;
+            }
             Ok((extent, rows))
         })
     }
@@ -449,12 +453,23 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<HistoryRow>> {
-        if self.db.is_autocommit() {
-            let tx = self.db.unchecked_transaction()?;
-            let rows = self.history_in(query, scope, offset, limit)?;
-            tx.commit()?;
-            return Ok(rows);
-        }
+        crate::in_read_tx(&self.db, || {
+            let mut rows = self.history_rows_in(query, scope, offset, limit)?;
+            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+            for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
+                row.replay = key;
+            }
+            Ok(rows)
+        })
+    }
+
+    fn history_rows_in(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<HistoryRow>> {
         let (sql, values, _) = self.select(
             query,
             scope,
@@ -463,7 +478,7 @@ impl Reader {
              c.group_id, c.quick_paste_key, c.custom_hotkey, c.dont_auto_delete",
             Some((offset, limit)),
         )?;
-        let mut rows: Vec<HistoryRow> = self
+        let rows: Vec<HistoryRow> = self
             .db
             .prepare_cached(&sql)?
             .query_map(params_from_iter(values), |row| {
@@ -485,7 +500,14 @@ impl Reader {
                         }),
                     (_, "") => ClipLabel::Kind(kind),
                     (_, text) => {
-                        ClipLabel::Text(text.split_whitespace().collect::<Vec<_>>().join(" "))
+                        let mut collapsed = String::with_capacity(text.len());
+                        for (i, word) in text.split_whitespace().enumerate() {
+                            if i > 0 {
+                                collapsed.push(' ');
+                            }
+                            collapsed.push_str(word);
+                        }
+                        ClipLabel::Text(collapsed)
                     }
                 };
                 Ok(HistoryRow {
@@ -503,10 +525,6 @@ impl Reader {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
-        for (row, key) in rows.iter_mut().zip(self.keys(&ids)?) {
-            row.replay = key;
-        }
         Ok(rows)
     }
 

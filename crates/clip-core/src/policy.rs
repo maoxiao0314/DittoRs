@@ -208,7 +208,7 @@ const RULES: &[(SensitiveKind, &str)] = &[
 ];
 
 pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
-    if text.is_empty() {
+    if text.len() < MIN_SENSITIVE_UNITS {
         return None;
     }
     static PATTERNS: LazyLock<Result<RegexSet, regex::Error>> =
@@ -244,26 +244,36 @@ pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
 }
 
 fn high_entropy(token: &str) -> bool {
-    if token.len() < 32 {
+    let len = token.len();
+    if len < 32 {
         return false;
     }
-    let mut counts = [0usize; 128];
+    let mut counts = [0u32; 128];
+    let mut distinct = 0u32;
+    let mut all_hex = true;
     for b in token.bytes() {
-        counts[b as usize] += 1;
+        all_hex &= b.is_ascii_hexdigit();
+        let slot = &mut counts[b as usize];
+        if *slot == 0 {
+            distinct += 1;
+        }
+        *slot += 1;
     }
+    // Shannon entropy is strictly bounded above by log2(distinct):
+    // log2(12) = 3.585 < 3.6 and log2(19) = 4.248 < 4.3.
+    let (min_distinct, threshold) = if all_hex { (13, 3.6) } else { (20, 4.3) };
+    if distinct < min_distinct {
+        return false;
+    }
+    let inv = 1.0 / len as f64;
     let entropy: f64 = counts
         .into_iter()
         .filter(|&n| n != 0)
         .map(|n| {
-            let p = n as f64 / token.len() as f64;
+            let p = f64::from(n) * inv;
             -p * p.log2()
         })
         .sum();
-    let threshold = if token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        3.6
-    } else {
-        4.3
-    };
     entropy >= threshold
 }
 

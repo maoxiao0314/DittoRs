@@ -39,6 +39,23 @@ impl FormatKind {
             Self::Custom => "custom",
         }
     }
+
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "text" => Self::Text,
+            "html" => Self::Html,
+            "rtf" => Self::Rtf,
+            "image" => Self::Image,
+            "files" => Self::Files,
+            _ => Self::Custom,
+        }
+    }
+}
+
+pub fn truncate_preview(text: &str) -> &str {
+    text.char_indices()
+        .nth(PREVIEW_CHARS)
+        .map_or(text, |(i, _)| &text[..i])
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -51,14 +68,16 @@ pub struct ClipFormat {
 
 impl ClipFormat {
     pub fn unicode(text: &str) -> Self {
+        // Every UTF-8 byte produces at most one UTF-16 code unit (2 bytes), plus NUL.
+        let mut data = Vec::with_capacity(text.len().saturating_mul(2).saturating_add(2));
+        for unit in text.encode_utf16() {
+            data.extend_from_slice(&unit.to_le_bytes());
+        }
+        data.extend_from_slice(&[0, 0]);
         Self {
             name: "CF_UNICODETEXT".into(),
             win_format_id: Some(13),
-            data: text
-                .encode_utf16()
-                .chain([0])
-                .flat_map(u16::to_le_bytes)
-                .collect(),
+            data,
             priority: 0,
         }
     }
@@ -103,7 +122,7 @@ impl ClipItem {
         let now = Timestamp::now().as_millisecond();
         Self {
             formats: vec![ClipFormat::unicode(text)],
-            preview_text: text.chars().take(PREVIEW_CHARS).collect(),
+            preview_text: truncate_preview(text).to_owned(),
             created_at_ms: now,
             last_used_at_ms: now,
             ..Self::default()

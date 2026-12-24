@@ -73,9 +73,26 @@ impl Store {
             return Err(StoreError::Edit(i18n::sensitive_edit()));
         }
         let root = self.dir.join("blobs");
-        let _lease = blob::snapshot(&root)?;
-        let tx = self.db.unchecked_transaction()?;
-        let (group, _) = self.edit_source(id)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (group, _) = {
+            let _lease = blob::snapshot(&root)?;
+            if !tx
+                .prepare_cached(
+                    "SELECT 1 FROM clips WHERE id=? AND primary_kind IN ('text','html','rtf')",
+                )?
+                .exists([id])?
+            {
+                return Err(StoreError::Edit(i18n::no_text()));
+            }
+            let item = crate::replay::load_in(&tx, &root, id, crate::ReplayMode::Original)?;
+            let item = privacy::classify(Box::new(item), SensitivePolicy::Skip)
+                .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
+            let existing =
+                transform::plain_text(&item).map_err(|_| StoreError::Edit(i18n::no_text()))?;
+            (item.group_id, existing)
+        };
         let mut item = ClipItem::text(text);
         item.group_id = group;
         let pending = stage_formats(&root, &item)?;
@@ -111,25 +128,29 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut removed = 0;
-        // Prefer creation order over scanning ordinary rows in last-used order. A history
-        // dominated by old pins can cost more, but no-expiry sweeps need only a seek.
+        // Covering partial index over prunable rows: both expiry and count caps skip
+        // pinned/protected entries completely without visiting the main table.
         if max_days != 0 {
             let cutoff = now_ms.saturating_sub(i64::from(max_days) * 86_400_000);
             removed += tx.execute(
-                "DELETE FROM clips INDEXED BY idx_clips_created
+                "DELETE FROM clips INDEXED BY idx_clips_prunable
                  WHERE is_sticky=0 AND dont_auto_delete=0 AND created_at_ms<?",
                 [cutoff],
             )?;
         }
-        // The unfiltered count is an upper bound. SQLite can count index pages without
-        // visiting every clip or sorting the unprotected rows when already under budget.
         if max_items != 0
             && let Ok(max_items) = i64::try_from(max_items)
-            && tx.query_row("SELECT count(*) FROM clips", [], |r| r.get::<_, i64>(0))? > max_items
+            && tx.query_row(
+                "SELECT count(*) FROM clips INDEXED BY idx_clips_prunable
+                 WHERE is_sticky=0 AND dont_auto_delete=0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? > max_items
         {
             removed += tx.execute(
                 "DELETE FROM clips WHERE id IN (
-                SELECT id FROM clips INDEXED BY idx_clips_created WHERE is_sticky=0 AND dont_auto_delete=0
+                SELECT id FROM clips INDEXED BY idx_clips_prunable
+                WHERE is_sticky=0 AND dont_auto_delete=0
                 ORDER BY created_at_ms DESC,id DESC LIMIT -1 OFFSET ?)",
                 [max_items],
             )?;
@@ -163,8 +184,7 @@ impl Store {
             let mut rows = stmt.query([])?;
             let mut count = 0;
             while let Some(row) = rows.next()? {
-                let hash = blake3::Hash::from_hex(row.get::<_, String>(0)?)
-                    .map_err(|_| StoreError::InvalidBlob)?;
+                let hash = blob::parse_hash(&row.get::<_, String>(0)?)?;
                 match fs::remove_file(blob::path(&root, &hash, &row.get::<_, String>(1)?)) {
                     Ok(()) => count += 1,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}

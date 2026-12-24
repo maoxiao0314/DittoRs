@@ -1,3 +1,12 @@
+fn hex_nibble(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some(u32::from(b - b'0')),
+        b'a'..=b'f' => Some(u32::from(b - b'a' + 10)),
+        b'A'..=b'F' => Some(u32::from(b - b'A' + 10)),
+        _ => None,
+    }
+}
+
 /// Convert a complete CSS color literal to packed RRGGBBAA.
 pub fn parse(input: &str) -> Option<u32> {
     let input = input.trim();
@@ -5,22 +14,42 @@ pub fn parse(input: &str) -> Option<u32> {
         return None;
     }
     if let Some(hex) = input.strip_prefix('#') {
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let value = match hex.len() {
-            3 | 4 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
-            6 | 8 => hex.into(),
-            _ => return None,
+        let bytes = hex.as_bytes();
+        return match bytes.len() {
+            3 | 4 => {
+                let mut acc = 0u32;
+                for &b in bytes {
+                    let n = hex_nibble(b)?;
+                    acc = (acc << 8) | (n << 4) | n;
+                }
+                Some(if bytes.len() == 3 {
+                    (acc << 8) | 255
+                } else {
+                    acc
+                })
+            }
+            6 | 8 => {
+                let mut acc = 0u32;
+                for &b in bytes {
+                    acc = (acc << 4) | hex_nibble(b)?;
+                }
+                Some(if bytes.len() == 6 {
+                    (acc << 8) | 255
+                } else {
+                    acc
+                })
+            }
+            _ => None,
         };
-        let bits = u32::from_str_radix(&value, 16).ok()?;
-        return Some(if value.len() == 6 {
-            (bits << 8) | 255
-        } else {
-            bits
-        });
     }
-    let lower = input.to_ascii_lowercase();
+    if !input.is_ascii() {
+        return None;
+    }
+    let mut buf = [0u8; 96];
+    let lower_bytes = &mut buf[..input.len()];
+    lower_bytes.copy_from_slice(input.as_bytes());
+    lower_bytes.make_ascii_lowercase();
+    let lower = std::str::from_utf8(lower_bytes).ok()?;
     let (name, args) = lower.strip_suffix(')')?.split_once('(')?;
     let (parts, alpha) = if args.contains(',') {
         let mut fields = args.split(',').map(str::trim);

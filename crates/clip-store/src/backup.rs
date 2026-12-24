@@ -82,12 +82,15 @@ pub(super) fn check_payloads(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+type IncludeBlob<'a> = &'a mut dyn FnMut(&Path, Option<&[u8]>) -> Result<()>;
+
 fn audit(
     snapshot: &Path,
     data: &Path,
     count_orphans: bool,
-    mut include: impl FnMut(&Path) -> Result<()>,
+    mut include: Option<IncludeBlob<'_>>,
 ) -> Result<Health> {
+    const INLINE_VERIFY_MAX: u64 = 8 * 1024 * 1024;
     let db = checked(&snapshot.join(HISTORY))?;
     let mode: String = db.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     let clips = db.query_row("SELECT count(*) FROM clips", [], |row| row.get::<_, i64>(0))? as u64;
@@ -121,16 +124,40 @@ fn audit(
     let mut rows = stmt.query([])?;
     let mut blobs = 0;
     let root = data.join("blobs");
+    let mut buf = Vec::new();
     while let Some(row) = rows.next()? {
         let hex: String = row.get(0)?;
-        let hash = Hash::from_hex(&hex).map_err(|_| InvalidBlob)?;
+        let hash = blob::parse_hash(&hex)?;
         let codec: String = row.get(3)?;
         if hash.to_hex().as_str() != hex {
             return Err(InvalidBlob);
         }
         let size = usize::try_from(row.get::<_, i64>(1)?).map_err(|_| InvalidBlob)?;
-        blob::verify(&root, &hash, &codec, size, row.get(2)?)?;
-        include(&blob::path(Path::new("blobs"), &hash, &codec))?;
+        let stored: i64 = row.get(2)?;
+        let rel = blob::path(Path::new("blobs"), &hash, &codec);
+        if let Some(include) = include.as_deref_mut() {
+            if !blob::has_file(&root, &hash, &codec, stored) {
+                return Err(InvalidBlob);
+            }
+            let stored_u64 = stored as u64;
+            if stored_u64 <= INLINE_VERIFY_MAX {
+                buf.clear();
+                buf.reserve(stored_u64 as usize);
+                File::open(data.join(&rel))?
+                    .take(stored_u64 + 1)
+                    .read_to_end(&mut buf)?;
+                if buf.len() as u64 != stored_u64 {
+                    return Err(InvalidBlob);
+                }
+                blob::verify_reader(&buf[..], &codec, size, &hash, stored_u64)?;
+                include(&rel, Some(&buf[..]))?;
+            } else {
+                blob::verify(&root, &hash, &codec, size, stored)?;
+                include(&rel, None)?;
+            }
+        } else {
+            blob::verify(&root, &hash, &codec, size, stored)?;
+        }
         blobs += 1;
     }
     Ok(Health {
@@ -150,12 +177,12 @@ fn audit(
 pub fn inspect(dir: &Path) -> Result<Health> {
     let root = dir.join("blobs");
     let lease = blob::read_snapshot(&root)?;
-    let report = audit(dir, dir, true, |_| Ok(()));
+    let report = audit(dir, dir, true, None);
     // Legacy stores have no lease file. Retry under its lock if the first GC raced us.
     if lease.is_none()
         && let Some(_lease) = blob::read_snapshot(&root)?
     {
-        return audit(dir, dir, true, |_| Ok(()));
+        return audit(dir, dir, true, None);
     }
     report
 }
@@ -250,10 +277,19 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
     let mut out = NamedTempFile::new_in(parent(archive))?;
     let mut builder = tar::Builder::new(out.as_file_mut());
     let mut manifest = Manifest::default();
-    let mut add = |root: &Path, path: &Path| -> Result<()> {
+    let mut add = |root: &Path, path: &Path, cached: Option<&[u8]>| -> Result<()> {
+        let name = path.to_string_lossy().replace('\\', "/");
+        if let Some(bytes) = cached {
+            let size = bytes.len() as u64;
+            return append(
+                &mut builder,
+                &name,
+                size,
+                manifest.payload(&name, size, bytes),
+            );
+        }
         let file = File::open(root.join(path))?;
         let size = file.metadata()?.len();
-        let name = path.to_string_lossy().replace('\\', "/");
         append(
             &mut builder,
             &name,
@@ -266,15 +302,16 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
             tmp.path().join(CONFIG),
             include_bytes!("../../../docs/windows-config.example.toml"),
         )?;
-        add(tmp.path(), Path::new(CONFIG))?;
+        add(tmp.path(), Path::new(CONFIG), None)?;
     } else {
-        add(dir, Path::new(CONFIG))?;
+        add(dir, Path::new(CONFIG), None)?;
     }
-    add(tmp.path(), Path::new(HISTORY))?;
+    add(tmp.path(), Path::new(HISTORY), None)?;
     if tmp.path().join(VAULT).try_exists()? {
-        add(tmp.path(), Path::new(VAULT))?;
+        add(tmp.path(), Path::new(VAULT), None)?;
     }
-    audit(tmp.path(), dir, false, |path| add(dir, path))?;
+    let mut emit_blob = |path: &Path, bytes: Option<&[u8]>| add(dir, path, bytes);
+    audit(tmp.path(), dir, false, Some(&mut emit_blob))?;
     append(
         &mut builder,
         CHECKSUM,
@@ -338,7 +375,7 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
             // Extraction creates unique, canonical files in an empty directory. Verifying
             // each referenced file and the exact count already rules out extra blobs.
             if !dir.join(CONFIG).is_file()
-                || audit(dir, dir, false, |_| Ok(()))?.blobs != manifest.summary.blobs
+                || audit(dir, dir, false, None)?.blobs != manifest.summary.blobs
             {
                 return Err(Integrity(i18n::contents()));
             }
@@ -366,7 +403,12 @@ pub fn restore(archive: &Path, dir: &Path) -> Result<Summary> {
     if existed {
         fs::remove_dir(dir)?;
     }
-    fs::rename(tmp.path(), dir)?;
+    if let Err(err) = fs::rename(tmp.path(), dir) {
+        if existed {
+            let _ = fs::create_dir(dir);
+        }
+        return Err(err.into());
+    }
     Ok(summary)
 }
 

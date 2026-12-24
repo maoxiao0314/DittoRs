@@ -222,6 +222,30 @@ pub struct PreparedClip {
     bytes: usize,
 }
 
+fn is_canonical_unicode(format: &ClipFormat, text: &str) -> bool {
+    format.name == "CF_UNICODETEXT"
+        && format.win_format_id == Some(13)
+        && format.priority == 0
+        && format.data.len().is_multiple_of(2)
+        && {
+            let mut expected = text.encode_utf16().chain([0]);
+            let mut actual = format
+                .data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes);
+            loop {
+                match (expected.next(), actual.next()) {
+                    (Some(a), Some(b)) if a == b => {}
+                    (None, None) => break true,
+                    _ => break false,
+                }
+            }
+        }
+}
+
 impl PreparedClip {
     fn new(root: &Path, mut item: ClipItem, mut formats: Vec<StagedFormat>) -> Result<Self> {
         // Preserve non-canonical text and any additional representations in CAS.
@@ -229,7 +253,7 @@ impl PreparedClip {
             && item.primary_kind == FormatKind::Text
             && let [f] = item.formats.as_slice()
             && crate::can_inline(&item.preview_text, f.data.len() as i64)
-            && *f == ClipFormat::unicode(&item.preview_text)
+            && is_canonical_unicode(f, &item.preview_text)
         {
             let bytes = f.data.len();
             let digest = crate::unicode_digest(f);

@@ -141,7 +141,21 @@ pub(super) fn encode(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let riff_size = (webp.len() - 8) as u32;
     webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
-    (webp.len() < bytes.len() && decode(&webp, bytes.len())?.as_slice() == bytes).then_some(webp)
+    if webp.len() >= bytes.len() {
+        return None;
+    }
+    // Opaque 24-bit and 32-bit bitmaps cannot lose RGB under zero alpha; only verify
+    // round-trip when a 32-bit DIB contains a transparent pixel with non-zero RGB.
+    let needs_verify = layout.channels == 4
+        && pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] == 0 && (p[0] | p[1] | p[2]) != 0);
+    if needs_verify && decode(&webp, bytes.len())?.as_slice() != bytes {
+        return None;
+    }
+    Some(webp)
 }
 
 pub(super) fn decode(webp: &[u8], expected_size: usize) -> Option<Vec<u8>> {
@@ -153,14 +167,18 @@ pub(super) fn decode(webp: &[u8], expected_size: usize) -> Option<Vec<u8>> {
         return None;
     }
     let frame_size = word(webp, 16)? as usize;
-    let chunk = webp.get(20 + frame_size.next_multiple_of(2)..)?;
+    let chunk_offset = 20usize.checked_add(frame_size.checked_next_multiple_of(2)?)?;
+    let chunk = webp.get(chunk_offset..)?;
     if chunk.get(..4)? != b"DIB1" {
         return None;
     }
     let len = word(chunk, 4)? as usize;
-    let metadata = chunk.get(8..8 + len)?;
+    let meta_end = 8usize.checked_add(len)?;
+    let metadata = chunk.get(8..meta_end)?;
     let layout = Layout::parse(metadata, expected_size)?;
-    if chunk.len() != 8 + len.next_multiple_of(2) || len != layout.metadata_len() {
+    if chunk.len() != 8usize.checked_add(len.checked_next_multiple_of(2)?)?
+        || len != layout.metadata_len()
+    {
         return None;
     }
     let decoder = WebPDecoder::new(Cursor::new(webp)).ok()?;

@@ -44,6 +44,11 @@ fn checked_size(current: usize, extra: usize, limit: usize) -> Result<usize, Tra
 struct Output(String, usize);
 
 impl Output {
+    fn reserve_hint(&mut self, hint: usize) {
+        let extra = hint.min(self.1.saturating_sub(self.0.len()));
+        let _ = self.0.try_reserve(extra);
+    }
+
     fn append(&mut self, part: &str) -> Result<(), TransformError> {
         checked_size(self.0.len(), part.len(), self.1)?;
         self.0
@@ -54,7 +59,15 @@ impl Output {
     }
 
     fn push(&mut self, ch: char) -> Result<(), TransformError> {
-        self.append(ch.encode_utf8(&mut [0; 4]))
+        let len = ch.len_utf8();
+        checked_size(self.0.len(), len, self.1)?;
+        if self.0.capacity() - self.0.len() < len {
+            self.0
+                .try_reserve(len)
+                .map_err(|_| TransformError::TooLarge)?;
+        }
+        self.0.push(ch);
+        Ok(())
     }
 }
 
@@ -77,6 +90,7 @@ fn append_text(text: &mut Output, item: &ClipItem) -> Result<(), TransformError>
     let format = item.preferred_text().ok_or(TransformError::Unsupported)?;
     let bytes = &format.data;
     if format.name.eq_ignore_ascii_case("CF_UNICODETEXT") {
+        text.reserve_hint(bytes.len() / 2);
         for c in char::decode_utf16(formats::wide(bytes)) {
             let c = c.map_err(|_| TransformError::InvalidText)?;
             if c == '\0' {
@@ -220,7 +234,7 @@ fn combine_bounded<T: Borrow<ClipItem>, E: From<TransformError>>(
     }
     let units = checked_size(text.encode_utf16().count(), 1, limit / 2)?;
     let mut item = ClipItem::text("");
-    item.preview_text = text.chars().take(crate::model::PREVIEW_CHARS).collect();
+    item.preview_text = crate::model::truncate_preview(&text).to_owned();
     let data = &mut item.formats[0].data;
     data.clear();
     data.try_reserve_exact(units * 2)
@@ -286,6 +300,7 @@ fn apply_owned(
                     text.to_lowercase()
                 } else {
                     let mut out = Output(String::new(), limit);
+                    out.reserve_hint(text.len());
                     if *step == Uppercase {
                         text.chars()
                             .flat_map(char::to_uppercase)

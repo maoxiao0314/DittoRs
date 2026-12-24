@@ -71,13 +71,28 @@ fn metadata(db: &Connection, id: i64) -> Result<ClipItem> {
 pub(crate) fn keys(db: &Connection, generation: u64, ids: &[i64]) -> Result<Vec<ReplayKey>> {
     let mut result = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(256) {
-        let params = vec!["?"; chunk.len()].join(",");
-        let mut stmt = db.prepare_cached(&format!(
-            "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
+        let mut cached;
+        let mut adhoc;
+        let stmt = if chunk.len() == 1 {
+            cached = db.prepare_cached(
+                "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
+                        f.format_name,f.win_format_id,f.priority,f.raw_size,f.blob_hash
+                 FROM clips c LEFT JOIN clip_formats f ON f.clip_id=c.id
+                 WHERE c.id=? ORDER BY c.id,f.priority DESC,f.id",
+            )?;
+            &mut *cached
+        } else {
+            let params = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            adhoc = db.prepare(&format!(
+                "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
                         f.format_name,f.win_format_id,f.priority,f.raw_size,f.blob_hash
                  FROM clips c LEFT JOIN clip_formats f ON f.clip_id=c.id
                  WHERE c.id IN ({params}) ORDER BY c.id,f.priority DESC,f.id"
-        ))?;
+            ))?;
+            &mut adhoc
+        };
         let mut rows = stmt.query(params_from_iter(chunk))?;
         let mut map = HashMap::with_capacity(chunk.len());
         let mut current = None;
@@ -135,13 +150,9 @@ impl Reader {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<ReplayKey>> {
-        if self.db.is_autocommit() {
-            let tx = self.db.unchecked_transaction()?;
-            let keys = self.replay_in(query, scope, offset, limit)?;
-            tx.commit()?;
-            return Ok(keys);
-        }
-        self.keys(&self.ids_in(query, scope, offset, limit)?)
+        crate::in_read_tx(&self.db, || {
+            self.keys(&self.ids_in(query, scope, offset, limit)?)
+        })
     }
 
     pub fn key(&self, id: i64) -> Result<ReplayKey> {
@@ -230,47 +241,75 @@ fn parts(
         }
         return Ok(vec![Part::Inline(format)]);
     }
-    // Ignore even malformed metadata on representations not requested by a plain paste.
+    // Single SQL fetch per clip; apply preferred-format selection in Rust so
+    // malformed metadata on unselected formats is still ignored.
     let mut stmt = db.prepare_cached(
         "SELECT f.format_name,f.win_format_id,f.priority,f.blob_hash,f.raw_size,b.compression
          FROM clip_formats f LEFT JOIN blobs b ON b.hash=f.blob_hash
             AND f.raw_size=b.raw_size AND typeof(b.stored_size)='integer' AND b.stored_size>=0
-         WHERE f.clip_id=?1 AND (?2 IS NULL OR f.format_name=?2 COLLATE NOCASE)
+         WHERE f.clip_id=?1
          ORDER BY f.priority DESC, f.id",
     )?;
-    let mut selected = Vec::new();
-    for name in preferred.iter().copied().map(Some).chain([None]) {
-        if name.is_none() && !preferred.is_empty() {
-            break;
+    struct RawPart {
+        name: Option<String>,
+        win_format_id: rusqlite::Result<Option<u32>>,
+        priority: rusqlite::Result<i32>,
+        hash: Option<String>,
+        size: rusqlite::Result<i64>,
+        codec: Option<String>,
+    }
+    let mut rows = stmt.query([id])?;
+    let mut raw_rows = Vec::new();
+    while let Some(row) = rows.next()? {
+        let str_col = |col| match row.get_ref(col) {
+            Ok(ValueRef::Text(b)) => std::str::from_utf8(b).ok().map(str::to_owned),
+            _ => None,
+        };
+        raw_rows.push(RawPart {
+            name: str_col(0),
+            win_format_id: row.get(1),
+            priority: row.get(2),
+            hash: str_col(3),
+            size: row.get(4),
+            codec: str_col(5),
+        });
+    }
+    let to_part = |raw: RawPart, budget: &mut Option<&mut Budget>| -> Result<Part> {
+        let name = raw.name.ok_or(StoreError::InvalidBlob)?;
+        let hash = raw.hash.ok_or(StoreError::InvalidBlob)?;
+        let codec = raw.codec.ok_or(StoreError::InvalidBlob)?;
+        let size = raw.size?;
+        if let Some(budget) = budget.as_deref_mut() {
+            budget.describe(name.len() + hash.len() + codec.len())?;
+            budget.charge(
+                usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?,
+                0,
+            )?;
         }
-        let mut rows = stmt.query(params![id, name])?;
-        while let Some(row) = rows.next()? {
-            let size: i64 = row.get(4)?;
-            if let Some(budget) = &mut budget {
-                for col in [0, 3, 5] {
-                    let ValueRef::Text(text) = row.get_ref(col)? else {
-                        return Err(StoreError::InvalidBlob);
-                    };
-                    budget.describe(text.len())?;
-                }
-                budget.charge(
-                    usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?,
-                    0,
-                )?;
-            }
-            let format = ClipFormat {
-                name: row.get(0)?,
-                win_format_id: row.get(1)?,
-                priority: row.get(2)?,
-                data: Vec::new(),
-            };
-            selected.push(Part::Blob(format, row.get(3)?, size, row.get(5)?));
-            if name.is_some() {
-                return Ok(selected);
-            }
+        let format = ClipFormat {
+            name,
+            win_format_id: raw.win_format_id?,
+            priority: raw.priority?,
+            data: Vec::new(),
+        };
+        Ok(Part::Blob(format, hash, size, codec))
+    };
+    if preferred.is_empty() {
+        return raw_rows
+            .into_iter()
+            .map(|r| to_part(r, &mut budget))
+            .collect();
+    }
+    for &wanted in preferred {
+        if let Some(pos) = raw_rows.iter().position(|r| {
+            r.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        }) {
+            return Ok(vec![to_part(raw_rows.remove(pos), &mut budget)?]);
         }
     }
-    Ok(selected)
+    Ok(Vec::new())
 }
 
 fn materialize(root: &Path, parts: Vec<Part>) -> Result<Vec<ClipFormat>> {
@@ -348,6 +387,12 @@ pub(super) fn formats(
     materialize(root, parts(db, id, preferred, None)?)
 }
 
+pub(super) fn load_in(db: &Connection, root: &Path, id: i64, mode: ReplayMode) -> Result<ClipItem> {
+    let (mut item, parts) = plan(db, id, mode, None)?;
+    item.formats = materialize(root, parts)?;
+    Ok(item)
+}
+
 impl Store {
     pub fn latest_key(&self) -> Result<Option<ReplayKey>> {
         let tx = self.db.unchecked_transaction()?;
@@ -380,15 +425,7 @@ impl Store {
     pub(super) fn load_mode(&self, id: i64, mode: ReplayMode) -> Result<ClipItem> {
         let root = self.dir.join("blobs");
         let _lease = blob::snapshot(&root)?;
-        let tx = self
-            .db
-            .is_autocommit()
-            .then(|| self.db.unchecked_transaction())
-            .transpose()?;
-        let (mut item, parts) = plan(&self.db, id, mode, None)?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
+        let (mut item, parts) = crate::in_read_tx(&self.db, || plan(&self.db, id, mode, None))?;
         item.formats = materialize(&root, parts)?;
         Ok(item)
     }

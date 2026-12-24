@@ -41,13 +41,20 @@ impl ImportPreparation {
             }
             let marker = entry.path().join("owner");
             let mut signature = [0; MARKER.len()];
-            if fs::symlink_metadata(&marker)
+            let stale = fs::symlink_metadata(&marker)
                 .is_ok_and(|m| m.is_file() && m.len() == MARKER.len() as u64)
-                && let Ok(mut file) = File::options().read(true).write(true).open(marker)
-                && file.try_lock().is_ok()
-                && file.read_exact(&mut signature).is_ok()
-                && signature == MARKER
-            {
+                && File::options()
+                    .read(true)
+                    .write(true)
+                    .open(&marker)
+                    .ok()
+                    .is_some_and(|mut file| {
+                        file.try_lock().is_ok()
+                            && file.read_exact(&mut signature).is_ok()
+                            && signature == MARKER
+                    });
+            // Drop the lock handle before removing the directory so Windows can delete it cleanly.
+            if stale {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -93,46 +100,45 @@ impl ImportPreparation {
         if ids.is_empty() {
             return Ok(Default::default());
         }
-        let args = std::iter::repeat_n("?", ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "WITH page AS MATERIALIZED (
-               SELECT source,original_id,clip_id FROM import_map
-               WHERE source=(SELECT id FROM import_sources WHERE name=?)
-                 AND original_id IN ({args})
-             ), objects AS (
-               SELECT p.original_id,f.blob_hash FROM page p LEFT JOIN clip_formats f USING(clip_id)
-               UNION ALL
-               SELECT p.original_id,f.blob_hash FROM page p JOIN import_fields f USING(source,original_id)
-             )
-             SELECT o.original_id,o.blob_hash,b.compression,b.stored_size FROM objects o
-             LEFT JOIN blobs b ON b.hash=o.blob_hash");
-        let mut stmt = self.db.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(
-            std::iter::once(&self.source as &dyn rusqlite::ToSql)
-                .chain(ids.iter().map(|id| id as &dyn rusqlite::ToSql)),
-        ))?;
         let mut existing = HashSet::new();
         let mut missing = HashSet::new();
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            existing.insert(id);
-            if let Some(hash) = row.get::<_, Option<String>>(1)? {
-                let hash = blake3::Hash::from_hex(hash).map_err(|_| StoreError::InvalidBlob)?;
-                let codec: String = row.get(2)?;
-                let stored: i64 = row.get(3)?;
-                if !fs::symlink_metadata(blob::path(&self.blobs, &hash, &codec))
-                    .is_ok_and(|m| m.is_file() && m.len() == stored as u64)
-                {
-                    missing.insert(id);
+        for chunk in ids.chunks(256) {
+            let args = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "WITH page AS MATERIALIZED (
+                   SELECT source,original_id,clip_id FROM import_map
+                   WHERE source=(SELECT id FROM import_sources WHERE name=?)
+                     AND original_id IN ({args})
+                 ), objects AS (
+                   SELECT p.original_id,f.blob_hash FROM page p LEFT JOIN clip_formats f USING(clip_id)
+                   UNION ALL
+                   SELECT p.original_id,f.blob_hash FROM page p JOIN import_fields f USING(source,original_id)
+                 )
+                 SELECT o.original_id,o.blob_hash,b.compression,b.stored_size FROM objects o
+                 LEFT JOIN blobs b ON b.hash=o.blob_hash"
+            );
+            let mut stmt = self.db.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(
+                std::iter::once(&self.source as &dyn rusqlite::ToSql)
+                    .chain(chunk.iter().map(|id| id as &dyn rusqlite::ToSql)),
+            ))?;
+            while let Some(row) = rows.next()? {
+                let id = row.get(0)?;
+                existing.insert(id);
+                if let Some(hash) = row.get::<_, Option<String>>(1)? {
+                    let hash = blob::parse_hash(&hash)?;
+                    let codec: String = row.get(2)?;
+                    let stored: i64 = row.get(3)?;
+                    if !blob::has_file(&self.blobs, &hash, &codec, stored) {
+                        missing.insert(id);
+                    }
                 }
             }
         }
         // Each page probes a different set of mappings. Release their SQLite
         // pages before the next batch instead of retaining the whole scan.
-        drop(rows);
-        drop(stmt);
         self.db.release_memory()?;
         existing.retain(|id| !missing.contains(id));
         Ok((existing, missing))
@@ -158,14 +164,11 @@ impl ImportBatch<'_> {
         let mut rows = stmt.query(params![self.source, id])?;
         let mut files = Vec::new();
         while let Some(r) = rows.next()? {
-            let hash = blake3::Hash::from_hex(r.get::<_, String>(0)?)
-                .map_err(|_| StoreError::InvalidBlob)?;
+            let hash = blob::parse_hash(&r.get::<_, String>(0)?)?;
             let codec: String = r.get(1)?;
             let raw = usize::try_from(r.get::<_, i64>(2)?).map_err(|_| StoreError::InvalidBlob)?;
             let stored: i64 = r.get(3)?;
-            if !fs::symlink_metadata(blob::path(&self.root, &hash, &codec))
-                .is_ok_and(|m| m.is_file() && m.len() == stored as u64)
-            {
+            if !blob::has_file(&self.root, &hash, &codec, stored) {
                 files.push((hash, raw));
             }
         }

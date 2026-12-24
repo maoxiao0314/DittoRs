@@ -2,48 +2,114 @@ use crate::model::{ClipItem, FormatKind, PREVIEW_CHARS};
 
 pub const PLAIN_TEXT: [&str; 3] = ["CF_UNICODETEXT", "CF_TEXT", "CF_OEMTEXT"];
 
-fn classify(name: &str) -> (FormatKind, Option<u32>) {
+pub fn classify_name(name: &str) -> (FormatKind, Option<u32>) {
     use FormatKind::*;
 
-    match name {
-        "CF_TEXT" => (Text, Some(1)),
-        "CF_BITMAP" => (Image, Some(2)),
-        "CF_METAFILEPICT" => (Image, Some(3)),
-        "CF_SYLK" => (Custom, Some(4)),
-        "CF_DIF" => (Custom, Some(5)),
-        "CF_TIFF" => (Image, Some(6)),
-        "CF_OEMTEXT" => (Text, Some(7)),
-        "CF_DIB" => (Image, Some(8)),
-        "CF_PALETTE" => (Custom, Some(9)),
-        "CF_PENDATA" => (Custom, Some(10)),
-        "CF_RIFF" => (Custom, Some(11)),
-        "CF_WAVE" => (Custom, Some(12)),
-        "CF_UNICODETEXT" => (Text, Some(13)),
-        "CF_ENHMETAFILE" => (Image, Some(14)),
-        "CF_HDROP" => (Files, Some(15)),
-        "CF_LOCALE" => (Custom, Some(16)),
-        "CF_DIBV5" => (Image, Some(17)),
-        "CF_OWNERDISPLAY" => (Custom, Some(0x80)),
-        "CF_DSPTEXT" => (Text, Some(0x81)),
-        "CF_DSPBITMAP" => (Image, Some(0x82)),
-        "CF_DSPMETAFILEPICT" => (Image, Some(0x83)),
-        "CF_DSPENHMETAFILE" => (Image, Some(0x8e)),
-        "PNG" | "IMAGE/PNG" | "JPEG" | "IMAGE/JPEG" | "GIF" | "IMAGE/GIF" | "WEBP"
-        | "IMAGE/WEBP" | "BMP" | "IMAGE/BMP" => (Image, None),
-        "HTML FORMAT" | "TEXT/HTML" => (Html, None),
-        "RICH TEXT FORMAT" | "TEXT/RTF" => (Rtf, None),
+    let mut buf = [0u8; 24];
+    let Some(slot) = buf.get_mut(..name.len()) else {
+        return (Custom, None);
+    };
+    slot.copy_from_slice(name.as_bytes());
+    slot.make_ascii_uppercase();
+    match &*slot {
+        b"CF_TEXT" => (Text, Some(1)),
+        b"CF_BITMAP" => (Image, Some(2)),
+        b"CF_METAFILEPICT" => (Image, Some(3)),
+        b"CF_SYLK" => (Custom, Some(4)),
+        b"CF_DIF" => (Custom, Some(5)),
+        b"CF_TIFF" => (Image, Some(6)),
+        b"CF_OEMTEXT" => (Text, Some(7)),
+        b"CF_DIB" => (Image, Some(8)),
+        b"CF_PALETTE" => (Custom, Some(9)),
+        b"CF_PENDATA" => (Custom, Some(10)),
+        b"CF_RIFF" => (Custom, Some(11)),
+        b"CF_WAVE" => (Custom, Some(12)),
+        b"CF_UNICODETEXT" => (Text, Some(13)),
+        b"CF_ENHMETAFILE" => (Image, Some(14)),
+        b"CF_HDROP" => (Files, Some(15)),
+        b"CF_LOCALE" => (Custom, Some(16)),
+        b"CF_DIBV5" => (Image, Some(17)),
+        b"CF_OWNERDISPLAY" => (Custom, Some(0x80)),
+        b"CF_DSPTEXT" => (Text, Some(0x81)),
+        b"CF_DSPBITMAP" => (Image, Some(0x82)),
+        b"CF_DSPMETAFILEPICT" => (Image, Some(0x83)),
+        b"CF_DSPENHMETAFILE" => (Image, Some(0x8e)),
+        b"PNG" | b"IMAGE/PNG" | b"JPEG" | b"IMAGE/JPEG" | b"GIF" | b"IMAGE/GIF" | b"WEBP"
+        | b"IMAGE/WEBP" | b"BMP" | b"IMAGE/BMP" => (Image, None),
+        b"HTML FORMAT" | b"TEXT/HTML" => (Html, None),
+        b"RICH TEXT FORMAT" | b"TEXT/RTF" => (Rtf, None),
         _ => (Custom, None),
     }
 }
 
+pub fn is_dib(name: &str) -> Option<bool> {
+    if name.eq_ignore_ascii_case("CF_DIB") || name.eq_ignore_ascii_case("CF_DIBV5") {
+        Some(true)
+    } else if matches!(classify_name(name), (FormatKind::Image, None)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub fn image_order(name: &str) -> u8 {
+    if name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png") {
+        0
+    } else if name.eq_ignore_ascii_case("CF_DIBV5") {
+        1
+    } else if name.eq_ignore_ascii_case("CF_DIB") {
+        2
+    } else {
+        3
+    }
+}
+
+pub fn decode_text(name: &str, bytes: &[u8], max_chars: Option<usize>) -> String {
+    if name.eq_ignore_ascii_case("CF_UNICODETEXT") {
+        let iter = decoded_wide(bytes).take_while(|&c| c != '\0');
+        match max_chars {
+            Some(limit) => iter.take(limit).collect(),
+            None => iter.collect(),
+        }
+    } else {
+        let bounded = match max_chars {
+            Some(limit) => &bytes[..bytes.len().min(limit.saturating_mul(4))],
+            None => bytes,
+        };
+        let end = bounded
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(bounded.len());
+        let text = String::from_utf8_lossy(&bounded[..end]);
+        match max_chars {
+            Some(limit) => text.chars().take(limit).collect(),
+            None => text.into_owned(),
+        }
+    }
+}
+
+pub fn encode_dropfiles<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
+    let estimated: usize = paths.iter().map(|p| p.as_ref().len() * 2 + 2).sum();
+    let mut data = Vec::with_capacity(22 + estimated);
+    data.resize(20, 0);
+    data[0] = 20;
+    data[16] = 1;
+    for path in paths {
+        for unit in path.as_ref().encode_utf16().chain([0]) {
+            data.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    data.extend_from_slice(&[0, 0]);
+    data
+}
+
 pub fn standard_id(name: &str) -> Option<u32> {
-    classify(&name.to_ascii_uppercase()).1
+    classify_name(name).1
 }
 
 pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
     use FormatKind::*;
-    let name = name.to_ascii_uppercase();
-    let (kind, id) = classify(&name);
+    let (kind, id) = classify_name(name);
     let priority = |kind| match kind {
         Custom => 0,
         Text => 1,
@@ -63,7 +129,7 @@ pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
             }
         }
         Image if item.image_width.is_none() => {
-            if let Some((width, height)) = dimensions(&name, prefix) {
+            if let Some((width, height)) = dimensions(name, prefix) {
                 item.image_width = Some(width);
                 item.image_height = Some(height);
             }
@@ -172,25 +238,37 @@ fn parse_paths(chars: impl Iterator<Item = Option<char>>, canonical: bool) -> Op
 
 fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
     let (unicode, names) = drop_list(bytes)?;
-    let list = if !unicode {
-        String::from_utf8_lossy(names)
+    let mut paths = Vec::new();
+    let mut current = String::new();
+    let mut saw_terminator = false;
+    if unicode {
+        for ch in decoded_wide(names) {
+            if ch == '\0' {
+                saw_terminator = true;
+                if current.is_empty() {
+                    break;
+                }
+                paths.push(std::mem::take(&mut current));
+            } else {
+                current.push(ch);
+            }
+        }
     } else {
-        decoded_wide(names).collect::<String>().into()
-    };
-    // A bounded prefix can end in the middle of a path.
-    let (complete, _) = list.rsplit_once('\0')?;
-    Some(
-        complete
-            .split('\0')
-            .take_while(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    )
+        let end = names.iter().rposition(|&b| b == 0)?;
+        saw_terminator = true;
+        for part in names[..end].split(|&b| b == 0) {
+            if part.is_empty() {
+                break;
+            }
+            paths.push(String::from_utf8_lossy(part).into_owned());
+        }
+    }
+    saw_terminator.then_some(paths)
 }
 
 fn dimensions(name: &str, bytes: &[u8]) -> Option<(u32, u32)> {
-    let (width, height) = match name {
-        "CF_DIB" | "CF_DIBV5" => {
+    let (width, height) =
+        if name.eq_ignore_ascii_case("CF_DIB") || name.eq_ignore_ascii_case("CF_DIBV5") {
             let size = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
             let header = bytes.get(..size)?;
             match size {
@@ -204,13 +282,16 @@ fn dimensions(name: &str, bytes: &[u8]) -> Option<(u32, u32)> {
                 ),
                 _ => return None,
             }
-        }
-        "PNG" | "IMAGE/PNG" if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") => (
-            u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
-            u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
-        ),
-        _ => return None,
-    };
+        } else if (name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png"))
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        {
+            (
+                u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+                u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+            )
+        } else {
+            return None;
+        };
     let valid = 1..=i32::MAX as u32;
     (valid.contains(&width) && valid.contains(&height)).then_some((width, height))
 }

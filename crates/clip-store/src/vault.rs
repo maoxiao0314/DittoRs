@@ -93,7 +93,7 @@ fn envelope_cipher(
     Ok(Cipher::new((&*key).into()))
 }
 
-fn unwrap_recipient(db: &Connection, master: &Cipher) -> Result<Zeroizing<[u8; 32]>> {
+fn unwrap_recipient(db: &Connection, master: &Cipher) -> Result<(Zeroizing<[u8; 32]>, [u8; 32])> {
     let (public, nonce, wrapped): ([u8; 32], [u8; 24], Vec<u8>) = db.query_row(
         "SELECT public, nonce, wrapped FROM recipient WHERE id=1",
         [],
@@ -115,7 +115,7 @@ fn unwrap_recipient(db: &Connection, master: &Cipher) -> Result<Zeroizing<[u8; 3
     if public_key(&key) != public {
         return Err(VaultError::InvalidRecipient);
     }
-    Ok(key)
+    Ok((key, public))
 }
 
 // An older vault can acquire a write-only public key only after successful authentication.
@@ -148,36 +148,58 @@ fn install_recipient(db: &Connection, master: &Cipher) -> Result<()> {
     Ok(())
 }
 
-struct Session {
-    cipher: Arc<Mutex<Option<Cipher>>>,
+struct SessionState {
+    cipher: Option<Cipher>,
     deadline: Instant,
+}
+
+struct Session {
+    state: Arc<Mutex<SessionState>>,
     refresh: mpsc::Sender<Instant>,
 }
 
 impl Session {
     fn start(cipher: Cipher, ttl: Duration) -> Result<Self> {
         let mut deadline = Self::expiry(ttl)?;
-        let cipher = Arc::new(Mutex::new(Some(cipher)));
-        let weak = Arc::downgrade(&cipher);
+        let state = Arc::new(Mutex::new(SessionState {
+            cipher: Some(cipher),
+            deadline,
+        }));
+        let weak = Arc::downgrade(&state);
         let (refresh, rx) = mpsc::channel();
         thread::Builder::new()
             .name("vault-expiry".into())
             .spawn(move || {
-                while let Ok(next) =
-                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                {
-                    deadline = next;
+                loop {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    match rx.recv_timeout(wait) {
+                        Ok(next) => deadline = next,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let Some(shared) = weak.upgrade() else {
+                                break;
+                            };
+                            let mut guard = shared
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            // Re-check under the lock so a concurrent touch() cannot lose its key.
+                            if Instant::now() < guard.deadline {
+                                deadline = guard.deadline;
+                                continue;
+                            }
+                            guard.cipher = None;
+                            break;
+                        }
+                    }
                 }
-                if let Some(key) = weak.upgrade() {
-                    *key.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                if let Some(shared) = weak.upgrade() {
+                    shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .cipher = None;
                 }
             })?;
-        Ok(Self {
-            cipher,
-            deadline,
-            refresh,
-        })
+        Ok(Self { state, refresh })
     }
 
     fn expiry(ttl: Duration) -> Result<Instant> {
@@ -187,12 +209,33 @@ impl Session {
             .ok_or(VaultError::InvalidInput)
     }
 
-    fn access<T>(&self, action: impl FnOnce(&Cipher) -> Result<T>) -> Result<T> {
-        let mut guard = self.cipher.lock().map_err(|_| VaultError::Locked)?;
-        if Instant::now() >= self.deadline {
-            *guard = None;
+    fn deadline(&self) -> Option<Instant> {
+        let guard = self.state.lock().ok()?;
+        Some(guard.deadline)
+    }
+
+    fn touch(&self, ttl: Duration) -> Result<()> {
+        let deadline = Self::expiry(ttl)?;
+        let mut guard = self.state.lock().map_err(|_| VaultError::Locked)?;
+        if Instant::now() >= guard.deadline {
+            guard.cipher = None;
         }
-        action(guard.as_ref().ok_or(VaultError::Locked)?)
+        if guard.cipher.is_none() {
+            return Err(VaultError::Locked);
+        }
+        guard.deadline = deadline;
+        self.refresh
+            .send(deadline)
+            .map_err(|_| VaultError::Locked)?;
+        Ok(())
+    }
+
+    fn access<T>(&self, action: impl FnOnce(&Cipher) -> Result<T>) -> Result<T> {
+        let mut guard = self.state.lock().map_err(|_| VaultError::Locked)?;
+        if Instant::now() >= guard.deadline {
+            guard.cipher = None;
+        }
+        action(guard.cipher.as_ref().ok_or(VaultError::Locked)?)
     }
 }
 
@@ -247,6 +290,11 @@ impl Vault {
     pub fn open(dir: &Path) -> Result<Self> {
         let db =
             Connection::open_with_flags(dir.join("vault.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;",
+        )?;
         Ok(Self { db, session: None })
     }
 
@@ -277,21 +325,13 @@ impl Vault {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.session.as_ref().map(|session| session.deadline)
+        self.session.as_ref().and_then(Session::deadline)
     }
 
     /// Extend an active session only in response to user activity, never passive capture.
     pub fn touch(&mut self, ttl: Duration) -> Result<()> {
-        let session = self.session.as_mut().ok_or(VaultError::Locked)?;
-        let deadline = Session::expiry(ttl)?;
-        session.access(|_| {
-            session
-                .refresh
-                .send(deadline)
-                .map_err(|_| VaultError::Locked)
-        })?;
-        session.deadline = deadline;
-        Ok(())
+        let session = self.session.as_ref().ok_or(VaultError::Locked)?;
+        session.touch(ttl)
     }
 
     pub fn ids(&self) -> Result<Vec<i64>> {
@@ -359,23 +399,22 @@ impl Vault {
     /// The plaintext buffer is wiped when the callback returns or unwinds.
     pub fn with_entry<T>(&self, id: i64, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let session = self.session.as_ref().ok_or(VaultError::Locked)?;
-        session.access(|_| Ok(()))?;
-        let (nonce, ciphertext, sender) = self.db.query_row(
-            "SELECT nonce, ciphertext, sender FROM entries WHERE id = ?",
-            [id],
-            |r| {
-                Ok((
-                    r.get::<_, [u8; 24]>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, Option<[u8; 32]>>(2)?,
-                ))
-            },
-        )?;
         let plaintext = session.access(|master| {
+            let (nonce, ciphertext, sender) = self.db.query_row(
+                "SELECT nonce, ciphertext, sender FROM entries WHERE id = ?",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, [u8; 24]>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Option<[u8; 32]>>(2)?,
+                    ))
+                },
+            )?;
             let envelope;
             let cipher = if let Some(sender) = sender {
-                let private = unwrap_recipient(&self.db, master)?;
-                envelope = envelope_cipher(&private, &sender, &public_key(&private), &sender)?;
+                let (private, public) = unwrap_recipient(&self.db, master)?;
+                envelope = envelope_cipher(&private, &sender, &public, &sender)?;
                 &envelope
             } else {
                 master
@@ -572,9 +611,9 @@ mod tests {
     fn idle_timer_destroys_key_without_a_read() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut vault = Vault::create(dir.path(), b"test", Duration::from_millis(20))?;
-        let key = &vault.session.as_ref().unwrap().cipher;
+        let state = &vault.session.as_ref().unwrap().state;
         let limit = Instant::now() + Duration::from_secs(3);
-        while key.lock().unwrap().is_some() {
+        while state.lock().unwrap().cipher.is_some() {
             assert!(Instant::now() < limit);
             thread::sleep(Duration::from_millis(5));
         }

@@ -234,12 +234,17 @@ impl<F: Fn(Update)> Worker<F> {
     }
 
     fn handle(&mut self, command: Command) -> Result<(), VaultError> {
-        if let Command::Copy(generation, _)
-        | Command::Reveal(generation, _)
-        | Command::Unlock(generation, _) = &command
-            && (*generation != self.generation || self.revoked.load(Ordering::Acquire))
-        {
-            return Err(VaultError::Locked);
+        match &command {
+            Command::Copy(generation, _) | Command::Reveal(generation, _)
+                if *generation != self.generation || self.revoked.load(Ordering::Acquire) =>
+            {
+                return Err(VaultError::Locked);
+            }
+            // Explicit Unlock must still succeed after a client revoked its copy permit.
+            Command::Unlock(generation, _) if *generation != self.generation => {
+                return Err(VaultError::Locked);
+            }
+            _ => {}
         }
         let mut revealed = None;
         match command {
@@ -281,7 +286,7 @@ impl<F: Fn(Update)> Worker<F> {
             }
             Command::List => {}
             Command::Unlock(_, password) => {
-                if self.remaining().is_some() {
+                if self.remaining().is_some() || self.revoked.load(Ordering::Acquire) {
                     self.lock();
                 }
                 if let Some(vault) = &mut self.vault {
@@ -296,6 +301,7 @@ impl<F: Fn(Update)> Worker<F> {
                     && let Some(vault) = &mut self.vault
                 {
                     vault.touch(self.timeout)?;
+                } else {
                     return Ok(());
                 }
             }
@@ -421,9 +427,17 @@ mod tests {
         let Update::Copy(pending, _) = next(&events) else {
             panic!("missing copy")
         };
+        let _ = state(&events);
         assert!(pending.valid());
         new.permit.revoke();
         assert!(!pending.valid());
+        // Revoking a copy permit must not permanently wedge explicit Unlock.
+        assert!(
+            tx.send(Command::Unlock(1, Zeroizing::new("passphrase".into())))
+                .is_ok()
+        );
+        let unlocked = state(&events);
+        assert!(unlocked.unlocked && unlocked.permit.valid());
         Ok(())
     }
 

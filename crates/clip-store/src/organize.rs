@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use clip_core::model::ClipLabel;
-use rusqlite::{Connection, TransactionBehavior, functions::FunctionFlags, params};
+use rusqlite::{
+    Connection, TransactionBehavior, functions::FunctionFlags, params, params_from_iter,
+};
 
 use crate::{Result, Store, StoreError, i18n};
 
@@ -52,18 +54,40 @@ fn changed(rows: usize) -> Result<()> {
 
 impl Store {
     pub fn queue_labels(&self, ids: &[i64]) -> Result<Vec<(i64, ClipLabel)>> {
-        let mut query = self.db.prepare_cached(
-            "SELECT substr(coalesce(nullif(preview_text, ''),nullif(file_paths,'')),1,120),primary_kind
-             FROM clips WHERE id=?",
-        )?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut map = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(256) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, substr(preview_text,1,120), substr(file_paths,1,120), primary_kind
+                 FROM clips WHERE id IN ({placeholders})"
+            );
+            let mut stmt = self.db.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(chunk))?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let preview: String = row.get(1)?;
+                let files: String = row.get(2)?;
+                let label = if !preview.trim().is_empty() {
+                    ClipLabel::Text(preview.replace(['\r', '\n'], " "))
+                } else if !files.trim().is_empty() {
+                    ClipLabel::Text(files.replace(['\r', '\n'], " "))
+                } else {
+                    ClipLabel::Kind(crate::kind(&row.get::<_, String>(3)?))
+                };
+                map.insert(id, label);
+            }
+        }
         ids.iter()
             .map(|&id| {
-                let label = query.query_row([id], |row| {
-                    Ok(match row.get::<_, Option<String>>(0)? {
-                        Some(text) => ClipLabel::Text(text.replace(['\r', '\n'], " ")),
-                        None => ClipLabel::Kind(crate::kind(&row.get::<_, String>(1)?)),
-                    })
-                })?;
+                let label = map
+                    .get(&id)
+                    .cloned()
+                    .ok_or(StoreError::Database(rusqlite::Error::QueryReturnedNoRows))?;
                 Ok((id, label))
             })
             .collect()
@@ -240,10 +264,19 @@ impl Store {
     }
 
     pub fn record_uses(&mut self, ids: &[i64], at_ms: i64) -> Result<()> {
+        if let &[id] = ids {
+            return changed(
+                self.db
+                    .prepare_cached(
+                        "UPDATE clips SET paste_count=paste_count+1,last_used_at_ms=? WHERE id=?",
+                    )?
+                    .execute([at_ms, id])?,
+            );
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(ids.len());
         let mut update = tx.prepare_cached(
             "UPDATE clips SET paste_count=paste_count+1,last_used_at_ms=? WHERE id=?",
         )?;

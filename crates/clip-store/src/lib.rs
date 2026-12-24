@@ -24,7 +24,9 @@ use std::{
 };
 
 use blob::StagedFormat;
-use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode, PREVIEW_CHARS};
+use clip_core::model::{
+    ClipFormat, ClipItem, FormatKind, GroupNode, PREVIEW_CHARS, truncate_preview,
+};
 use import::ImportBytes;
 use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, types::ValueRef};
@@ -81,13 +83,17 @@ pub struct Stats {
 }
 
 fn kind(name: &str) -> FormatKind {
-    match name {
-        "text" => FormatKind::Text,
-        "html" => FormatKind::Html,
-        "rtf" => FormatKind::Rtf,
-        "image" => FormatKind::Image,
-        "files" => FormatKind::Files,
-        _ => FormatKind::Custom,
+    FormatKind::parse(name)
+}
+
+pub(crate) fn in_read_tx<T>(db: &Connection, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    if db.is_autocommit() {
+        let tx = db.unchecked_transaction()?;
+        let out = read()?;
+        tx.commit()?;
+        Ok(out)
+    } else {
+        read()
     }
 }
 
@@ -106,6 +112,8 @@ impl Store {
         // Additive indexes also benefit existing v1 profiles without rewriting their history.
         db.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
+             CREATE INDEX IF NOT EXISTS idx_clips_prunable ON clips(created_at_ms,id)
+                 WHERE is_sticky=0 AND dont_auto_delete=0;
              CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
                  WHERE custom_hotkey IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_clips_kept ON clips(is_sticky,sticky_order,last_used_at_ms)
@@ -256,7 +264,7 @@ fn insert_row(
     bytes: usize,
     index_text: Option<String>,
 ) -> Result<i64> {
-    let preview: String = item.preview_text.chars().take(PREVIEW_CHARS).collect();
+    let preview = truncate_preview(&item.preview_text);
     let id = db
         .prepare_cached(
             "INSERT INTO clips(group_id, content_hash, primary_kind, preview_text, ocr_text,

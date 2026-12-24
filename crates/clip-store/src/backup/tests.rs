@@ -255,10 +255,7 @@ fn backup_snapshot_pins_cas_against_another_process_until_archive_finishes() -> 
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(store.reader()?.stats()?.clips, 1);
-    assert_eq!(
-        audit(destination.path(), &live, false, |_| Ok(()))?.blobs,
-        2
-    );
+    assert_eq!(audit(destination.path(), &live, false, None)?.blobs, 2);
     drop(lease);
     assert_eq!(store.gc()?, 1);
     Ok(())

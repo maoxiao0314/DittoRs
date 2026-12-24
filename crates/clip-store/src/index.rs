@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use clip_core::{
-    formats::{PLAIN_TEXT, decoded_wide},
-    model::{ClipItem, INDEX_CHARS, PREVIEW_CHARS},
+    formats::{PLAIN_TEXT, decode_text},
+    model::{ClipItem, INDEX_CHARS, PREVIEW_CHARS, truncate_preview},
     policy::detect_sensitive,
 };
 use rusqlite::{Connection, params};
@@ -10,19 +10,7 @@ use rusqlite::{Connection, params};
 use crate::{Result, blob};
 
 fn body(name: &str, bytes: &[u8]) -> String {
-    if name.eq_ignore_ascii_case("CF_UNICODETEXT") {
-        decoded_wide(bytes)
-            .take_while(|&c| c != '\0')
-            .take(INDEX_CHARS)
-            .collect()
-    } else {
-        let bytes = &bytes[..bytes.len().min(4 * INDEX_CHARS)];
-        let bytes = bytes.split(|&b| b == 0).next().unwrap_or_default();
-        String::from_utf8_lossy(bytes)
-            .chars()
-            .take(INDEX_CHARS)
-            .collect()
-    }
+    decode_text(name, bytes, Some(INDEX_CHARS))
 }
 
 fn searchable(mut text: String, preview: &str) -> Option<String> {
@@ -31,10 +19,7 @@ fn searchable(mut text: String, preview: &str) -> Option<String> {
     }
     // Match the exact summary kept by insert_row. Ditto titles can differ from
     // even very short bodies, or start with the entire body and continue.
-    let visible = preview
-        .char_indices()
-        .nth(PREVIEW_CHARS)
-        .map_or(preview, |(i, _)| &preview[..i]);
+    let visible = truncate_preview(preview);
     if visible.contains(&text) {
         return None;
     }
@@ -157,9 +142,10 @@ fn backfill(db: &Connection, root: &Path) -> Result<()> {
         let indexed = if let Some(name) = row.get::<_, Option<String>>(2)? {
             // A damaged object must not expose its title or prevent access to
             // unrelated clips. Doctor still checks the original reference.
-            if row.get::<_, Option<String>>(4)?.as_deref() == Some("zstd")
+            if let Some(codec) = row.get::<_, Option<String>>(4)?
+                && matches!(codec.as_str(), "zstd" | "raw")
                 && let Ok(hash) = blake3::Hash::from_hex(row.get::<_, String>(3)?)
-                && let Ok(bytes) = blob::text_prefix(&blob::path(root, &hash, "zstd"))
+                && let Ok(bytes) = blob::text_prefix(&blob::path(root, &hash, &codec), &codec)
             {
                 searchable(body(&name, &bytes), &preview)
             } else {

@@ -1,10 +1,11 @@
-use std::{borrow::Cow, time::Instant};
+use std::time::Instant;
 
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    model::ClipItem,
+    formats::classify_name,
+    model::{ClipItem, FormatKind},
     policy::{MIN_SENSITIVE_UNITS, detect_sensitive},
 };
 
@@ -82,18 +83,22 @@ fn sensitive_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> {
         .split(|b| *b == 0)
         .filter(|s| s.len() >= MIN_SENSITIVE_UNITS)
     {
-        match String::from_utf8_lossy(segment) {
-            Cow::Borrowed(text) => {
-                if detect_sensitive(text).is_some() {
-                    return Some(Zeroizing::new(text.to_owned()));
-                }
+        if let Ok(text) = std::str::from_utf8(segment) {
+            if detect_sensitive(text).is_some() {
+                return Some(Zeroizing::new(text.to_owned()));
             }
-            Cow::Owned(text) => {
-                let text = Zeroizing::new(text);
-                if detect_sensitive(&text).is_some() {
-                    return Some(text);
-                }
+            continue;
+        }
+        // Pre-allocate once so invalid UTF-8 decoding never frees unzeroized heap chunks.
+        let mut text = Zeroizing::new(String::with_capacity(segment.len().saturating_mul(3)));
+        for chunk in segment.utf8_chunks() {
+            text.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                text.push(char::REPLACEMENT_CHARACTER);
             }
+        }
+        if detect_sensitive(&text).is_some() {
+            return Some(text);
         }
     }
     None
@@ -142,15 +147,21 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
         }
     }
     for format in &item.formats {
+        if format.name.eq_ignore_ascii_case("CF_UNICODETEXT") {
+            continue;
+        }
         let (name, parameters) = format.name.split_once(';').unwrap_or((&format.name, ""));
         let name = name.trim();
-        if !name
+        let known_text = name
             .get(..5)
             .is_some_and(|p| p.eq_ignore_ascii_case("text/"))
-            && !BYTE_FORMATS
+            || BYTE_FORMATS
                 .iter()
-                .any(|kind| name.eq_ignore_ascii_case(kind))
-        {
+                .any(|kind| name.eq_ignore_ascii_case(kind));
+        // Also scan custom (non-standard, non-image, non-file) formats so user-allowed
+        // text-bearing formats (e.g. CSV, YAML, UniformResourceLocatorW) cannot bypass policy.
+        let custom_format = matches!(classify_name(name), (FormatKind::Custom, None));
+        if !known_text && !custom_format {
             continue;
         }
         // A charset label must never suppress scanning the original byte stream.
@@ -240,6 +251,19 @@ mod tests {
         let mut padded = ClipItem::text("public");
         padded.formats[0].data.extend([0; 31]);
         assert!(classify(Box::new(padded), SensitivePolicy::Skip).is_ok());
+
+        // User-allowed custom formats carrying credentials cannot bypass policy.
+        let mut custom = ClipItem::text("public");
+        custom.formats.push(ClipFormat {
+            name: "UniformResourceLocatorW".into(),
+            win_format_id: None,
+            data: b"https://user:secret@example.test".to_vec(),
+            priority: 0,
+        });
+        assert!(matches!(
+            classify(Box::new(custom), SensitivePolicy::Skip),
+            Err(None)
+        ));
     }
 
     #[test]

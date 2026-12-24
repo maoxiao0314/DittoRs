@@ -18,7 +18,19 @@ pub struct StagedFormat {
     pub(crate) hash: Hash,
     pub(crate) raw_size: usize,
     codec: &'static str,
+    text_prefix: Option<Vec<u8>>,
     path: TempPath,
+}
+
+pub(crate) fn parse_hash(hex: &str) -> Result<Hash> {
+    Hash::from_hex(hex).map_err(|_| StoreError::InvalidBlob)
+}
+
+pub(crate) fn has_file(root: &Path, hash: &Hash, codec: &str, stored: i64) -> bool {
+    u64::try_from(stored).is_ok_and(|expected| {
+        fs::symlink_metadata(path(root, hash, codec))
+            .is_ok_and(|m| m.is_file() && m.len() == expected)
+    })
 }
 
 pub(crate) fn content_hash(formats: &[StagedFormat]) -> Hash {
@@ -51,17 +63,48 @@ pub(crate) fn path(root: &Path, hash: &Hash, codec: &str) -> PathBuf {
 }
 
 // A Unicode scalar can occupy up to four bytes in either UTF-16 or UTF-8.
-pub(crate) fn text_prefix(path: &Path) -> io::Result<Vec<u8>> {
+const TEXT_PREFIX_BYTES: usize = 4 * clip_core::model::INDEX_CHARS;
+
+pub(crate) fn text_prefix(path: &Path, codec: &str) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
     let mut bytes = Vec::new();
-    zstd::stream::read::Decoder::new(File::open(path)?)?
-        .take((4 * clip_core::model::INDEX_CHARS) as u64)
-        .read_to_end(&mut bytes)?;
+    match codec {
+        "raw" => {
+            file.take(TEXT_PREFIX_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+        }
+        "zstd" => {
+            zstd::stream::read::Decoder::new(file)?
+                .take(TEXT_PREFIX_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported text codec",
+            ));
+        }
+    }
     Ok(bytes)
 }
 
+fn precompressed_image(name: &str) -> bool {
+    name.eq_ignore_ascii_case("PNG")
+        || name.eq_ignore_ascii_case("image/png")
+        || name.eq_ignore_ascii_case("JPEG")
+        || name.eq_ignore_ascii_case("image/jpeg")
+        || name.eq_ignore_ascii_case("WEBP")
+        || name.eq_ignore_ascii_case("image/webp")
+        || name.eq_ignore_ascii_case("GIF")
+        || name.eq_ignore_ascii_case("image/gif")
+}
+
 impl StagedFormat {
-    pub(crate) fn text_prefix(&self) -> io::Result<Vec<u8>> {
-        text_prefix(&self.path)
+    pub(crate) fn text_prefix(&self) -> io::Result<std::borrow::Cow<'_, [u8]>> {
+        if let Some(bytes) = &self.text_prefix {
+            return Ok(std::borrow::Cow::Borrowed(bytes));
+        }
+        text_prefix(&self.path, self.codec).map(std::borrow::Cow::Owned)
     }
 
     pub(crate) fn stage(
@@ -75,18 +118,27 @@ impl StagedFormat {
         let mut temp = NamedTempFile::new_in(root)?;
         let mut hash = blake3::Hasher::new();
         let mut codec = "zstd";
-        let png = name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png");
+        let image_raw = precompressed_image(&name);
         let dib = matches!(win_format_id, Some(8 | 17)) && raw_size <= dib::MAX_DIB_BYTES;
+        let capture_prefix = clip_core::formats::PLAIN_TEXT
+            .iter()
+            .any(|plain| name.eq_ignore_ascii_case(plain));
+        let mut prefix =
+            capture_prefix.then(|| Vec::with_capacity(raw_size.min(TEXT_PREFIX_BYTES)));
+
         if raw_size <= 64 * 1024 || dib {
             let mut raw = vec![0; raw_size];
             input.read_exact(&mut raw).map_err(StoreError::SourceRead)?;
             hash.update(&raw);
+            if let Some(buf) = &mut prefix {
+                buf.extend_from_slice(&raw[..raw.len().min(TEXT_PREFIX_BYTES)]);
+            }
             if dib && let Some(webp) = dib::encode(&raw) {
                 temp.write_all(&webp)?;
                 codec = "webp";
             } else {
                 let compressed = zstd::bulk::compress(&raw, 3)?;
-                if png && compressed.len() >= raw.len() {
+                if image_raw && compressed.len() >= raw.len() {
                     codec = "raw";
                     temp.write_all(&raw)?;
                 } else {
@@ -94,25 +146,61 @@ impl StagedFormat {
                 }
             }
         } else {
-            let mut encoder = zstd::stream::write::Encoder::new(&mut temp, 3)?;
             let mut buffer = [0; 64 * 1024];
             let mut remaining = raw_size;
-            while remaining > 0 {
-                let n = remaining.min(buffer.len());
-                input
-                    .read_exact(&mut buffer[..n])
-                    .map_err(StoreError::SourceRead)?;
-                hash.update(&buffer[..n]);
-                encoder.write_all(&buffer[..n])?;
-                remaining -= n;
+            // Probe compressibility on the first 64 KiB of pre-compressed images so
+            // screenshots stream directly as raw in one pass without decompressing a second temp file.
+            let mut raw_stream = false;
+            let first = remaining.min(buffer.len());
+            input
+                .read_exact(&mut buffer[..first])
+                .map_err(StoreError::SourceRead)?;
+            hash.update(&buffer[..first]);
+            if let Some(buf) = &mut prefix {
+                buf.extend_from_slice(&buffer[..first.min(TEXT_PREFIX_BYTES)]);
             }
-            encoder.finish()?;
-            if png && temp.as_file().metadata()?.len() >= raw_size as u64 {
-                // The source may be a streaming SQLite reader. Keep peak memory bounded.
-                let mut raw = NamedTempFile::new_in(root)?;
-                zstd::stream::copy_decode(temp.reopen()?, &mut raw)?;
-                temp = raw;
+            remaining -= first;
+            if image_raw && zstd::bulk::compress(&buffer[..first], 3)?.len() >= first {
+                raw_stream = true;
                 codec = "raw";
+                temp.write_all(&buffer[..first])?;
+            }
+            if raw_stream {
+                while remaining > 0 {
+                    let n = remaining.min(buffer.len());
+                    input
+                        .read_exact(&mut buffer[..n])
+                        .map_err(StoreError::SourceRead)?;
+                    hash.update(&buffer[..n]);
+                    temp.write_all(&buffer[..n])?;
+                    remaining -= n;
+                }
+            } else {
+                let mut encoder = zstd::stream::write::Encoder::new(&mut temp, 3)?;
+                encoder.write_all(&buffer[..first])?;
+                while remaining > 0 {
+                    let n = remaining.min(buffer.len());
+                    input
+                        .read_exact(&mut buffer[..n])
+                        .map_err(StoreError::SourceRead)?;
+                    hash.update(&buffer[..n]);
+                    if let Some(buf) = &mut prefix {
+                        let space = TEXT_PREFIX_BYTES.saturating_sub(buf.len());
+                        if space > 0 {
+                            buf.extend_from_slice(&buffer[..n.min(space)]);
+                        }
+                    }
+                    encoder.write_all(&buffer[..n])?;
+                    remaining -= n;
+                }
+                encoder.finish()?;
+                if image_raw && temp.as_file().metadata()?.len() >= raw_size as u64 {
+                    // The source may be a streaming SQLite reader. Keep peak memory bounded.
+                    let mut raw = NamedTempFile::new_in(root)?;
+                    zstd::stream::copy_decode(temp.reopen()?, &mut raw)?;
+                    temp = raw;
+                    codec = "raw";
+                }
             }
         }
         Ok(Self {
@@ -122,6 +210,7 @@ impl StagedFormat {
             hash: hash.finalize(),
             raw_size,
             codec,
+            text_prefix: prefix,
             path: temp.into_temp_path(),
         })
     }
@@ -198,6 +287,41 @@ fn decode(root: &Path, hash: &Hash, codec: &str, size: usize, mut out: impl Writ
     Ok(())
 }
 
+pub(crate) fn verify_reader(
+    input: impl Read,
+    codec: &str,
+    size: usize,
+    expected: &Hash,
+    stored: u64,
+) -> Result<()> {
+    let mut digest = blake3::Hasher::new();
+    match codec {
+        "webp" if stored <= dib::MAX_DIB_BYTES as u64 => {
+            let mut encoded = Vec::with_capacity(stored as usize);
+            input
+                .take(dib::MAX_DIB_BYTES as u64 + 1)
+                .read_to_end(&mut encoded)?;
+            digest.update(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?);
+        }
+        "raw" => {
+            if io::copy(&mut input.take(size as u64 + 1), &mut digest)? != size as u64 {
+                return Err(StoreError::InvalidBlob);
+            }
+        }
+        "zstd" => {
+            let mut decoder = zstd::stream::read::Decoder::new(input)?.take(size as u64 + 1);
+            if io::copy(&mut decoder, &mut digest)? != size as u64 {
+                return Err(StoreError::InvalidBlob);
+            }
+        }
+        _ => return Err(StoreError::InvalidBlob),
+    }
+    if digest.finalize() != *expected {
+        return Err(StoreError::InvalidBlob);
+    }
+    Ok(())
+}
+
 pub(crate) fn verify(
     root: &Path,
     hash: &Hash,
@@ -205,27 +329,47 @@ pub(crate) fn verify(
     size: usize,
     stored: i64,
 ) -> Result<()> {
-    let meta = fs::symlink_metadata(path(root, hash, codec))?;
-    if !meta.is_file() || meta.len() != stored as u64 {
+    if !has_file(root, hash, codec, stored) {
         return Err(StoreError::InvalidBlob);
     }
-    let mut digest = blake3::Hasher::new();
-    decode(root, hash, codec, size, &mut digest)?;
-    if digest.finalize() != *hash {
-        return Err(StoreError::InvalidBlob);
+    verify_reader(
+        File::open(path(root, hash, codec))?,
+        codec,
+        size,
+        hash,
+        stored as u64,
+    )
+}
+
+struct HashingVec {
+    data: Vec<u8>,
+    hasher: blake3::Hasher,
+}
+
+impl Write for HashingVec {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.data.extend_from_slice(buf);
+        self.hasher.update(buf);
+        Ok(buf.len())
     }
-    Ok(())
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) fn read(root: &Path, hex: &str, size: i64, codec: &str) -> Result<Vec<u8>> {
-    let hash = Hash::from_hex(hex).map_err(|_| StoreError::InvalidBlob)?;
+    let hash = parse_hash(hex)?;
     let size = usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?;
-    let mut data = Vec::new();
-    decode(root, &hash, codec, size, &mut data)?;
-    if blake3::hash(&data) != hash {
+    let mut out = HashingVec {
+        data: Vec::with_capacity(size.min(16 << 20)),
+        hasher: blake3::Hasher::new(),
+    };
+    decode(root, &hash, codec, size, &mut out)?;
+    if out.hasher.finalize() != hash {
         return Err(StoreError::InvalidBlob);
     }
-    Ok(data)
+    Ok(out.data)
 }
 
 fn shard(entry: &fs::DirEntry) -> io::Result<bool> {

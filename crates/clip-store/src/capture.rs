@@ -2,7 +2,7 @@
 use blake3::{Hash, Hasher};
 use clip_core::{
     formats,
-    model::{ClipFormat, ClipItem, FormatKind, PREVIEW_CHARS},
+    model::{ClipFormat, ClipItem, FormatKind, truncate_preview},
     policy::{CapturePolicy, process_matches},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -370,7 +370,7 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
     };
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
-        let hash = Hash::from_hex(row.get::<_, String>(1)?).map_err(|_| StoreError::InvalidBlob)?;
+        let hash = blob::parse_hash(&row.get::<_, String>(1)?)?;
         formats::describe(&mut merged, &name, &[]);
         parts.push((name, hash));
         bytes = bytes
@@ -378,11 +378,13 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
             .ok_or(StoreError::InvalidBlob)?;
     }
     let hash = blob::hash_parts(parts.iter().map(|(name, hash)| (name.as_str(), hash)));
-    let preview: String = item.preview_text.chars().take(PREVIEW_CHARS).collect();
+    let preview = truncate_preview(&item.preview_text);
     db.execute(
         "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind=?,preview_text=?,file_paths=?,
         source_app=coalesce(?,case when ?11 then source_app end),
         source_title=coalesce(?7,case when ?11 then source_title end),
+        image_width=coalesce(?13,case when ?11 then image_width end),
+        image_height=coalesce(?14,case when ?11 then image_height end),
         created_at_ms=?8,last_used_at_ms=?9,index_text=?12,
         ocr_text=CASE WHEN primary_kind=?3 THEN ocr_text ELSE '' END WHERE id=?10",
         params![
@@ -397,7 +399,9 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
             item.last_used_at_ms,
             id,
             staged,
-            super::index_text(item)
+            super::index_text(item),
+            item.image_width,
+            item.image_height
         ],
     )?;
     Ok(())
