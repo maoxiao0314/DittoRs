@@ -841,6 +841,71 @@ fn editing_replaces_formats_and_fts_but_preserves_identity_and_metadata() -> Res
 }
 
 #[test]
+fn truncated_summary_does_not_hide_a_whitelisted_live_search_result() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.set_privacy_rules(
+        clip_core::policy::PrivacyRules::compile(clip_core::policy::PrivacySettings {
+            allow_regex: vec!["demophrase$".into()],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let text = format!("password=sample {} demophrase", "中".repeat(2100));
+    let mut item = ClipItem::text(&text);
+    let id = store.capture(&item)?;
+    let reader = store.reader()?;
+    assert_eq!(ids(&reader, "demophrase"), [id]);
+    item.preview_text = "password=separate".into();
+    store.capture(&item)?;
+    assert!(ids(&reader, "demophrase").is_empty());
+    Ok(())
+}
+
+#[test]
+fn privacy_exceptions_apply_to_live_indexes_and_recopy_but_not_default_profiles() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let item = ClipItem::text("password=demophrase");
+    let id = store.capture(&item)?;
+    let reader = store.reader()?;
+    assert!(ids(&reader, "demophrase").is_empty());
+    store.set_privacy_rules(
+        clip_core::policy::PrivacyRules::compile(clip_core::policy::PrivacySettings {
+            allow_keywords: vec!["demophrase".into()],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    assert_eq!(store.capture(&item)?, id);
+    assert_eq!(ids(&reader, "demophrase"), [id]);
+    store.edit_text(id, "password=demophrase edited", false)?;
+    assert_eq!(ids(&reader, "edited"), [id]);
+    Ok(())
+}
+
+#[test]
+fn custom_privacy_stops_new_edits_and_protects_old_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let ids = store.insert_batch(&[ClipItem::text("internal"), ClipItem::text("plain")])?;
+    store.set_privacy_rules(
+        clip_core::policy::PrivacyRules::compile(clip_core::policy::PrivacySettings {
+            keywords: vec!["internal".into()],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    assert!(store.editable_text(ids[0]).is_err());
+    for new in [true, false] {
+        assert!(store.edit_text(ids[1], "internal", new).is_err());
+    }
+    assert_eq!(store.editable_text(ids[1])?, "plain");
+    assert_eq!(store.reader()?.stats()?.clips, 2);
+    Ok(())
+}
+
+#[test]
 fn editing_rejects_secondary_credentials_nontext_and_invalid_replacements() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

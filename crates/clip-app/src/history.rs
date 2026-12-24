@@ -103,6 +103,7 @@ pub enum Job {
     ),
     Latest(Loader, replay::Request),
     Enqueue(Vec<ReplayKey>),
+    Privacy(clip_core::policy::PrivacyRules),
     Index(Box<OcrResult>),
     Used(Vec<i64>, i64),
     Edit(Edit),
@@ -282,6 +283,10 @@ impl Writer {
                     Message::Captured(id, image)
                 }
                 Job::Enqueue(keys) => Message::Queued(db.checked_labels(&keys)?),
+                Job::Privacy(rules) => {
+                    db.set_privacy_rules(rules);
+                    return Ok(None);
+                }
                 Job::Index(result) => return result.commit(db, &self.ui),
                 Job::Used(ids, time) => {
                     db.record_uses(&ids, time)?;

@@ -259,7 +259,8 @@ impl OcrResult {
             permit,
             ..
         } = job;
-        let private = detect_sensitive(&text).is_some();
+        let matched = db.privacy_rules().detect(&text);
+        let private = matched.is_some();
         let update = (!private && !cached).then_some(text.as_str());
         if !permit.active()
             || !db.commit_ocr(&source, update, || permit.active())?
@@ -267,7 +268,15 @@ impl OcrResult {
         {
             return Ok(None);
         }
-        if private {
+        if let Some(kind) = matched {
+            if policy == SensitivePolicy::Skip
+                && db.privacy_rules().options().notify_skips
+                && let Some(category) = crate::i18n::privacy_rules::category(kind.category())
+            {
+                let _ = ui.try_send(Message::Notice(crate::i18n::privacy_rules::skipped(
+                    category,
+                )));
+            }
             let _ = ui.try_send(Message::Thumbnail(RowImage::Private(id)));
             let secret = Secret::new(std::mem::take(&mut *text), policy);
             return Ok(Some(Message::SecretCommand(

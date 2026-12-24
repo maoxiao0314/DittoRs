@@ -73,6 +73,13 @@ pub fn describe(item: &mut ClipItem, name: &str, prefix: &[u8]) -> Option<u32> {
     id
 }
 
+/// A synthesized summary has no independent end-of-string boundary.
+pub fn matches_preview(text: impl Iterator<Item = char>, preview: &str) -> bool {
+    text.take_while(|&c| c != '\0')
+        .take(PREVIEW_CHARS)
+        .eq(preview.chars())
+}
+
 pub fn fallback_text(text: &mut String, id: Option<u32>, prefix: &[u8]) {
     let candidate: String = match id {
         Some(13) => decoded_wide(prefix)

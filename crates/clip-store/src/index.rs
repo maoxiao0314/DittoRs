@@ -3,7 +3,7 @@ use std::path::Path;
 use clip_core::{
     formats::{PLAIN_TEXT, decoded_wide},
     model::{ClipItem, INDEX_CHARS, PREVIEW_CHARS},
-    policy::detect_sensitive,
+    policy::{PrivacyRules, detect_sensitive},
 };
 use rusqlite::{Connection, params};
 
@@ -25,8 +25,12 @@ fn body(name: &str, bytes: &[u8]) -> String {
     }
 }
 
-fn searchable(mut text: String, preview: &str) -> Option<String> {
-    if detect_sensitive(&text).is_some() || text != preview && detect_sensitive(preview).is_some() {
+fn searchable(mut text: String, preview: &str, rules: &PrivacyRules) -> Option<String> {
+    if rules.detect(&text).is_some()
+        || text != preview
+            && !clip_core::formats::matches_preview(text.chars(), preview)
+            && rules.detect(preview).is_some()
+    {
         return Some(String::new());
     }
     // Match the exact summary kept by insert_row. Ditto titles can differ from
@@ -45,15 +49,15 @@ fn searchable(mut text: String, preview: &str) -> Option<String> {
     Some(text)
 }
 
-pub(super) fn index_text(item: &ClipItem) -> Option<String> {
+pub(super) fn index_text(item: &ClipItem, rules: &PrivacyRules) -> Option<String> {
     let preview = &item.preview_text;
     if let Some(f) = item.preferred_text() {
-        return searchable(body(&f.name, &f.data), preview);
+        return searchable(body(&f.name, &f.data), preview, rules);
     }
     if preview.chars().nth(PREVIEW_CHARS).is_some() {
-        return searchable(preview.chars().take(INDEX_CHARS).collect(), preview);
+        return searchable(preview.chars().take(INDEX_CHARS).collect(), preview, rules);
     }
-    detect_sensitive(preview).map(|_| String::new())
+    rules.detect(preview).map(|_| String::new())
 }
 
 // Ditto imports stream formats into staging files. The title is often shorter
@@ -65,9 +69,13 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
             .find_map(|name| pending.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
     {
         let bytes = f.text_prefix()?;
-        return Ok(searchable(body(&f.name, &bytes), &item.preview_text));
+        return Ok(searchable(
+            body(&f.name, &bytes),
+            &item.preview_text,
+            PrivacyRules::standard(),
+        ));
     }
-    Ok(index_text(item))
+    Ok(index_text(item, PrivacyRules::standard()))
 }
 
 pub(super) fn current(db: &Connection) -> Result<bool> {
@@ -161,7 +169,7 @@ fn backfill(db: &Connection, root: &Path) -> Result<()> {
                 && let Ok(hash) = blake3::Hash::from_hex(row.get::<_, String>(3)?)
                 && let Ok(bytes) = blob::text_prefix(&blob::path(root, &hash, "zstd"))
             {
-                searchable(body(&name, &bytes), &preview)
+                searchable(body(&name, &bytes), &preview, PrivacyRules::standard())
             } else {
                 Some(String::new())
             }

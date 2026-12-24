@@ -1,6 +1,9 @@
 # Language changes take effect on save. Use auto (Windows), en or zh-CN.
 # 语言可选 auto（跟随 Windows）、en 或 zh-CN，保存后立即生效。
 language = "auto"
+# No network checks by default. Opt in for one automatic check per 24 hours.
+# 默认不联网检查更新。开启后，每 24 小时最多自动检查一次。
+check_for_updates = false
 # Changes reload on save. Invalid settings or shortcut conflicts keep the previous configuration.
 # 保存后自动重载。配置无效或主热键冲突时继续使用原设置。
 # Theme options are system, light and dark.
@@ -48,8 +51,8 @@ max_days = 0
 # 单个格式及整条新捕获内容的字节上限。
 max_format_bytes = 26214400
 max_total_bytes = 26214400
-# Unknown sources still go through the privacy and credential checks.
-# 未知来源仍需通过隐私标记和凭据检查。
+# Enabled privacy rules also apply to unknown sources.
+# 未知来源仍需通过已启用的隐私规则检查。
 ignore_unknown_source = false
 blocked_apps = []
 blocked_formats = []
@@ -137,3 +140,22 @@ keys = "Shift+Insert"
 [app_rules."mstsc.exe"]
 keys = "Ctrl+V"
 delay_ms = 100
+
+[privacy]
+# Disabling system markers can save copies from password managers.
+# 关闭系统隐私标记保护可能把密码管理器复制的内容写入历史。
+system_markers = true
+private_keys = true
+api_keys = true
+passwords = true
+tokens = true
+high_entropy = true
+notify_skips = false
+# Case-sensitive. Max 32 rules per side (keyword + regex), 256 bytes per rule.
+# Exceptions allow the entire matching text, never another format or system flag.
+# 区分大小写，保护和白名单各限 32 条（关键词加正则），每条最多 256 字节。
+# 白名单放行整段命中文本，不覆盖其他格式或系统标记。
+keywords = []       # ["internal use only"]
+regex = []          # ['project-[0-9]+']
+allow_keywords = [] # ["synthetic demo"]
+allow_regex = []    # ['^project-0$']

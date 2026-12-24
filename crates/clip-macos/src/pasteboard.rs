@@ -30,7 +30,11 @@ pub(crate) fn sequence() -> u32 {
     autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount() as u32)
 }
 
-pub(crate) fn capture(config: &Config, source: &str, expected: u32) -> Result<Option<ClipItem>> {
+pub(crate) fn capture(
+    config: &Config,
+    source: &str,
+    expected: u32,
+) -> Result<(Option<ClipItem>, bool)> {
     autoreleasepool(|_| read(&NSPasteboard::generalPasteboard(), config, source, expected))
 }
 
@@ -39,22 +43,25 @@ fn read(
     config: &Config,
     source: &str,
     expected: u32,
-) -> Result<Option<ClipItem>> {
+) -> Result<(Option<ClipItem>, bool)> {
     if board.changeCount() as u32 != expected {
         return Err(Error::ClipboardChanged);
     }
     let Some(items) = board.pasteboardItems() else {
-        return Ok(None);
+        return Ok((None, false));
     };
-    if items.len() > 65_536
-        || items.iter().any(|item| {
+    if items.len() > 65_536 {
+        return Ok((None, false));
+    }
+    if config.policy.privacy.options().system_markers
+        && items.iter().any(|item| {
             let types = item.types();
             PRIVATE
                 .iter()
                 .any(|marker| types.containsObject(&NSString::from_str(marker)))
         })
     {
-        return Ok(None);
+        return Ok((None, true));
     }
     let now = jiff::Timestamp::now().as_millisecond();
     let mut clip = ClipItem {
@@ -136,7 +143,7 @@ fn read(
             .take(PREVIEW_CHARS)
             .collect();
     }
-    Ok((!clip.formats.is_empty()).then_some(clip))
+    Ok(((!clip.formats.is_empty()).then_some(clip), false))
 }
 
 pub(crate) fn dropped(paths: Vec<PathBuf>, config: &Config) -> Result<ClipItem> {
@@ -356,7 +363,7 @@ mod tests {
             }
             let seq = publish(board, Content::Clip(&input, false), |_| Ok(()))?;
             assert_eq!(seq, board.changeCount() as u32);
-            let item = read(board, &Config::default(), "test", seq)?.unwrap();
+            let item = read(board, &Config::default(), "test", seq)?.0.unwrap();
             assert_eq!(item.preview_text, "Hello 世界");
             assert_eq!(item.primary_kind, FormatKind::Image);
             for format in input.formats {
@@ -392,6 +399,7 @@ mod tests {
             assert_eq!(board.changeCount() as u32, seq);
             assert_eq!(
                 read(board, &Config::default(), "", seq)?
+                    .0
                     .unwrap()
                     .preview_text,
                 "sentinel"
@@ -410,7 +418,7 @@ mod tests {
             let mut clip = dropped(paths.map(PathBuf::from).to_vec(), &config)?;
             clip.file_paths.clear();
             let seq = publish(board, Content::Clip(&clip, true), |_| Ok(()))?;
-            assert_eq!(read(board, &config, "", seq)?.unwrap().file_paths, paths);
+            assert_eq!(read(board, &config, "", seq)?.0.unwrap().file_paths, paths);
             Ok(())
         })
     }
@@ -430,7 +438,9 @@ mod tests {
                         .containsObject(&NSString::from_str(ty))
                 );
             }
-            assert!(read(board, &Config::default(), "", seq)?.is_none());
+            assert!(read(board, &Config::default(), "", seq)?.1);
+            let no_markers = Config::parse("[privacy]\nsystem_markers=false")?;
+            assert!(read(board, &no_markers, "", seq)?.0.is_some());
             for ty in PRIVATE {
                 let regular = NSPasteboardItem::new();
                 set(&regular, TEXT, b"regular")?;
@@ -442,7 +452,11 @@ mod tests {
                 ]);
                 board.clearContents();
                 assert!(board.writeObjects(&items));
-                assert!(read(board, &Config::default(), "", board.changeCount() as u32)?.is_none());
+                assert!(
+                    read(board, &Config::default(), "", board.changeCount() as u32)?
+                        .0
+                        .is_none()
+                );
             }
             Ok(())
         })
@@ -459,7 +473,7 @@ mod tests {
                 ..Default::default()
             };
             let seq = publish(board, Content::Clip(&files, true), |_| Ok(()))?;
-            let item = read(board, &Config::default(), "", seq)?.unwrap();
+            let item = read(board, &Config::default(), "", seq)?.0.unwrap();
             assert_eq!(item.file_paths, files.file_paths);
             let tiff = bitmap(ImageFormat::Tiff);
             let image = NSPasteboardItem::new();
@@ -467,7 +481,9 @@ mod tests {
             board.clearContents();
             let object = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*image);
             assert!(board.writeObjects(&NSArray::from_slice(&[object])));
-            let item = read(board, &Config::default(), "", board.changeCount() as u32)?.unwrap();
+            let item = read(board, &Config::default(), "", board.changeCount() as u32)?
+                .0
+                .unwrap();
             assert_eq!(item.formats[0].name, "PNG");
             assert_eq!(
                 image::load_from_memory(&item.formats[0].data)

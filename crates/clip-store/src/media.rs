@@ -87,7 +87,7 @@ impl Store {
         text: Option<&str>,
         current: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        if text.is_some_and(|s| clip_core::policy::detect_sensitive(s).is_some()) {
+        if text.is_some_and(|s| self.privacy.detect(s).is_some()) {
             return Ok(false);
         }
         let tx = self
@@ -513,6 +513,14 @@ mod tests {
         assert_eq!(source.format, "CF_DIB");
         assert!(!db.commit_ocr(&source, Some("cancelled"), || false)?);
         assert!(reader.details(id)?.ocr_text.is_empty());
+        db.set_privacy_rules(
+            clip_core::policy::PrivacyRules::compile(clip_core::policy::PrivacySettings {
+                keywords: vec!["internal".into()],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        assert!(!db.commit_ocr(&source, Some("internal"), || true)?);
         assert!(!db.commit_ocr(&source, Some("password=synthetic;"), || true)?);
         assert!(db.commit_ocr(&source, Some("new text"), || true)?);
         assert!(!db.commit_ocr(&source, Some("stale"), || true)?);

@@ -5,7 +5,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     model::ClipItem,
-    policy::{MIN_SENSITIVE_UNITS, detect_sensitive},
+    policy::{MIN_SENSITIVE_UNITS, PrivacyRules, SensitiveKind},
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -45,16 +45,26 @@ pub fn wipe(item: &mut ClipItem) {
     }
 }
 
+type Hit = (SensitiveKind, Zeroizing<String>);
+
 // The store preserves the entire allocation, including bytes after a text terminator.
 // Scan each possible match, but never copy padding or unrelated segments into the vault.
-fn sensitive_wide(bytes: &[u8], big_endian: bool) -> Option<Zeroizing<String>> {
+fn min_units(rules: &PrivacyRules) -> usize {
+    if rules.options().keywords.is_empty() && rules.options().regex.is_empty() {
+        MIN_SENSITIVE_UNITS
+    } else {
+        1
+    }
+}
+
+fn sensitive_wide(rules: &PrivacyRules, bytes: &[u8], big_endian: bool) -> Option<Hit> {
     let decode = if big_endian {
         u16::from_be_bytes
     } else {
         u16::from_le_bytes
     };
     for units in bytes.as_chunks::<2>().0.split(|pair| *pair == [0, 0]) {
-        if units.len() < MIN_SENSITIVE_UNITS {
+        if units.len() < min_units(rules) {
             continue;
         }
         // Reserve once so growth never leaves a copy outside the zeroizing buffer.
@@ -70,28 +80,28 @@ fn sensitive_wide(bytes: &[u8], big_endian: bool) -> Option<Zeroizing<String>> {
             char::decode_utf16(units.iter().copied().map(decode))
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
         );
-        if detect_sensitive(&text).is_some() {
-            return Some(text);
+        if let Some(kind) = rules.detect(&text) {
+            return Some((kind, text));
         }
     }
     None
 }
 
-fn sensitive_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> {
+fn sensitive_bytes(rules: &PrivacyRules, bytes: &[u8]) -> Option<Hit> {
     for segment in bytes
         .split(|b| *b == 0)
-        .filter(|s| s.len() >= MIN_SENSITIVE_UNITS)
+        .filter(|s| s.len() >= min_units(rules))
     {
         match String::from_utf8_lossy(segment) {
             Cow::Borrowed(text) => {
-                if detect_sensitive(text).is_some() {
-                    return Some(Zeroizing::new(text.to_owned()));
+                if let Some(kind) = rules.detect(text) {
+                    return Some((kind, Zeroizing::new(text.to_owned())));
                 }
             }
             Cow::Owned(text) => {
                 let text = Zeroizing::new(text);
-                if detect_sensitive(&text).is_some() {
-                    return Some(text);
+                if let Some(kind) = rules.detect(&text) {
+                    return Some((kind, text));
                 }
             }
         }
@@ -99,10 +109,10 @@ fn sensitive_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> {
     None
 }
 
-fn sensitive_encoded(bytes: &[u8], parameters: &str) -> Option<Zeroizing<String>> {
+fn sensitive_encoded(rules: &PrivacyRules, bytes: &[u8], parameters: &str) -> Option<Hit> {
     match bytes {
-        [0xff, 0xfe, rest @ ..] => return sensitive_wide(rest, false),
-        [0xfe, 0xff, rest @ ..] => return sensitive_wide(rest, true),
+        [0xff, 0xfe, rest @ ..] => return sensitive_wide(rules, rest, false),
+        [0xfe, 0xff, rest @ ..] => return sensitive_wide(rules, rest, true),
         _ => {}
     }
     for field in parameters.split(';') {
@@ -111,10 +121,11 @@ fn sensitive_encoded(bytes: &[u8], parameters: &str) -> Option<Zeroizing<String>
         };
         if key.trim().eq_ignore_ascii_case("charset") {
             match value.trim().trim_matches('"').to_ascii_lowercase().as_str() {
-                "utf-16le" => return sensitive_wide(bytes, false),
-                "utf-16be" => return sensitive_wide(bytes, true),
+                "utf-16le" => return sensitive_wide(rules, bytes, false),
+                "utf-16be" => return sensitive_wide(rules, bytes, true),
                 "utf-16" => {
-                    return sensitive_wide(bytes, false).or_else(|| sensitive_wide(bytes, true));
+                    return sensitive_wide(rules, bytes, false)
+                        .or_else(|| sensitive_wide(rules, bytes, true));
                 }
                 _ => {}
             }
@@ -123,7 +134,7 @@ fn sensitive_encoded(bytes: &[u8], parameters: &str) -> Option<Zeroizing<String>
     None
 }
 
-fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
+fn sensitive_text(rules: &PrivacyRules, item: &ClipItem) -> Option<Hit> {
     const BYTE_FORMATS: &[&str] = &[
         "CF_TEXT",
         "CF_OEMTEXT",
@@ -136,7 +147,7 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
     // Prefer Unicode, but do not assume the different representations agree.
     for format in &item.formats {
         if format.name.eq_ignore_ascii_case("CF_UNICODETEXT")
-            && let Some(text) = sensitive_wide(&format.data, false)
+            && let Some(text) = sensitive_wide(rules, &format.data, false)
         {
             return Some(text);
         }
@@ -154,39 +165,129 @@ fn sensitive_text(item: &ClipItem) -> Option<Zeroizing<String>> {
             continue;
         }
         // A charset label must never suppress scanning the original byte stream.
-        if let Some(text) =
-            sensitive_encoded(&format.data, parameters).or_else(|| sensitive_bytes(&format.data))
+        if let Some(text) = sensitive_encoded(rules, &format.data, parameters)
+            .or_else(|| sensitive_bytes(rules, &format.data))
         {
             return Some(text);
         }
     }
-    [&item.ocr_text, &item.preview_text]
-        .into_iter()
-        .find(|text| detect_sensitive(text).is_some())
-        .map(|text| Zeroizing::new(text.clone()))
+    if let Some(kind) = rules.detect(&item.ocr_text) {
+        return Some((kind, Zeroizing::new(item.ocr_text.clone())));
+    }
+    let preview = &item.preview_text;
+    if preview.is_empty()
+        || item.preferred_text().is_some_and(|format| {
+            format.name.eq_ignore_ascii_case("CF_UNICODETEXT")
+                && crate::formats::matches_preview(
+                    crate::formats::decoded_wide(&format.data),
+                    preview,
+                )
+        })
+    {
+        return None;
+    }
+    rules
+        .detect(preview)
+        .map(|kind| (kind, Zeroizing::new(preview.clone())))
 }
 
 /// Ordinary clips retain all formats. A sensitive clip never leaves this boundary with
 /// any secondary payloads attached. None means the user requested immediate disposal.
 pub fn classify(
-    mut item: Box<ClipItem>,
+    item: Box<ClipItem>,
     policy: SensitivePolicy,
 ) -> Result<Box<ClipItem>, Option<Secret>> {
-    let Some(text) = sensitive_text(&item) else {
+    classify_with(item, policy, PrivacyRules::standard()).map_err(|(_, secret)| secret)
+}
+
+pub fn classify_with(
+    mut item: Box<ClipItem>,
+    policy: SensitivePolicy,
+    rules: &PrivacyRules,
+) -> Result<Box<ClipItem>, (SensitiveKind, Option<Secret>)> {
+    let Some((kind, text)) = sensitive_text(rules, &item) else {
         return Ok(item);
     };
     wipe(&mut item);
-    Err((policy != SensitivePolicy::Skip).then(|| Secret {
-        text,
-        policy,
-        captured_at: Instant::now(),
-    }))
+    Err((
+        kind,
+        (policy != SensitivePolicy::Skip).then(|| Secret {
+            text,
+            policy,
+            captured_at: Instant::now(),
+        }),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ClipFormat;
+    use crate::policy::detect_sensitive;
+
+    #[test]
+    fn unicode_preview_is_not_a_second_end_of_string_but_titles_and_attachments_are_checked() {
+        let rules = PrivacyRules::compile(crate::policy::PrivacySettings {
+            regex: vec!["尾$".into()],
+            allow_regex: vec!["豁免$".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let prefix = "文".repeat(crate::model::PREVIEW_CHARS - 1) + "尾";
+        let classify = |item| classify_with(Box::new(item), SensitivePolicy::Skip, &rules);
+        assert!(classify(ClipItem::text(&format!("{prefix}后续"))).is_ok());
+        let item = ClipItem::text(&format!("password=demo {prefix}豁免"));
+        assert!(classify(item.clone()).is_ok());
+        let mut title = item.clone();
+        title.preview_text = "独立标题尾".into();
+        assert!(matches!(
+            classify(title),
+            Err((SensitiveKind::Regex(1), None))
+        ));
+        let mut ocr = item.clone();
+        ocr.ocr_text = "识别尾".into();
+        assert!(classify(ocr).is_err());
+        let mut extra = item.clone();
+        extra.formats.push(ClipFormat::unicode("独立文本尾"));
+        assert!(classify(extra).is_err());
+        let mut padded = item;
+        padded.formats[0]
+            .data
+            .extend(ClipFormat::unicode("终止符后尾").data);
+        assert!(classify(padded).is_err());
+    }
+
+    #[test]
+    fn exemption_in_one_representation_cannot_override_a_custom_hit_in_another() {
+        let rules = PrivacyRules::compile(crate::policy::PrivacySettings {
+            keywords: vec!["密".into()],
+            allow_keywords: vec!["example".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut item = ClipItem::text("password=example");
+        assert!(classify_with(Box::new(item.clone()), SensitivePolicy::Skip, &rules).is_ok());
+        item.formats.push(ClipFormat {
+            name: "HTML Format".into(),
+            win_format_id: None,
+            data: "密".as_bytes().to_owned(),
+            priority: 0,
+        });
+        let Err((SensitiveKind::Keyword(1), Some(secret))) =
+            classify_with(Box::new(item), SensitivePolicy::Vault, &rules)
+        else {
+            panic!()
+        };
+        assert_eq!(*secret.text, "密");
+        assert!(matches!(
+            classify_with(
+                Box::new(ClipItem::text("密")),
+                SensitivePolicy::Skip,
+                &rules
+            ),
+            Err((SensitiveKind::Keyword(1), None))
+        ));
+    }
 
     #[test]
     fn detects_credentials_past_preview_and_wipes_all_representations() {
@@ -247,11 +348,18 @@ mod tests {
         let text = "a\0pwd=\0".repeat(4096) + "pwd=x\0trailing";
         let wide = ClipItem::text(&text);
         assert_eq!(
-            *sensitive_wide(&wide.formats[0].data, false).unwrap(),
+            *sensitive_wide(&PrivacyRules::default(), &wide.formats[0].data, false)
+                .unwrap()
+                .1,
             "pwd=x"
         );
-        assert_eq!(*sensitive_bytes(text.as_bytes()).unwrap(), "pwd=x");
-        assert!(sensitive_bytes(b"pwd=\0x").is_none());
+        assert_eq!(
+            *sensitive_bytes(&PrivacyRules::default(), text.as_bytes())
+                .unwrap()
+                .1,
+            "pwd=x"
+        );
+        assert!(sensitive_bytes(&PrivacyRules::default(), b"pwd=\0x").is_none());
     }
 
     #[test]
@@ -346,7 +454,12 @@ mod tests {
                 })
                 .collect();
             data.push(1);
-            assert_eq!(*sensitive_wide(&data, big_endian).unwrap(), "字😀ß� pwd=x");
+            assert_eq!(
+                *sensitive_wide(&PrivacyRules::default(), &data, big_endian)
+                    .unwrap()
+                    .1,
+                "字😀ß� pwd=x"
+            );
         }
     }
 }

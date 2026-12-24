@@ -297,6 +297,7 @@ pub fn visit_history(
 ) -> Result<()> {
     let _lease = crate::blob::snapshot(&dir.join("blobs"))?;
     let store = Store {
+        privacy: Default::default(),
         generation: 0,
         db: crate::backup::read_only(&dir.join("history.db"))?,
         dir: dir.to_owned(),

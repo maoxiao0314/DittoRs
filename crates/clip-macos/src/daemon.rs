@@ -108,10 +108,12 @@ impl Worker {
         let source = Target::snapshot()?;
         if config.policy.capture_delay(source.app(), &[]).is_none() {
             self.send(Event::Ignored("source_policy"))
-        } else if let Some(item) = pasteboard::capture(&config, source.app(), sequence)? {
-            self.deliver(item, sequence, permit, &config)
         } else {
-            self.send(Event::Ignored("private_or_unsupported"))
+            match pasteboard::capture(&config, source.app(), sequence)? {
+                (Some(item), _) => self.deliver(item, sequence, permit, &config),
+                (None, true) => self.send(Event::Ignored("privacy_marker")),
+                (None, false) => self.send(Event::Ignored("unsupported_format")),
+            }
         }
     }
 
@@ -126,7 +128,11 @@ impl Worker {
         permit: Permit,
         config: &Config,
     ) -> Result<()> {
-        let classified = privacy::classify(Box::new(item), config.sensitive_policy);
+        let classified = privacy::classify_with(
+            Box::new(item),
+            config.sensitive_policy,
+            &config.policy.privacy,
+        );
         if !permit.is_current() {
             return Ok(());
         }
@@ -136,7 +142,7 @@ impl Worker {
                 config.policy.max_total_bytes,
                 permit,
             )),
-            (Some(save), Err(Some(secret))) => save(Captured::Sensitive(secret, permit)),
+            (Some(save), Err((_, Some(secret)))) => save(Captured::Sensitive(secret, permit)),
             (None, Ok(item)) => {
                 return self.send(Event::Captured {
                     sequence,
@@ -144,7 +150,11 @@ impl Worker {
                     permit,
                 });
             }
-            (_, Err(_)) => return self.send(Event::Ignored("credential_policy")),
+            (_, Err((kind, _))) => {
+                return self.send(Event::Ignored(
+                    config.policy.privacy.skip_reason(kind, "credential_policy"),
+                ));
+            }
         };
         if saved { Ok(()) } else { Err(Error::Stopped) }
     }

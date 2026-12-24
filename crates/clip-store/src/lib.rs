@@ -60,6 +60,7 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 const PRAGMAS: &str = include_str!("pragmas.sql");
 
 pub struct Store {
+    privacy: clip_core::policy::PrivacyRules,
     generation: u64,
     db: Connection,
     dir: PathBuf,
@@ -113,10 +114,19 @@ impl Store {
         )?;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Self {
+            privacy: Default::default(),
             db,
             dir,
             generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
+    }
+
+    pub fn set_privacy_rules(&mut self, rules: clip_core::policy::PrivacyRules) {
+        self.privacy = rules;
+    }
+
+    pub fn privacy_rules(&self) -> &clip_core::policy::PrivacyRules {
+        &self.privacy
     }
 
     pub fn directory(&self) -> &Path {
@@ -172,7 +182,7 @@ impl Store {
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
             let formats = stage_formats(&root, item)?;
-            ids.push(insert(&tx, &root, item, formats, drop)?);
+            ids.push(insert(&tx, &root, item, formats, &self.privacy, drop)?);
         }
         tx.commit()?;
         Ok(ids)
@@ -231,6 +241,7 @@ fn insert(
     root: &Path,
     item: &ClipItem,
     pending: Vec<StagedFormat>,
+    privacy: &clip_core::policy::PrivacyRules,
     on_new: impl FnMut(PathBuf),
 ) -> Result<i64> {
     if pending.is_empty() || pending.iter().any(|f| f.name.is_empty()) {
@@ -243,7 +254,7 @@ fn insert(
         item,
         ValueRef::Text(content_hash.to_hex().as_bytes()),
         bytes,
-        index::staged(item, &pending)?,
+        index::index_text(item, privacy),
     )?;
     publish_formats(db, root, id, pending, on_new)?;
     Ok(id)

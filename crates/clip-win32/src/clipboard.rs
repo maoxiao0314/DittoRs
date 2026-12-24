@@ -232,12 +232,15 @@ fn collect(
             "blocked_app"
         });
     };
-    if formats.iter().any(|(_, name)| excludes_capture(name)) {
+    if policy.privacy.options().system_markers
+        && formats.iter().any(|(_, name)| excludes_capture(name))
+    {
         return Capture::Ignored("privacy_marker");
     }
-    if let Some((id, _)) = formats
-        .iter()
-        .find(|(_, name)| name.eq_ignore_ascii_case(HISTORY_FORMAT))
+    if policy.privacy.options().system_markers
+        && let Some((id, _)) = formats
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(HISTORY_FORMAT))
     {
         // GlobalAlloc can round up the allocation beyond the four-byte DWORD.
         let flag = read(*id, 64)
@@ -562,6 +565,28 @@ mod tests {
         let mut delays = Vec::new();
         assert!(retry(true, || false, |d| delays.push(d.as_millis())).is_err());
         assert_eq!(delays, [1, 2, 4, 8, 16, 16, 16, 16, 16]);
+    }
+
+    #[test]
+    fn explicit_marker_opt_out_reads_only_the_actual_payload() {
+        let policy = CapturePolicy {
+            privacy: clip_core::policy::PrivacyRules::compile(clip_core::policy::PrivacySettings {
+                system_markers: false,
+                ..Default::default()
+            })
+            .unwrap(),
+            ..Default::default()
+        };
+        let formats = [
+            (13, "CF_UNICODETEXT".into()),
+            (0xc001, HISTORY_FORMAT.into()),
+            (0xc002, "Clipboard Viewer Ignore".into()),
+        ];
+        let result = collect(&policy, "", &formats, |id, _| {
+            assert_eq!(id, 13);
+            Some(vec![65, 0, 0, 0])
+        });
+        assert!(matches!(result,Capture::Item(item) if item.preview_text=="A"));
     }
 
     #[test]

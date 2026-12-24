@@ -166,6 +166,7 @@ schema! {
         colors: Colors = Colors::default(),
         anchor: Anchor = Anchor::Caret,
         hide_on_blur: bool = true,
+        check_for_updates: bool = false,
         sensitive_policy: SensitivePolicy = SensitivePolicy::Skip,
         ocr_enabled: bool = true,
         preview: bool = false,
@@ -190,6 +191,7 @@ schema! {
         debounce_ms: Option<u32>,
         max_format_bytes: Option<usize>,
         max_total_bytes: Option<usize>,
+        privacy: clip_core::policy::PrivacySettings,
         ignore_unknown_source: bool,
         blocked_apps: Vec<String>,
         blocked_formats: Vec<String>,
@@ -345,6 +347,8 @@ impl Config {
             }
         }
         let policy = &mut config.policy;
+        policy.privacy = clip_core::policy::PrivacyRules::compile(s.privacy)
+            .ok_or_else(|| Error::Config(i18n::privacy_rules().into()))?;
         policy.ignore_unknown_source = s.ignore_unknown_source;
         let mut blocked = BTreeSet::new();
         for name in s.blocked_apps {
@@ -450,10 +454,29 @@ impl Config {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn privacy_allowlist_never_disables_system_markers_or_blocked_apps() -> Result<()> {
+        let c = Config::parse(
+            "blocked_apps=['blocked']\n[privacy]\nallow_keywords=['sample']\nkeywords=['internal']",
+        )?;
+        assert_eq!(c.policy.privacy.detect("password=sample"), None);
+        assert!(c.policy.privacy.detect("internal").is_some());
+        let markers = [("Clipboard Viewer Ignore", None)];
+        assert!(c.policy.capture_delay("app", &markers).is_none());
+        let c = Config::parse("blocked_apps=['blocked']\n[privacy]\nsystem_markers=false")?;
+        assert!(c.policy.capture_delay("app", &markers).is_some());
+        assert!(c.policy.capture_delay("blocked", &markers).is_none());
+        let error = Config::parse("[privacy]\nregex=['(sensitive-sample']").unwrap_err();
+        assert!(!error.to_string().contains("sensitive-sample"));
+        Ok(())
+    }
+
+    #[test]
     fn shipped_config_and_empty_files_have_identical_defaults() -> Result<()> {
         #[cfg(target_os = "macos")]
         let example = include_str!("../../../docs/macos-config.example.toml");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let example = include_str!("../../../docs/linux-config.example.toml");
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let example = include_str!("../../../docs/windows-config.example.toml");
         assert_eq!(Config::parse(example)?, Config::default());
         assert_eq!(Config::parse("")?, Config::default());

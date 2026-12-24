@@ -73,6 +73,7 @@ zeroize = "1.9"
 getrandom = "0.4"
 thiserror = "2"
 regex = "1"
+regex-syntax = "0.8"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

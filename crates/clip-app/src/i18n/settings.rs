@@ -63,7 +63,7 @@ clip_core::messages! {
     block => "Ignore process", "添加忽略进程";
     already_blocked => "This process is already ignored.", "已在忽略进程列表中";
     unknown_source => "Ignore copies from unknown processes", "忽略无法识别来源进程的复制";
-    unknown_help => "Privacy markers and credential rules still apply when the source is unknown.", "允许未知来源时，仍会检查隐私标记和敏感凭据。";
+    unknown_help => "Enabled privacy rules still apply to unknown sources.", "允许未知来源时，仍会执行已启用的隐私规则。";
     limits => "History and capture limits", "历史保留与捕获限制";
     limits_help => "Zero keeps history without a count or age limit. Cleanup runs automatically after saving. Pinned and kept clips are exempt.", "条数和天数填 0 表示不限。保存后自动清理超限记录，置顶与永不清理条目除外。";
     items => "Maximum ordinary clips", "最多保留普通条目数";
@@ -78,12 +78,12 @@ clip_core::messages! {
     reset => "Reset", "还原";
     remove => "Remove", "移除";
     sensitive => "Sensitive content", "敏感内容";
-    detected => "When credentials are detected", "检测到凭据时";
+    detected => "When a text rule matches", "文本规则命中时";
     skip => "Skip", "跳过";
     memory => "Memory only", "内存暂存";
     vault => "Vault", "加密保险库";
-    skip_help => "Skip detected credentials and keep them out of history.", "检测到凭据时跳过捕获，不写入历史。";
-    privacy_help => "Detection only checks newly copied text and may miss credentials. Imported history and images are not automatically encrypted.", "仅检查新复制的文本，无法保证识别所有凭据。导入的历史与图片不会自动加密。";
+    skip_help => "Skip matching text and keep it out of history.", "跳过匹配的文本，不写入历史。";
+    privacy_help => "Rules check new text, edits and OCR results. They may miss secrets. Existing history, imports and screenshots stay unencrypted.", "规则检查新复制的文本、编辑内容和 OCR 结果，仍可能漏检。已有历史、导入内容和截图不会自动加密。";
     ocr => "Text recognition", "图片识别";
     ocr_auto => "Recognize text in new images automatically", "自动识别新图片中的文字";
     ocr_help => "Uses on-device text recognition. You can still run OCR on an individual image when this is off.", "在本机离线识别。关闭后仍可手动识别单张图片。";

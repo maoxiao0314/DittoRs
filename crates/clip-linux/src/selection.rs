@@ -539,7 +539,7 @@ impl Server {
                     r.value = bytes;
                 }
                 if name == SECRET {
-                    if !public_hint(&r.value) {
+                    if self.sink.respect_markers() && !public_hint(&r.value) {
                         self.sink.ignored("privacy_marker");
                         self.cancel_download();
                         return Ok(());

@@ -281,11 +281,11 @@ impl Store {
                 tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
             }
             publish_formats(&tx, &root, id, pending, track)?;
-            refresh(&tx, id, item, staged)?;
+            refresh(&tx, id, item, staged, &self.privacy)?;
             (id, if staged { last } else { item.created_at_ms })
         } else {
             (
-                insert(&tx, &root, item, pending, track)?,
+                insert(&tx, &root, item, pending, &self.privacy, track)?,
                 item.created_at_ms,
             )
         };
@@ -356,7 +356,13 @@ fn retain_supplements(
     Ok(())
 }
 
-fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()> {
+fn refresh(
+    db: &Connection,
+    id: i64,
+    item: &ClipItem,
+    staged: bool,
+    privacy: &clip_core::policy::PrivacyRules,
+) -> Result<()> {
     // Rebuild the exact hash from committed format metadata without rereading any CAS files.
     let mut stmt = db.prepare_cached(
         "SELECT format_name,blob_hash,raw_size FROM clip_formats WHERE clip_id=?",
@@ -397,7 +403,7 @@ fn refresh(db: &Connection, id: i64, item: &ClipItem, staged: bool) -> Result<()
             item.last_used_at_ms,
             id,
             staged,
-            super::index_text(item)
+            super::index_text(item, privacy)
         ],
     )?;
     Ok(())

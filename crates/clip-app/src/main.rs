@@ -233,6 +233,10 @@ fn bridge(
             for event in events {
                 if let Event::Ignored(reason) = event {
                     skips.record("capture", reason);
+                    if t::privacy_rules::category(reason).is_some() {
+                        let _ = ui.try_send(Message::System(event));
+                        continue;
+                    }
                     let (slot, text) = match reason {
                         "capture_backpressure" => (0, t::capture_gap()),
                         "secret_backpressure" => (1, t::secret_gap()),
@@ -381,6 +385,14 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let settings = config::settings(&dir)?;
     startup::mark("config");
     let config = settings.active.clone();
+    // Queue the initial policy before the first capture, then update on the config worker.
+    let privacy_jobs = jobs.clone();
+    let configure_writer = move |rules| {
+        privacy_jobs
+            .send_blocking(Job::Privacy(rules))
+            .map_err(|_| Error::Stopped)
+    };
+    configure_writer(config.policy.privacy.clone())?;
     set_language(Host::resolve_language(config.language));
     let updates = ui.clone();
     let secrets = secrets::start(
@@ -417,7 +429,11 @@ fn start_backend(paths: Paths, instance: Instance) -> Result<Backend> {
     let watcher = config::watch(
         &dir,
         settings,
-        move |config| reload.reload(config),
+        move |config| {
+            let rules = config.policy.privacy.clone();
+            reload.reload(config)?;
+            configure_writer(rules)
+        },
         ui.clone(),
     )?;
     startup::mark("watcher");
@@ -612,6 +628,13 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 if !capabilities().clipboard_monitoring =>
             {
                 let _ = ui.try_send(Message::Error(t::settings::no_data_control().into()));
+            }
+            Message::System(Event::Ignored(reason))
+                if config.policy.privacy.options().notify_skips =>
+            {
+                if let Some(category) = t::privacy_rules::category(reason) {
+                    let _ = ui.try_send(Message::Notice(t::privacy_rules::skipped(category)));
+                }
             }
             Message::System(Event::Stopped) => {
                 operation.cancel(None);

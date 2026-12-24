@@ -1,9 +1,21 @@
 # DittoRs privacy policy
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+DittoRs works offline by default on Windows, Linux and macOS. It collects no telemetry. Capture, search and supported OCR run locally.
 
-DittoRs runs entirely offline and collects no telemetry. Clipboard capture, search and optical character recognition (OCR) run on your device.
+## History and protection rules
 
-DittoRs stores clipboard history, images and the encrypted vault only in the local data directory you select. Ordinary history is unencrypted. If you create a backup, DittoRs writes it to the location you choose and keeps the vault encrypted.
+Ordinary history, images and file paths are stored unencrypted in your data directory. Backups include ordinary history and configuration in plain text. Vault entries stay encrypted. JSONL exports omit the vault but can contain private data in ordinary history or binary attachments.
 
-[Data directory and recovery options](README.md#privacy-and-recovery)
+In **Settings → Privacy**, system flags are checked before reading clipboard content. Turning this protection off can save passwords copied from password managers. Text exceptions cannot bypass these flags or an ignored source. Copies that match enabled text rules are skipped by default. You can choose temporary memory storage or initialize an encrypted vault instead.
+
+Built-in detectors cover private keys and certificates, known API key prefixes, password assignments and connection strings, Bearer tokens and JWTs, and high-entropy strings. Categories can overlap. The same text checks guard OCR results and prevent saving sensitive text edits. Detection is imperfect. Changing rules does not reclassify existing history or encrypt imports. OCR runs after image capture, so a protected result cannot remove the original screenshot.
+
+Custom keywords are literal, case-sensitive substrings. Regular expressions use Rust regex syntax. An exception allows the **whole matching text**, including any secrets it contains. Other clipboard representations are still checked independently. Prefer narrow exceptions such as `^project-0$`. Protection and exception lists each accept up to 32 entries of at most 256 bytes each. Invalid, excessively complex or empty-matching patterns are rejected.
+
+Rules are saved in `config.toml` in plain text. Use synthetic examples in the rule tester. The tester evaluates the text in memory and does not save it to history, configuration or logs. Copying a sample in another application can still trigger normal capture before it reaches the tester. Optional skip notices show only a category. Locking the vault cannot recall content already copied elsewhere.
+
+## Optional update checks
+
+A manual check or an explicitly enabled periodic check uses system curl to request the [latest release metadata](https://api.github.com/repos/maoxiao0314/DittoRs/releases/latest) over HTTPS with the fixed user agent `DittoRs`. GitHub receives ordinary connection metadata such as your IP address. DittoRs sends no device identifiers, clipboard history, settings or diagnostic reports. Version comparison happens locally. Automatic checks run at most once per 24 hours per profile. Checking never installs an update.
+
+[Data directory and recovery options](README.md#privacy-and-recovery) · [Report a security issue](SECURITY.md)

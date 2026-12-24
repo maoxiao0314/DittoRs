@@ -2,7 +2,6 @@ use std::{fs, io};
 
 use clip_core::{
     model::ClipItem,
-    policy::detect_sensitive,
     privacy::{self, SensitivePolicy},
     transform,
 };
@@ -51,8 +50,12 @@ impl Store {
         {
             return Err(StoreError::Edit(i18n::no_text()));
         }
-        let item = privacy::classify(Box::new(self.load(id)?), SensitivePolicy::Skip)
-            .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
+        let item = privacy::classify_with(
+            Box::new(self.load(id)?),
+            SensitivePolicy::Skip,
+            &self.privacy,
+        )
+        .map_err(|_| StoreError::Edit(i18n::sensitive_edit()))?;
         let text = transform::plain_text(&item).map_err(|_| StoreError::Edit(i18n::no_text()))?;
         Ok((item.group_id, text))
     }
@@ -69,7 +72,7 @@ impl Store {
         if text.is_empty() || text.contains('\0') {
             return Err(StoreError::Edit(i18n::empty_text()));
         }
-        if detect_sensitive(text).is_some() {
+        if self.privacy.detect(text).is_some() {
             return Err(StoreError::Edit(i18n::sensitive_edit()));
         }
         let root = self.dir.join("blobs");
@@ -80,7 +83,7 @@ impl Store {
         item.group_id = group;
         let pending = stage_formats(&root, &item)?;
         let saved = if as_new {
-            insert(&tx, &root, &item, pending, drop)?
+            insert(&tx, &root, &item, pending, &self.privacy, drop)?
         } else {
             tx.execute(
                 "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
@@ -89,7 +92,7 @@ impl Store {
                 params![
                     blob::content_hash(&pending).to_hex().as_str(),
                     item.preview_text,
-                    super::index_text(&item),
+                    super::index_text(&item,&self.privacy),
                     pending.iter().map(|f| f.raw_size as i64).sum::<i64>(),
                     id
                 ],

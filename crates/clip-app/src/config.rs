@@ -17,7 +17,9 @@ use crate::{Event, Message, preferences::Change};
 
 #[cfg(target_os = "macos")]
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/macos-config.example.toml");
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/linux-config.example.toml");
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const DEFAULT_CONFIG: &str = include_str!("../../../docs/windows-config.example.toml");
 
 /// The text of the exact disk revision accepted by the running daemon.

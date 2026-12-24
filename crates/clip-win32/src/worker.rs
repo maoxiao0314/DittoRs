@@ -250,6 +250,7 @@ struct Snapshot {
     generation: u32,
     sequence: u32,
     item: Box<ClipItem>,
+    rules: clip_core::policy::PrivacyRules,
     policy: privacy::SensitivePolicy,
     max_total_bytes: usize,
 }
@@ -363,6 +364,7 @@ impl Worker<'_> {
                 sequence: 0,
                 item,
                 policy: policy.sensitive,
+                rules: policy.capture.privacy.clone(),
                 max_total_bytes: policy.capture.max_total_bytes,
             },
             sink,
@@ -384,9 +386,9 @@ impl Worker<'_> {
             privacy::wipe(&mut snapshot.item);
             return true;
         }
-        let clip = match privacy::classify(snapshot.item, snapshot.policy) {
+        let clip = match privacy::classify_with(snapshot.item, snapshot.policy, &snapshot.rules) {
             Ok(item) => Captured::Regular(item, snapshot.max_total_bytes, snapshot.permit),
-            Err(Some(secret)) => {
+            Err((_, Some(secret))) => {
                 let bytes = secret.text.capacity();
                 let Some(permit) = secrets
                     .reserve(bytes, &self.gate, generation)
@@ -399,7 +401,14 @@ impl Worker<'_> {
                 };
                 Captured::Sensitive(secret, SecretPermit(permit))
             }
-            Err(None) => return self.events.send(Event::Ignored("sensitive")).is_ok(),
+            Err((kind, None)) => {
+                return self
+                    .events
+                    .send(Event::Ignored(
+                        snapshot.rules.skip_reason(kind, "sensitive"),
+                    ))
+                    .is_ok();
+            }
         };
         let Some(clip) = self.gate.current(generation, abort(), clip) else {
             return true;
@@ -581,6 +590,7 @@ impl Worker<'_> {
                                 sequence: seq,
                                 item,
                                 policy: config.sensitive_policy,
+                                rules: config.policy.privacy.clone(),
                                 max_total_bytes: config.policy.max_total_bytes,
                             })) {
                                 if let Delivery::Snapshot(mut snapshot) = error.0 {
@@ -818,6 +828,7 @@ mod tests {
             generation: 0,
             sequence: 1,
             policy: privacy::SensitivePolicy::Ephemeral,
+            rules: Default::default(),
             item: Box::new(ClipItem::text("PGPASSWORD=synthetic")),
             permit: Budget::default().reserve(1024, &gate, 0).unwrap(),
             max_total_bytes: 1024,
@@ -1153,34 +1164,38 @@ mod tests {
 
     #[test]
     fn skipped_credentials_emit_only_a_static_reason() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (events, output) = std::sync::mpsc::channel();
-        tx.send(Work::Changed {
-            sequence: 1,
-            generation: 0,
-        })
-        .unwrap();
-        drop(tx);
-        Worker {
-            announce_paste: false,
-            owner: 0,
-            events,
-            stopping: &AtomicBool::new(false),
-            gate: CaptureGate::default(),
+        for (config, text, reason) in [
+            (Config::default(), "PGPASSWORD=synthetic", "sensitive"),
+            (
+                Config::parse("[privacy]\nnotify_skips=true\nkeywords=['internal']").unwrap(),
+                "internal synthetic",
+                "keywords",
+            ),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (events, output) = std::sync::mpsc::channel();
+            tx.send(Work::Changed {
+                sequence: 1,
+                generation: 0,
+            })
+            .unwrap();
+            drop(tx);
+            Worker {
+                announce_paste: false,
+                owner: 0,
+                events,
+                stopping: &AtomicBool::new(false),
+                gate: CaptureGate::default(),
+            }
+            .run(
+                config,
+                rx,
+                Some(Box::new(|_| panic!("secret reached sink"))),
+                |_, _, _, seq| Ok((seq, Capture::Item(Box::new(ClipItem::text(text))))),
+            );
+            assert!(matches!(output.try_recv(), Ok(Event::Ignored(actual)) if actual == reason));
+            assert!(output.try_recv().is_err());
         }
-        .run(
-            Config::default(),
-            rx,
-            Some(Box::new(|_| panic!("secret reached sink"))),
-            |_, _, _, seq| {
-                Ok((
-                    seq,
-                    Capture::Item(Box::new(ClipItem::text("PGPASSWORD=synthetic"))),
-                ))
-            },
-        );
-        assert!(matches!(output.try_recv(), Ok(Event::Ignored("sensitive"))));
-        assert!(output.try_recv().is_err());
     }
 
     #[test]

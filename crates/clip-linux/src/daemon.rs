@@ -102,6 +102,12 @@ impl Sink {
             .lock()
             .is_ok_and(|p| p.as_ref().is_some_and(|s| s.permit.is_current()))
     }
+    pub(super) fn respect_markers(&self) -> bool {
+        self.gate
+            .config
+            .read()
+            .map_or(true, |c| c.policy.privacy.options().system_markers)
+    }
     pub(super) fn limits(&self) -> (usize, usize) {
         self.gate
             .config
@@ -225,20 +231,21 @@ impl Worker {
         if !permit.is_current() {
             return true;
         }
-        let (item, policy, limit) = {
+        let (item, policy, rules, limit) = {
             let Ok(c) = self.gate.config.read() else {
                 return false;
             };
             (
                 mime::decode(offer, app, &c.policy),
                 c.sensitive_policy,
+                c.policy.privacy.clone(),
                 c.policy.max_total_bytes,
             )
         };
         let Some(item) = item else {
             return self.events.send(Event::Ignored("format_or_size")).is_ok();
         };
-        match privacy::classify(item, policy) {
+        match privacy::classify_with(item, policy, &rules) {
             Ok(item) if permit.is_current() => match &self.capture {
                 Some(save) => save(Captured::Regular(item, limit, permit)),
                 None => self
@@ -251,13 +258,13 @@ impl Worker {
                     .is_ok(),
             },
             Ok(_) => true,
-            Err(Some(secret)) if permit.is_current() && self.capture.is_some() => self
+            Err((_, Some(secret))) if permit.is_current() && self.capture.is_some() => self
                 .capture
                 .as_ref()
                 .is_some_and(|save| save(Captured::Sensitive(secret, permit))),
-            Err(_) => self
+            Err((kind, _)) => self
                 .events
-                .send(Event::Ignored("credential_policy"))
+                .send(Event::Ignored(rules.skip_reason(kind, "credential_policy")))
                 .is_ok(),
         }
     }
