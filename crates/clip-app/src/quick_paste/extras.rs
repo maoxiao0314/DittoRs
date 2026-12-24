@@ -330,16 +330,39 @@ impl QuickPasteWindow {
         self.status(t::enqueued(added, self.queue.entries().len()), cx);
     }
 
+    pub fn queue_load_failed(
+        &mut self,
+        error: &(dyn std::error::Error + 'static),
+        cx: &mut Context<Self>,
+    ) -> String {
+        if matches!(
+            error.downcast_ref::<clip_store::StoreError>(),
+            Some(clip_store::StoreError::HistoryChanged)
+        ) {
+            self.queue.discard_reserved();
+            self.queue_cursor = 0;
+            self.queue_updated(cx);
+            t::queue_stale().into()
+        } else {
+            self.queue_finished(false, cx);
+            t::queued_failed(&error.to_string())
+        }
+    }
+
     pub fn queue_finished(&mut self, sent: bool, cx: &mut Context<Self>) -> Option<(usize, usize)> {
         let progress = self.queue.finish(sent);
-        self.regions.chrome(cx);
         if sent {
             self.notice = None;
         }
         self.queue_cursor = self.queue_cursor.saturating_sub(usize::from(sent));
+        self.queue_updated(cx);
+        progress
+    }
+
+    fn queue_updated(&mut self, cx: &mut Context<Self>) {
+        self.regions.chrome(cx);
         self.queue_panel &= !self.queue.entries().is_empty();
         cx.notify();
-        progress
     }
 
     pub(super) fn queue_key(

@@ -694,6 +694,14 @@ async fn exercise(
         assert_eq!(v.queue_finished(false, cx), None);
         assert_eq!(v.queue.reserve().map(|key| key.id), Some(ids[1]));
         assert_eq!(v.queue_finished(true, cx), Some((1, 2)));
+        let last = v.queue.reserve().unwrap();
+        v.queue_load_failed(&io::Error::other("busy"), cx);
+        assert_eq!(v.queue.reserve(), Some(last));
+        let next = last.with_id(ids[0]);
+        v.queue.extend(vec![(next, ClipLabel::Text("next".into()))]);
+        v.queue_load_failed(&clip_store::StoreError::HistoryChanged, cx);
+        assert_eq!(v.queue.reserve(), Some(next));
+        v.queue_finished(false, cx);
     });
     press("delete", cx)?;
     assert!(view.read_with(cx, |v, _| !v.queue_panel && v.queue.entries().is_empty()));

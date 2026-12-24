@@ -34,6 +34,17 @@ impl<K: Copy + Eq + PartialEq<i64>> PasteQueue<K> {
         Some(id)
     }
 
+    /// A deleted or superseded revision can never be replayed. A newer one
+    /// with the same database ID remains a distinct queue entry.
+    pub fn discard_reserved(&mut self) {
+        if let Some(stale) = self.in_flight.take() {
+            self.entries.retain(|(key, _)| *key != stale);
+            if self.entries.is_empty() {
+                self.completed = 0;
+            }
+        }
+    }
+
     pub fn finish(&mut self, sent: bool) -> Option<(usize, usize)> {
         let id = self.in_flight.take()?;
         if sent {
@@ -72,6 +83,32 @@ impl<K: Copy + Eq + PartialEq<i64>> PasteQueue<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_reservation_removes_only_the_exact_revision_without_counting_a_paste() {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+        struct Key(i64, u8);
+        impl PartialEq<i64> for Key {
+            fn eq(&self, id: &i64) -> bool {
+                self.0 == *id
+            }
+        }
+        let mut queue = PasteQueue::default();
+        let (old, next, updated) = (Key(1, 0), Key(2, 0), Key(1, 1));
+        queue.extend(
+            [old, next, old, updated]
+                .map(|key| (key, ClipLabel::Text(String::new())))
+                .into(),
+        );
+        assert_eq!(queue.reserve(), Some(old));
+        queue.finish(false);
+        assert_eq!(queue.reserve(), Some(old));
+        queue.discard_reserved();
+        assert_eq!(queue.reserve(), Some(next));
+        assert_eq!(queue.finish(true), Some((1, 2)));
+        assert_eq!(queue.reserve(), Some(updated));
+        assert_eq!(queue.finish(true), Some((2, 2)));
+    }
 
     #[test]
     fn removing_duplicates_during_a_paste_never_consumes_the_next_entry() {

@@ -1100,10 +1100,12 @@ async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
                 let item = match item {
                     Ok(item) => item,
                     Err(error) => {
-                        if action.queued() {
-                            view.update(cx, |v, cx| v.queue_finished(false, cx));
-                        }
-                        let _ = ui.try_send(Message::Error(error.to_string()));
+                        let reason = if action.queued() {
+                            view.update(cx, |v, cx| v.queue_load_failed(error.as_ref(), cx))
+                        } else {
+                            error.to_string()
+                        };
+                        let _ = ui.try_send(Message::Error(reason));
                         continue;
                     }
                 };

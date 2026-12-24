@@ -74,6 +74,7 @@ clip_core::messages! {
     queued_failed(reason: &str) => "{reason} Kept at the front of the queue.", "{reason}，已保留队首";
     no_history => "Clipboard history is empty.", "剪贴板历史为空";
     queue_empty => "The paste queue is empty.", "粘贴队列为空";
+    queue_stale => "The clip changed or was deleted. Removed its old copies from the queue. Nothing was pasted.", "条目已修改或删除，已从队列移除旧版本。本次未粘贴。";
     queue_progress(done: usize, total: usize) => "Paste queue   {done}/{total}", "顺序粘贴   {done}/{total}";
     enqueued(added: usize, total: usize) => "Added {added} · In queue {total}", "已加入 {added} 条 · 队列共 {total} 条";
     queue_cleared => "Paste queue cleared", "已清空队列";
