@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The latest-text shortcut waits for accepted captures and refuses to paste an older clip when a read is pending or the new capture failed. Revoking capture removes newly published, unreferenced files.
+- The queue drops obsolete versions with a notice and retains entries on temporary failures. Releasing a drag during loading cancels that drag without interrupting another shortcut.
+- Retrying a Ditto import can repair missing or truncated Unicode payloads from older profiles, including short text now stored inline on new imports.
 - After jumping to the end of a search, paste and queue commands wait for the intended clips. Pinning or editing during that jump can no longer affect the previous row.
 - Short alias counts can use the existing alias index. History pages and counts remain available during attachment cleanup.
 - New Ditto imports store short Unicode text inline when the original bytes can be reproduced exactly. Search can match both the title and the body. Import handles legacy tables with a column named `rowid`.
