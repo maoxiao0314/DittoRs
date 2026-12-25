@@ -2,6 +2,10 @@
 
 See the [startup, storage and installation breakdown](FOOTPRINT.md), the [paired efficiency review](EFFICIENCY.md) and the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验) for results and limitations.
 
+## Current release
+
+Start with the [v0.9.0 to v0.10.0 comparison](PRINCIPAL_REVIEW.md) for build sizes, first versus repeat queries, import, recovery and memory after UI unload. Run [compare-search.py](../scripts/compare-search.py) and [compare-storage.py](../scripts/compare-storage.py) against trusted binaries on the same idle machine. Include the database, WAL, short index and payload files when reporting logical size. Report filesystem block use separately.
+
 ## Native CLI baseline
 
 For Linux x86_64 or macOS 13+ on Apple Silicon or Intel, build from the same commit on each machine. Use a new directory for each run.

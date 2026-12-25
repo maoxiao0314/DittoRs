@@ -1,6 +1,14 @@
-# Windows clipboard benchmarks
+# Clipboard benchmarks
 
-These historical measurements cover Windows builds only. Use the [native CLI procedure](PERFORMANCE.md#native-cli-baseline) for a local baseline on Linux or macOS. Keep results from different operating systems and machines separate.
+## v0.10.0 and v0.9.0
+
+The [paired comparison](PRINCIPAL_REVIEW.md) reports Windows and Linux x64 binary sizes, short-term search, archive compatibility and background-mode memory samples. On Linux the [33 query cases](benchmarks/v0.10.0-search.tsv) returned identical results. Nine median query times improved. Counting all occurrences of `中文` took 0.120 ms instead of 5.275 ms. Returning the first 20 rows for the same term took 0.353 ms instead of 0.273 ms.
+
+Importing 9,000 bilingual texts and 1,000 PNGs from a synthetic Ditto database produced one external payload file, down from 1,000. Including the database and index, logical profile size increased from 10.30 to 10.65 MiB. This trial preserves Ditto source metadata. Compare like-for-like imports only.
+
+## Historical Windows comparisons
+
+The measurements below cover Windows builds only. Use the [native CLI procedure](PERFORMANCE.md#native-cli-baseline) for a local baseline on Linux or macOS. Keep results from different operating systems and machines separate.
 
 For a single-product comparison, use the [paired startup, storage and memory procedure](FOOTPRINT.md#startup-method) with the published ZIP and a local build.
 
