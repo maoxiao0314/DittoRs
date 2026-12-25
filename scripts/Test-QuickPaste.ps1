@@ -173,10 +173,18 @@ function Test-Notepad {
         if (!(Wait-Condition { [QuickPasteTest]::GetForegroundWindow() -eq $window } 20000)) {
             throw 'Notepad did not take focus'
         }
-        Start-Sleep -Milliseconds 500
-        $field = [Windows.Automation.AutomationElement]::FocusedElement
-        if ($field.Current.ProcessId -ne $editor.Id -or !$field.Current.HasKeyboardFocus) { throw 'Wrong Notepad field' }
-        $range = $field.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern)
+        $range = $null
+        $timer.Restart()
+        do {
+            Start-Sleep -Milliseconds 100
+            $editor.Refresh()
+            if (!$editor.MainWindowTitle.Contains($token)) { throw 'Test tab changed' }
+            if ([QuickPasteTest]::GetForegroundWindow() -ne $window) { continue }
+            $field = [Windows.Automation.AutomationElement]::FocusedElement
+            if ($field -and $field.Current.ProcessId -eq $editor.Id -and $field.Current.HasKeyboardFocus -and
+                $field.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$range)) { break }
+        } while ($timer.ElapsedMilliseconds -lt 8000)
+        if (!$range) { throw 'No focused text field in the synthetic Notepad window' }
         $read = { $range.DocumentRange.GetText($expected.Length + 4).TrimEnd([char[]](13,10)) }
         Test-Paste 'notepad' $window $editor.Id $read { $field.Current.HasKeyboardFocus }
         $editor.Refresh()

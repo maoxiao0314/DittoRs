@@ -78,8 +78,22 @@ impl QuickPasteWindow {
 
     #[cfg(all(test, windows))]
     pub(super) fn exercise_privacy_tester(&mut self, window: &mut Window, cx: &mut Cx) {
+        use gpui_kit::EntityInputHandler as _;
         self.show_tab(Tab::Privacy, window, cx);
         let sample = self.settings.privacy.as_ref().unwrap().sample.clone();
+        let expression = self.settings.privacy.as_ref().unwrap().expression.clone();
+        for field in [&expression, &sample] {
+            field.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+            });
+            self.settings_key(&Keystroke::parse("escape").unwrap(), window, cx);
+            assert!(self.settings.privacy.is_some());
+            assert!(field.read(cx).is_composing());
+            field.update(cx, |input, cx| {
+                input.replace_text_in_range(None, "", window, cx)
+            });
+        }
         sample.update(cx, |field, cx| {
             field.set_value("password=synthetic", window, cx);
             field.focus(window, cx);
@@ -96,12 +110,16 @@ impl QuickPasteWindow {
         assert!(self.settings.privacy.is_none());
     }
 
-    pub(super) fn privacy_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.settings.privacy.as_ref().is_some_and(|editor| {
-            [&editor.expression, &editor.sample]
-                .iter()
-                .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
-        })
+    pub(super) fn focused_privacy_input<'a>(
+        &self,
+        window: &Window,
+        cx: &'a App,
+    ) -> Option<&'a InputState> {
+        let editor = self.settings.privacy.as_ref()?;
+        [&editor.expression, &editor.sample]
+            .into_iter()
+            .map(|field| field.read(cx))
+            .find(|field| field.focus_handle(cx).is_focused(window))
     }
 
     pub(super) fn privacy_saved(&mut self, id: u64, window: &mut Window, cx: &mut Cx) {

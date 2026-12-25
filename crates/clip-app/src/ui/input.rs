@@ -343,6 +343,19 @@ impl Viewport {
             end
         }
     }
+    fn word_at(&self, text: &str, pos: usize) -> Range<usize> {
+        // A hit is a caret boundary, which can be either side of a glyph.
+        // Unlike Ctrl+Arrow, a double-click must never skip a separator.
+        let line = self.range(text, self.row(pos));
+        let pos = pos.min(line.end);
+        let left = &text[line.start..pos];
+        let right = &text[pos..line.end];
+        let is_word = |c: char| !c.is_whitespace();
+        let blank = !left.ends_with(is_word) && !right.starts_with(is_word);
+        let same = |c: char| c.is_whitespace() == blank;
+        line.start + left.trim_end_matches(same).len()
+            ..line.end - right.trim_start_matches(same).len()
+    }
     fn hit(&self, doc: &Document, position: Point<Pixels>) -> Option<usize> {
         let line = self
             .lines
@@ -451,6 +464,7 @@ impl Field {
         self.text()
     }
     pub fn select_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.doc.marked = None;
         self.doc.cursor = Cursor::select(0..self.doc.text.len());
         self.selection_changed(w, cx);
     }
@@ -613,11 +627,11 @@ impl Field {
         }
         self.focus(w, cx);
         if let Some(i) = self.view.hit(&self.doc, e.position) {
+            self.doc.marked = None;
             if e.click_count >= 3 {
                 self.doc.cursor = Cursor::select(self.view.range(&self.doc.text, self.view.row(i)));
             } else if e.click_count == 2 {
-                let text = &self.doc.text;
-                self.doc.cursor = Cursor::select(word(text, i, false)..word(text, i, true));
+                self.doc.cursor = Cursor::select(self.view.word_at(&self.doc.text, i));
             } else {
                 self.doc.move_to(i, e.modifiers.shift);
             }
@@ -628,8 +642,8 @@ impl Field {
     }
     fn drag(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.view.dragging
-            && e.dragging()
             && let Some(i) = self.view.hit(&self.doc, e.position)
+            && i != self.doc.cursor.head
         {
             self.doc.move_to(i, true);
             self.selection_changed(w, cx);
@@ -890,5 +904,27 @@ mod tests {
         assert_eq!(word(s, 3, true), 11);
         assert_eq!(word(s, 11, false), 5);
         assert_eq!(word(s, s.len(), false), 12);
+    }
+
+    #[test]
+    fn double_click_never_extends_into_an_adjacent_word_or_line() {
+        let s = "one  二三\r\n😀 a\n\nlast";
+        let mut view = Viewport::default();
+        view.index(s);
+        for (at, expected) in [
+            (0, "one"),
+            (3, "one"),
+            (4, "  "),
+            (5, "二三"),
+            (8, "二三"),
+            (11, "二三"),
+            (13, "😀"),
+            (17, "😀"),
+            (18, "a"),
+            (20, ""),
+            (s.len(), "last"),
+        ] {
+            assert_eq!(&s[view.word_at(s, at)], expected, "at byte {at}");
+        }
     }
 }

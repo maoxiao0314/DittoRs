@@ -16,6 +16,15 @@ impl Field {
             );
         }
         let focused = self.focus.is_focused(w) && !self.options.disabled;
+        // Continue a selection beyond the field, including past the window edge.
+        if focused && self.view.dragging {
+            let drag = cx.listener(Self::drag);
+            w.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase.capture() && event.dragging() {
+                    drag(event, window, cx);
+                }
+            });
+        }
         let theme = cx.theme();
         let (hint_color, selection_color, caret_color) =
             (theme.muted_foreground, theme.selection, theme.caret);
@@ -68,7 +77,7 @@ impl Field {
             } else {
                 (bounds.size.height - height) * 0.5
             };
-            let mut line = Line {
+            let line = Line {
                 start: span.start,
                 end: span.end,
                 origin: point(bounds.origin.x, bounds.origin.y + y),
@@ -83,25 +92,33 @@ impl Field {
                     .max(x + px(2.) - bounds.size.width)
                     .max(px(0.));
             }
+            view.lines.push(line);
+        }
+        // Resolve the caret's horizontal scroll before painting any row.
+        view.offset.x = view.offset.x.min(view.max_x);
+        let selection = doc.cursor.range();
+        for (row, line) in (first..).zip(&mut view.lines) {
             if style.text_align == TextAlign::Right && line.shape.width() < bounds.size.width {
                 line.origin.x += bounds.size.width - line.shape.width() - px(1.);
             } else {
                 line.origin.x -= view.offset.x;
             }
-            let selection = doc.cursor.range();
             if focused
                 && !selection.is_empty()
-                && selection.start < span.end
-                && selection.end > span.start
+                && selection.start < line.end
+                && selection.end > line.start
             {
-                w.paint_quad(fill(line.bounds(doc, selection, height), selection_color));
+                w.paint_quad(fill(
+                    line.bounds(doc, selection.clone(), height),
+                    selection_color,
+                ));
             }
             let _ = line
                 .shape
                 .paint(line.origin, height, TextAlign::Left, None, w, cx);
             if let Some(preedit) = &doc.marked
-                && preedit.start < span.end
-                && preedit.end > span.start
+                && preedit.start < line.end
+                && preedit.end > line.start
             {
                 let mut rect = line.bounds(doc, preedit.clone(), height);
                 rect.origin.y += height - px(1.);
@@ -115,9 +132,7 @@ impl Field {
                     caret_color,
                 ));
             }
-            view.lines.push(line);
         }
-        view.offset.x = view.offset.x.min(view.max_x);
         view.reveal = false;
     }
 }
@@ -165,7 +180,6 @@ impl Render for Field {
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
-            .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, end_drag())
             .on_mouse_up_out(MouseButton::Left, end_drag())
             .on_scroll(cx.listener(Self::scroll));

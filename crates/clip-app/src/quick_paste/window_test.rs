@@ -601,6 +601,33 @@ async fn exercise(
     reply.try_send(Ok("original".into()))?;
     reply.closed().await;
     handle.update(cx, |_, window, cx| {
+        use gpui_kit::{Bounds, EntityInputHandler as _};
+        let input = view
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .unwrap()
+            .input
+            .clone()
+            .unwrap();
+        input.update(cx, |field, cx| {
+            field.set_value(format!("A\n{}", "B".repeat(1000)), window, cx);
+        });
+        window.draw(cx).clear(cx);
+        input.update(cx, |field, cx| {
+            let mut x = |i| {
+                field
+                    .bounds_for_range(i..i, Bounds::default(), window, cx)
+                    .unwrap()
+                    .origin
+                    .x
+            };
+            let first = x(0);
+            assert!(first < px(0.));
+            assert_eq!(first, x(2), "all rows must scroll on the same frame");
+        });
+    })?;
+    handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             let input = v.text_edit.as_ref().unwrap().input.clone().unwrap();
             input.update(cx, |state, cx| {
@@ -956,6 +983,66 @@ async fn exercise(
             })?;
         }
     }
+    handle.update(cx, |_, window, cx| {
+        use gpui_kit::{
+            Bounds, EntityInputHandler as _, MouseButton, MouseDownEvent, MouseUpEvent,
+        };
+        let input = view.read(cx).input.clone();
+        input.update(cx, |field, cx| {
+            field.set_value("测试", window, cx);
+            field.focus(window, cx);
+        });
+        window.draw(cx).clear(cx);
+        let end = input.update(cx, |field, cx| {
+            field
+                .bounds_for_range(2..2, Bounds::default(), window, cx)
+                .unwrap()
+                .center()
+        });
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: end,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        let outside = point(px(-12.), end.y);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: outside,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: outside,
+                button: MouseButton::Left,
+                ..Default::default()
+            }),
+            cx,
+        );
+        input.update(cx, |field, cx| {
+            let selected = field.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(selected.range, 0..2);
+            assert!(selected.reversed);
+            field.replace_text_in_range(None, "", window, cx);
+            assert!(field.value().is_empty());
+        });
+    })?;
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.reset(window, cx);
+            v.focus(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    })?;
+    press("ctrl-z", cx)?;
+    assert!(view.read_with(cx, |v, cx| v.input.read(cx).value().is_empty()));
     crate::Host::check_frame_and_close(popup)?;
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())

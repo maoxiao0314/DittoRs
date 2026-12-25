@@ -418,9 +418,11 @@ impl QuickPasteWindow {
         window.blur(cx);
         self.selection.clear(0);
         self.panel = None;
-        if !self.input.read(cx).value().is_empty() || self.refresh_pending {
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+        // Even a cleared query can still be recovered from the field's undo stack.
+        let reload = !self.input.read(cx).value().is_empty() || self.refresh_pending;
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if reload {
             self.reload(cx);
         } else {
             self.selected = 0;

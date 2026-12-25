@@ -441,8 +441,8 @@ impl QuickPasteWindow {
             self.record_key(action, key, cx);
         } else if self.settings.confirming && k == "escape" {
             self.cancel_restore(cx);
-        } else if self.privacy_input_focused(window, cx) {
-            if k != "escape" {
+        } else if let Some(field) = self.focused_privacy_input(window, cx) {
+            if k != "escape" || field.is_composing() {
                 return;
             }
             self.close_settings(window, cx);
