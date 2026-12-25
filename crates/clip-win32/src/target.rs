@@ -1,5 +1,4 @@
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -316,9 +315,12 @@ impl Target {
         &self,
         rule: &PasteRule,
         sequence: u32,
-        stopping: &AtomicBool,
+        active: impl Fn() -> bool,
         direct: bool,
     ) -> Result<PasteOutcome> {
+        if !active() {
+            return Err(Error::Stopped);
+        }
         let hwnd = HWND(self.window as _);
         if identity(hwnd) != Some((self.tid, self.pid)) {
             return Ok(PasteOutcome::FocusLost);
@@ -349,7 +351,7 @@ impl Target {
             return Ok(PasteOutcome::FocusLost);
         }
         let check = || {
-            if stopping.load(Ordering::Acquire) {
+            if !active() {
                 return Err(Error::Stopped);
             }
             Ok(if !self.is_foreground() {
@@ -559,8 +561,12 @@ mod tests {
             delay_ms: 0,
         };
         assert!(matches!(
-            stale.send(&rule, 1, &AtomicBool::new(false), true)?,
+            stale.send(&rule, 1, || true, true)?,
             PasteOutcome::FocusLost
+        ));
+        assert!(matches!(
+            stale.send(&rule, 1, || false, true),
+            Err(Error::Stopped)
         ));
         assert!(!wait_for(Duration::ZERO, || false));
         assert!(wait_for(Duration::ZERO, || true));

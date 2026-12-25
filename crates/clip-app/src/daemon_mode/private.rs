@@ -184,7 +184,13 @@ impl Parent {
                 else {
                     return Ok(None);
                 };
-                if accepted != 1 || copy.start.elapsed() >= Duration::from_secs(3) {
+                if accepted != 1
+                    || copy.start.elapsed() >= Duration::from_secs(3)
+                    || !self
+                        .current
+                        .as_ref()
+                        .is_some_and(|p| p.generation == copy.generation && p.valid())
+                {
                     self.pending = None;
                     return Ok(None);
                 }
@@ -393,6 +399,24 @@ mod tests {
         assert!(matches!(parent.decode(&[LOCK])?, Some(Command::Lock)));
         confirm(&tx, ticket + 1, true)?;
         assert!(parent.decode(&frames.recv().unwrap())?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn copy_confirmation_cannot_outlive_its_vault_session() -> io::Result<()> {
+        let (tx, frames) = mpsc::sync_channel(1);
+        let mut parent = Parent::default();
+        let state = State::default();
+        let permit = state.permit.clone();
+        parent.state(state, &tx)?;
+        let _ = frames.recv().unwrap();
+        assert!(parent.decode(&encode(COPY, &[0, 7], &[]))?.is_none());
+        assert_eq!(frames.recv().unwrap()[0], ASK);
+        let ticket = parent.pending.as_ref().unwrap().ticket;
+        let confirm = encode(CONFIRM, &[ticket, 1], &[]);
+        permit.revoke();
+        assert!(parent.decode(&confirm)?.is_none());
+        assert!(parent.pending.is_none());
         Ok(())
     }
 

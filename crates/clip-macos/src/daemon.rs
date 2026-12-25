@@ -352,6 +352,7 @@ impl Clipboard<MacOS> for Daemon {
     }
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
         let content = PendingCopy(content);
+        let allowed = self.controls.gate.capture.publication();
         let epoch = self.controls.gate.capture.revision();
         let expected = pasteboard::sequence();
         self.controls.submit(move |w| {
@@ -359,9 +360,9 @@ impl Clipboard<MacOS> for Daemon {
                 if current == 0
                     || current != expected
                     || w.gate.stopping.load(Ordering::Acquire)
-                    || w.gate.capture.locked()
                     || (check.is_some() && epoch != w.gate.capture.revision())
                     || check.is_some_and(|c| !c())
+                    || !allowed()
                 {
                     return Err(Error::ClipboardChanged);
                 }
@@ -384,7 +385,7 @@ impl Clipboard<MacOS> for Daemon {
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        let allowed = self.controls.gate.capture.protect(Box::new(|| true));
+        let allowed = self.controls.gate.capture.publication();
         self.controls.submit(move |w| {
             let write = || {
                 if w.gate.stopping.load(Ordering::Acquire) {
@@ -403,7 +404,8 @@ impl Clipboard<MacOS> for Daemon {
                                 if !current() {
                                     return Err(Error::Stopped);
                                 }
-                                guard.begin_write(sequence)
+                                guard.begin_write(sequence)?;
+                                current().then_some(()).ok_or(Error::Stopped)
                             },
                         )
                     },
@@ -463,7 +465,7 @@ mod tests {
     #[test]
     fn lock_revokes_a_stale_read_and_rejects_paste_without_polling() {
         let gate = Gate::new(Config::default(), 0);
-        let granted = gate.capture.protect(Box::new(|| true));
+        let granted = gate.capture.publication();
         assert!(!gate.changed(0, 0));
         gate.set_locked(true);
         assert!(gate.capture.snapshot().is_none());

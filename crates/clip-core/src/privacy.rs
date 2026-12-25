@@ -114,11 +114,28 @@ fn sensitive_bytes(rules: &PrivacyRules, bytes: &[u8]) -> Option<Hit> {
     None
 }
 
-fn sensitive_encoded(rules: &PrivacyRules, bytes: &[u8], parameters: &str) -> Option<Hit> {
+fn sensitive_encoded(
+    rules: &PrivacyRules,
+    bytes: &[u8],
+    name: &str,
+    parameters: &str,
+) -> Option<Hit> {
     match bytes {
         [0xff, 0xfe, rest @ ..] => return sensitive_wide(rules, rest, false),
         [0xfe, 0xff, rest @ ..] => return sensitive_wide(rules, rest, true),
         _ => {}
+    }
+    // These native formats use UTF-16LE even without a BOM or charset parameter.
+    if [
+        "UniformResourceLocatorW",
+        "FileNameW",
+        "text/x-moz-url",
+        "text/unicode",
+    ]
+    .iter()
+    .any(|format| name.eq_ignore_ascii_case(format))
+    {
+        return sensitive_wide(rules, bytes, false);
     }
     for field in parameters.split(';') {
         let Some((key, value)) = field.split_once('=') else {
@@ -176,7 +193,7 @@ fn sensitive_text(rules: &PrivacyRules, item: &ClipItem) -> Option<Hit> {
             continue;
         }
         // A charset label must never suppress scanning the original byte stream.
-        if let Some(text) = sensitive_encoded(rules, &format.data, parameters)
+        if let Some(text) = sensitive_encoded(rules, &format.data, name, parameters)
             .or_else(|| sensitive_bytes(rules, &format.data))
         {
             return Some(text);
@@ -407,6 +424,23 @@ mod tests {
             "pwd=x"
         );
         assert!(sensitive_bytes(&PrivacyRules::default(), b"pwd=\0x").is_none());
+    }
+
+    #[test]
+    fn registered_wide_text_is_checked_even_without_a_bom_or_mime_charset() {
+        for name in ["UniformResourceLocatorW", "filenamew", "text/x-moz-url"] {
+            let mut item = ClipItem::text("ordinary");
+            item.formats.push(ClipFormat {
+                name: name.into(),
+                win_format_id: None,
+                data: ClipFormat::unicode("public\0https://user:synthetic@example.test\0tail").data,
+                priority: 0,
+            });
+            let Err(Some(secret)) = classify(Box::new(item), SensitivePolicy::Ephemeral) else {
+                panic!("missing wide text in {name}");
+            };
+            assert_eq!(*secret.text, "https://user:synthetic@example.test");
+        }
     }
 
     #[test]

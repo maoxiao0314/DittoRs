@@ -1,5 +1,4 @@
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -12,7 +11,10 @@ use clip_core::{
 use clip_platform::engine::{DebounceRetry, Engine, SelfWriteGuard};
 use windows::{
     Win32::{
-        Foundation::{ERROR_SUCCESS, GetLastError, HANDLE, HGLOBAL, HWND, SetLastError},
+        Foundation::{
+            ERROR_CLIPBOARD_NOT_OPEN, ERROR_SUCCESS, GetLastError, HANDLE, HGLOBAL, HWND,
+            SetLastError, WIN32_ERROR,
+        },
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -70,30 +72,37 @@ fn recorded_sequence(locked: u32, closed: u32, confirmed: Option<u32>) -> u32 {
     }
 }
 
-fn retry(read: bool, mut open: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> Result<()> {
-    for attempt in 0..10 {
-        if open() {
-            return Ok(());
-        }
-        if attempt < 9 {
-            wait(DebounceRetry::backoff(read, attempt));
+fn retry<T>(
+    read: bool,
+    mut operation: impl FnMut() -> Result<T>,
+    mut wait: impl FnMut(Duration),
+) -> Result<T> {
+    for attempt in 0..9 {
+        match operation() {
+            Err(Error::Busy) => wait(DebounceRetry::backoff(read, attempt)),
+            result => return result,
         }
     }
-    Err(Error::Busy)
+    operation()
+}
+
+fn enumeration_end(code: WIN32_ERROR) -> Result<()> {
+    match code {
+        ERROR_SUCCESS => Ok(()),
+        ERROR_CLIPBOARD_NOT_OPEN => Err(Error::Busy),
+        _ => Err(Error::Native(
+            std::io::Error::from_raw_os_error(code.0 as i32).to_string(),
+        )),
+    }
 }
 
 struct Clipboard;
 
 impl Clipboard {
-    fn open(owner: Option<HWND>) -> Result<Self> {
-        retry(
-            owner.is_none(),
-            || {
-                // SAFETY: Reads pass None. Writes supply the daemon's live owner window.
-                unsafe { OpenClipboard(owner).is_ok() }
-            },
-            thread::sleep,
-        )?;
+    fn open(owner: HWND) -> Result<Self> {
+        // SAFETY: Reads and writes use the pump's live hidden window. Only EmptyClipboard
+        // transfers ownership. A NULL opener can lose its lock during enumeration.
+        unsafe { OpenClipboard(Some(owner)) }.map_err(|_| Error::Busy)?;
         Ok(Self)
     }
 
@@ -106,9 +115,7 @@ impl Clipboard {
                 SetLastError(ERROR_SUCCESS);
                 id = EnumClipboardFormats(id);
                 if id == 0 {
-                    if GetLastError() != ERROR_SUCCESS {
-                        return Err(crate::native(windows::core::Error::from_thread()));
-                    }
+                    enumeration_end(GetLastError())?;
                     return Ok(formats);
                 }
             }
@@ -160,32 +167,39 @@ impl Drop for Clipboard {
 }
 
 pub(crate) fn capture(
+    owner: HWND,
     policy: &CapturePolicy,
     engine: &Engine,
     clock: Instant,
     notified: u32,
 ) -> Result<(u32, Capture)> {
-    let clipboard = Clipboard::open(None)?;
-    // A browser can publish several formats between notification and OpenClipboard.
-    // Attribute the snapshot using the owner and sequence under the same lock.
-    let current = sequence();
-    if engine.writes.matches(clock.elapsed(), current, None)
-        || (current != 0 && engine.reads.last == Some(current))
-    {
-        return Ok((current, Capture::Own));
-    }
-    let app = crate::target::owner_app().unwrap_or_default();
-    let formats = clipboard.formats()?;
-    let mut over_limit = false;
-    let mut result = collect(policy, &app, &formats, |id, limit| {
-        clipboard.read(id, limit, &mut over_limit)
-    });
-    if over_limit && matches!(result, Capture::Empty(_)) {
-        result = Capture::Ignored("size_limit");
-    }
-    // A delayed renderer may advance the sequence while we hold the clipboard.
-    let final_seq = sequence();
-    Ok((if final_seq == 0 { notified } else { final_seq }, result))
+    retry(
+        true,
+        || {
+            let clipboard = Clipboard::open(owner)?;
+            // A browser can publish several formats between notification and OpenClipboard.
+            // Attribute the snapshot using the owner and sequence under the same lock.
+            let current = sequence();
+            if engine.writes.matches(clock.elapsed(), current, None)
+                || (current != 0 && engine.reads.last == Some(current))
+            {
+                return Ok((current, Capture::Own));
+            }
+            let app = crate::target::owner_app().unwrap_or_default();
+            let formats = clipboard.formats()?;
+            let mut over_limit = false;
+            let mut result = collect(policy, &app, &formats, |id, limit| {
+                clipboard.read(id, limit, &mut over_limit)
+            });
+            if over_limit && matches!(result, Capture::Empty(_)) {
+                result = Capture::Ignored("size_limit");
+            }
+            // A delayed renderer may advance the sequence while we hold the clipboard.
+            let final_seq = sequence();
+            Ok((if final_seq == 0 { notified } else { final_seq }, result))
+        },
+        thread::sleep,
+    )
 }
 
 fn collect(
@@ -331,17 +345,24 @@ pub(crate) fn write(
     writes: &mut SelfWriteGuard,
     clock: Instant,
     guard: PasteGuard,
-    stopping: &AtomicBool,
+    active: impl Fn() -> bool,
 ) -> Result<u32> {
+    if !active() {
+        return Err(Error::Stopped);
+    }
     if owner.is_invalid() || formats.is_empty() {
         return Err(Error::Invalid(i18n::missing()));
     }
     let prepared = prepare(formats)?;
-    let clipboard = Clipboard::open(Some(owner))?;
-    if stopping.load(Ordering::Acquire) {
+    let clipboard = retry(false, || Clipboard::open(owner), thread::sleep)?;
+    if !active() {
         return Err(Error::Stopped);
     }
     guard.begin_write(sequence())?;
+    // A cross-process claim may block while the desktop locks.
+    if !active() {
+        return Err(Error::Stopped);
+    }
     // SAFETY: The guard holds an exclusive open with a non-null clipboard owner.
     unsafe { EmptyClipboard().map_err(crate::native)? };
     let result = prepared.into_iter().try_for_each(|(id, mem)| {
@@ -370,6 +391,7 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn global_memory_budget_covers_all_formats_before_allocation() {
@@ -515,7 +537,7 @@ mod tests {
                 false,
                 || {
                     attempts += 1;
-                    attempts == success_at
+                    (attempts == success_at).then_some(()).ok_or(Error::Busy)
                 },
                 |d| delays.push(d.as_millis()),
             );
@@ -529,9 +551,51 @@ mod tests {
     }
 
     #[test]
+    fn lost_open_during_enumeration_discards_partial_formats_and_rechecks_privacy() -> Result<()> {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = retry(
+            true,
+            || {
+                attempts += 1;
+                let mut formats = vec![(13, "CF_UNICODETEXT".into())];
+                if attempts == 1 {
+                    enumeration_end(WIN32_ERROR(1418))?;
+                } else {
+                    formats.push((0xc001, "Clipboard Viewer Ignore".into()));
+                    enumeration_end(ERROR_SUCCESS)?;
+                }
+                Ok(collect(&CapturePolicy::default(), "", &formats, |_, _| {
+                    panic!("read with incomplete or private format list")
+                }))
+            },
+            |d| delays.push(d.as_millis()),
+        )?;
+        assert_eq!(attempts, 2);
+        assert_eq!(delays, [1]);
+        assert!(matches!(result, Capture::Ignored("privacy_marker")));
+        assert!(matches!(
+            retry(
+                true,
+                || enumeration_end(WIN32_ERROR(5)),
+                |_| panic!("unexpected retry")
+            ),
+            Err(Error::Native(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn capture_contention_uses_short_exponential_backoff() {
         let mut delays = Vec::new();
-        assert!(retry(true, || false, |d| delays.push(d.as_millis())).is_err());
+        assert!(
+            retry(
+                true,
+                || Err::<(), _>(Error::Busy),
+                |d| delays.push(d.as_millis())
+            )
+            .is_err()
+        );
         assert_eq!(delays, [1, 2, 4, 8, 16, 16, 16, 16, 16]);
     }
 

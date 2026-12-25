@@ -148,6 +148,7 @@ fn blocked_classifier_preserves_order_and_does_not_block_control() {
             .unwrap();
             // Invalid owner fails before opening the clipboard.
             tx.send(Work::Copy {
+                allowed: Box::new(|| true),
                 content: ClipboardCopy::Item(Box::new(ClipItem::text("test"))),
                 sequence: 0,
             })
@@ -201,21 +202,49 @@ fn blocked_classifier_preserves_order_and_does_not_block_control() {
 }
 
 #[test]
+fn queued_plain_copy_cannot_cross_a_lock_unlock_cycle() {
+    let gate = CaptureGate::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (events, output) = std::sync::mpsc::channel();
+    tx.send(Work::Copy {
+        allowed: gate.publication(),
+        content: ClipboardCopy::Item(Box::new(ClipItem::text("synthetic"))),
+        sequence: 1,
+    })
+    .unwrap();
+    tx.send(Work::Stop).unwrap();
+    gate.set_locked(true);
+    gate.set_locked(false);
+    Worker {
+        announce_paste: false,
+        owner: 0,
+        events,
+        stopping: &AtomicBool::new(false),
+        gate,
+    }
+    .run(Config::default(), rx, None, |_, _, _, _| unreachable!());
+    assert!(matches!(
+        output.try_recv(),
+        Ok(Event::Warning(crate::Error::Stopped))
+    ));
+}
+
+#[test]
 fn lock_revokes_private_writes_without_resuming_paused_capture() {
     let gate = CaptureGate::default();
-    let active = gate.protect(Box::new(|| true));
+    let active = gate.publication();
     assert!(active());
     gate.set_locked(true);
     assert!(!active());
     assert_eq!(gate.generation(), None);
-    let locked = gate.protect(Box::new(|| true));
+    let locked = gate.publication();
     assert!(gate.toggle());
     gate.set_locked(false);
     assert_eq!(gate.generation(), None);
     assert!(!active() && !locked());
     assert!(!gate.toggle());
     assert!(gate.generation().is_some());
-    assert!(gate.protect(Box::new(|| true))());
+    assert!(gate.publication()());
 }
 
 #[test]
@@ -293,6 +322,65 @@ fn capture_limit_follows_the_snapshot_across_config_reload() {
         |_, _, _, seq| Ok((seq, Capture::Item(Box::new(ClipItem::text("ordinary"))))),
     );
     assert_eq!(limits.into_iter().collect::<Vec<_>>(), [1024, 2048]);
+}
+
+#[test]
+fn rapid_browser_multiformat_notifications_reach_the_app_sink_once_per_write() {
+    let (tx, rx) = channel();
+    let (events, output) = channel();
+    let (capture, sink) = channel();
+    // Each write can advance the sequence while Windows synthesizes text aliases.
+    for sequence in 1..=20 {
+        tx.send(Work::Changed {
+            sequence,
+            generation: 0,
+        })
+        .unwrap();
+    }
+    drop(tx);
+    Worker {
+        announce_paste: false,
+        owner: 0,
+        events,
+        stopping: &AtomicBool::new(false),
+        gate: CaptureGate::default(),
+    }
+    .run(
+        Config::default(),
+        rx,
+        Some(Box::new(move |clip| capture.send(clip).is_ok())),
+        |policy, _, _, seq| {
+            assert_eq!(seq % 2, 1);
+            let text = format!("echo synthetic-browser-copy-{}", seq.div_ceil(2));
+            let mut item = ClipItem::captured("msedge.exe".to_owned());
+            let formats = [
+                (13, "CF_UNICODETEXT".to_owned()),
+                (1, "CF_TEXT".to_owned()),
+                (7, "CF_OEMTEXT".to_owned()),
+                (16, "CF_LOCALE".to_owned()),
+            ];
+            policy.capture_formats(&mut item, &formats, |id, _| {
+                Some(match id {
+                    13 => ClipFormat::unicode(&text).data,
+                    16 => 1033u32.to_le_bytes().to_vec(),
+                    _ => format!("{text}\0").into_bytes(),
+                })
+            });
+            Ok((seq + 1, Capture::Item(Box::new(item))))
+        },
+    );
+    assert!(output.try_recv().is_err());
+    for n in 1..=10 {
+        let Captured::Regular(item, _, permit) = sink.try_recv().unwrap() else {
+            panic!("private")
+        };
+        assert!(permit.is_current());
+        assert_eq!(
+            item.preview_text,
+            format!("echo synthetic-browser-copy-{n}")
+        );
+    }
+    assert!(sink.try_recv().is_err());
 }
 
 #[test]

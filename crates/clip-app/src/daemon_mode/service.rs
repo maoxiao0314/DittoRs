@@ -39,9 +39,23 @@ fn rejected(id: u64, reason: &str) -> Frame {
     f
 }
 
+// One paste is outstanding per UI. Losing its terminal event would leave the
+// controller busy indefinitely. Retry it without blocking the native pump.
+fn flush_paste(tx: &Tx, pending: &mut Option<Frame>) -> Result<()> {
+    if let Some(frame) = pending.take() {
+        match tx.try_send(frame) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(frame)) => *pending = Some(frame),
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err(Error::Stopped),
+        }
+    }
+    Ok(())
+}
+
 struct Worker {
     starting: Option<Instant>,
     pending: Option<Event>,
+    paste_result: Option<Frame>,
     bindings: BTreeSet<i64>,
     process: Child,
     peer: Peer,
@@ -68,6 +82,7 @@ impl Worker {
         let worker = Self {
             starting: Some(Instant::now()),
             pending: None,
+            paste_result: None,
             bindings: BTreeSet::new(),
             process,
             peer: Peer::new(tx),
@@ -176,6 +191,15 @@ impl Worker {
             self.targets.pop_front();
         }
         Ok(())
+    }
+    fn finish_paste(&mut self, result: Frame) -> Result<()> {
+        self.paste_result = Some(result);
+        flush_paste(&self.peer.tx, &mut self.paste_result)
+    }
+    fn paste_failed(&mut self, error: Error) -> Result<()> {
+        let mut f = frame(FAILED);
+        bytes(&mut f, error.to_string().as_bytes());
+        self.finish_paste(f)
     }
     fn warning(&self, op: u8, msg: &str) -> Result<()> {
         let mut f = frame(op);
@@ -361,7 +385,7 @@ impl Worker {
             }
             PASTE => {
                 if let Err(e) = self.paste(d, body) {
-                    self.warning(FAILED, &e.to_string())?;
+                    self.paste_failed(e)?;
                 }
             }
             200..=219 => self.private.request(&f, &backend.secrets, d)?,
@@ -371,6 +395,7 @@ impl Worker {
     }
     fn pump(&mut self, backend: &mut Backend) -> Result<Flow> {
         self.private.check_session(&backend.secrets);
+        flush_paste(&self.peer.tx, &mut self.paste_result)?;
         let seq = Host::clipboard_sequence();
         if self.last_sequence != seq {
             self.send(status())?;
@@ -628,11 +653,13 @@ impl Session {
                 let mut f = frame(PASTED);
                 number(&mut f, item.last_used_at_ms as u64);
                 f.push(tag(&OUTCOMES, outcome)?);
-                self.forward(f)?;
+                if let Some(w) = &mut self.worker {
+                    w.finish_paste(f)?;
+                }
             }
             Message::System(Event::PasteFailed(e)) => {
-                if let Some(w) = &self.worker {
-                    w.warning(FAILED, &e.to_string())?;
+                if let Some(w) = &mut self.worker {
+                    w.paste_failed(e)?;
                 }
             }
             Message::System(Event::Warning(e)) => self.notify(d, &e.to_string())?,
@@ -829,6 +856,22 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_completion_survives_a_full_ui_queue_exactly_once() -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        for op in [PASTED, FAILED] {
+            tx.send(frame(STATUS)).unwrap();
+            let mut pending = Some(frame(op));
+            flush_paste(&tx, &mut pending)?;
+            assert_eq!(rx.try_recv().unwrap()[0], STATUS);
+            flush_paste(&tx, &mut pending)?;
+            flush_paste(&tx, &mut pending)?;
+            assert_eq!(rx.try_recv().unwrap()[0], op);
+            assert!(rx.try_recv().is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn disconnected_workers_reconcile_bindings_without_blocking_the_event_loop() {

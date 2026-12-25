@@ -544,7 +544,7 @@ impl Clipboard<Linux> for Daemon {
         let epoch = gate.revision();
         // Take the revocation snapshot before queueing, then check it again in
         // the transport actor after draining any pending owner changes.
-        let valid = gate.protect(Box::new(|| true));
+        let valid = gate.publication();
         let protected = move |check: Box<dyn Fn() -> bool + Send>| {
             PasteGuard::<Linux>::secret(
                 sequence,

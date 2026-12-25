@@ -266,18 +266,10 @@ impl Clipboard<Windows> for Daemon {
     }
 
     fn copy(&self, content: ClipboardCopy) -> Result<()> {
-        let content = match content {
-            ClipboardCopy::Guarded(item, permitted) => {
-                ClipboardCopy::Guarded(item, self.gate.protect(permitted))
-            }
-            ClipboardCopy::Secret(text, permitted) => {
-                ClipboardCopy::Secret(text, self.gate.protect(permitted))
-            }
-            item => item,
-        };
         dispatch(
             &self.commands,
             Work::Copy {
+                allowed: self.gate.publication(),
                 content,
                 sequence: clipboard::sequence(),
             },
@@ -300,6 +292,7 @@ impl Clipboard<Windows> for Daemon {
         dispatch(
             &self.commands,
             Work::Paste {
+                allowed: self.gate.publication(),
                 target,
                 item,
                 guard,

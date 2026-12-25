@@ -91,13 +91,11 @@ impl CaptureGate {
         let mut s = self.state();
         s.session = s.session.wrapping_add(1);
     }
-    pub fn protect(&self, permitted: Box<dyn Fn() -> bool + Send>) -> Box<dyn Fn() -> bool + Send> {
+    /// Bind queued writes and deferred input to the current unlocked desktop session.
+    pub fn publication(&self) -> Box<dyn Fn() -> bool + Send> {
         let gate = self.clone();
         let session = self.state().session;
         Box::new(move || {
-            if !permitted() {
-                return false;
-            }
             let s = gate.state();
             !s.locked && s.session == session
         })

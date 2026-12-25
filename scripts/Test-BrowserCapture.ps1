@@ -169,6 +169,12 @@ db.close()
 ok = len(expected) == 10 and rows == expected
 private = 'privacy_marker' in reasons and 'synthetic excluded sample' not in reasons
 print(f'captured={len(rows)} exact_order={ok} privacy_marker={private}')
+if not ok:
+    print("matched_sample_numbers=", [expected.index(row) + 1 for row in rows if row in expected])
+    codes = ("privacy_marker", "capture_backpressure", "empty_or_unavailable",
+             "unsupported_format", "size_limit", "unknown_source", "blocked_app",
+             "api_keys", "high_entropy", "detector_unavailable")
+    print("skip_events=", {code: reasons.count(code) for code in codes if code in reasons})
 sys.exit(0 if ok and private else 1)
 '@ | python -I - $work
     if ($LASTEXITCODE) { throw 'Capture or privacy assertion failed.' }

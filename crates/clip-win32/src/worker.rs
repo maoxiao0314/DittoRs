@@ -64,6 +64,7 @@ pub(crate) enum Work {
     AfterCaptures(Barrier),
     Reload(Box<Config>),
     Copy {
+        allowed: Box<dyn Fn() -> bool + Send>,
         content: ClipboardCopy,
         sequence: u32,
     },
@@ -73,6 +74,7 @@ pub(crate) enum Work {
         generation: u32,
     },
     Paste {
+        allowed: Box<dyn Fn() -> bool + Send>,
         target: Target,
         item: Box<ClipItem>,
         guard: PasteGuard,
@@ -140,7 +142,9 @@ pub(crate) fn run(
         stopping,
         gate,
     }
-    .run(config, rx, sink, clipboard::capture);
+    .run(config, rx, sink, |policy, engine, clock, sequence| {
+        clipboard::capture(HWND(owner as _), policy, engine, clock, sequence)
+    });
 }
 
 impl Worker<'_> {
@@ -239,14 +243,14 @@ impl Worker<'_> {
                 Err(RecvTimeoutError::Timeout) => Work::Tick,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            let mut write = |formats: &[ClipFormat], guard| {
+            let mut write = |formats: &[ClipFormat], guard, allowed: &dyn Fn() -> bool| {
                 let seq = clipboard::write(
                     HWND(owner as _),
                     formats,
                     &mut engine.writes,
                     clock,
                     guard,
-                    stopping,
+                    || !stopping.load(Ordering::Acquire) && allowed(),
                 )?;
                 if engine.reads.accepted(seq) {
                     let _ = self.events.send(Event::Ignored("capture_backpressure"));
@@ -331,7 +335,7 @@ impl Worker<'_> {
                     };
                     engine.reads.failed = false;
                     let result = match read(&config.policy, &engine, clock, sequence) {
-                        // OpenClipboard already exhausted its ten native attempts.
+                        // Opening and enumerating share the same ten-attempt budget.
                         Err(crate::Error::Busy) if !recheck => {
                             Ok((sequence, Capture::Empty(config.policy.debounce)))
                         }
@@ -385,7 +389,11 @@ impl Worker<'_> {
                         }
                     }
                 }
-                Work::Copy { content, sequence } => {
+                Work::Copy {
+                    content,
+                    sequence,
+                    allowed,
+                } => {
                     let sensitive = !matches!(content, ClipboardCopy::Item(_));
                     let (mut item, guard) = match content {
                         ClipboardCopy::Item(item) => (item, PasteGuard::replay(sequence)),
@@ -403,13 +411,14 @@ impl Worker<'_> {
                             (private_copy(&text), PasteGuard::secret(sequence, permitted))
                         }
                     };
-                    let result = write(&item.formats, guard);
+                    let result = write(&item.formats, guard, &allowed);
                     if sensitive {
                         privacy::wipe(&mut item);
                     }
                     result.map_or_else(Event::Warning, |_| Event::Copied)
                 }
                 Work::Paste {
+                    allowed,
                     target,
                     item,
                     guard,
@@ -420,16 +429,27 @@ impl Worker<'_> {
                     let result = paste_event::<Windows>(
                         item,
                         mode == PasteMode::CopyOnly,
-                        |item| write(paste_formats(item, mode, config.plain_text), guard),
+                        |item| {
+                            write(
+                                paste_formats(item, mode, config.plain_text),
+                                guard,
+                                &allowed,
+                            )
+                        },
                         || {
                             hide()?;
-                            if mode == PasteMode::CopyOnly && !direct {
+                            if mode == PasteMode::CopyOnly && !direct && allowed() {
                                 target.restore();
                             }
                             Ok(())
                         },
                         |sequence| {
-                            target.send(&config.rule(&target.app), sequence, stopping, direct)
+                            target.send(
+                                &config.rule(&target.app),
+                                sequence,
+                                || !stopping.load(Ordering::Acquire) && allowed(),
+                                direct,
+                            )
                         },
                     );
                     if self.announce_paste

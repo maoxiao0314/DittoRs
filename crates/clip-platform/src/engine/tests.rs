@@ -71,12 +71,12 @@ fn lock_and_pause_are_independent() {
 #[test]
 fn screen_lock_revokes_publication_across_unlock() {
     let mut e = Engine::default();
-    let old = e.gate.protect(Box::new(|| true));
+    let old = e.gate.publication();
     e.handle(ZERO, SessionLocked(true));
-    let locked = e.gate.protect(Box::new(|| true));
+    let locked = e.gate.publication();
     e.handle(ZERO, SessionLocked(false));
     assert!(!old() && !locked());
-    assert!(e.gate.protect(Box::new(|| true))());
+    assert!(e.gate.publication()());
 }
 #[test]
 fn policy_reload_freezes_old_snapshot() {
@@ -367,7 +367,7 @@ fn lock_interrupts_active_paste() {
 #[test]
 fn vault_lock_revokes_pending_private_copy_and_late_ack() {
     let mut e = start(true, true, 0);
-    let permit = e.gate.protect(Box::new(|| true));
+    let permit = e.gate.publication();
     assert_eq!(e.handle(ZERO, VaultLocked), [Finished(InputBlocked)]);
     assert!(!permit());
     assert!(e.handle(ZERO, Written(4)).is_empty());
