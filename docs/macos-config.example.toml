@@ -2,6 +2,9 @@
 # Cmd = ⌘, Option = ⌥. Edit shortcuts in Settings or here.
 # Cmd 表示 ⌘，Option 表示 ⌥。未指定的操作沿用默认快捷键。
 language = "auto"
+# Keep the popup ready (0), or unload it after N hidden seconds. Restart to change modes.
+# 0 表示预加载。正数表示隐藏多少秒后卸载界面。切换模式后重启生效。
+idle_unload_ui_secs = 0
 # No network checks by default. Opt in for one automatic check per 24 hours.
 # 默认不联网检查更新。开启后，每 24 小时最多自动检查一次。
 check_for_updates = false

@@ -1,6 +1,6 @@
 # Architecture
 
-See the [interaction design](INTERACTION_ARCHITECTURE.zh-CN.md) and [implementation results](INTERACTION_RESULTS.zh-CN.md) for latency, memory costs and remaining desktop checks. Both reports are in Chinese.
+See the [v0.10.0 comparison](PRINCIPAL_REVIEW.md) for the current layout, resource measurements and reproduction steps. The earlier [interaction design](INTERACTION_ARCHITECTURE.zh-CN.md) and [implementation results](INTERACTION_RESULTS.zh-CN.md) record historical Windows measurements in Chinese.
 
 DittoRs has two entry points. The GPUI Kit app selects a Windows, Linux or macOS desktop backend at build time. The CLI can import, query, verify and back up profiles without a desktop.
 
@@ -19,6 +19,8 @@ DittoRs has two entry points. The GPUI Kit app selects a Windows, Linux or macOS
 ## Desktop boundary
 
 The default desktop process owns the profile lock, native services and GPUI. Setting `idle_unload_ui_secs` above zero or starting with `--daemon` keeps the [profile owner](../crates/clip-app/src/daemon_mode/service.rs) independent of the renderer. It handles capture, hotkeys, tray events, configuration and OCR, and [starts a UI worker](../crates/clip-app/src/daemon_mode/supervisor.rs) on demand. The two processes verify peer identities over private local channels. A separate lifetime pipe tells the worker when its owner dies. During orderly shutdown the owner asks the worker to exit and waits for it, with forced termination as a fallback.
+
+The owner checks the session again before a private copy is acknowledged. When a full UI channel delays a terminal paste event, the owner retains that result until the next delivery opportunity. Locking and unlocking invalidates previously queued writes. Resume never revives a queued keystroke.
 
 The popup uses [local GPUI controls](../crates/clip-app/src/ui/mod.rs) for input, scrolling and other interactions. [AppAssets](../crates/clip-app/src/design.rs) supplies the embedded icons.
 
@@ -102,7 +104,7 @@ The [schema](../crates/clip-store/src/schema.sql) and [connection settings](../c
 
 Live captures use a separate BLAKE3 fingerprint over normalized UTF-16, decoded RGBA with dimensions and any nonempty text caption, or a sorted file list. Unrecognized data falls back to exact identity. Only consecutive matches from the same application within two seconds of the first write can add formats. A missing owner shortens that window to 500 ms. The latest snapshot takes priority, and earlier formats share the remaining uncompressed byte budget. An intervening clip or a later copy starts a fresh format set on the same row. The writer can adopt an exact match from older history without fingerprinting the whole database. Imported entries keep their own identities.
 
-BLAKE3 over the original bytes identifies a blob. The writer appends new objects to [DTP2 packfiles](../crates/clip-store/src/pack.rs) such as `blobs/pack-000001.dtp`. SQLite records each object's pack ID and offset. Existing loose objects under `blobs/aa/bb/` remain readable alongside packed objects. PNG files keep their original bytes when Zstd would not reduce their size. Other formats use Zstd by default. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
+BLAKE3 over the original bytes identifies a blob. The writer appends new objects to [DTP2 packfiles](../crates/clip-store/src/pack.rs) such as `blobs/pack-000001.dtp`. Each record has a 53-byte header. Writers start another pack when an append would cross the 64 MiB target. SQLite records each object's pack ID and offset. Existing loose objects under `blobs/aa/bb/` remain readable alongside packed objects. PNG files keep their original bytes when Zstd would not reduce their size. Other formats use Zstd by default. Eligible bitmaps use WebP only when it saves space and an exact round trip succeeds. Formats, thumbnails and oversized import fields share reference counts. `doctor` verifies references, sizes and decoded hashes. `gc` reclaims unreferenced objects and orphan files.
 
 The [schema upgrade](../crates/clip-store/src/index.rs) runs once inside an immediate transaction. Version 1 assigns a compact integer ID to each import source and keeps the original source name and row IDs for resume. Version 2 adds pack locations and installs the short-term index without moving existing attachments. A successful import or idle writer attempts a nonblocking WAL checkpoint. An active snapshot can defer truncation.
 
@@ -135,6 +137,8 @@ The nine crates separate native handle ownership, platform contracts, rendering,
 - **JSONL export** uses one read transaction on ordinary history and holds a GC lease while reading formats. The manifest is published last. The writer excludes the vault, filters detected credentials and shares each original payload by digest.
 
 - **DittoRs restore** reconstructs a separate profile. The [archive writer](../crates/clip-store/src/backup.rs) takes online SQLite snapshots and includes configuration, referenced blobs and any encrypted vault. Restore accepts a restricted set of paths, checks the archive digest and audits the staged store. A checksum detects corruption but cannot establish who created an archive. The app validates configuration, waits for the previous process to exit and atomically publishes a `.active-profile` pointer to a `restored-*` directory. The old profile stays on disk. The CLI restores directly to a new or empty directory.
+
+Before the store opens, [source checks](../crates/clip-migrate/src/source.rs) compare file identities against protected destination paths, including existing packs and the short index. [The import pipeline](../crates/clip-migrate/src/pipeline.rs) limits preparation work in flight and commits in source order. [Upgrade and rollback](MIGRATION.md#upgrading-dittors) require a complete profile backup.
 
 If a Ditto snapshot lacks an index starting with `Data.lParentID`, the first new clip triggers one scan to build a temporary mapping of parent IDs to row IDs. SQLite may spill it to disk. A small sample can still require a full pass over that table. The source stays read-only. A pending rollback journal also blocks import until the source application can finish recovery.
 

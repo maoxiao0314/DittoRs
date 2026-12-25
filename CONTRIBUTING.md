@@ -54,7 +54,7 @@ Create a topic branch from `main`. Keep each pull request focused on one change 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
+cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
 cargo test --locked --workspace
 ```
 
@@ -66,6 +66,12 @@ CI also runs `cargo deny --locked check` in a separate job. For dependency chang
 - Keep unsafe Rust in the native bindings in `clip-win32` and `clip-macos`. Explain handle ownership and lifetimes with a `// SAFETY:` comment at each unsafe block. Use GPUI through GPUI Kit. Keep database I/O, image processing, OCR and expensive cryptography off the UI thread.
 - Describe which [desktop checks](docs/TESTING.md) you ran. For performance changes, include a [reproducible workload](docs/PERFORMANCE.md) and results from both versions.
 - For user-visible changes, update both READMEs and the Unreleased section of [CHANGELOG.md](CHANGELOG.md). Documentation-only fixes can skip the changelog.
+
+### Storage, UI and footprint checks
+
+Use [paired synthetic measurements](docs/PRINCIPAL_REVIEW.md#reproduce-the-comparison) for storage and search changes. Test both older and newly created archives. Keep native calls in the platform backends and shared event decisions in `clip-platform`. For input or rendering changes, check composition, undo after hiding, both locales and [worker restart](docs/TESTING.md#optional-desktop-process-and-search-checks).
+
+Build Linux release binaries with `bash scripts/build-linux-release.sh`. The x64 CI jobs run `scripts/check-footprint.py` against the actual release binaries. Report the reason and measured impact before changing a size or timing limit.
 
 ## Packaging
 

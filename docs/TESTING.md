@@ -31,21 +31,44 @@ in `doctor` and sends a sample from `wl-copy` to the metadata-only CLI listener.
 Pass `--wayland target/release` for release binaries. No desktop key
 bindings or system services are installed.
 
+## Optional desktop process and search checks
+
+On a disposable Windows desktop or a Linux host with Xvfb, test the owner and UI worker lifecycle. The probe uses a temporary profile, disables capture and starts only its own test processes. It wakes, hides and unloads the renderer, starts another worker and checks that shutdown leaves no orphan. Never run it against your normal data directory.
+
+```sh
+# Linux
+bash scripts/build-linux-release.sh
+DITTORS_TEST_BINARY="$PWD/target/release/dittors" DITTORS_TEST_DAEMON=1 cargo test --locked -p clip-app --test daemon_mode -- --ignored --nocapture
+python3 scripts/check-footprint.py linux target/release
+```
+
+```powershell
+# Windows x64
+cargo build --locked --release --workspace
+$env:DITTORS_TEST_DAEMON = '1'
+$env:DITTORS_TEST_BINARY = (Resolve-Path target/release/dittors.exe).Path
+try { cargo test --locked -p clip-app --test daemon_mode -- --ignored --nocapture }
+finally { Remove-Item Env:DITTORS_TEST_DAEMON, Env:DITTORS_TEST_BINARY }
+python scripts/check-footprint.py windows target/release
+```
+
+Run the [paired tests](PRINCIPAL_REVIEW.md#reproduce-the-comparison) to check result parity, import timings and restoration from the previous release. Keep the executable used to create an archive alongside that archive when investigating compatibility.
+
 ## Linux packages
 
 Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `desktop-file-utils`. Start from the [Linux build instructions](../README.md#build-on-linux), then run the package tests and inspect the actual binaries and archives.
 
 ```sh
 python3 -m unittest discover -s scripts
-python3 scripts/package_linux.py --tag v0.9.0 --bin-dir target/release --out target/dist
+python3 scripts/package_linux.py --tag v0.10.0 --bin-dir target/release --out target/dist
 desktop-file-validate assets/dittors.desktop
 for file in target/release/dittors target/release/dittors-cli; do
     ldd "$file"
     readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 done
-dpkg-deb --info target/dist/dittors_0.9.0_amd64.deb
-dpkg-deb --contents target/dist/dittors_0.9.0_amd64.deb
-tar -tzvf target/dist/dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz
+dpkg-deb --info target/dist/dittors_0.10.0_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.10.0_amd64.deb
+tar -tzvf target/dist/dittors-v0.10.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
@@ -60,7 +83,7 @@ rustup target add x86_64-apple-darwin
 cargo test --locked --workspace
 cargo build --locked --release --workspace
 cargo build --locked --release --workspace --target x86_64-apple-darwin
-python3 scripts/package_macos.py --tag v0.9.0 --dist target/mac-dist
+python3 scripts/package_macos.py --tag v0.10.0 --dist target/mac-dist
 python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
 ruby -c target/tap/Casks/dittors.rb
 brew style target/tap/Casks/dittors.rb
@@ -83,7 +106,7 @@ The test MSI uses the workspace version. Packaging checks that version against t
 For the interactive wizard, use PowerShell 7 on a Windows host with the Windows Sandbox CLI. Download the two installers and run the [isolated test](../scripts/Test-MsiSandbox.ps1) with a fresh report path.
 
 ```powershell
-pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.8.0-windows-x64.msi -Candidate .\target\dist\DittoRs-0.9.0-windows-x64.msi -Report .\target\msi-report
+pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.9.0-windows-x64.msi -Candidate .\target\dist\DittoRs-0.10.0-windows-x64.msi -Report .\target\msi-report
 ```
 
 Check the log for a live upgrade, a custom path containing spaces, repair while running, desktop and Start menu shortcuts, login startup and a clean uninstall. Compare the synthetic profile after each removal. Never use your everyday account for installer tests.
@@ -112,12 +135,13 @@ pwsh -NoProfile -STA -File .\scripts\Test-BrowserCapture.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Test-SingleInstance.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -NarrowData
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag -CheckCorners
-pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste -DemoLanguage en
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste -DemoLanguage zh-CN
 ```
 
 The instance test races two launches, wakes a paused owner through a mixed-case relative path and a junction, and checks that a different profile can run concurrently. On a 150% display the narrow capture checks a 780 × 540 physical frame (520 × 360 logical). Review all four Data captures for fully visible Undo and Save buttons above the footer. Drag all four edges and corners on history, settings, the text editor and vault. Verify the opposite edge stays put and the saved size survives reopening.
 
-The last command needs FFmpeg on PATH. If Windows prevents activation, click inside the new blank test field when prompted. Review the six sample frames and the looping GIF in the printed output directory. The recorder captures only the test popup and its temporary paste target. The still-image command leaves the clipboard alone.
+Both recording commands need FFmpeg on PATH. If Windows prevents activation, click inside the new blank test field when prompted. Review the seven sample frames and the looping GIF in the printed output directory. The recorder captures only the test popup and its temporary paste target. The still-image command leaves the clipboard alone.
 
 ## Start with synthetic history
 

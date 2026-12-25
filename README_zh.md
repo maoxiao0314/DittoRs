@@ -13,17 +13,21 @@
 
 DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
+**v0.10.0 新增** · 大库可用短词索引查找一两个汉字，新附件合并存放。还可以在弹窗隐藏后卸载界面，降低常驻内存。[实测对比与取舍](docs/PRINCIPAL_REVIEW.md)
+
+**从 v0.9 或更早版本升级时，请先[备份当前数据](docs/MIGRATION.md#upgrading-dittors)**。新版可直接读取原有附件。如需回退，请用旧版恢复升级前的备份。
+
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors_0.9.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors_0.10.0_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
 
-**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/DittoRs-0.9.0-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.9.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
-![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo.gif)
+![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo-zh.gif)
 
 <details>
 <summary>简体中文界面 · 浅色与深色截图</summary>
@@ -34,6 +38,8 @@ DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](
 </picture>
 
 *快速粘贴 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
+
+[快捷键](assets/screenshots/shortcuts-light.png) · [隐私](assets/screenshots/privacy-dark.png) · [150% 缩放下的窗口边角](assets/screenshots/corners-150.png)。演示使用独立测试配置，热键与默认值不同。
 
 </details>
 
@@ -55,7 +61,7 @@ DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.9.0-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
+**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.10.0-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
 
 在“已安装的应用”或开始菜单的 **Uninstall DittoRs** 中卸载。程序文件、快捷方式和自启项会移除，历史、配置和保险库仍在上表的数据目录中。升级便携版时先退出程序，再替换可执行文件，保留 `data` 目录。
 
@@ -81,7 +87,7 @@ scoop install dittors/dittors
 **Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
 
 ```sh
-sudo apt install ./dittors_0.9.0_amd64.deb
+sudo apt install ./dittors_0.10.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -89,7 +95,7 @@ dittors --show
 **便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
 
 ```sh
-tar -xzf dittors-v0.9.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.10.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -246,11 +252,11 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 Windows 版可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
 
-在引入[持久化短词索引](docs/ARCHITECTURE.md#storage-and-search)之前，Linux 下用发布构建执行一次 `dittors-cli bench --count 10000`，从 10,000 条合成记录中查询前 20 条。搜索 `剪贴板`（FTS5）耗时 **0.558 ms**，搜索 `中文`（LIKE）耗时 **0.156 ms**。仅计查询时间。
+在 Linux 上对同一份 2 万条合成历史做对照，检索未命中的单字 `无` 从 v0.9.0 的 9.138 ms 降至 **0.309 ms**，`中文` 的全量计数从 5.275 ms 降至 **0.120 ms**。高频词 `中文` 取前 20 条则从 0.273 ms 增至 0.353 ms。以上为查询中位数，不含进程启动。[完整 33 组对照](docs/benchmarks/v0.10.0-search.tsv)
 
 [Windows 11 快滚测试](docs/PERFORMANCE.md#rapid-scrolling)使用 10,000 条合成记录，连续发送 300 次滚动事件。按行和按像素滚动时，列表位置与请求位置的偏差 P95 均为 **0 px**。测试不含设备输入和屏幕显示延迟。
 
-### Windows 沙盒实测
+### Windows 沙盒实测 · v0.6.1
 
 Windows 11 x64，Core i7-14700HX，32 GiB 内存。每款工具载入相同的 9,000 条中英文本和 1,000 张 PNG。DittoRs 为 12 月 24 日三次完整测试的中位数，其他工具沿用 12 月 23 日的单次测量。体积与进程树内存单位均为 MiB。
 

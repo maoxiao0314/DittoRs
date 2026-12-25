@@ -16,6 +16,23 @@ The examples use Windows PowerShell. On Linux or macOS, run `dittors-cli` with n
 
 All imports support `--limit N` and `--out DIR`. The limit counts inspected clips, including skipped ones. Without an output override the current profile is updated. Rerun against the **same unchanged input** to resume committed batches. Moving or editing an input can create a new source identity. Keep every input file unchanged during the run. A parse error stops the current import and preserves completed batches.
 
+## Upgrading DittoRs
+
+Before the first v0.10 launch, use the previous app's **Settings → Data** or its CLI to back up the profile. Keep a copy outside the profile. Use a separate empty destination for a trial restore.
+
+```sh
+# Use the old CLI for backup. Replace the paths with your profile and archive locations.
+dittors-cli --data-dir ./old-profile backup ./before-upgrade.tar
+# Use the new CLI in a separate directory.
+dittors-cli --data-dir ./trial-profile restore ./before-upgrade.tar
+dittors-cli --data-dir ./trial-profile doctor
+dittors-cli --data-dir ./trial-profile stats
+```
+
+The first writable open upgrades the history schema to version 2. Existing loose blobs remain usable. New payloads can share files under `blobs/pack-*.dtp`. Let the app maintain these packs and `.short-terms-v2`. Copying only `history.db` loses attachments. For a downgrade, restore the pre-upgrade backup with the previous version into another empty profile. Never alternate older and newer writers on the same database.
+
+The importer rejects a source that aliases a destination database, its journals, the short index or an existing pack. Keep a CopyQ directory and its files separate from the target profile, including when using hard links.
+
 ## Source formats
 
 - [Ditto](../README.md#import-from-ditto) keeps its dedicated streaming path, including historical columns and original representations. The other importers map public data to ordinary clips. They do not copy an application's configuration or run its scripts.

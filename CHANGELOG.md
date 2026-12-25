@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.10.0 · Short searches, packed history and an optional background mode
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/README_zh.md)
+
+**Before upgrading**, [make a profile backup](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/docs/MIGRATION.md#upgrading-dittors) with your current version. The first writable open upgrades the database. Keep that backup if you might return to an older release.
+
+### History and migration
+
+- A persistent index speeds up rare one- and two-character Chinese searches and full counts. Common terms can still be faster on the older path. [View all 33 comparisons and the test method](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/docs/PRINCIPAL_REVIEW.md).
+- New attachments share pack files. Existing loose files remain readable, including in older backups. A test import of 1,000 images used one payload file. Extra metadata increased total logical profile size by 3.5% on that workload.
+- Import preparation can run in parallel with bounded memory and ordered writes. The importer rejects source files that alias a destination index or existing pack, including hard links. CopyQ and image readers check sizes before allocating.
+
+### Desktop
+
+- Keep the preloaded popup by default, or set `idle_unload_ui_secs` and restart to release the hidden renderer after an idle period. Try `dittors --daemon` for one session. The next popup takes longer to open while the native process keeps listening.
+- Smaller GPUI controls share text editing, scrolling, shortcut and selection behavior. Escape respects IME composition. Hiding a cleared search no longer leaves the query in its undo stack.
+- Desktop backends share capture, retry and paste decisions. Windows retries a lost clipboard handle during format enumeration and checks privacy markers again. Wayland checks conflicting MIME offers and macOS stops polling during screen lock and sleep.
+
+### Privacy and reliability
+
+- A separate Vault process handles each unlock session. New encrypted entries authenticate their identity and expiry. A stale copy confirmation cannot outlive its session.
+- Privacy rules cover additional native formats, including Windows UTF-16 URLs and filenames. Pending clipboard writes and deferred keystrokes are revoked across lock and unlock.
+- Fixed dropped paste acknowledgements under load, inconsistent history reads during edits, and cleanup after interrupted imports and failed restores.
+
+[Verify the downloads and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/docs/SIGNING.md). Windows executables have no Authenticode signature. macOS apps are signed ad hoc and have no Apple notarization.
+
 ## v0.9.0 · Desktop controls, privacy rules and Windows setup
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English guide](https://github.com/maoxiao0314/DittoRs/blob/v0.9.0/README.md) · [中文说明](https://github.com/maoxiao0314/DittoRs/blob/v0.9.0/README_zh.md)
