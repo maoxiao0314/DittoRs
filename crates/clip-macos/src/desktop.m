@@ -56,9 +56,10 @@ bool dt_foreground(uint32_t pid, const void *identity) {
 }
 
 bool dt_activate(uint32_t pid, const void *identity) {
+    // A detached target has no AppKit identity and may have no running main loop.
+    if (!identity) return false;
     __block bool ok = false;
     onMain(^{
-        if (!identity) return;
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
         if (!matches(app, pid, identity)) return;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;

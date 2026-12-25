@@ -17,6 +17,7 @@
 - Keep the preloaded popup by default, or set `idle_unload_ui_secs` and restart to release the hidden renderer after an idle period. Try `dittors --daemon` for one session. The next popup takes longer to open while the native process keeps listening.
 - Smaller GPUI controls share text editing, scrolling, shortcut and selection behavior. Escape respects IME composition. Hiding a cleared search no longer leaves the query in its undo stack.
 - Desktop backends share capture, retry and paste decisions. Windows retries a lost clipboard handle during format enumeration and checks privacy markers again. Wayland checks conflicting MIME offers and macOS stops polling during screen lock and sleep.
+- On macOS, restoring focus without a known target now returns immediately, even when no AppKit event loop is running.
 
 ### Privacy and reliability
 
