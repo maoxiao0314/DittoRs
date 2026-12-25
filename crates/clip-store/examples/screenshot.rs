@@ -31,14 +31,18 @@ max_total_bytes = 0
             concat!(
                 r#"{"name":"DittoRs","version":""#,
                 env!("CARGO_PKG_VERSION"),
-                r#"","platform":"Windows 11","offline":true}"#
+                r#"","platforms":["Windows","Linux","macOS"]}"#
             ),
             "Code.exe",
             2,
         ),
-        ("scoop install dittors/dittors", "pwsh.exe", 6),
+        ("dittors-cli search \"type:code\"", "pwsh.exe", 6),
         ("#305ECA", "Figma.exe", 11),
-        ("fn double(n: u32) -> u32 { n * 2 }", "Code.exe", 19),
+        (
+            "fn scale(px: f32, dpi: f32) -> f32 { px * dpi / 96.0 }",
+            "Code.exe",
+            19,
+        ),
         ("https://github.com/maoxiao0314/DittoRs", "msedge.exe", 25),
         ("周五 10:30 · Design review", "Teams.exe", 42),
         ("SELECT * FROM clips LIMIT 10", "Code.exe", 130),

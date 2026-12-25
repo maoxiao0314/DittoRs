@@ -44,6 +44,8 @@ Use neutral porcelain and charcoal surfaces, a blue accent, one-pixel separators
 
 History rows are 52 px or 40 px tall. Reserve a 32 px or 28 px square for the icon, thumbnail or swatch before any image is ready. Indicate transparency on a subtle checkerboard. Use a quiet blue background behind matched text. Keep the selection stripe visible when the pointer moves. Replace the number hint with row actions on hover. A delete confirmation always names one target. Color values can be copied as HEX, RGB or HSL with alpha preserved.
 
+The [local input controls](crates/clip-app/src/ui/input.rs) share caret, selection and IME behavior. Escape first cancels composition. Clearing search on hide also clears its undo history. Preserve horizontal alignment across all visible editor lines. See the [English shortcuts](assets/screenshots/shortcuts-en-dark.png) and [Chinese privacy settings](assets/screenshots/privacy-dark.png) for a wide popup at 150%.
+
 ## Accessibility
 
 Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigation, visible focus, named controls and touch-friendly hit areas. The selection stripe, row controls, thumbnail, inspector and settings content ease out over 105 ms. An isolated wheel notch glides for 110 ms. A second notch within 72 ms or a larger wheel delta applies the accumulated distance immediately. Reversing discards the old target. Leave pixel scrolling to GPUI. During a burst, keep existing thumbnails visible and resume decoding for the current viewport after 72 ms of quiet. Honor the Windows animation setting on each open. Reduced motion draws the final state directly. Never gate input on an animation.
@@ -52,7 +54,7 @@ Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigati
 
 On Windows 11, paint the base surface to the edge and let DWM clip the 8 px corners and draw the outside line. An extra GPUI stroke or inset would leave a second contour. Keep Windows 10 square. Use native resizing on macOS and the Linux window manager or compositor. Keep the edge clear of scrollbars, buttons and field hit areas. Check all four edges and four corners on every full-window page.
 
-The [corner comparison](assets/screenshots/corners-150.png) shows the same four corners at 150% display scale, magnified 8× with nearest-neighbor sampling. The top row is v0.8.0 and the bottom row is v0.9.0. Each theme appears against light and dark backdrops.
+The [corner comparison](assets/screenshots/corners-150.png) shows the same four corners at 150% display scale, magnified 8× with nearest-neighbor sampling. The top row is v0.9.0 and the bottom row is v0.10.0. Each theme appears against light and dark backdrops.
 
 ## Responsive behavior
 

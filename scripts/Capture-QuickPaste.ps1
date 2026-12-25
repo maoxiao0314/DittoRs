@@ -9,6 +9,8 @@ param(
     [switch]$IncludePanels,
     [switch]$NarrowData,
     [switch]$RecordDemo,
+    [ValidateSet('en','zh-CN')]
+    [string]$DemoLanguage = 'en',
     [switch]$WithPaste,
     [switch]$CheckDrag,
     [switch]$CheckCorners,
@@ -170,11 +172,19 @@ function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
     $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
     $px = [int]($X * $scale)
     $py = [int]($Y * $scale)
-    if (![DittoRsCapture]::Post($popup, $app.Id, 0x200, 0, $px -bor ($py -shl 16))) { throw 'Missing popup.' }
-    Start-Sleep -Milliseconds 120
-    $hit = [DittoRsCapture]::HitTest($popup, $app.Id, $px, $py)
+    $desired = if ($Expected) { 2 } else { 1 }
+    # GPUI hit-tests the last processed pointer event. Let the synthetic move
+    # reach the next frame, even if the desktop just composited the test mat.
+    for ($attempt = 0; $attempt -lt 6; ++$attempt) {
+        # GPUI coalesces identical WM_MOUSEMOVE coordinates.
+        $mx = $px + ($attempt % 2)
+        if (![DittoRsCapture]::Post($popup, $app.Id, 0x200, 0, $mx -bor ($py -shl 16))) { throw 'Missing popup.' }
+        Start-Sleep -Milliseconds 80
+        $hit = [DittoRsCapture]::HitTest($popup, $app.Id, $mx, $py)
+        if ($hit -eq $desired) { break }
+    }
     Write-Host "hit_test=$Name value=$hit expected_drag=$Expected"
-    if (($hit -eq 2) -ne $Expected) { throw "Unexpected hit area for $Name" }
+    if ($hit -ne $desired) { throw "Unexpected hit area for $Name" }
 }
 
 function Test-ResizeEdges([string]$Name) {
@@ -214,7 +224,7 @@ function New-PasteTarget {
     $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#1D1F23')
     $form.Padding = [Windows.Forms.Padding]::new(56)
     $heading = [Windows.Forms.Label]::new()
-    $heading.Text = 'Design tokens   /   Accent color'
+    $heading.Text = if ($DemoLanguage -eq 'zh-CN') { '设计规范   /   强调色' } else { 'Design tokens   /   Accent color' }
     $heading.Dock = 'Top'
     $heading.Height = 84
     $heading.ForeColor = [Drawing.ColorTranslator]::FromHtml('#B9C5D5')
@@ -265,8 +275,8 @@ function Write-Demo([string]$Output) {
             16 { Send-TestKey 0x54 0x14 }
             18 { Send-TestKey 0x4F 0x18 }
             29 { 1..5 | ForEach-Object { Send-TestKey 8 14 } }
-            34 { Invoke-DemoClick 252 68 } # Code
-            45 { Invoke-DemoClick 24 68 }  # All
+            34 { Invoke-DemoClick 277 76 } # Code
+            45 { Invoke-DemoClick 30 76 }  # All
             49 { Send-TestKey 0x28 0x150 }
             51 { Send-TestKey 0x28 0x150 }
             61 { Send-TestKey 0x28 0x150 }
@@ -289,7 +299,7 @@ function Write-Demo([string]$Output) {
             if ($field.Text -cne '#305ECA') { throw 'Test field changed.' }
             Save-TestWindow $form.Handle $PID $name
         }
-        if ($i -in 0,25,40,58,75,84) { Copy-Item "$dest\$name" -Destination $Output }
+        if ($i -in 0,25,40,58,68,75,84) { Copy-Item "$dest\$name" -Destination $Output }
         $delay = 80 * ($i + 1) - $clock.ElapsedMilliseconds
         if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
     }
@@ -434,7 +444,7 @@ try {
     $null = New-Item -ItemType Directory -Path "$work\local", "$work\roaming"
     $info.Environment['LOCALAPPDATA'] = "$work\local"
     $info.Environment['APPDATA'] = "$work\roaming"
-    if ($RecordDemo) { Invoke-Capture 'en' 'dark'; return }
+    if ($RecordDemo) { Invoke-Capture $DemoLanguage 'dark'; return }
     foreach ($language in 'en', 'zh-CN') {
         foreach ($theme in 'light', 'dark') { Invoke-Capture $language $theme }
     }
