@@ -17,7 +17,6 @@ blake3.workspace = true
 clip-core.workspace = true
 clip-store.workspace = true
 rusqlite = { workspace = true, features = ["blob"] }
-same-file.workspace = true
 flate2.workspace = true
 sha2.workspace = true
 jiff.workspace = true
@@ -27,3 +26,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(not(unix))'.dependencies]
+same-file.workspace = true

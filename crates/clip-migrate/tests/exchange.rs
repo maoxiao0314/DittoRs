@@ -199,6 +199,51 @@ fn new_imports_cancel_at_a_committed_page_and_resume_without_replay() -> Test {
 }
 
 #[test]
+fn import_never_replaces_its_source_with_a_short_search_index() -> Test {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join(".short-terms-v2");
+    let original = r#"{"text":"合成样本"}"#;
+    fs::write(&input, original)?;
+    let result = import(ImportKind::Jsonl, &input, dir.path(), None, |_| {});
+    assert_eq!(fs::read(input)?, original.as_bytes());
+    assert!(matches!(result, Err(ImportError::SameFile)));
+    assert!(!dir.path().join("history.db").exists());
+    Ok(())
+}
+
+#[test]
+fn import_rejects_pack_paths_and_hard_links_including_copyq_children() -> Test {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir()?;
+    let dest = dir.path().join("profile");
+    let mut store = Store::open(&dest)?;
+    store.insert_batch(&[ClipItem::text("original")])?;
+    let pack = dest.join("blobs/pack-000001.dtp");
+    // A torn tail can be a valid exchange record even after an invalid binary line.
+    let line = json!({"text": "synthetic".repeat(512)});
+    writeln!(fs::OpenOptions::new().append(true).open(&pack)?, "\n{line}")?;
+    let before = fs::read(&pack)?;
+    let copyq = dir.path().join("copyq");
+    fs::create_dir(&copyq)?;
+    fs::write(copyq.join("a.txt"), "unrelated")?;
+    let alias = copyq.join("b.jsonl");
+    fs::hard_link(&pack, &alias)?;
+    for (kind, input) in [
+        (ImportKind::Jsonl, &pack),
+        (ImportKind::Jsonl, &alias),
+        (ImportKind::CopyQ, &copyq),
+    ] {
+        let result = import(kind, input, &dest, None, |_| {});
+        assert_eq!(fs::metadata(&pack)?.len(), before.len() as u64);
+        assert!(matches!(result, Err(ImportError::SameFile)));
+        assert_eq!(fs::read(&pack)?, before);
+        assert_eq!(store.reader()?.stats()?.clips, 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn foreign_snapshot_open_is_read_only_refuses_wal_and_self_import() -> Test {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("foreign.db");

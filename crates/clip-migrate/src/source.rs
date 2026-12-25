@@ -46,20 +46,44 @@ fn snapshot_uri(mut url: Url) -> String {
     uri
 }
 
-pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
+// Avoid keeping an open file descriptor per pack on large Unix profiles.
+#[cfg(unix)]
+fn file_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_path(path)
+}
+
+pub(super) fn check_destination<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    output: &Path,
+) -> Result<()> {
     // An offline backup must never be inside the area swept on resume.
     let staging = output.join("import-staging");
-    if staging.try_exists()? && path.canonicalize()?.starts_with(staging.canonicalize()?) {
-        return Err(ImportError::SameFile);
+    let staging = staging
+        .try_exists()?
+        .then(|| staging.canonicalize())
+        .transpose()?;
+    let mut targets = HashSet::new();
+    for target in clip_store::profile::history_files(output)? {
+        match file_id(&target) {
+            Ok(id) => {
+                targets.insert(id);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    for file in [
-        "history.db",
-        "history.db-wal",
-        "history.db-shm",
-        "history.db-journal",
-    ] {
-        let target = output.join(file);
-        if target.try_exists()? && same_file::is_same_file(path, &target)? {
+    // Sources are canonical paths, or regular files directly under a canonical CopyQ directory.
+    for path in paths {
+        if staging.as_ref().is_some_and(|dir| path.starts_with(dir))
+            || (!targets.is_empty() && targets.contains(&file_id(path)?))
+        {
             return Err(ImportError::SameFile);
         }
     }
@@ -68,7 +92,7 @@ pub(super) fn check_destination(path: &Path, output: &Path) -> Result<()> {
 
 pub(super) fn snapshot(path: &Path, output: &Path) -> Result<(Connection, String)> {
     let path = fs::canonicalize(path)?;
-    check_destination(&path, output)?;
+    check_destination([path.as_path()], output)?;
     // immutable=1 is for offline snapshots. A pending WAL may contain newer committed rows.
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");

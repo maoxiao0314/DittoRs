@@ -178,18 +178,18 @@ impl<'a> Input<'a> {
             (SourceData::Sqlite(db), key)
         } else {
             let path = path.canonicalize()?;
-            source::check_destination(&path, output)?;
             let mut hash = blake3::Hasher::new();
             let mut identify =
                 |p: &Path| file_identity_with_name(&mut hash, p, p.as_os_str().as_encoded_bytes());
             let data = if kind == ImportKind::CopyQ {
                 let files = copyq::files(&path)?;
+                source::check_destination(files.iter().map(|p| p.as_path()), output)?;
                 for file in &files {
-                    source::check_destination(file, output)?;
                     identify(file)?;
                 }
                 SourceData::CopyQ(files)
             } else {
+                source::check_destination([path.as_path()], output)?;
                 if !path.is_file() {
                     return Err(ImportError::InvalidPath);
                 }

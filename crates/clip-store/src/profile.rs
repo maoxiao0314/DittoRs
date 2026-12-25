@@ -12,6 +12,24 @@ use crate::{Result, StoreError::Integrity, backup, i18n};
 const MARKER: &str = ".active-profile";
 const PREFIX: &str = "restored-";
 
+/// Files that may be overwritten or appended to during import. New packs use create_new.
+pub fn history_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = vec![
+        root.join("history.db"),
+        root.join("history.db-wal"),
+        root.join("history.db-shm"),
+        root.join("history.db-journal"),
+        root.join(crate::cjk_index::IMAGE),
+    ];
+    let blobs = root.join("blobs");
+    if blobs.try_exists()? {
+        for id in crate::pack::files(&blobs)? {
+            paths.push(crate::pack::path(&blobs, id));
+        }
+    }
+    Ok(paths)
+}
+
 pub fn configured_root() -> Option<PathBuf> {
     env::var_os("DITTORS_DATA_DIR")
         .filter(|v| !v.is_empty())

@@ -1,7 +1,7 @@
 clip_core::messages! {
     preparation_failed => "Ditto preparation thread failed", "Ditto 导入准备线程失败";
     cancelled => "Import stopped. The next import will resume after the last saved batch.", "导入已停止，已提交的批次可在下次导入时继续";
-    same_file => "Source file points to a destination database or journal", "源文件指向目标数据库或日志文件";
+    same_file => "Source file conflicts with the destination profile", "源文件与目标数据目录中的文件冲突";
     pending_wal => "Source WAL is not empty. Use an offline database snapshot after checkpointing.", "源库 WAL 非空，请使用已完成检查点写入的离线备份";
     pending_journal => "Source has a pending rollback journal. Use a clean offline database snapshot.", "源库存在待处理的回滚日志，请使用正常关闭后的离线备份";
     lookup => "Building the temporary format index", "构建临时格式索引";

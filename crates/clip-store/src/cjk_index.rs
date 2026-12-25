@@ -17,7 +17,7 @@ use rusqlite::{Connection, types::ValueRef};
 
 use crate::{Reader, Result};
 
-const IMAGE: &str = ".short-terms-v2";
+pub(super) const IMAGE: &str = ".short-terms-v2";
 const MAGIC: &[u8; 8] = b"DTST\x02\0\0\0";
 const LIMIT: usize = 4 * 1024 * 1024;
 // Leave room for allocator rounding, temporary IO buffers and the bounded SQL list.
