@@ -878,11 +878,12 @@ impl Reader {
             }
             return Ok(None);
         }
-        // Only run the streaming scan when FTS5 confirms the phrase is common (>= 256 hits).
+        // If the whole posting list fits in one shallow page, sort those IDs
+        // directly. Walking 2,048 unrelated clips first can dominate rare searches.
         let fts_query = phrases.join(" AND ");
         if !self
             .db
-            .prepare_cached("SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?1 LIMIT 1 OFFSET 255")?
+            .prepare_cached("SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?1 LIMIT 1 OFFSET 512")?
             .exists([fts_query.as_str()])?
         {
             return Ok(None);
@@ -1238,6 +1239,25 @@ mod tests {
             assert_eq!(reader.ids_in(&q, &scope, 0, 3)?, expected, "{input}");
             assert_eq!(reader.count_in(&q, &scope)?, expected.len(), "{input}");
             assert_eq!(reader.count_page(&q, 1, 3)?.1, expected.len() - 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shallow_search_skips_the_rank_walk_when_the_whole_posting_list_fits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<513)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text)
+             SELECT 'hash','text',0,x,CASE x WHEN 1 THEN 'common' ELSE 'common sample' END FROM n",
+        )?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for (term, streams) in [("sample", false), ("common", true)] {
+            let q = Query::parse(term).unwrap();
+            assert_eq!(reader.streaming_fts_ids(&q, &scope, 20)?.is_some(), streams);
+            assert_eq!(reader.ids_in(&q, &scope, 18, 3)?, [495, 494, 493]);
         }
         Ok(())
     }
