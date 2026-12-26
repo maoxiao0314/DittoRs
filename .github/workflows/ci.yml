@@ -96,8 +96,12 @@ jobs:
           }
           $cli = "$env:SCOOP\shims\dittors-cli.exe"
           & $cli --data-dir "$data" bench --count 12
+          $persisted = & $cli --data-dir "$data" stats
           $stats = & $cli stats
-          if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Scoop profile mismatch: $stats" }
+          # The bucket can point at a pre-inline release until channel sync.
+          if ($stats -cne $persisted -or $stats -notmatch '^clips=12 blobs=(0|12) references=\1 raw_bytes=[1-9]') {
+            throw "Scoop profile mismatch: $stats"
+          }
 
   linux:
     needs: dependencies

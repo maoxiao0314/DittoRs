@@ -67,10 +67,15 @@ jobs:
           $cliVersion = & $cli --version
           if ($cliVersion -cne "dittors-cli $($info.FileVersion)") { throw "Unexpected CLI version: $cliVersion" }
           & $cli --data-dir portable\DittoRs\data bench --count 12
+          $sourceStats = & $cli stats
           & $cli backup test.tar
           & $cli --data-dir restored restore test.tar
           $stats = & $cli --data-dir restored stats
-          if ($stats -notmatch '^clips=12 blobs=12 ') { throw "Invalid restore: $stats" }
+          if ($stats -cne $sourceStats -or $stats -notmatch '^clips=12 blobs=0 references=0 raw_bytes=[1-9]') {
+            throw "Invalid inline restore: $stats"
+          }
+          $matchesFound = & $cli --data-dir restored search '剪贴板' --count-only
+          if ($matchesFound -notmatch '\breturned=3\b') { throw "Missing restored results: $matchesFound" }
           $msi = (Get-Item target/dist/*-windows-x64.msi).FullName
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart"
           if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }

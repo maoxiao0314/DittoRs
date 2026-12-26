@@ -48,7 +48,8 @@ jobs:
           sha256sum --check --strict ./*.sha256
           tar -xzf "dittors-v$version-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/DittoRs/dittors-cli" --data-dir "$RUNNER_TEMP/DittoRs/data" bench --count 12
-          "$RUNNER_TEMP/DittoRs/dittors-cli" stats | grep '^clips=12 blobs=12 '
+          "$RUNNER_TEMP/DittoRs/dittors-cli" stats | grep -E '^clips=12 blobs=0 references=0 raw_bytes=[1-9]'
+          "$RUNNER_TEMP/DittoRs/dittors-cli" search '剪贴板' --count-only | grep -w 'returned=3'
           test -f "$RUNNER_TEMP/DittoRs/data/history.db"
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Install, diagnose and purge the Debian package
