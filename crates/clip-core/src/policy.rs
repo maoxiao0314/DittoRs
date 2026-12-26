@@ -177,6 +177,9 @@ macro_rules! credential {
     };
 }
 
+const BEARER: &str = credential!(r"((?i:bearer))[ \t]+([A-Za-z0-9._~+/-]+=*)");
+const ASSIGNMENT: &str = r"(?i)(?:^|\W|_)(pwd|password|pgpassword|accountkey)(\s*=\s*)([^;\s]+)";
+
 const RULES: &[(SensitiveKind, &str)] = &[
     (
         SensitiveKind::PrivateKey,
@@ -199,139 +202,84 @@ const RULES: &[(SensitiveKind, &str)] = &[
         SensitiveKind::Jwt,
         credential!(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     ),
-    (
-        SensitiveKind::Bearer,
-        credential!(r"(?i)bearer[ \t]+[a-z0-9._~+/-]{8,}=*"),
-    ),
+    (SensitiveKind::Bearer, BEARER),
     (
         SensitiveKind::ConnectionString,
         concat!(
             r"(?i)(?:[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|",
-            // These keys begin with a word character. Consuming the left boundary
-            // keeps Unicode word semantics without a slow Unicode look-around.
-            r"(?:^|\W|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*[^;\s]+|",
             r#""(?:pwd|password|accountkey)"\s*:\s*"[^"]+)"#,
         ),
     ),
+    (SensitiveKind::ConnectionString, ASSIGNMENT),
 ];
 
 pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
     PrivacyRules::standard().detect(text)
 }
 
+// Refine only ambiguous matches. A short token, a header, or a second match in
+// the same snippet must not be discarded just because the first looks like prose.
 fn has_bearer_token(text: &str) -> bool {
-    const PROSE_WORDS: &[&str] = &[
-        "authentication",
-        "authorization",
-        "certificate",
-        "certificates",
-        "debenture",
-        "debentures",
-        "document",
-        "documents",
-        "instrument",
-        "instruments",
-        "negotiable",
-        "obligation",
-        "obligations",
-        "security",
-        "securities",
-    ];
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 6 < bytes.len() {
-        if bytes[i..].len() >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") {
-            let left_ok = i == 0 || {
-                let prev = bytes[i - 1];
-                if prev == b'-' {
-                    i == 1 || bytes[i - 2].is_ascii_whitespace()
-                } else {
-                    !prev.is_ascii_alphanumeric() && prev != b'_'
-                }
-            };
-            if left_ok {
-                let mut j = i + 6;
-                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-                    j += 1;
-                }
-                if j > i + 6 {
-                    let start = j;
-                    while j < bytes.len()
-                        && (bytes[j].is_ascii_alphanumeric()
-                            || matches!(bytes[j], b'.' | b'_' | b'~' | b'+' | b'/' | b'-'))
-                    {
-                        j += 1;
-                    }
-                    let token_core = &text[start..j];
-                    while j < bytes.len() && bytes[j] == b'=' {
-                        j += 1;
-                    }
-                    if token_core.len() >= 8
-                        && !PROSE_WORDS
-                            .iter()
-                            .any(|w| token_core.eq_ignore_ascii_case(w))
-                    {
-                        return true;
-                    }
-                }
-            }
+    static TOKENS: LazyLock<Result<regex::Regex, regex::Error>> =
+        LazyLock::new(|| regex::Regex::new(BEARER));
+    let Ok(re) = &*TOKENS else { return true };
+    re.captures_iter(text).any(|m| {
+        let (Some(scheme), Some(token)) = (m.get(1), m.get(2)) else {
+            return true;
+        };
+        let before = text[..scheme.start()].trim_end();
+        if before.ends_with([':', '=', '"', '\'']) {
+            return true;
         }
-        i += 1;
-    }
-    false
+        let word = token.as_str().trim_end_matches('.');
+        if matches!(word, "of" | "at" | "for" | "token") {
+            return text[token.end()..].trim_start().is_empty();
+        }
+        ![
+            "authentication",
+            "authorization",
+            "certificate",
+            "certificates",
+            "debenture",
+            "debentures",
+            "document",
+            "documents",
+            "instrument",
+            "instruments",
+            "negotiable",
+            "obligation",
+            "obligations",
+            "security",
+            "securities",
+        ]
+        .iter()
+        .any(|common| word.eq_ignore_ascii_case(common))
+    })
 }
 
-fn is_code_placeholder(value: &str) -> bool {
-    let trimmed = value.trim_end_matches([',', ';', ')', ']', '}']);
-    if trimmed.is_empty()
-        || matches!(trimmed, "\"\"" | "''")
-        || trimmed.eq_ignore_ascii_case("null")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("nil")
-        || trimmed.eq_ignore_ascii_case("undefined")
-        || trimmed.eq_ignore_ascii_case("true")
-        || trimmed.eq_ignore_ascii_case("false")
-    {
-        return true;
-    }
-    // Reject obvious function calls such as `input.text()` or `os.getcwd()`.
-    let stripped = value.trim_end_matches([';', ',']);
-    if let Some((callee, rest)) = stripped.split_once('(')
-        && rest.ends_with(')')
-        && callee
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && callee
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'))
-    {
-        return true;
-    }
-    false
-}
-
-fn has_connection_secret(text: &str) -> bool {
-    static STRICT_CONN: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
-        RegexSet::new([
-            r"(?i)[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@",
-            r#"(?i)"(?:pwd|password|accountkey)"\s*:\s*"[^"]+"#,
-        ])
-        .ok()
-    });
-    if STRICT_CONN.as_ref().is_some_and(|set| set.is_match(text)) {
-        return true;
-    }
-    static ASSIGN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(?:^|\W|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*([^;\s]+)")
-            .ok()
-    });
-    let Some(re) = ASSIGN.as_ref() else {
-        return true;
-    };
-    re.captures_iter(text)
-        .filter_map(|cap| cap.get(1).map(|m| m.as_str()))
-        .any(|val| !is_code_placeholder(val))
+fn has_password_value(text: &str) -> bool {
+    static ASSIGNMENTS: LazyLock<Result<regex::Regex, regex::Error>> =
+        LazyLock::new(|| regex::Regex::new(ASSIGNMENT));
+    let Ok(re) = &*ASSIGNMENTS else { return true };
+    re.captures_iter(text).any(|m| {
+        let (_, [key, op, value]) = m.extract();
+        if matches!(value, "\"\"" | "''") {
+            return false;
+        }
+        // Restrict source-code exemptions to spaced assignments, never
+        // environment variables or passwords containing parentheses.
+        if !matches!(key, "pwd" | "password") || op == "=" || m[0].starts_with('_') {
+            return true;
+        }
+        let rhs = value.trim_end_matches([';', ',']);
+        !matches!(rhs, "None" | "null" | "nil" | "undefined")
+            && !rhs.strip_suffix("()").is_some_and(|name| {
+                name.contains('.')
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+            })
+    })
 }
 
 fn builtin(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
@@ -344,14 +292,14 @@ fn builtin(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
         return Some(SensitiveKind::DetectorUnavailable);
     };
     for index in patterns.matches(text) {
-        let kind = RULES[index].0;
+        let (kind, pattern) = RULES[index];
         if !options.enabled(kind) {
             continue;
         }
         if kind == SensitiveKind::Bearer && !has_bearer_token(text) {
             continue;
         }
-        if kind == SensitiveKind::ConnectionString && !has_connection_secret(text) {
+        if pattern == ASSIGNMENT && !has_password_value(text) {
             continue;
         }
         return Some(kind);
@@ -691,6 +639,32 @@ mod tests {
             "ACD/9pBExM7QaZ/AFtKvcr3+2YzX8ujR4nL",
         ] {
             assert_eq!(detect_sensitive(token), Some(SensitiveKind::HighEntropy));
+        }
+    }
+
+    #[test]
+    fn prose_and_code_exceptions_do_not_hide_real_credentials() {
+        for example in [
+            "Authorization: Bearer abc",
+            "authorization: bearer authentication",
+            "Bearer a1",
+            "bearer of bad news, Bearer abcd=",
+            "Bearer token authentication\nBearer demo-token",
+        ] {
+            assert_eq!(detect_sensitive(example), Some(SensitiveKind::Bearer));
+        }
+        for example in [
+            "PGPASSWORD=false",
+            "DB_PASSWORD=None",
+            "password=demo(123)",
+            "password = read(secret)",
+            "pwd = os.getcwd(); password=demo",
+            r#"password = None; {"password":"demo"}"#,
+        ] {
+            assert_eq!(
+                detect_sensitive(example),
+                Some(SensitiveKind::ConnectionString)
+            );
         }
     }
 

@@ -1,32 +1,11 @@
 //! Clipboard HTML is displayed as inert text. Only visible text enters the output;
 //! tags, attributes and hidden subtrees require no storage proportional to their size.
 
-fn cf_html_start(html: &str) -> &str {
-    if !html.starts_with("Version:") {
-        return html;
-    }
-    for line in html.lines().take(12) {
-        if let Some(rest) = line.strip_prefix("StartHTML:")
-            && let Ok(offset) = rest.trim().parse::<usize>()
-            && offset <= html.len()
-            && html.is_char_boundary(offset)
-        {
-            return &html[offset..];
-        }
-        if line.starts_with('<') {
-            break;
-        }
-    }
-    html.trim_start_matches(|c| c != '<')
-}
-
 /// CF_HTML can include a source URL and other headers before the first tag.
 /// Recognize fragment markers only in ordinary comments, never in attributes or scripts.
 pub(super) fn html_text(bytes: impl AsRef<[u8]>) -> String {
-    let bytes = bytes.as_ref();
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    let html = String::from_utf8_lossy(&bytes[..end]);
-    let mut input = cf_html_start(&html);
+    let html = String::from_utf8_lossy(clip_core::formats::cf_html_body(bytes.as_ref()));
+    let mut input = html.as_ref();
     let mut text = Text::default();
     let (mut templates, mut noscripts) = (0usize, 0usize);
     let mut fragment = false;
@@ -396,6 +375,12 @@ mod tests {
             "Version:1.0\r\nStartHTML:00000074\r\nSourceURL:https://example.test/?q=<bad>\r\n";
         assert_eq!(header.len(), 74);
         assert_eq!(html_text(format!("{header}{body}")), "visible");
+        for offset in [0, 10, 38] {
+            let malformed = format!(
+                "Version:1.0\r\nStartHTML:{offset:08}\r\nSourceURL:https://hidden.test/\r\n{body}"
+            );
+            assert_eq!(html_text(malformed), "visible");
+        }
         assert_eq!(
             html_text("A<iframe>fallback</iframe>B<textarea><b>raw &amp; text</b></textarea>C"),
             "AB<b>raw & text</b>C"

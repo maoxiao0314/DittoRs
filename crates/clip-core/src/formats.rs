@@ -88,43 +88,55 @@ pub fn decode_text(name: &str, bytes: &[u8], max_chars: Option<usize>) -> String
     }
 }
 
-/// Strips a Windows `CF_HTML` transport header (`Version:...StartFragment:...`)
-/// so Linux/macOS targets receive clean HTML markup instead of raw header lines.
+/// Return the HTML document without transport metadata. A corrupt offset
+/// must never turn SourceURL or another header into visible clipboard data.
+pub fn cf_html_body(data: &[u8]) -> &[u8] {
+    cf_html_parts(data).0
+}
+
+/// Prefer the fragment when pasting into an application expecting text/html.
 pub fn strip_cf_html(data: &[u8]) -> &[u8] {
-    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
-    let slice = &data[..end];
-    if !slice.starts_with(b"Version:") {
-        return data;
+    let (body, fragment) = cf_html_parts(data);
+    fragment.unwrap_or(body)
+}
+
+fn cf_html_parts(data: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let data = data.split(|&b| b == 0).next().unwrap_or_default();
+    if !data.starts_with(b"Version:") {
+        return (data, None);
     }
-    if let Ok(text) = std::str::from_utf8(slice) {
-        let (mut start_frag, mut end_frag, mut start_html) = (None, None, None);
-        for line in text.lines().take(12) {
-            if let Some(v) = line.strip_prefix("StartFragment:") {
-                start_frag = v.trim().parse::<usize>().ok();
-            } else if let Some(v) = line.strip_prefix("EndFragment:") {
-                end_frag = v.trim().parse::<usize>().ok();
-            } else if let Some(v) = line.strip_prefix("StartHTML:") {
-                start_html = v.trim().parse::<usize>().ok();
-            } else if line.starts_with('<') {
-                break;
-            }
+    let (mut start, mut end, mut offset) = (None, None, None);
+    let mut header = 0;
+    for line in data.split_inclusive(|&b| b == b'\n') {
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            break;
+        };
+        let number = || {
+            std::str::from_utf8(&line[colon + 1..])
+                .ok()?
+                .trim()
+                .parse::<usize>()
+                .ok()
+        };
+        match &line[..colon] {
+            b"StartHTML" => offset = number(),
+            b"StartFragment" => start = number(),
+            b"EndFragment" => end = number(),
+            b"Version" | b"EndHTML" | b"StartSelection" | b"EndSelection" | b"SourceURL" => (),
+            _ => break,
         }
-        if let (Some(s), Some(e)) = (start_frag, end_frag)
-            && s <= e
-            && e <= slice.len()
-        {
-            return &slice[s..e];
-        }
-        if let Some(s) = start_html
-            && s <= slice.len()
-        {
-            return &slice[s..];
-        }
-        if let Some(pos) = slice.iter().position(|&b| b == b'<') {
-            return &slice[pos..];
-        }
+        header += line.len();
     }
-    slice
+    let begin = offset
+        .filter(|&n| n >= header && data.get(n) == Some(&b'<'))
+        .unwrap_or(header);
+    let fragment = start.zip(end).and_then(|(s, e)| {
+        if s < begin || s >= e {
+            return None;
+        }
+        std::str::from_utf8(data.get(s..e)?).ok().map(str::as_bytes)
+    });
+    (&data[begin..], fragment)
 }
 
 pub fn encode_dropfiles<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
@@ -574,6 +586,9 @@ mod tests {
     fn strip_cf_html_extracts_fragment_and_passes_plain_html_through() {
         let plain = b"<b>hello</b>";
         assert_eq!(strip_cf_html(plain), plain);
+        let corrupt = b"Version:1.0\nStartHTML:0\nStartFragment:2\nEndFragment:29\nSourceURL:https://example.test/<id>\n<b>hello</b>\0";
+        assert_eq!(strip_cf_html(corrupt), plain);
+        assert_eq!(cf_html_body(corrupt), plain);
         let frag = b"<b>hi</b>";
         let template = "Version:0.9\r\nStartHTML:00000000\r\nStartFragment:00000000\r\nEndFragment:00000000\r\n";
         let start = template.len();
