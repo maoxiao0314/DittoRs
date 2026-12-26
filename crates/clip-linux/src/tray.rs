@@ -79,17 +79,12 @@ type Node = (i32, Props, Vec<Value<'static>>);
 
 impl Menu {
     fn props(&self, id: i32) -> Props {
-        let label = match id {
-            0 => return Props::from([("children-display".into(), Value::from("submenu"))]),
-            1 => tray::open_label(),
-            2 if self.gate.paused() => tray::resume_label(),
-            2 => tray::pause_label(),
-            3 => tray::settings_label(),
-            4 => tray::open_logs_label(),
-            5 => tray::import_label(),
-            6 => tray::check_updates_label(),
-            7 => tray::quit_label(),
-            _ => return Props::new(),
+        if id == 0 {
+            return Props::from([("children-display".into(), Value::from("submenu"))]);
+        }
+        let labels = tray::menu_labels(self.gate.paused());
+        let Some(&label) = usize::try_from(id - 1).ok().and_then(|i| labels.get(i)) else {
+            return Props::new();
         };
         Props::from([("label".into(), Value::from(label))])
     }

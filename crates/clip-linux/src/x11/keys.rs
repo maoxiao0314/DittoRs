@@ -113,11 +113,10 @@ impl Layout {
 }
 
 fn globals(config: &Config) -> impl Iterator<Item = (Shortcut, Hotkey)> {
-    Shortcut::ALL
-        .iter()
-        .copied()
-        .filter(|key| key.global())
-        .filter_map(|action| config.shortcut(action).map(|key| (action, key)))
+    config
+        .global_shortcuts()
+        .into_iter()
+        .filter_map(|(action, key)| key.map(|k| (action, k)))
 }
 
 enum Change {

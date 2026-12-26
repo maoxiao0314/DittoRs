@@ -228,20 +228,7 @@ fn globals(config: &Config) -> Vec<(Hotkey, i64)> {
 }
 
 pub(crate) fn refresh(paused: bool) {
-    let labels = [
-        tray::open_label(),
-        if paused {
-            tray::resume_label()
-        } else {
-            tray::pause_label()
-        },
-        tray::settings_label(),
-        tray::open_logs_label(),
-        tray::import_label(),
-        tray::check_updates_label(),
-        tray::quit_label(),
-    ]
-    .map(|s| CString::new(s).unwrap_or_default());
+    let labels = tray::menu_labels(paused).map(|s| CString::new(s).unwrap_or_default());
     let titles = labels.each_ref().map(|s| s.as_ptr());
     // SAFETY: The synchronous menu rebuild copies all seven NUL-terminated UTF-8 strings.
     unsafe { dt_titles(titles.as_ptr(), titles.len(), paused) };

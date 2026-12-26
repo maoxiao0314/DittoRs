@@ -80,4 +80,16 @@ pub mod tray {
     pub fn quit_label() -> &'static str {
         quit()
     }
+
+    pub fn menu_labels(paused: bool) -> [&'static str; 7] {
+        [
+            open(),
+            if paused { resume() } else { pause() },
+            settings(),
+            open_logs(),
+            import(),
+            check_updates(),
+            quit(),
+        ]
+    }
 }

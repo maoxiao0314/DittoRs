@@ -398,6 +398,17 @@ pub(super) struct KeymapSettings {
 }
 
 impl Config {
+    pub const GLOBAL_SHORTCUTS: [Shortcut; 4] = [
+        Shortcut::History,
+        Shortcut::Queue,
+        Shortcut::PlainLatest,
+        Shortcut::Pause,
+    ];
+
+    pub fn global_shortcuts(&self) -> [(Shortcut, Option<Hotkey>); 4] {
+        Self::GLOBAL_SHORTCUTS.map(|action| (action, self.shortcut(action)))
+    }
+
     pub fn shortcut(&self, action: Shortcut) -> Option<Hotkey> {
         match action {
             Shortcut::History => Some(self.hotkey),

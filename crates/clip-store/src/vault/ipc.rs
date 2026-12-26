@@ -23,12 +23,10 @@ pub const LIMIT: usize = 64 << 20;
 #[repr(u8)]
 pub enum Op {
     Unlock = 1,
-    Touch,
-    Read,
-    Revoke,
-    Seal,
-    Ids,
-    Create,
+    Touch = 2,
+    Read = 3,
+    Revoke = 4,
+    Create = 7,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,8 +87,6 @@ impl Header {
             2 => Op::Touch,
             3 => Op::Read,
             4 => Op::Revoke,
-            5 => Op::Seal,
-            6 => Op::Ids,
             7 => Op::Create,
             _ => return Err(invalid()),
         };

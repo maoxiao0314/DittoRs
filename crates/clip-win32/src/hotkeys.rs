@@ -84,13 +84,9 @@ impl Bindings {
     }
 
     pub fn globals(config: &Config) -> [(Binding, Option<Hotkey>); 4] {
-        [
-            Shortcut::History,
-            Shortcut::Queue,
-            Shortcut::PlainLatest,
-            Shortcut::Pause,
-        ]
-        .map(|action| (Binding::Global(action), config.shortcut(action)))
+        config
+            .global_shortcuts()
+            .map(|(action, key)| (Binding::Global(action), key))
     }
 
     pub fn reload(&mut self, hwnd: HWND, config: &Config) -> Result<()> {

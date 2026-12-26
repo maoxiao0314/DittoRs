@@ -306,6 +306,105 @@ impl Reader {
             .exists(params_from_iter(values))?)
     }
 
+    fn all_flagged(&self, cache: &mut Option<bool>) -> bool {
+        *cache.get_or_insert_with(|| {
+            self.db
+                .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
+                .and_then(|mut s| s.exists([]))
+                .map(|has_unflagged| !has_unflagged)
+                .unwrap_or(false)
+        })
+    }
+
+    fn push_scope(
+        scope: &Scope,
+        conditions: &mut Vec<String>,
+        drive: &mut Vec<String>,
+        drive_values: Option<&mut Vec<Value>>,
+        values: &mut Vec<Value>,
+    ) {
+        if let Some(group) = scope.group {
+            let p = bind_val(values, group);
+            if let Some(dv) = drive_values {
+                dv.push(group.into());
+            }
+            let cond = format!("c.group_id = {p}");
+            drive.push(cond.clone());
+            conditions.push(cond);
+        }
+        if let Some(alias) = &scope.alias {
+            let p = bind_val(values, alias.trim().to_lowercase());
+            drive.push("c.quick_paste_key IS NOT NULL".to_owned());
+            conditions.push(format!(
+                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = {p}"
+            ));
+        }
+    }
+
+    /// Push SQL predicates for non-text structured filters (`type:`, `pin:`, `keep:`).
+    /// Returns `true` if `term` was handled.
+    fn push_structured_term(
+        &self,
+        term: &Term,
+        all_flagged: &mut Option<bool>,
+        conditions: &mut Vec<String>,
+        drive: &mut Vec<String>,
+    ) -> bool {
+        match term {
+            Term::Kind(kind) => {
+                // Including `primary_kind <> 'text'` explicitly lets SQLite's planner
+                // prove eligibility for the partial index `idx_clips_kind`.
+                let cond = if *kind != FormatKind::Text {
+                    let c = format!(
+                        "c.primary_kind <> 'text' AND c.primary_kind = '{}'",
+                        kind.as_str()
+                    );
+                    drive.push(c.clone());
+                    c
+                } else {
+                    "c.primary_kind = 'text'".to_owned()
+                };
+                conditions.push(cond);
+            }
+            Term::Link | Term::Code => {
+                let (mask, predicate) = if matches!(term, Term::Link) {
+                    (1, "is_link")
+                } else {
+                    (2, "is_code")
+                };
+                let bit = format!("(c.flags & {mask}) != 0");
+                drive.push(bit.clone());
+                if self.all_flagged(all_flagged) {
+                    conditions.push(bit);
+                } else {
+                    conditions.push(format!(
+                        "({bit} AND (c.flags >= 0 OR (c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text))))"
+                    ));
+                }
+            }
+            Term::Pin(value) => {
+                let cond = if *value {
+                    drive.push("c.is_sticky = 1".to_owned());
+                    "c.is_sticky = 1"
+                } else {
+                    "c.is_sticky = 0"
+                };
+                conditions.push(cond.to_owned());
+            }
+            Term::Keep(value) => {
+                let cond = if *value {
+                    drive.push("c.dont_auto_delete = 1".to_owned());
+                    "c.dont_auto_delete = 1"
+                } else {
+                    "c.dont_auto_delete = 0"
+                };
+                conditions.push(cond.to_owned());
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn select(
         &self,
         query: &Query,
@@ -321,82 +420,23 @@ impl Reader {
         let mut phrase_specs: Vec<(Option<&'static str>, &str)> = Vec::new();
         let mut like = false;
         let mut all_flagged: Option<bool> = None;
-        if let Some(group) = scope.group {
-            let p = bind_val(&mut values, group);
-            drive_values.push(group.into());
-            let cond = format!("c.group_id = {p}");
-            drive_conditions.push(cond.clone());
-            conditions.push(cond);
-        }
-        if let Some(alias) = &scope.alias {
-            let p = bind_val(&mut values, alias.trim().to_lowercase());
-            drive_conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
-            conditions.push(format!(
-                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = {p}"
-            ));
-        }
+        Self::push_scope(
+            scope,
+            &mut conditions,
+            &mut drive_conditions,
+            Some(&mut drive_values),
+            &mut values,
+        );
         for term in &query.terms {
+            if self.push_structured_term(
+                term,
+                &mut all_flagged,
+                &mut conditions,
+                &mut drive_conditions,
+            ) {
+                continue;
+            }
             let (column, text) = match term {
-                Term::Kind(kind) => {
-                    // Including `primary_kind <> 'text'` explicitly lets SQLite's planner
-                    // prove eligibility for the partial index `idx_clips_kind`.
-                    let cond = if *kind != FormatKind::Text {
-                        let c = format!(
-                            "c.primary_kind <> 'text' AND c.primary_kind = '{}'",
-                            kind.as_str()
-                        );
-                        drive_conditions.push(c.clone());
-                        c
-                    } else {
-                        "c.primary_kind = 'text'".to_owned()
-                    };
-                    conditions.push(cond);
-                    continue;
-                }
-                Term::Link | Term::Code => {
-                    let (mask, predicate) = if matches!(term, Term::Link) {
-                        (1, "is_link")
-                    } else {
-                        (2, "is_code")
-                    };
-                    let flagged = *all_flagged.get_or_insert_with(|| {
-                        self.db
-                            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
-                            .and_then(|mut s| s.exists([]))
-                            .map(|has_unflagged| !has_unflagged)
-                            .unwrap_or(false)
-                    });
-                    let bit = format!("(c.flags & {mask}) != 0");
-                    drive_conditions.push(bit.clone());
-                    if flagged {
-                        conditions.push(bit);
-                    } else {
-                        conditions.push(format!(
-                            "({bit} AND (c.flags >= 0 OR (c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text))))"
-                        ));
-                    }
-                    continue;
-                }
-                Term::Pin(value) => {
-                    let cond = if *value {
-                        drive_conditions.push("c.is_sticky = 1".to_owned());
-                        "c.is_sticky = 1"
-                    } else {
-                        "c.is_sticky = 0"
-                    };
-                    conditions.push(cond.to_owned());
-                    continue;
-                }
-                Term::Keep(value) => {
-                    let cond = if *value {
-                        drive_conditions.push("c.dont_auto_delete = 1".to_owned());
-                        "c.dont_auto_delete = 1"
-                    } else {
-                        "c.dont_auto_delete = 0"
-                    };
-                    conditions.push(cond.to_owned());
-                    continue;
-                }
                 Term::Group(group) => {
                     let op = bind_like(&mut values, group);
                     conditions.push(format!(
@@ -411,6 +451,7 @@ impl Reader {
                 Term::Ocr(text) => (Some("ocr_text"), text),
                 Term::File(text) => (Some("file_paths"), text),
                 Term::Text(text) => (None, text),
+                _ => continue,
             };
             if text.chars().nth(2).is_some() {
                 if let Some(col) = column {
@@ -544,85 +585,43 @@ impl Reader {
                 let n = values.len() + 1;
                 values.push(phrases.join(" AND ").into());
                 let needed = page.map(|(offset, limit)| offset.saturating_add(limit));
-                let is_frequent = if let Some(1..=512) = needed {
-                    if !drive_conditions.is_empty() && all_exact_ci {
-                        self.frequent(&[], &values, n)?
-                    } else if scope.group.is_none()
-                        && scope.alias.is_none()
-                        && !query.terms.iter().any(|t| matches!(t, Term::Group(_)))
-                    {
-                        self.frequent(&conditions, &values, n)?
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
+                // `streaming_fts_ids` already tried the 2048-row prefix walk for all
+                // `all_exact_ci` shallow pages; only non-exact Unicode case-fold queries
+                // need the SQL fallback prefix CTE here.
                 if let Some(end @ 1..=512) = needed
-                    && is_frequent
+                    && !all_exact_ci
+                    && scope.group.is_none()
+                    && scope.alias.is_none()
+                    && !query.terms.iter().any(|t| matches!(t, Term::Group(_)))
+                    && self.frequent(&conditions, &values, n)?
                 {
-                    if all_exact_ci {
-                        // Stream rows in exact display order from the driving index and stop
-                        // immediately once `end` rows satisfy every filter and FTS phrase.
-                        let fts_checks = build_fts_checks(&mut values);
-                        let required = values.len() + 1;
-                        values.push((end as i64).into());
-                        let drive_where = if drive_conditions.is_empty() {
-                            String::new()
-                        } else {
-                            format!("WHERE {}", drive_conditions.join(" AND "))
-                        };
-                        let recent_where = conditions
-                            .iter()
-                            .chain(fts_checks.iter())
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(" AND ");
-                        prefix = format!(
-                            "WITH recent AS MATERIALIZED (
-                               SELECT id FROM (
-                                  SELECT id,is_sticky,sticky_order,last_used_at_ms,preview_text,
-                                         search_body,ocr_text,file_paths,note,quick_paste_key,
-                                         source_app,primary_kind,dont_auto_delete,group_id,flags
-                                  FROM clips c {drive_where} ORDER BY {RANK} LIMIT 2048
-                               ) c WHERE {recent_where}
-                               LIMIT ?{required}
-                             ) "
-                        );
-                        conditions.push(format!(
-                            "c.id IN (SELECT id FROM recent UNION ALL
-                             SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
-                             CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
-                        ));
+                    let check = if conditions.is_empty() {
+                        prefix.push_str("WITH ");
+                        ""
                     } else {
-                        let check = if conditions.is_empty() {
-                            prefix.push_str("WITH ");
-                            ""
-                        } else {
-                            prefix = format!(
-                                "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
-                                conditions.join(" AND ")
-                            );
-                            source = "eligible c";
-                            "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
-                        };
-                        let required = values.len() + 1;
-                        values.push((end as i64).into());
-                        prefix.push_str(&format!(
-                            "recent AS MATERIALIZED (
-                               SELECT id FROM (
-                                  SELECT id,is_sticky,sticky_order,last_used_at_ms
-                                  FROM clips c ORDER BY {RANK} LIMIT 2048
-                               ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
-                               {check} ORDER BY {RANK} LIMIT ?{required}
-                             ) "
-                        ));
-                        conditions = vec![format!(
-                            "c.id IN (SELECT id FROM recent UNION ALL
-                             SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
-                             CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
-                        )];
-                    }
+                        prefix = format!(
+                            "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
+                            conditions.join(" AND ")
+                        );
+                        source = "eligible c";
+                        "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
+                    };
+                    let required = values.len() + 1;
+                    values.push((end as i64).into());
+                    prefix.push_str(&format!(
+                        "recent AS MATERIALIZED (
+                           SELECT id FROM (
+                              SELECT id,is_sticky,sticky_order,last_used_at_ms
+                              FROM clips c ORDER BY {RANK} LIMIT 2048
+                           ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
+                           {check} ORDER BY {RANK} LIMIT ?{required}
+                         ) "
+                    ));
+                    conditions = vec![format!(
+                        "c.id IN (SELECT id FROM recent UNION ALL
+                         SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
+                         CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
+                    )];
                 } else if page.is_some() {
                     conditions.push(format!(
                         "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})"
@@ -654,137 +653,113 @@ impl Reader {
         Ok((sql, values, plan))
     }
 
-    /// Stream-intersect unqualified 1–2 char non-ASCII literal(s) against a pure
-    /// covering partial index (e.g. `中文 alias:be`) without touching the `clips` table.
+    /// Stream-intersect unqualified 1–2 char non-ASCII literal(s) against the covering
+    /// partial alias index (`idx_clips_quick_key` or `idx_clips_alias`) without touching
+    /// the `clips` table. Shared by both count and ranked-page fast paths.
+    fn covering_cjk_scan(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        ordered: bool,
+        limit: usize,
+        mut on_hit: impl FnMut(i64) -> bool,
+    ) -> Result<bool> {
+        if scope.group.is_some() || scope.alias.is_some() {
+            return Ok(false);
+        }
+        let mut cjk_terms = Vec::new();
+        let mut alias_terms = Vec::new();
+        for term in &query.terms {
+            match term {
+                Term::Text(s)
+                    if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
+                {
+                    cjk_terms.push(term);
+                }
+                Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
+                    alias_terms.push(s.as_str());
+                }
+                _ => return Ok(false),
+            }
+        }
+        if cjk_terms.is_empty() || alias_terms.is_empty() {
+            return Ok(false);
+        }
+        let mut postings = Vec::with_capacity(cjk_terms.len());
+        for t in cjk_terms {
+            let Some(ids) = self.short_exact_ids(t)? else {
+                return Ok(false);
+            };
+            if ids.is_empty() {
+                return Ok(true);
+            }
+            postings.push(ids);
+        }
+        postings.sort_unstable_by_key(Vec::len);
+        let mut values: Vec<Value> = Vec::new();
+        let mut conds = vec!["c.quick_paste_key IS NOT NULL".to_owned()];
+        for s in alias_terms {
+            let op = bind_like(&mut values, s);
+            conds.push(format!("c.quick_paste_key {op}"));
+        }
+        let order = if ordered {
+            format!(" ORDER BY {RANK}")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT c.id FROM clips c WHERE {}{order}",
+            conds.join(" AND ")
+        );
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut hits = 0usize;
+        while let Some(row) = rows.next()? {
+            let raw_id: i64 = row.get(0)?;
+            let Ok(id) = u32::try_from(raw_id) else {
+                return Ok(false);
+            };
+            if postings.iter().all(|list| list.binary_search(&id).is_ok()) {
+                hits += 1;
+                if !on_hit(raw_id) || hits >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn covering_cjk_count(
         &self,
         query: &Query,
         scope: &Scope,
         limit: usize,
     ) -> Result<Option<usize>> {
-        if scope.group.is_some() || scope.alias.is_some() {
-            return Ok(None);
-        }
-        let mut cjk_terms = Vec::new();
-        let mut alias_terms = Vec::new();
-        for term in &query.terms {
-            match term {
-                Term::Text(s)
-                    if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
-                {
-                    cjk_terms.push(term);
-                }
-                Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
-                    alias_terms.push(s.as_str());
-                }
-                _ => return Ok(None),
-            }
-        }
-        if cjk_terms.is_empty() || alias_terms.is_empty() {
-            return Ok(None);
-        }
-        let mut postings = Vec::with_capacity(cjk_terms.len());
-        for t in cjk_terms {
-            let Some(ids) = self.short_exact_ids(t)? else {
-                return Ok(None);
-            };
-            if ids.is_empty() {
-                return Ok(Some(0));
-            }
-            postings.push(ids);
-        }
-        postings.sort_unstable_by_key(Vec::len);
-        let mut values: Vec<Value> = Vec::new();
-        let mut conds = vec!["c.quick_paste_key IS NOT NULL".to_owned()];
-        for s in alias_terms {
-            let op = bind_like(&mut values, s);
-            conds.push(format!("c.quick_paste_key {op}"));
-        }
-        // Covering scan over `idx_clips_quick_key`: zero lookups into the `clips` table.
-        let sql = format!("SELECT c.id FROM clips c WHERE {}", conds.join(" AND "));
-        let mut stmt = self.db.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(values))?;
         let mut count = 0usize;
-        while let Some(row) = rows.next()? {
-            let Ok(id) = u32::try_from(row.get::<_, i64>(0)?) else {
-                return Ok(None);
-            };
-            if postings.iter().all(|list| list.binary_search(&id).is_ok()) {
+        Ok(self
+            .covering_cjk_scan(query, scope, false, limit, |_| {
                 count += 1;
-                if count >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(Some(count))
+                true
+            })?
+            .then_some(count))
     }
 
-    /// Stream-rank unqualified 1–2 char non-ASCII literal(s) combined with `alias:<short>`
-    /// using covering `idx_clips_alias` in display order, stopping at `offset + limit`.
     fn covering_cjk_ids(
         &self,
         query: &Query,
         scope: &Scope,
         end: usize,
     ) -> Result<Option<(SearchPlan, Vec<i64>)>> {
-        if scope.group.is_some() || scope.alias.is_some() || end == 0 {
+        if end == 0 {
             return Ok(None);
         }
-        let mut cjk_terms = Vec::new();
-        let mut alias_terms = Vec::new();
-        for term in &query.terms {
-            match term {
-                Term::Text(s)
-                    if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
-                {
-                    cjk_terms.push(term);
-                }
-                Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
-                    alias_terms.push(s.as_str());
-                }
-                _ => return Ok(None),
-            }
-        }
-        if cjk_terms.is_empty() || alias_terms.is_empty() {
-            return Ok(None);
-        }
-        let mut postings = Vec::with_capacity(cjk_terms.len());
-        for t in cjk_terms {
-            let Some(ids) = self.short_exact_ids(t)? else {
-                return Ok(None);
-            };
-            if ids.is_empty() {
-                return Ok(Some((SearchPlan::Like, Vec::new())));
-            }
-            postings.push(ids);
-        }
-        postings.sort_unstable_by_key(Vec::len);
-        let mut values: Vec<Value> = Vec::new();
-        let mut conds = vec!["c.quick_paste_key IS NOT NULL".to_owned()];
-        for s in alias_terms {
-            let op = bind_like(&mut values, s);
-            conds.push(format!("c.quick_paste_key {op}"));
-        }
-        let sql = format!(
-            "SELECT c.id FROM clips c WHERE {} ORDER BY {RANK}",
-            conds.join(" AND ")
-        );
-        let mut stmt = self.db.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params_from_iter(values))?;
         let mut matched = Vec::with_capacity(end.min(256));
-        while let Some(row) = rows.next()? {
-            let raw_id: i64 = row.get(0)?;
-            let Ok(id) = u32::try_from(raw_id) else {
-                return Ok(None);
-            };
-            if postings.iter().all(|list| list.binary_search(&id).is_ok()) {
-                matched.push(raw_id);
-                if matched.len() == end {
-                    break;
-                }
-            }
-        }
-        Ok(Some((SearchPlan::Like, matched)))
+        Ok(self
+            .covering_cjk_scan(query, scope, true, end, |id| {
+                matched.push(id);
+                true
+            })?
+            .then_some((SearchPlan::Like, matched)))
     }
 
     /// True streaming prefix scan for common FTS5 queries on shallow pages: walks the
@@ -801,79 +776,18 @@ impl Reader {
             return Ok(None);
         }
         let mut conditions = Vec::new();
+        let mut drive = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         let mut phrases = Vec::new();
         let mut phrase_specs: Vec<(Option<usize>, &str)> = Vec::new();
         let mut like = false;
         let mut all_flagged: Option<bool> = None;
-        let mut has_drive = false;
-        if let Some(group) = scope.group {
-            let p = bind_val(&mut values, group);
-            conditions.push(format!("c.group_id = {p}"));
-            has_drive = true;
-        }
-        if let Some(alias) = &scope.alias {
-            let p = bind_val(&mut values, alias.trim().to_lowercase());
-            conditions.push(format!(
-                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = {p}"
-            ));
-            has_drive = true;
-        }
+        Self::push_scope(scope, &mut conditions, &mut drive, None, &mut values);
         for term in &query.terms {
+            if self.push_structured_term(term, &mut all_flagged, &mut conditions, &mut drive) {
+                continue;
+            }
             let (col_idx, col_name, text) = match term {
-                Term::Kind(kind) => {
-                    if *kind != FormatKind::Text {
-                        conditions.push(format!(
-                            "c.primary_kind <> 'text' AND c.primary_kind = '{}'",
-                            kind.as_str()
-                        ));
-                        has_drive = true;
-                    } else {
-                        conditions.push("c.primary_kind = 'text'".to_owned());
-                    }
-                    continue;
-                }
-                Term::Link | Term::Code => {
-                    let (mask, predicate) = if matches!(term, Term::Link) {
-                        (1, "is_link")
-                    } else {
-                        (2, "is_code")
-                    };
-                    let flagged = *all_flagged.get_or_insert_with(|| {
-                        self.db
-                            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
-                            .and_then(|mut s| s.exists([]))
-                            .map(|has_unflagged| !has_unflagged)
-                            .unwrap_or(false)
-                    });
-                    has_drive = true;
-                    if flagged {
-                        conditions.push(format!("(c.flags & {mask}) != 0"));
-                    } else {
-                        conditions.push(format!(
-                            "((c.flags & {mask}) != 0 AND (c.flags >= 0 OR (c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text))))"
-                        ));
-                    }
-                    continue;
-                }
-                Term::Pin(v) => {
-                    if *v {
-                        conditions.push("c.is_sticky = 1".to_owned());
-                        has_drive = true;
-                    } else {
-                        conditions.push("c.is_sticky = 0".to_owned());
-                    }
-                    continue;
-                }
-                Term::Keep(v) => {
-                    if *v {
-                        conditions.push("c.dont_auto_delete = 1".to_owned());
-                        has_drive = true;
-                    } else {
-                        conditions.push("c.dont_auto_delete = 0".to_owned());
-                    }
-                    continue;
-                }
                 Term::Group(_) => return Ok(None),
                 Term::App(text) => (Some(6), Some("source_app"), text),
                 Term::Note(text) => (Some(4), Some("note"), text),
@@ -881,51 +795,38 @@ impl Reader {
                 Term::Ocr(text) => (Some(2), Some("ocr_text"), text),
                 Term::File(text) => (Some(3), Some("file_paths"), text),
                 Term::Text(text) => (None, None, text),
+                _ => continue,
             };
-            if text.chars().nth(2).is_some() {
-                if !trigram_exact_ci(text) {
-                    return Ok(None);
-                }
-                if let Some(col) = col_name {
-                    match col {
-                        "quick_paste_key" => {
-                            conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
-                            has_drive = true;
-                        }
-                        "ocr_text" | "file_paths" | "note" => {
-                            conditions.push(format!("c.{col} <> ''"));
-                            has_drive = true;
-                        }
-                        _ => {}
+            let is_phrase = text.chars().nth(2).is_some();
+            if is_phrase && !trigram_exact_ci(text) || !is_phrase && text.contains('\0') {
+                return Ok(None);
+            }
+            if let Some(col) = col_name {
+                match col {
+                    "quick_paste_key" => {
+                        conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                        drive.push("c.quick_paste_key IS NOT NULL".to_owned());
                     }
+                    "ocr_text" | "file_paths" | "note" if is_phrase || !text.is_empty() => {
+                        let cond = format!("c.{col} <> ''");
+                        conditions.push(cond.clone());
+                        drive.push(cond);
+                    }
+                    _ => {}
                 }
+            }
+            if is_phrase {
                 let phrase = format!("\"{}\"", text.replace('"', "\"\""));
                 phrases.push(match col_name {
                     Some(col) => format!("{col} : {phrase}"),
                     None => phrase,
                 });
-                phrase_specs.push((col_idx, text.as_str()));
             } else {
-                if text.contains('\0') {
-                    return Ok(None);
-                }
                 like = true;
-                if let Some(col) = col_name {
-                    match col {
-                        "quick_paste_key" => {
-                            conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
-                            has_drive = true;
-                        }
-                        "ocr_text" | "file_paths" | "note" if !text.is_empty() => {
-                            conditions.push(format!("c.{col} <> ''"));
-                            has_drive = true;
-                        }
-                        _ => {}
-                    }
-                }
-                phrase_specs.push((col_idx, text.as_str()));
             }
+            phrase_specs.push((col_idx, text.as_str()));
         }
+        let has_drive = !drive.is_empty();
         if phrases.is_empty() {
             return Ok(None);
         }
