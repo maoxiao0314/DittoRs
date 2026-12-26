@@ -51,6 +51,7 @@ public static class DittoRsCapture {
     static extern IntPtr FindWindowEx(IntPtr parent, IntPtr prev, string cls, string title);
 
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int id);
     [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
@@ -148,6 +149,8 @@ function Save-CompositedCorners([string]$Suffix) {
         $mat.ShowInTaskbar = $false
         $mat.StartPosition = 'Manual'
         $mat.Bounds = [Drawing.Rectangle]::FromLTRB(($r[0]-32), ($r[1]-32), ($r[2]+32), ($r[3]+32))
+        # Raise only our test windows. Verify every sampled pixel still belongs to the pair.
+        if (![DittoRsCapture]::SetWindowPos($popup, [IntPtr](-1), 0, 0, 0, 0, 0x13)) { throw 'Cannot raise test popup.' }
         foreach ($background in 'F7F7F7', '191919') {
             $mat.BackColor = [Drawing.ColorTranslator]::FromHtml("#$background")
             # Show without activation and keep the solid mat just below the test popup.
@@ -165,7 +168,10 @@ function Save-CompositedCorners([string]$Suffix) {
             }
             $image.Save((Join-Path $dest "corners$Suffix-$background.png"), [Drawing.Imaging.ImageFormat]::Png)
         }
-    } finally { $g.Dispose(); $image.Dispose(); $mat.Dispose() }
+    } finally {
+        [void][DittoRsCapture]::SetWindowPos($popup, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+        $g.Dispose(); $image.Dispose(); $mat.Dispose()
+    }
 }
 
 function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
@@ -267,6 +273,7 @@ function Write-Demo([string]$Output) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt 90; $i++) {
         [Windows.Forms.Application]::DoEvents()
+        $clock.Restart()
         if ($i -le 78 -and [DittoRsCapture]::GetForegroundWindow() -ne $popup) { throw "Popup lost focus at $i." }
         switch ($i) {
             10 { Send-TestKey 0x44 0x20 } # ditto
@@ -289,18 +296,18 @@ function Write-Demo([string]$Output) {
                     ![DittoRsCapture]::Owns([DittoRsCapture]::GetClipboardOwner(), $app.Id)) { throw 'HEX was not copied.' }
                 if ($field.TextLength -or !$form.Visible) { throw 'Test target changed.' }
                 Send-TestKey 13 28
-                Wait-Demo { [DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and $field.Focused -and $field.Text -ceq '#305ECA' }
+                Wait-Demo { [DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and $field.Focused -and $field.Text -ceq '#D97757' }
                 Write-Host 'copy_hex=True enter_paste=True exact_text=True focus_restored=True'
             }
         }
         $name = '{0:D3}.png' -f $i
         if ($i -lt 78) { Save-TestWindow $popup $app.Id $name }
         else {
-            if ($field.Text -cne '#305ECA') { throw 'Test field changed.' }
+            if ($field.Text -cne '#D97757') { throw 'Test field changed.' }
             Save-TestWindow $form.Handle $PID $name
         }
         if ($i -in 0,25,40,58,68,75,84) { Copy-Item "$dest\$name" -Destination $Output }
-        $delay = 80 * ($i + 1) - $clock.ElapsedMilliseconds
+        $delay = 80 - $clock.ElapsedMilliseconds
         if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
     }
     $filter = 'scale=1280:-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle'
@@ -352,6 +359,12 @@ settings = "F8"
         } while ($listener -eq [IntPtr]::Zero -or $popup -eq [IntPtr]::Zero)
         Start-Sleep -Milliseconds 600
         if ($RecordDemo) {
+            if ([DittoRsCapture]::GetForegroundWindow() -ne $form.Handle) {
+                Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+                [Windows.Automation.AutomationElement]::FromHandle($field.Handle).SetFocus()
+                $form.Activate()
+                [void][DittoRsCapture]::SetForegroundWindow($form.Handle)
+            }
             Wait-Demo { [DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and $field.Focused }
             [void][DittoRsCapture]::AllowSetForegroundWindow($app.Id)
         }
@@ -384,7 +397,13 @@ settings = "F8"
         # Move back to the pinned row even if the pointer crossed a result on startup.
         Select-PinnedSample
         Start-Sleep -Milliseconds 450
-        if ($RecordDemo) { Write-Demo $dest; return }
+        if ($RecordDemo) {
+            if ([DittoRsCapture]::GetForegroundWindow() -eq $form.Handle -and [DittoRsCapture]::Owns($popup, $app.Id)) {
+                [void][DittoRsCapture]::SetForegroundWindow($popup)
+            }
+            Write-Demo $dest
+            return
+        }
         Save-TestWindow $popup $app.Id "quick-paste$suffix-$Theme.png"
         if ($CheckCorners) { Save-CompositedCorners "$suffix-$Theme" }
         if ($CheckDrag) {

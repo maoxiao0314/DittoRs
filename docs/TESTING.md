@@ -52,7 +52,7 @@ finally { Remove-Item Env:DITTORS_TEST_DAEMON, Env:DITTORS_TEST_BINARY }
 python scripts/check-footprint.py windows target/release
 ```
 
-Run the [paired tests](PRINCIPAL_REVIEW.md#reproduce-the-comparison) to check result parity, import timings and restoration from the previous release. Keep the executable used to create an archive alongside that archive when investigating compatibility.
+Run the [current paired tests](VNEXT_PRINCIPAL_OVERHAUL.md#reproduction) to check result parity, import timings and restoration from the previous release. Keep the executable used to create an archive alongside that archive when investigating compatibility.
 
 ## Linux packages
 
@@ -122,7 +122,7 @@ pwsh -NoProfile -STA -File .\scripts\Test-QuickPaste.ps1 -WithPaste
 
 The script starts a private test profile and checks the pasted text and restored focus in WinForms and Notepad. If needed, click inside the new blank test window within 20 seconds. Leave the keyboard and clipboard alone until the check finishes. Close any remaining synthetic tab without saving.
 
-The script sends a hotkey message directly to the test listener. Verify the physical shortcut separately. Look in `target\verification\quick-paste-<id>\run.log` for the result. Review logs and captured notices for personal details before sharing.
+The WinForms target runs in PowerShell. Its default `pwsh.exe` rule uses Shift+Insert, so `winforms_ctrl_v=False winforms_shift_insert=True` is expected. Require exact text, restored focus and test clipboard ownership for both targets. The script sends a hotkey message directly to the test listener. Verify the physical shortcut separately. Look in `target\verification\quick-paste-<id>\run.log` for the result. Review logs and captured notices for personal details before sharing.
 
 ## Browser capture and demo recording
 
@@ -256,7 +256,9 @@ cargo build --locked -p clip-store --example screenshot
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1
 ```
 
-The screenshot script leaves the clipboard alone. Use the [paste test](#optional-paste-test) separately. To explore the profile interactively, use the manual procedure below.
+The corner pass briefly raises the synthetic popup and verifies that every tile belongs to the popup or the solid test backdrop before and after capture. Discard a run if another window obscures it. For a demo recording, verify both the copy result and the exact text in the blank target. Inspect the frames for filtering, image preview, color selection and focus return.
+
+The still screenshot mode leaves the clipboard alone. Use the [paste test](#optional-paste-test) separately. To explore the profile interactively, use the manual procedure below.
 
 From the repository root in Windows PowerShell, create a new profile with eight synthetic clips. The example refuses an existing directory and sets both clipboard capture limits to zero. Quit other instances first to avoid hotkey conflicts.
 
@@ -268,6 +270,8 @@ cargo run --locked -p clip-store --example screenshot -- $demo
 ```
 
 Open history with Ctrl+Alt+F8. Keep the pinned JSON clip selected and the preview open. Press Ctrl+, and choose **General → Language** or **常规 → 语言**. Select English or 简体中文, switch themes, then press Esc to return. Wait for notifications to fade before capturing the window.
+
+For the 520 × 360 logical-pixel layout, add `-NarrowData` to the default capture command. Check the [English](../assets/screenshots/data-en-light.png) and [Chinese](../assets/screenshots/data-dark.png) action rows above the footer at 150% scale.
 
 Check both densities with F3 at 100%, 125% and 150%. Try `type:link` and `type:code`, then switch to All and verify the remaining conditions. Type rapidly and press Down and Enter before the results arrive. Check that only the intended second result is pasted into an empty test field. Check the narrow layout, shortcut recording, long process names and F2 in each language. Search for `type:text app:Code pin:true`, remove one chip and add a long unmatched `group:` filter. Check that the clear action, settings shortcuts and tray labels stay readable. Return to Auto, then verify that editing `language` in the test profile updates an open view without deleting search text or changing selection.
 

@@ -44,7 +44,7 @@ Use neutral porcelain and charcoal surfaces, a blue accent, one-pixel separators
 
 History rows are 52 px or 40 px tall. Reserve a 32 px or 28 px square for the icon, thumbnail or swatch before any image is ready. Indicate transparency on a subtle checkerboard. Use a quiet blue background behind matched text. Keep the selection stripe visible when the pointer moves. Replace the number hint with row actions on hover. A delete confirmation always names one target. Color values can be copied as HEX, RGB or HSL with alpha preserved.
 
-The [local input controls](crates/clip-app/src/ui/input.rs) share caret, selection and IME behavior. Escape first cancels composition. Clearing search on hide also clears its undo history. Preserve horizontal alignment across all visible editor lines. See the [English shortcuts](assets/screenshots/shortcuts-en-dark.png) and [Chinese privacy settings](assets/screenshots/privacy-dark.png) for a wide popup at 150%.
+The [local input controls](crates/clip-app/src/ui/input.rs) share caret, selection and IME behavior. Escape first cancels composition. Keep the platform IME selection synchronized with the visible caret. Pointer movement over a scrollbar must not select the row underneath. Clearing search on hide also clears its undo history. Preserve horizontal alignment across all visible editor lines. See the [English shortcuts](assets/screenshots/shortcuts-en-dark.png) and [Chinese privacy settings](assets/screenshots/privacy-dark.png) for a wide popup at 150%.
 
 ## Accessibility
 
@@ -54,7 +54,7 @@ Aim for 4.5 to 1 text contrast and 3 to 1 for focus cues. Keep keyboard navigati
 
 On Windows 11, paint the base surface to the edge and let DWM clip the 8 px corners and draw the outside line. An extra GPUI stroke or inset would leave a second contour. Keep Windows 10 square. Use native resizing on macOS and the Linux window manager or compositor. Keep the edge clear of scrollbars, buttons and field hit areas. Check all four edges and four corners on every full-window page.
 
-The [corner comparison](assets/screenshots/corners-150.png) shows the same four corners at 150% display scale, magnified 8× with nearest-neighbor sampling. The top row is v0.9.0 and the bottom row is v0.10.0. Each theme appears against light and dark backdrops.
+The [corner comparison](assets/screenshots/corners-150.png) shows the same four corners at 150% display scale, magnified 8× with nearest-neighbor sampling. The top row shows v0.10.0. The bottom row shows the current development build. Each theme appears against light and dark backdrops.
 
 ## Responsive behavior
 
@@ -78,4 +78,4 @@ Use GPUI Kit with a virtualized list and the selected native backend. Background
 - [Search](crates/clip-app/src/quick_paste/search.rs) invalidates old reads immediately. Wait 30 ms on a first edit and 45 ms for edits less than 100 ms apart. Clearing, explicit filters and keyboard navigation flush the wait. Keep the last page drawn until the next first page arrives. Bind background-refresh actions to visible IDs. A new query resolves pending navigation against its own results.
 - Keep at most five 96-row pages, including the first and selected pages. Index selection order by ID. Build UTF-8 match spans alongside page reads on the worker. The list paints only visible summaries and never loads a blob.
 - [Thumbnails](crates/clip-app/src/media/thumbnails.rs) share a 24 MiB decoded-pixel LRU, capped at 512 entries. Key by image ID and edge (64 px for rows, 720 px for previews). Recheck content hashes on preview reads. Allow three row requests at a time and prioritize interactive work between decodes.
-- Admit only reduced, image-only results. Exclude vault items, known sensitive data, original pixels and mixed payloads. Keep unscaled small row images only while visible. Invalidate on deletion or OCR changes. Hiding the popup or locking the vault immediately clears entries and outstanding tickets. Release GPUI textures with `drop_image` on eviction, clearing and closing a pin. The budget excludes live originals, decoder scratch space and driver allocations.
+- Admit only reduced, image-only results. Exclude vault items, known sensitive data, original pixels and mixed payloads. Keep unscaled small row images only while visible. Invalidate on deletion or OCR changes. Hiding the popup or locking the vault immediately clears entries and outstanding tickets. Release GPUI textures with `drop_image` on eviction, clearing and closing a pin. A privacy rule change revokes both row and preview work before the same item may be requested again. Late completions must release their textures. The budget excludes live originals, decoder scratch space and driver allocations.

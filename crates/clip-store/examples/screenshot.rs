@@ -28,24 +28,24 @@ max_total_bytes = 0
     )?;
     let mut items = [
         (
-            concat!(
-                r#"{"name":"DittoRs","version":""#,
-                env!("CARGO_PKG_VERSION"),
-                r#"","platforms":["Windows","Linux","macOS"]}"#
-            ),
+            r#"{"app":"DittoRs","search":["type:link","剪贴板"],"limit":20}"#,
             "Code.exe",
             2,
         ),
-        ("dittors-cli search \"type:code\"", "pwsh.exe", 6),
-        ("#305ECA", "Figma.exe", 11),
+        ("dittors-cli search \"type:code pin:true\"", "pwsh.exe", 6),
+        ("#D97757", "Figma.exe", 11),
         (
-            "fn scale(px: f32, dpi: f32) -> f32 { px * dpi / 96.0 }",
+            "fn is_pinned(clip: &Clip) -> bool { clip.is_sticky }",
             "Code.exe",
             19,
         ),
         ("https://github.com/maoxiao0314/DittoRs", "msedge.exe", 25),
-        ("周五 10:30 · Design review", "Teams.exe", 42),
-        ("SELECT * FROM clips LIMIT 10", "Code.exe", 130),
+        ("周五 10:30 · Search review", "Teams.exe", 42),
+        (
+            "SELECT id, note FROM clips WHERE is_sticky = 1",
+            "Code.exe",
+            130,
+        ),
     ]
     .map(|(text, app, minutes)| {
         let mut clip = ClipItem::text(text);
@@ -56,19 +56,19 @@ max_total_bytes = 0
     });
     items[0].is_sticky = true;
     items[0].sticky_order = 1.;
-    items[0].quick_paste_key = Some("release".into());
+    items[0].quick_paste_key = Some("lookup".into());
     let mut samples = Vec::from(items);
     let mut png = std::io::Cursor::new(Vec::new());
     let landscape = RgbImage::from_fn(960, 640, |x, y| {
         let (x, y) = (x as i32, y as i32);
-        Rgb(if y > 304 + (x - 658).abs() / 2 {
-            [39, 83, 117]
-        } else if y > 256 + (x - 280).abs() / 2 {
-            [61, 145, 159]
-        } else if (x - 586).pow(2) + (y - 193).pow(2) < 90 * 90 {
-            [245, 165, 76]
+        Rgb(if y > 328 + (x - 705).abs() / 3 {
+            [29, 72, 92]
+        } else if y > 196 + (x - 245).abs() / 2 {
+            [52, 144, 144]
+        } else if (x - 637).pow(2) + (y - 230).pow(2) < 154 * 154 {
+            [242, 135, 87]
         } else {
-            [196, 225, 243]
+            [255, 229, 186]
         })
     });
     landscape.write_to(&mut png, image::ImageFormat::Png)?;
