@@ -67,7 +67,7 @@ fn first_short_queries_reuse_the_writers_image() -> Result<(), Box<dyn std::erro
         assert!(report.contains("imported=20000 "));
         let image = dir.join(".short-terms-v2");
         let original = fs::read(&image)?;
-        assert!(original.starts_with(b"DTST\x02\0\0\0"));
+        assert!(original.starts_with(b"DTST\x03\0\0\0"));
         // Detect a byte-identical rebuild even on filesystems with coarse timestamps.
         fs::File::options()
             .write(true)

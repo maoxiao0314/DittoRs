@@ -72,8 +72,8 @@ def probe(cli, source, profile, term, expected, samples):
         raise ValueError("Expected 20,000 imported rows")
     image = profile / ".short-terms-v2"
     original = image.read_bytes()
-    if not original.startswith(b"DTST\x02\0\0\0"):
-        raise ValueError("Missing v2 index header after import")
+    if not original.startswith(b"DTST\x03\0\0\0"):
+        raise ValueError("Missing v3 index header after import")
     digest = hashlib.sha256(original).digest()
     # A byte-identical rewrite must fail even on a coarse filesystem clock.
     os.utime(image, (1700000000, 1700000000))

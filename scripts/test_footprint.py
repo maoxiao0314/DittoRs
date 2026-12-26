@@ -46,14 +46,18 @@ class FootprintTest(unittest.TestCase):
             def execute(args, **kwargs):
                 if "import-ditto" in args:
                     profile.mkdir(exist_ok=True)
-                    image.write_bytes(b"DTST\x02\0\0\0")
+                    image.write_bytes(b"DTST" + version.to_bytes(4, "little"))
                     return "complete imported=20000"
                 self.assertIn("--count-only", args)
                 if rewrite:
                     image.write_bytes(image.read_bytes())
                 return f"plan=LIKE returned={int(rewrite)} elapsed_ms=0.001"
 
-            for rewrite, reason in [(False, "count"), (True, "rewrote")]:
+            for version, rewrite, reason in [
+                (2, False, "v3 index header"),
+                (3, False, "count"),
+                (3, True, "rewrote"),
+            ]:
                 with patch.object(gate.subprocess, "check_output", execute):
                     with self.assertRaisesRegex(ValueError, reason):
                         gate.probe("cli", "source", profile, "无", 1, {})
