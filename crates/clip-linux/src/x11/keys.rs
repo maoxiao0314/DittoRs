@@ -60,6 +60,7 @@ fn symbol(key: Key) -> Result<Keysym> {
 }
 
 type Chord = (Keycode, u16);
+type Registration = (Chord, (Action, Hotkey));
 struct Layout {
     first: Keycode,
     map: GetKeyboardMappingReply,
@@ -94,6 +95,13 @@ impl Layout {
         index
             .and_then(|i| self.first.checked_add(u8::try_from(i).ok()?))
             .ok_or(Error::Invalid(missing_key()))
+    }
+
+    fn remap(&self, active: &BTreeMap<Chord, (Action, Hotkey)>) -> Result<Vec<Registration>> {
+        active
+            .values()
+            .map(|&(action, key)| Ok((self.chord(key)?, (action, key))))
+            .collect()
     }
 
     fn chord(&self, key: Hotkey) -> Result<Chord> {
@@ -229,6 +237,18 @@ impl Registry {
                 }
             }
         }
+        self.apply(next)
+    }
+
+    fn refresh_layout(&mut self) -> Result<()> {
+        let layout = Layout::read(&self.conn)?;
+        let next = layout.remap(&self.active)?;
+        self.apply(next)?;
+        self.layout = layout;
+        Ok(())
+    }
+
+    fn apply(&mut self, next: Vec<Registration>) -> Result<()> {
         // Native layout aliases must collide even when the logical shortcuts differ.
         let key_for = |chord| {
             next.iter()
@@ -282,9 +302,9 @@ impl Registry {
                             dispatch(tx, action.event(target, sequence))?;
                         }
                     }
-                    protocol::Event::MappingNotify(_) => {
-                        if let Ok(layout) = Layout::read(&self.conn) {
-                            self.layout = layout;
+                    protocol::Event::MappingNotify(event) if event.request == Mapping::KEYBOARD => {
+                        if let Err(error) = self.refresh_layout() {
+                            dispatch(tx, Event::Warning(error))?;
                         }
                     }
                     _ => {}
@@ -443,6 +463,27 @@ mod tests {
     use clip_platform::{Anchor, PopupWindow};
     use raw_window_handle::{RawWindowHandle, XcbWindowHandle};
     use x11rb::{COPY_DEPTH_FROM_PARENT, wrapper::ConnectionExt as _};
+
+    #[test]
+    fn mapping_change_preserves_owners_when_native_codes_swap() -> Result<()> {
+        let layout = Layout {
+            first: 10,
+            map: GetKeyboardMappingReply {
+                keysyms_per_keycode: 2,
+                sequence: 1,
+                keysyms: vec![key::b, key::B, key::a, key::A],
+            },
+        };
+        let history = (Action::Global(Shortcut::History), "Ctrl+A".parse()?);
+        let item = (Action::Item(42), "Ctrl+B".parse()?);
+        let ctrl = u16::from(ModMask::CONTROL);
+        let active = BTreeMap::from([((10, ctrl), history), ((11, ctrl), item)]);
+        assert_eq!(
+            layout.remap(&active)?,
+            [((11, ctrl), history), ((10, ctrl), item)]
+        );
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires an isolated X11 session"]

@@ -92,7 +92,7 @@ impl CaptureGate {
         s.session = s.session.wrapping_add(1);
     }
     /// Bind queued writes and deferred input to the current unlocked desktop session.
-    pub fn publication(&self) -> Box<dyn Fn() -> bool + Send> {
+    pub fn publication(&self) -> Box<dyn Fn() -> bool + Send + Sync> {
         let gate = self.clone();
         let session = self.state().session;
         Box::new(move || {

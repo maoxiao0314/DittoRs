@@ -83,7 +83,7 @@ impl Menu {
             return Props::from([("children-display".into(), Value::from("submenu"))]);
         }
         let labels = tray::menu_labels(self.gate.paused());
-        let Some(&label) = usize::try_from(id - 1).ok().and_then(|i| labels.get(i)) else {
+        let Some(&label) = usize::try_from(id).ok().and_then(|i| labels.get(i - 1)) else {
             return Props::new();
         };
         Props::from([("label".into(), Value::from(label))])
@@ -286,6 +286,20 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use zbus::{blocking::Proxy, zvariant::OwnedValue};
+
+    #[test]
+    fn menu_ignores_out_of_range_ids() {
+        let menu = Menu {
+            events: mpsc::channel().0,
+            gate: CaptureGate::default(),
+            revision: Arc::new(AtomicU32::new(1)),
+        };
+        for id in [i32::MIN, -1, 8, i32::MAX] {
+            assert!(menu.props(id).is_empty());
+        }
+        assert!(menu.props(0).contains_key("children-display"));
+        assert!(menu.props(7).contains_key("label"));
+    }
 
     struct Watcher(Sender<String>);
 

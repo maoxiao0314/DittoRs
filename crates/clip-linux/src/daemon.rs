@@ -209,7 +209,10 @@ pub(super) fn test_sink() -> (Sink, Receiver<Offer>) {
     (sink, rx)
 }
 
+type Allowed = Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub(super) struct Publication {
+    allowed: Allowed,
     expected: u32,
     guard: PasteGuard<Linux>,
 }
@@ -217,11 +220,14 @@ pub(super) struct Publication {
 impl Publication {
     // Called only by the transport owner, after draining earlier ownership changes.
     pub(super) fn claim(self) -> Result<u32> {
-        if Linux::clipboard_sequence() != self.expected {
+        if !(self.allowed)() || Linux::clipboard_sequence() != self.expected {
             return Err(Error::ClipboardChanged);
         }
         self.guard.begin_write(self.expected)?;
-        Ok(self.expected)
+        // A remote claim may block while the desktop session changes.
+        (self.allowed)()
+            .then_some(self.expected)
+            .ok_or(Error::ClipboardChanged)
     }
 }
 
@@ -274,11 +280,18 @@ pub(super) type Transport = RequestQueue<WriteRequest>;
 impl Transport {
     #[cfg(test)]
     pub(super) fn publish(&self, formats: Offer, expected: u32) -> Result<u32> {
-        self.send(Payload(formats), expected, PasteGuard::replay(expected))
+        self.send(
+            Payload(formats),
+            Publication {
+                expected,
+                guard: PasteGuard::replay(expected),
+                allowed: Arc::new(|| true),
+            },
+        )
     }
 
-    fn send(&self, formats: Payload, expected: u32, guard: PasteGuard<Linux>) -> Result<u32> {
-        self.request(|tx| (formats, Publication { expected, guard }, tx))
+    fn send(&self, formats: Payload, publication: Publication) -> Result<u32> {
+        self.request(|tx| (formats, publication, tx))
     }
 }
 
@@ -295,12 +308,12 @@ struct Worker {
     tray: Option<Tray>,
 }
 impl Worker {
-    fn publish(&self, formats: Offer, expected: u32, guard: PasteGuard<Linux>) -> Result<u32> {
+    fn publish(&self, formats: Offer, publication: Publication) -> Result<u32> {
         let formats = Payload(formats);
         self.transport
             .as_ref()
             .ok_or(Error::Unsupported)?
-            .send(formats, expected, guard)
+            .send(formats, publication)
     }
     fn run(self, rx: Receiver<Job>) {
         while let Ok(job) = rx.recv() {
@@ -545,7 +558,8 @@ impl Clipboard<Linux> for Daemon {
         let epoch = gate.revision();
         // Take the revocation snapshot before queueing, then check it again in
         // the transport actor after draining any pending owner changes.
-        let valid = gate.publication();
+        let allowed: Allowed = gate.publication().into();
+        let valid = allowed.clone();
         let protected = move |check: Box<dyn Fn() -> bool + Send>| {
             PasteGuard::<Linux>::secret(
                 sequence,
@@ -575,7 +589,14 @@ impl Clipboard<Linux> for Daemon {
                     PasteGuard::replay(sequence),
                 ),
             };
-            w.publish(data, sequence, guard)?;
+            w.publish(
+                data,
+                Publication {
+                    expected: sequence,
+                    guard,
+                    allowed,
+                },
+            )?;
             let _ = w.events.send(Event::Copied);
             Ok(())
         })
@@ -588,7 +609,7 @@ impl Clipboard<Linux> for Daemon {
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        let allowed = self.controls.gate.capture.publication();
+        let allowed: Allowed = self.controls.gate.capture.publication().into();
         self.controls.submit(move |w| {
             let config = w.gate.capture.config();
             let mode = mode.resolve(config.plain_text);
@@ -602,8 +623,11 @@ impl Clipboard<Linux> for Daemon {
                     }
                     w.publish(
                         mime::encode(item, mode)?,
-                        Linux::clipboard_sequence(),
-                        guard,
+                        Publication {
+                            expected: Linux::clipboard_sequence(),
+                            guard,
+                            allowed: allowed.clone(),
+                        },
                     )
                 },
                 hide,
@@ -611,7 +635,7 @@ impl Clipboard<Linux> for Daemon {
                     if direct && !target.is_foreground() {
                         return Ok(PasteOutcome::FocusLost);
                     }
-                    x11::send(&target, config.rule(target.app()), sequence, &allowed)
+                    x11::send(&target, config.rule(target.app()), sequence, &*allowed)
                 },
             );
             let _ = w.events.send(result.unwrap_or_else(Event::PasteFailed));
@@ -639,6 +663,23 @@ mod tests {
     use super::*;
     use clip_platform::{Controls as _, InstanceResult};
     use std::time::Duration;
+
+    #[test]
+    fn session_revoked_during_remote_claim_cancels_publication() {
+        let gate = CaptureGate::default();
+        let expected = Linux::clipboard_sequence();
+        let allowed = gate.publication().into();
+        let guard = PasteGuard::remote(expected, false, move || {
+            gate.revoke_private();
+            true
+        });
+        let pending = Publication {
+            expected,
+            guard,
+            allowed,
+        };
+        assert!(matches!(pending.claim(), Err(Error::ClipboardChanged)));
+    }
 
     #[test]
     fn termination_signal_reaches_the_owner_once()

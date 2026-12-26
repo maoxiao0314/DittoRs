@@ -575,7 +575,10 @@ impl State {
                     }
                 }
                 // Drain any pending compositor selection events before claiming publication.
-                let _ = queue.roundtrip(self);
+                queue.roundtrip(self).map_err(native)?;
+                if self.finished {
+                    return Err(Error::Invalid(device_closed()));
+                }
                 let (formats, publication, reply) = rx.recv().map_err(|_| Error::Stopped)?;
                 let expected = match publication.claim() {
                     Ok(sequence) => sequence,
