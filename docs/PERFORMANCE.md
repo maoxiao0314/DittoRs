@@ -1,12 +1,12 @@
 # Measuring DittoRs
 
-For the development build against v0.10.0, see [paired search, import and binary measurements](VNEXT_PRINCIPAL_OVERHAUL.md). Measurements below retain their original versions and workloads.
+See [v0.11.0 measurements](benchmarks/v0.11.0.md) for import and search results, including the million-row test. The [initial review](VNEXT_PRINCIPAL_OVERHAUL.md) documents the earlier candidate. Measurements below retain their original versions and workloads.
 
 See the [startup, storage and installation breakdown](FOOTPRINT.md), the [paired efficiency review](EFFICIENCY.md) and the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验) for results and limitations.
 
 ## Current release
 
-Start with the [v0.9.0 to v0.10.0 comparison](PRINCIPAL_REVIEW.md) for build sizes, first versus repeat queries, import, recovery and memory after UI unload. Run [compare-search.py](../scripts/compare-search.py) and [compare-storage.py](../scripts/compare-storage.py) against trusted binaries on the same idle machine. Include the database, WAL, short index and payload files when reporting logical size. Report filesystem block use separately.
+Use the [v0.11.0 reproduction steps](benchmarks/v0.11.0.md#reproduce) for search, import and recovery. The [v0.9.0 to v0.10.0 comparison](PRINCIPAL_REVIEW.md) covers memory after UI unload. Run [compare-search.py](../scripts/compare-search.py) and [compare-storage.py](../scripts/compare-storage.py) against trusted binaries on the same idle machine. Include the database, WAL, short index and payload files when reporting logical size. Report filesystem block use separately.
 
 ## Native CLI baseline
 

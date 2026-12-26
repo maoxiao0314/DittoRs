@@ -1,8 +1,10 @@
 # DittoRs integration review
 
-26 December 2026 · Development changes after [v0.10.0](PRINCIPAL_REVIEW.md) · No release number assigned
+26 December 2026 · Interim comparison after [v0.10.0](PRINCIPAL_REVIEW.md)
 
-**Recommendation** · Keep the nine crates, SQLite WAL, FTS5 and the optional background owner. Put the next round of engineering time into import throughput, dense OCR counts and native Mac validation. The measurements support targeted indexes and bounded work. They do not establish a case for replacing the search engine or splitting the executables.
+**Follow-up** · [v0.11.0 measurements](benchmarks/v0.11.0.md) cover the subsequent batch indexing and OCR changes. The figures below describe the earlier revision.
+
+**Initial recommendation** · Keep the nine crates, SQLite WAL, FTS5 and the optional background owner. Put the next round of engineering time into import throughput, dense OCR counts and native Mac validation. The measurements support targeted indexes and bounded work. They do not establish a case for replacing the search engine or splitting the executables.
 
 **结论** · 保留现有架构。10 万条历史中，20 组首屏查询有 14 组更快，最慢一组的中位数由 58.097 ms 降至 1.592 ms。万条普通写入的目录占用减少 52.1%，混合迁移减少 12.3%，但迁移中位耗时增加 20.7%。优先拆解导入写入成本和 OCR 全量计数，补做 Mac 原生验收。独立守护程序和整套新索引先做可回退实验。
 
@@ -31,13 +33,13 @@ Priorities describe user impact. The references point to the implementation or t
 | P1 | Changed privacy rules could admit a stale decoded image. More than 4,096 protected IDs could lose protection on UI restart | [Invalidate both decoders](../crates/clip-app/src/media/thumbnails/tests.rs#L78) and [remember protected IDs](../crates/clip-app/src/daemon_mode/service.rs#L915) until the owner exits. The set uses memory proportional to protected IDs |
 | P1 | The requested foreground identity differs from the new snapshot | [Reject the paste token](../crates/clip-app/src/daemon_mode/proxy.rs#L541). Bound incoming events to 16, preserving backpressure. Large frames can still consume substantial memory |
 | P1 | A partial index upgrade or two first opens could expose stale filter results | [Serialize installation and rebuild invalid flags](../crates/clip-store/src/tests.rs#L685). Older writers invalidate flags through a trigger |
-| P1 | A term spans short-index segments, or the fast path disagrees with SQLite on folding or NULs | [Intersect across segments](../crates/clip-store/src/cjk_index/tests.rs#L526) and [test pages and counts](../crates/clip-store/src/search.rs#L1271). Fall back when the optimized path cannot prove equivalence |
+| P1 | A term spans short-index segments, or the fast path disagrees with SQLite on folding or NULs | [Intersect across segments](../crates/clip-store/src/cjk_index/tests.rs#L501) and [test pages and counts](../crates/clip-store/src/search.rs#L1291). Fall back when the optimized path cannot prove equivalence |
 | P1 | Compacted Ditto metadata discarded a group note or a title longer than the preview | Preserve original fields separately from the [2,000-character summary](../crates/clip-migrate/tests/import.rs#L640) |
 | P1 | Asset repair saw an empty error case after staging had consumed its bytes. Repeated names or timestamp zero were lost | [Check representations before staging](../crates/clip-migrate/tests/exchange.rs#L393) and [round-trip repeated names and epoch values](../crates/clip-migrate/tests/exchange.rs#L417) |
 | P1 | An editor and a full sweep could hold the writer and blob lease in reverse order | [Reacquire the writer first](../crates/clip-store/src/maintenance.rs#L293). A busy lease defers collection. [Import](../crates/clip-store/src/import.rs) retains rollback and pack cleanup boundaries |
 | P1 | The macOS worker channel inferred a concrete closure and a file URL borrowed temporary data | Use a typed task queue and retain the bytes through URL conversion. [Worker](../crates/clip-macos/src/daemon.rs#L279) and [pasteboard](../crates/clip-macos/src/pasteboard.rs) passed Rust target checks. Native linking remains open |
 | P2 | Every new capture missing the dedup table could scan 10,000 imported rows under a write lock | Probe both digest forms in the same index. [The capture regression](../crates/clip-store/src/tests/capture_tests.rs#L304) requires fewer than 500 SQLite VM steps. It is separate from the insert benchmark |
-| P2 | Repeated filter terms could expand multiple copies of large posting lists | [Deduplicate and bound this optimization](../crates/clip-store/src/search.rs#L1305) to 16 terms and 4 MiB of decoded row IDs. SQL handles larger inputs |
+| P2 | Repeated filter terms could expand multiple copies of large posting lists | [Deduplicate and bound this optimization](../crates/clip-store/src/search.rs#L1325) to 16 terms and 4 MiB of decoded row IDs. SQL handles larger inputs |
 | P2 | A failed Windows hotkey rollback could dispatch a placeholder item. Clipboard retries could outlive their sequence | [Reserve failed IDs without dispatch](../crates/clip-win32/src/hotkeys.rs#L240), scope retries to the current snapshot, test input recovery and taskbar transitions |
 | P2 | Linux clipboard publication raced with revocation. A hand-written portal client added cancellation paths | Share the publication permit, handle key layout changes and disconnects, and [test portal cancellation and URI conversion](../crates/clip-linux/src/desktop.rs#L248) |
 

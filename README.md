@@ -13,21 +13,19 @@
 
 DittoRs is a native clipboard manager built with Rust and GPUI. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
-**Stable release · v0.10.0** · The downloads below include short Chinese searches, packed attachments and optional unloading of the hidden popup. [Release comparison](docs/PRINCIPAL_REVIEW.md).
+**v0.11.0** speeds up batch imports, link and code filters, and short OCR searches. It also fixes lost notes on import and prevents pastes to a changed target. [Measurements and limits](docs/benchmarks/v0.11.0.md)
 
-**In development** · Faster link and code filters, smaller text histories and fixes for imported notes, clipboard privacy and paste targets. [See the measured gains and regressions](docs/VNEXT_PRINCIPAL_OVERHAUL.md).
-
-[Back up your profile](docs/MIGRATION.md#upgrading-dittors) before trying a newer build. The first writable open updates the indexes. Keep the original backup for rollback.
+[Back up your profile](docs/MIGRATION.md#upgrading-dittors) before upgrading. The first writable open updates the indexes. Keep the original backup for rollback.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/DittoRs-0.11.0-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/dittors-v0.11.0-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/DittoRs-0.11.0-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/dittors-v0.11.0-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors_0.10.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/dittors-v0.10.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/dittors_0.11.0_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/dittors-v0.11.0-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/DittoRs-0.10.0-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/DittoRs-0.11.0-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/DittoRs-0.11.0-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search for ditto, filter code, preview an image and paste a color into a blank field](assets/screenshots/demo.gif)
 
@@ -65,7 +63,7 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.10.0-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.0-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
 Use **Installed apps** or **Uninstall DittoRs** in Start to remove the program, shortcuts and its startup entry. The history, settings and vault stay in the profile above. For a portable upgrade exit the app and keep the existing `data` folder beside the new executables.
 
@@ -91,7 +89,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.10.0_amd64.deb
+sudo apt install ./dittors_0.11.0_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -99,7 +97,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.10.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.0-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -256,7 +254,7 @@ These examples cover workflows documented by each project. Follow the links for 
 
 On Windows, DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
 
-On 100,000 synthetic clips, the development build and v0.10.0 returned the same results in [33 paired Linux CLI checks](docs/benchmarks/vnext-search.tsv). Fetching the first 20 matches for `app:code 中文` fell from 8.664 to **1.155 ms**. Counting all matches for `中文` rose from 0.541 to **0.745 ms**. These are query medians, excluding process startup. [Method, import costs and limits](docs/VNEXT_PRINCIPAL_OVERHAUL.md).
+On 100,000 synthetic clips, a mixed Ditto import took **11.70 s** in v0.11.0, down from 14.54 s in v0.10.0. The profile shrank from 104.99 to 92.16 MiB. All 33 Linux CLI checks returned the same results. Counting `ocr:编译` fell from 50.14 to 0.91 ms. Counting `中文` rose from 0.85 to 1.01 ms. [Test setup, raw runs and million-row results](docs/benchmarks/v0.11.0.md)
 
 In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,000 synthetic clips and 300 events, the P95 difference between requested and actual list position was **0 px** for both line and pixel input. This excludes device and display latency.
 

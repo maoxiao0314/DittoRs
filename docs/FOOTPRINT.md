@@ -1,6 +1,6 @@
 # Windows x64 startup, storage and footprint
 
-For the development build against v0.10.0, see [paired search, import and binary measurements](VNEXT_PRINCIPAL_OVERHAUL.md). Measurements below retain their original versions and workloads.
+See [v0.11.0 measurements](benchmarks/v0.11.0.md) for import and search results, including the million-row test. The [initial review](VNEXT_PRINCIPAL_OVERHAUL.md) documents the earlier candidate. Measurements below retain their original versions and workloads.
 
 The development build below is the initial footprint work captured in
 `6bbd4ca`. See the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验)

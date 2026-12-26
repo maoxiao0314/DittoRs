@@ -1,0 +1,10 @@
+build	seconds	blob_files	blob_bytes	short_index_bytes	db_bytes	wal_bytes	profile_bytes
+baseline-0	1.959	1	376431	28384	9388032	0	9792847
+candidate-0	1.233	1	376431	28384	9355264	0	9760079
+candidate-1	1.406	1	376431	28384	9355264	0	9760079
+baseline-1	2.146	1	376431	28384	9388032	0	9792847
+baseline-2	1.962	1	376431	28384	9388032	0	9792847
+candidate-2	1.130	1	376431	28384	9355264	0	9760079
+baseline backup_bytes=9770496 restored=9000+1000 payloads_equal=10000
+candidate backup_bytes=9737728 restored=9000+1000 payloads_equal=10000
+source_unchanged=true

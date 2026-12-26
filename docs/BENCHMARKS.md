@@ -1,8 +1,8 @@
 # Clipboard benchmarks
 
-For the development build against v0.10.0, see [paired search, import and binary measurements](VNEXT_PRINCIPAL_OVERHAUL.md). The older comparisons below retain their original versions and workloads.
+See [v0.11.0 measurements](benchmarks/v0.11.0.md) for import and search results, including the million-row test. The [initial review](VNEXT_PRINCIPAL_OVERHAUL.md) documents the earlier candidate. The older comparisons below retain their original versions and workloads.
 
-## Development build and v0.10.0
+## Initial candidate and v0.10.0
 
 With 100,000 synthetic clips the Linux CLI returned identical output across [33 comparisons](benchmarks/vnext-search.tsv). Fourteen of twenty first-page queries improved. The largest first-page median fell from 58.097 to 1.592 ms. The [mixed import](benchmarks/vnext-storage.tsv) took 0.812 s instead of 0.673 s and used 9.33 MiB instead of 10.63 MiB. [Short text batch writes](benchmarks/vnext-batch.tsv) are a separate workload.
 
