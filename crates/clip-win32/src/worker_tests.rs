@@ -126,6 +126,20 @@ fn full_private_queue_rejects_without_falling_back_to_history() {
 }
 
 #[test]
+fn backpressure_budget_is_per_sequence_and_capture_generation() {
+    let mut pressure = Backpressure::default();
+    for _ in 0..20 {
+        assert!(pressure.retry(3, 100));
+    }
+    assert!(pressure.retry(3, 101));
+    for _ in 1..20 {
+        assert!(pressure.retry(3, 101));
+    }
+    assert!(!pressure.retry(3, 101));
+    assert!(pressure.retry(4, 101));
+}
+
+#[test]
 fn blocked_classifier_preserves_order_and_does_not_block_control() {
     let (tx, rx) = channel();
     let (events, output) = channel();

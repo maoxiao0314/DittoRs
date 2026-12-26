@@ -74,17 +74,13 @@ pub(crate) fn identity(hwnd: HWND) -> Option<(u32, u32)> {
     (tid != 0 && pid != 0).then_some((tid, pid))
 }
 
-fn process(pid: u32) -> Result<Owned<HANDLE>> {
+fn process(pid: u32) -> windows::core::Result<Owned<HANDLE>> {
     // SAFETY: On success we own a real process handle and transfer it once to Owned.
-    Ok(unsafe {
-        Owned::new(
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(crate::native)?,
-        )
-    })
+    Ok(unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?) })
 }
 
 fn app_name(pid: u32) -> Result<String> {
-    let process = process(pid)?;
+    let process = process(pid).map_err(crate::native)?;
     let query = |buf: &mut [u16]| {
         let mut len = buf.len() as u32;
         // SAFETY: The handle stays open and len is the writable UTF-16 capacity
@@ -339,7 +335,7 @@ impl Target {
         };
         let target_proc = match process(self.pid) {
             Ok(p) => p,
-            Err(Error::Native(msg)) if msg.contains("0x80070005") => {
+            Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => {
                 return Ok(PasteOutcome::Elevated);
             }
             Err(_) => return Ok(PasteOutcome::InputBlocked),
@@ -568,7 +564,7 @@ mod tests {
     fn token_integrity_can_be_queried_for_our_own_process() -> Result<()> {
         // SAFETY: The current process pseudo-handle is borrowed only for the token query.
         let current = unsafe { GetCurrentProcess() };
-        let reopened = process(std::process::id())?;
+        let reopened = process(std::process::id()).map_err(crate::native)?;
         assert_eq!(integrity(current)?, integrity(*reopened)?);
         assert_eq!(process_permissions()?.1, integrity(current)?);
         Ok(())

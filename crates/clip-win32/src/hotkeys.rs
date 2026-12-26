@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clip_platform::{Key, Modifier, engine::HotkeyTransaction};
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
@@ -53,6 +53,8 @@ pub(crate) struct Bindings {
     next: i32,
     pub keymap: Option<Keymap>,
     entries: BTreeMap<i32, (Binding, Hotkey)>,
+    // An unsuccessful rollback can leave an OS registration without a valid action.
+    cleanup_only: BTreeSet<i32>,
 }
 
 impl Bindings {
@@ -66,7 +68,10 @@ impl Bindings {
         // Windows reserves IDs from 0xc000 up. Avoid immediate reuse in case of queued WM_HOTKEYs.
         for _ in 1..=0xbfff {
             self.next = self.next % 0xbfff + 1;
-            if !self.entries.contains_key(&self.next) && !staged.contains(&self.next) {
+            if !self.entries.contains_key(&self.next)
+                && !self.cleanup_only.contains(&self.next)
+                && !staged.contains(&self.next)
+            {
                 return Ok(self.next);
             }
         }
@@ -159,7 +164,7 @@ impl Bindings {
                     } else if let Some(&id) = ids.get(&key) {
                         // A newly registered hotkey that failed rollback unregister must
                         // stay tracked so clear() still releases it on shutdown.
-                        self.entries.insert(id, (Binding::Item(0), key));
+                        self.cleanup_only.insert(id);
                     }
                 }
                 rollback.error
@@ -175,13 +180,14 @@ impl Bindings {
     }
 
     pub fn clear(&mut self, hwnd: HWND) {
-        for &id in self.entries.keys() {
+        for &id in self.entries.keys().chain(&self.cleanup_only) {
             // SAFETY: Called by the window owner before destroying the listener.
             unsafe {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
         }
         self.entries.clear();
+        self.cleanup_only.clear();
     }
 }
 
@@ -227,6 +233,16 @@ mod tests {
                 Some(Binding::Global(Shortcut::History))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_rollback_ids_are_reserved_without_dispatching_an_item() -> Result<()> {
+        let mut bindings = Bindings::default();
+        bindings.cleanup_only.insert(1);
+        let (modifiers, vk) = native_chord("Ctrl+Alt+F23".parse()?);
+        assert_eq!(bindings.lookup(1, ((vk << 16) | modifiers) as isize), None);
+        assert_eq!(bindings.allocate(&[])?, 2);
         Ok(())
     }
 

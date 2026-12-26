@@ -98,6 +98,26 @@ struct Worker<'a> {
     gate: CaptureGate,
 }
 
+#[derive(Default)]
+struct Backpressure {
+    pending: Option<(u32, u32)>,
+    retries: u8,
+}
+
+impl Backpressure {
+    fn retry(&mut self, generation: u32, sequence: u32) -> bool {
+        if self.pending != Some((generation, sequence)) {
+            self.pending = Some((generation, sequence));
+            self.retries = 0;
+        }
+        if self.retries >= 20 {
+            return false;
+        }
+        self.retries += 1;
+        true
+    }
+}
+
 fn private_copy(text: &str) -> Box<ClipItem> {
     let mut item = Box::new(ClipItem::text(text));
     // A failed marker write must stop publication before the first private payload.
@@ -233,7 +253,7 @@ impl Worker<'_> {
         let stopping = self.stopping;
         let mut engine = Engine::new(self.gate.clone());
         let clock = Instant::now();
-        let mut backpressure_retries = 0u32;
+        let mut backpressure = Backpressure::default();
         loop {
             let request = match engine.reads.pending(self.gate.generation()) {
                 Some(p) => rx.recv_timeout(p.due.saturating_sub(clock.elapsed())),
@@ -327,8 +347,7 @@ impl Worker<'_> {
                     let Some(mut permit) =
                         self.gate.reserve(config.policy.max_total_bytes, generation)
                     else {
-                        if backpressure_retries < 20 {
-                            backpressure_retries += 1;
+                        if backpressure.retry(generation, sequence) {
                             engine.reads.defer(
                                 clock.elapsed(),
                                 generation,
@@ -339,12 +358,11 @@ impl Worker<'_> {
                             );
                             continue;
                         }
-                        backpressure_retries = 0;
                         engine.reads.failed = true;
                         let _ = self.events.send(Event::Ignored("capture_backpressure"));
                         continue;
                     };
-                    backpressure_retries = 0;
+                    backpressure = Backpressure::default();
                     engine.reads.failed = false;
                     let result = match read(&config.policy, &engine, clock, sequence) {
                         // Opening and enumerating share the same ten-attempt budget.
