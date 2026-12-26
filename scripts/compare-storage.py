@@ -13,7 +13,7 @@ from pathlib import Path
 from sandbox import Corpus
 
 
-def make_ditto(path):
+def make_ditto(path, count=Corpus.COUNT):
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE Main(lID INTEGER PRIMARY KEY, lDate, mText, lShortCut,
@@ -23,7 +23,7 @@ def make_ditto(path):
             CREATE TABLE Data(lID INTEGER PRIMARY KEY, lParentID, strClipBoardFormat, ooData);
             CREATE INDEX data_parent ON Data(lParentID);
         """)
-    Corpus.seed("ditto", path)
+    Corpus.seed("ditto", path, count=count)
 
 
 def cli(binary, profile, *args):
@@ -35,12 +35,12 @@ def cli(binary, profile, *args):
     return result.stdout.strip()
 
 
-def measure(root, binary, source, label):
+def measure(root, binary, source, label, count):
     profile = root / label
     start = time.perf_counter()
     report = cli(binary, profile, "import-ditto", source)
     elapsed = time.perf_counter() - start
-    if "imported=10000" not in report.split() or "skipped=0" not in report.split():
+    if f"imported={count}" not in report.split() or "skipped=0" not in report.split():
         raise ValueError(report)
     files = [p for p in profile.rglob("*") if p.is_file()]
     payloads = [
@@ -87,18 +87,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--count", type=int, choices=(10_000, 100_000), default=Corpus.COUNT)
     args = parser.parse_args()
+    count = args.count
+    images = count // 10
     binaries = [path.resolve(strict=True) for path in (args.baseline, args.candidate)]
     with tempfile.TemporaryDirectory(prefix="dittors-packs-") as folder:
         root = Path(folder).resolve()
         source = root / "Ditto.db"
-        make_ditto(source)
+        make_ditto(source, count)
         original = hashlib.sha256(source.read_bytes()).digest()
         print("build\tseconds\tblob_files\tblob_bytes\tshort_index_bytes\tdb_bytes\twal_bytes\tprofile_bytes")
         for iteration in range(3):
             for side in (iteration % 2, 1 - iteration % 2):
                 label = ("baseline", "candidate")[side]
-                measure(root, binaries[side], source, f"{label}-{iteration}")
+                measure(root, binaries[side], source, f"{label}-{iteration}", count)
         if hashlib.sha256(source.read_bytes()).digest() != original:
             raise ValueError("Source changed")
         for binary, name in zip(binaries, ("baseline", "candidate")):
@@ -106,14 +109,14 @@ def main():
             restored = root / f"{name}-restored"
             cli(binary, root / f"{name}-0", "backup", archive)
             cli(binaries[1], restored, "restore", archive)
-            for term, expected in (("剪贴板", 9000), ("type:img", 1000)):
-                result = cli(binaries[1], restored, "search", term, "--limit", "10000", "--count-only")
+            for term, expected in (("剪贴板", count - images), ("type:img", images)):
+                result = cli(binaries[1], restored, "search", term, "--limit", str(count), "--count-only")
                 if f"returned={expected}" not in result.split():
                     raise ValueError(result)
             manifest = root / f"{name}.jsonl"
             cli(binaries[1], restored, "export-jsonl", manifest)
-            check_restored(source, root / f"{name}-0", manifest)
-            print(f"{name} backup_bytes={archive.stat().st_size} restored=9000+1000 payloads_equal=10000")
+            check_restored(source, restored, manifest)
+            print(f"{name} backup_bytes={archive.stat().st_size} restored={count - images}+{images} payloads_equal={count}")
         print("source_unchanged=true")
 
 

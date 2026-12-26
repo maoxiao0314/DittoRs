@@ -47,9 +47,10 @@ def png(i):
     )
 
 
-def samples():
-    for i in range(COUNT - 1, -1, -1):
-        yield i, png(i) if i % 10 == 0 else None
+def samples(count=COUNT):
+    # Stride ten repeats the 16-bit colour only after 32,768 images.
+    for i in range(count - 1, -1, -1):
+        yield i, png(i & 0xFFFF) if i % 10 == 0 else None
 
 
 def copyq(path):
@@ -88,7 +89,9 @@ def eco_names(assets):
     return names
 
 
-def seed(tool, path, assets=None):
+def seed(tool, path, assets=None, *, count=COUNT):
+    if count != COUNT and tool != "ditto":
+        raise ValueError("Only the paired Ditto import supports a custom count")
     if tool == "copyq":
         copyq(path)
         return
@@ -107,8 +110,8 @@ def seed(tool, path, assets=None):
             names = eco_names(assets)
             root = path.parent.parent if path.parent.name.lower() == "db" else path.parent
         now = int(time.time() * 1000)
-        for i, image in samples():
-            ms = now - COUNT + i
+        for i, image in samples(count):
+            ms = now - count + i
             plain = "" if image else text(i)
             data = image or plain.encode()
             digest = hashlib.sha256(data).hexdigest()

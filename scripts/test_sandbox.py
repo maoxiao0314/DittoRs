@@ -18,6 +18,22 @@ class SandboxCorpusTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
+    def test_extended_ditto_corpus_keeps_all_images_distinct(self):
+        pictures = {image for _, image in Corpus.samples(100_000) if image}
+        self.assertEqual(len(pictures), 10_000)
+        self.assertTrue(all(p.startswith(b"\x89PNG\r\n\x1a\n") for p in pictures))
+
+    def test_ditto_comparison_scales_both_tables(self):
+        make = runpy.run_path(str(Path(__file__).with_name("compare-storage.py")))["make_ditto"]
+        source = self.root / "sample.db"
+        make(source, 20)
+        with closing(sqlite3.connect(source)) as db:
+            counts = db.execute("""
+                SELECT count(*), sum(strClipBoardFormat = 'PNG')
+                FROM Main JOIN Data ON Main.lID = Data.lParentID
+            """).fetchone()
+        self.assertEqual(counts, (20, 2))
+
     def test_restore_comparison_rejects_swapped_payloads_even_when_counts_match(self):
         check = runpy.run_path(str(Path(__file__).with_name("compare-storage.py")))["check_restored"]
         source = self.root / "Ditto.db"

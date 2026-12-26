@@ -3,9 +3,11 @@
 import argparse
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from statistics import median
 
@@ -48,17 +50,31 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--count", type=int, default=100_000)
+    parser.add_argument(
+        "--fixture", type=Path,
+        help="Reuse a closed synthetic bench history.db. Each CLI gets a private copy.",
+    )
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
     binaries = [path.resolve(strict=True) for path in (args.baseline, args.candidate)]
     with tempfile.TemporaryDirectory(prefix="dittors-comparison-") as tmp:
         profiles = [Path(tmp) / name for name in ("baseline", "candidate")]
-        subprocess.run(
-            [binaries[0], "--data-dir", profiles[0], "bench", "--count", str(args.count)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+        if args.fixture:
+            source = args.fixture.resolve(strict=True)
+            if source.name != "history.db" or source.with_name("history.db-wal").exists():
+                parser.error("--fixture must be a closed bench history.db without a WAL")
+            profiles[0].mkdir()
+            shutil.copyfile(source, profiles[0] / "history.db")
+            with closing(sqlite3.connect(profiles[0] / "history.db")) as db:
+                if db.execute("SELECT count(*) FROM clips").fetchone()[0] != args.count:
+                    parser.error("--count must match the synthetic fixture")
+        else:
+            subprocess.run(
+                [binaries[0], "--data-dir", profiles[0], "bench", "--count", str(args.count)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
         # A new build may install indexes on open. Never let those affect
         # the baseline. Search only needs metadata from this closed fixture.
         wal = profiles[0] / "history.db-wal"
