@@ -170,20 +170,30 @@ function Test-Notepad {
         } while (!$editor -and $timer.ElapsedMilliseconds -lt 10000)
         if (!$editor) { throw 'Could not identify the new Notepad window' }
         $window = $editor.MainWindowHandle
-        if (!(Wait-Condition { [QuickPasteTest]::GetForegroundWindow() -eq $window } 20000)) {
-            throw 'Notepad did not take focus'
-        }
+        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+        $document = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Document)
         $range = $null
+        $requested = $false
         $timer.Restart()
         do {
             Start-Sleep -Milliseconds 100
             $editor.Refresh()
             if (!$editor.MainWindowTitle.Contains($token)) { throw 'Test tab changed' }
-            if ([QuickPasteTest]::GetForegroundWindow() -ne $window) { continue }
-            $field = [Windows.Automation.AutomationElement]::FocusedElement
-            if ($field -and $field.Current.ProcessId -eq $editor.Id -and $field.Current.HasKeyboardFocus -and
-                $field.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$range)) { break }
-        } while ($timer.ElapsedMilliseconds -lt 8000)
+            $active = [QuickPasteTest]::GetForegroundWindow() -eq $window
+            if ($active) {
+                $field = [Windows.Automation.AutomationElement]::FocusedElement
+                if ($field -and $field.Current.ProcessId -eq $editor.Id -and $field.Current.HasKeyboardFocus -and
+                    $field.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$range)) { break }
+            }
+            if (!$requested) {
+                $target = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $document)
+                if ($target -and $target.Current.ProcessId -eq $editor.Id) {
+                    $target.SetFocus()
+                    $requested = $true
+                }
+            }
+        } while ($timer.ElapsedMilliseconds -lt 20000)
         if (!$range) { throw 'No focused text field in the synthetic Notepad window' }
         $read = { $range.DocumentRange.GetText($expected.Length + 4).TrimEnd([char[]](13,10)) }
         Test-Paste 'notepad' $window $editor.Id $read { $field.Current.HasKeyboardFocus }
@@ -245,7 +255,12 @@ ocr_enabled = false
     $field.Dock = 'Fill'
     $field.Multiline = $true
     $script:sawPaste = $false
-    $field.Add_KeyDown({ param($s,$e) if ($e.Control -and $e.KeyCode -eq 'V') { $script:sawPaste = $true } })
+    $script:sawInsert = $false
+    $field.Add_KeyDown({
+        param($s, $e)
+        if ($e.Control -and $e.KeyCode -eq 'V') { $script:sawPaste = $true }
+        if ($e.Shift -and $e.KeyCode -eq 'Insert') { $script:sawInsert = $true }
+    })
     $form.Controls.Add($field)
     $form.Show()
     $form.Activate()
@@ -265,13 +280,17 @@ ocr_enabled = false
     if (!$hidden -or $stole) { $failures++ }
     try {
         Write-Host 'If needed, click inside the empty DittoRs test field.'
+        if ([QuickPasteTest]::GetForegroundWindow() -ne $form.Handle) {
+            [Windows.Automation.AutomationElement]::FromHandle($field.Handle).SetFocus()
+            $form.Activate()
+        }
         if (!(Wait-Condition { [QuickPasteTest]::GetForegroundWindow() -eq $form.Handle -and $field.Focused } 20000)) {
             throw 'WinForms did not take focus'
         }
         [void][QuickPasteTest]::AllowSetForegroundWindow($app.Id)
         Test-Paste 'winforms' $form.Handle $PID { $field.Text } { $field.Focused }
     } catch { $failures++; Write-Host "winforms_error=$($_.Exception.Message) line=$($_.InvocationInfo.ScriptLineNumber)" }
-    Write-Host "winforms_ctrl_v=$sawPaste"
+    Write-Host "winforms_ctrl_v=$sawPaste winforms_shift_insert=$sawInsert"
     $form.Hide()
     if ([QuickPasteTest]::IsWindowVisible($popup)) { throw 'Test popup remained open. Stopping before Notepad.' }
     try { Test-Notepad }
