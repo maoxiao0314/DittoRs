@@ -296,7 +296,10 @@ fn clipboardx_inline_blob_images_uri_list_and_preframed_html_import_cleanly() ->
     let preframed = b"Version:1.0\r\nStartHTML:00000025\r\n<html><body>ok</body></html>";
     let wrapped = html_format(preframed);
     assert_eq!(
-        wrapped.windows(b"Version:".len()).filter(|w| *w == b"Version:").count(),
+        wrapped
+            .windows(b"Version:".len())
+            .filter(|w| *w == b"Version:")
+            .count(),
         1
     );
 

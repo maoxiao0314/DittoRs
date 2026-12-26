@@ -347,7 +347,13 @@ fn jsonl_v2_unknown_fields_fail_with_schema_and_format_only_normalizes_kind() ->
     let v2 = tmp.path().join("v2.jsonl");
     fs::write(&v2, r#"{"version":2,"future_field":true,"text":"hi"}"#)?;
     assert!(matches!(
-        import(ImportKind::Jsonl, &v2, &tmp.path().join("v2out"), None, |_| {}),
+        import(
+            ImportKind::Jsonl,
+            &v2,
+            &tmp.path().join("v2out"),
+            None,
+            |_| {}
+        ),
         Err(ImportError::Schema(_))
     ));
 

@@ -318,9 +318,7 @@ fn save(dir: &Path, key: &Snapshot, index: &Index) -> io::Result<()> {
         for attempt in 0..4 {
             match temp.persist(&dest) {
                 Ok(_) => return Ok(()),
-                Err(err)
-                    if attempt < 3 && err.error.kind() == io::ErrorKind::PermissionDenied =>
-                {
+                Err(err) if attempt < 3 && err.error.kind() == io::ErrorKind::PermissionDenied => {
                     temp = err.path;
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }

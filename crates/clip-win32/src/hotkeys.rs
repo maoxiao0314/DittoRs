@@ -160,6 +160,10 @@ impl Bindings {
                 for key in rollback.failed {
                     if let Some(&(id, _)) = old.get(&key) {
                         self.entries.remove(&id);
+                    } else if let Some(&id) = ids.get(&key) {
+                        // A newly registered hotkey that failed rollback unregister must
+                        // stay tracked so clear() still releases it on shutdown.
+                        self.entries.insert(id, (Binding::Item(0), key));
                     }
                 }
                 rollback.error

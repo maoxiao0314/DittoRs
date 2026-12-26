@@ -190,8 +190,16 @@ impl Desktop for Linux {
             return Ok(());
         }
         let start = Instant::now();
-        let path = PathBuf::from(format!("/proc/{pid}"));
-        while path.try_exists()? {
+        let stat_path = PathBuf::from(format!("/proc/{pid}/stat"));
+        while let Ok(stat) = fs::read_to_string(&stat_path) {
+            // Unreaped zombies still have a /proc/<pid> directory; state 'Z' or 'X' means exited.
+            if stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|state| matches!(state, "Z" | "X" | "x"))
+            {
+                break;
+            }
             if start.elapsed() > Duration::from_secs(15) {
                 return Err(Error::Busy);
             }

@@ -298,7 +298,10 @@ fn is_code_placeholder(value: &str) -> bool {
     let stripped = value.trim_end_matches([';', ',']);
     if let Some((callee, rest)) = stripped.split_once('(')
         && rest.ends_with(')')
-        && callee.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && callee
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && callee
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'))

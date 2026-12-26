@@ -126,12 +126,13 @@ fn wake(mut lock: File, name: &str, toggle: bool) -> io::Result<()> {
 fn ipc_dir(_: &Path) -> PathBuf {
     let shared =
         PathBuf::from("/tmp").join(format!("dittors-{}", rustix::process::geteuid().as_raw()));
-    // Fall back to the per-user macOS TMPDIR if /tmp/dittors-<uid> is squatted by another user.
+    // Fall back to a short subdirectory under per-user macOS TMPDIR if /tmp/dittors-<uid>
+    // is squatted by another user, staying well inside Darwin's 104-byte sun_path limit.
     if shared
         .symlink_metadata()
         .is_ok_and(|m| !is_private_meta(&m))
     {
-        return env::temp_dir().join("dittors-ipc");
+        return env::temp_dir().join("dt");
     }
     shared
 }
@@ -172,6 +173,9 @@ pub fn acquire(directory: &Path, toggle: bool) -> Result<InstanceResult<Instance
         .create(directory)?;
     let directory = directory.canonicalize()?;
     let hash = blake3::hash(directory.as_os_str().as_bytes()).to_hex();
+    #[cfg(target_os = "macos")]
+    let name = format!("d-{}.s", &hash[..16]);
+    #[cfg(not(target_os = "macos"))]
     let name = format!("dittors-{}.sock", &hash[..32]);
     let mut lock = lock_file(&directory, true)?;
     match lock.try_lock() {

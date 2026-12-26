@@ -210,6 +210,9 @@ fn publish(keys: &BTreeMap<Hotkey, i64>) -> Result<()> {
     let status = unsafe { dt_replace(entries.as_ptr(), entries.len(), &mut failed) };
     if status == 0 {
         Ok(())
+    } else if status == -9874 {
+        // eventNotHandledErr indicates the hotkey subsystem was already stopped.
+        Err(Error::Stopped)
     } else if let Some(&key) = keys.keys().nth(failed) {
         Err(Error::Config(conflict(key, status)))
     } else {

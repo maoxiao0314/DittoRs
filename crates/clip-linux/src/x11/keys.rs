@@ -78,11 +78,21 @@ impl Layout {
     }
 
     fn code(&self, symbol: Keysym) -> Result<Keycode> {
-        self.map
+        let width = usize::from(self.map.keysyms_per_keycode).max(1);
+        // Prefer Group 0 Level 0, then fall back to other layout groups (e.g. Russian/Greek/AZERTY).
+        let index = self
+            .map
             .keysyms
-            .chunks(usize::from(self.map.keysyms_per_keycode).max(1))
+            .chunks(width)
             .position(|syms| syms.first() == Some(&symbol))
-            .and_then(|index| self.first.checked_add(u8::try_from(index).ok()?))
+            .or_else(|| {
+                self.map
+                    .keysyms
+                    .chunks(width)
+                    .position(|syms| syms.iter().skip(1).any(|&s| s == symbol))
+            });
+        index
+            .and_then(|i| self.first.checked_add(u8::try_from(i).ok()?))
             .ok_or(Error::Invalid(missing_key()))
     }
 
@@ -263,14 +273,22 @@ impl Registry {
     ) -> Result<()> {
         loop {
             while let Some(ev) = self.conn.poll_for_event().map_err(native)? {
-                if let protocol::Event::KeyPress(event) = ev {
-                    let mods =
-                        u16::from(event.state) & 0xff & !u16::from(ModMask::LOCK | ModMask::M2);
-                    if let Some((action, _)) = self.active.get(&(event.detail, mods)) {
-                        let sequence = Linux::clipboard_sequence();
-                        let target = Target::snapshot().unwrap_or_else(|_| Target::detached());
-                        dispatch(tx, action.event(target, sequence))?;
+                match ev {
+                    protocol::Event::KeyPress(event) => {
+                        let mods =
+                            u16::from(event.state) & 0xff & !u16::from(ModMask::LOCK | ModMask::M2);
+                        if let Some((action, _)) = self.active.get(&(event.detail, mods)) {
+                            let sequence = Linux::clipboard_sequence();
+                            let target = Target::snapshot().unwrap_or_else(|_| Target::detached());
+                            dispatch(tx, action.event(target, sequence))?;
+                        }
                     }
+                    protocol::Event::MappingNotify(_) => {
+                        if let Ok(layout) = Layout::read(&self.conn) {
+                            self.layout = layout;
+                        }
+                    }
+                    _ => {}
                 }
             }
             match wait(&self.conn, &wake, false)? {
@@ -319,12 +337,23 @@ impl Hotkeys {
     }
 }
 
-pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<PasteOutcome> {
+pub(crate) fn send(
+    target: &Target,
+    rule: PasteRule,
+    sequence: u32,
+    active: impl Fn() -> bool,
+) -> Result<PasteOutcome> {
+    if !active() {
+        return Err(Error::Stopped);
+    }
     if !target.is_foreground() && !target.restore() {
         return Ok(PasteOutcome::FocusLost);
     }
     let start = Instant::now();
     while !target.is_foreground() {
+        if !active() {
+            return Err(Error::Stopped);
+        }
         if start.elapsed() >= Duration::from_millis(80) {
             return Ok(PasteOutcome::FocusLost);
         }
@@ -343,6 +372,9 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
         .map(|&sym| keys.code(sym))
         .collect::<Result<Vec<_>>>()?;
     let check = || {
+        if !active() {
+            return Err(Error::Stopped);
+        }
         Ok(if !target.is_foreground() {
             Some(PasteOutcome::FocusLost)
         } else if sequence == 0 || Linux::clipboard_sequence() != sequence {
@@ -369,14 +401,34 @@ pub(crate) fn send(target: &Target, rule: PasteRule, sequence: u32) -> Result<Pa
     {
         return Ok(outcome);
     }
-    let mut pending = Vec::new();
-    for (event, code) in codes
-        .iter()
-        .map(|&k| (KEY_PRESS_EVENT, k))
-        .chain(codes.iter().rev().map(|&k| (KEY_RELEASE_EVENT, k)))
-    {
+    let mut pressed = Vec::with_capacity(codes.len());
+    let mut pending = Vec::with_capacity(codes.len() * 2);
+    for &code in &codes {
+        match conn.xtest_fake_input(KEY_PRESS_EVENT, code, CURRENT_TIME, d.root, 0, 0, 0) {
+            Ok(cookie) => {
+                pressed.push(code);
+                pending.push(cookie);
+            }
+            Err(err) => {
+                for &held in pressed.iter().rev() {
+                    let _ = conn.xtest_fake_input(
+                        KEY_RELEASE_EVENT,
+                        held,
+                        CURRENT_TIME,
+                        d.root,
+                        0,
+                        0,
+                        0,
+                    );
+                }
+                let _ = conn.flush();
+                return Err(native(err));
+            }
+        }
+    }
+    for &code in codes.iter().rev() {
         pending.push(
-            conn.xtest_fake_input(event, code, CURRENT_TIME, d.root, 0, 0, 0)
+            conn.xtest_fake_input(KEY_RELEASE_EVENT, code, CURRENT_TIME, d.root, 0, 0, 0)
                 .map_err(native)?,
         );
     }
@@ -506,10 +558,13 @@ mod tests {
             keys: PasteKeys::CtrlShiftV,
             delay_ms: 0,
         };
-        assert_eq!(send(&saved, rule, 0)?, PasteOutcome::ClipboardChanged);
+        assert_eq!(
+            send(&saved, rule, 0, || true)?,
+            PasteOutcome::ClipboardChanged
+        );
         assert!(saved.is_foreground());
         assert_eq!(
-            send(&saved, rule, Linux::clipboard_sequence())?,
+            send(&saved, rule, Linux::clipboard_sequence(), || true)?,
             PasteOutcome::Sent
         );
         let layout = Layout::read(&conn)?;

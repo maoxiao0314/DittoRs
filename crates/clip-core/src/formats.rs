@@ -88,6 +88,45 @@ pub fn decode_text(name: &str, bytes: &[u8], max_chars: Option<usize>) -> String
     }
 }
 
+/// Strips a Windows `CF_HTML` transport header (`Version:...StartFragment:...`)
+/// so Linux/macOS targets receive clean HTML markup instead of raw header lines.
+pub fn strip_cf_html(data: &[u8]) -> &[u8] {
+    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    let slice = &data[..end];
+    if !slice.starts_with(b"Version:") {
+        return data;
+    }
+    if let Ok(text) = std::str::from_utf8(slice) {
+        let (mut start_frag, mut end_frag, mut start_html) = (None, None, None);
+        for line in text.lines().take(12) {
+            if let Some(v) = line.strip_prefix("StartFragment:") {
+                start_frag = v.trim().parse::<usize>().ok();
+            } else if let Some(v) = line.strip_prefix("EndFragment:") {
+                end_frag = v.trim().parse::<usize>().ok();
+            } else if let Some(v) = line.strip_prefix("StartHTML:") {
+                start_html = v.trim().parse::<usize>().ok();
+            } else if line.starts_with('<') {
+                break;
+            }
+        }
+        if let (Some(s), Some(e)) = (start_frag, end_frag)
+            && s <= e
+            && e <= slice.len()
+        {
+            return &slice[s..e];
+        }
+        if let Some(s) = start_html
+            && s <= slice.len()
+        {
+            return &slice[s..];
+        }
+        if let Some(pos) = slice.iter().position(|&b| b == b'<') {
+            return &slice[pos..];
+        }
+    }
+    slice
+}
+
 pub fn encode_dropfiles<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
     let estimated: usize = paths.iter().map(|p| p.as_ref().len() * 2 + 2).sum();
     let mut data = Vec::with_capacity(22 + estimated);
@@ -529,5 +568,22 @@ mod tests {
             complete_paths(&data, false).unwrap(),
             ["C:\\a.txt", "D:\\b.txt"]
         );
+    }
+
+    #[test]
+    fn strip_cf_html_extracts_fragment_and_passes_plain_html_through() {
+        let plain = b"<b>hello</b>";
+        assert_eq!(strip_cf_html(plain), plain);
+        let frag = b"<b>hi</b>";
+        let template = "Version:0.9\r\nStartHTML:00000000\r\nStartFragment:00000000\r\nEndFragment:00000000\r\n";
+        let start = template.len();
+        let end = start + frag.len();
+        let mut framed = format!(
+            "Version:0.9\r\nStartHTML:{start:08}\r\nStartFragment:{start:08}\r\nEndFragment:{end:08}\r\n"
+        )
+        .into_bytes();
+        framed.extend_from_slice(frag);
+        framed.push(0);
+        assert_eq!(strip_cf_html(&framed), frag);
     }
 }

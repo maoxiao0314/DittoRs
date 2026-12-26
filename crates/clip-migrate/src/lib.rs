@@ -290,7 +290,11 @@ fn prepare_record(
             (
                 bytes.len(),
                 in_memory,
-                if in_memory { Some(bytes.to_vec()) } else { None },
+                if in_memory {
+                    Some(bytes.to_vec())
+                } else {
+                    None
+                },
                 None,
             )
         } else {

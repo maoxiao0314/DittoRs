@@ -114,7 +114,13 @@ enum Operation {
     TogglePause,
 }
 
-type Requests = Mutex<VecDeque<(Operation, Sender<Result<()>>)>>;
+#[derive(Default)]
+struct RequestState {
+    owner: Option<isize>,
+    queue: VecDeque<(Operation, Sender<Result<()>>)>,
+}
+
+type Requests = Mutex<RequestState>;
 
 #[derive(Clone)]
 pub struct Controls {
@@ -126,13 +132,15 @@ impl Controls {
     fn submit(&self, op: Operation) -> Result<mpsc::Receiver<Result<()>>> {
         let requests = self.requests.upgrade().ok_or(Error::Stopped)?;
         let (tx, rx) = mpsc::channel();
-        let mut queue = requests.lock().map_err(|_| Error::Stopped)?;
-        // SAFETY: Only a wakeup is posted. The synchronized queue owns all request data.
+        let mut state = requests.lock().map_err(|_| Error::Stopped)?;
+        let owner = state.owner.ok_or(Error::Stopped)?;
+        // SAFETY: owner is cleared under this lock before DestroyWindow runs, so
+        // HWND cannot be destroyed or recycled while PostMessageW executes.
         unsafe {
-            PostMessageW(Some(HWND(self.owner as _)), CONTROL, WPARAM(0), LPARAM(0))
+            PostMessageW(Some(HWND(owner as _)), CONTROL, WPARAM(0), LPARAM(0))
                 .map_err(crate::native)?
         };
-        queue.push_back((op, tx));
+        state.queue.push_back((op, tx));
         Ok(rx)
     }
 }
@@ -243,14 +251,19 @@ impl Drop for Thread {
         }
         if let Some(join) = self.join.take() {
             if !join.is_finished() {
-                // SAFETY: Cancel any modal tray menu before joining its owner thread.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(self.owner as _)),
-                        WM_CANCELMODE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                if let Some(requests) = self.controls.requests.upgrade()
+                    && let Ok(state) = requests.lock()
+                    && let Some(owner) = state.owner
+                {
+                    // SAFETY: owner is live while locked; cancel any modal menu and post close.
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(owner as _)),
+                            WM_CANCELMODE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
                 }
                 post(self.id, WM_QUIT, WPARAM(0));
             }
@@ -272,11 +285,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         msg,
         WM_HOTKEY | CONTROL | SESSION_POSTED | POWER_POSTED | TASKBAR_POSTED | CLOSE_POSTED
     ) {
-        // SAFETY: Messages dispatched inside TrackPopupMenu must return to the outer pump.
+        // SAFETY: Messages dispatched inside TrackPopupMenu must always return to the outer
+        // pump even if EndMenu() returns FALSE because the menu is already tearing down.
         unsafe {
-            if EndMenu().is_ok() {
-                let _ = PostMessageW(Some(hwnd), msg, wp, lp);
-            }
+            let _ = EndMenu();
+            let _ = PostMessageW(Some(hwnd), msg, wp, lp);
         }
         return LRESULT(0);
     }
@@ -564,6 +577,9 @@ impl Windows {
         this.listener = create_window(Some(HWND_MESSAGE)).map_err(crate::native)?;
         // A message-only window cannot receive broadcasts such as TaskbarCreated.
         this.shell = create_window(None).map_err(crate::native)?;
+        if let Ok(mut state) = this.requests.lock() {
+            state.owner = Some(this.shell.0 as isize);
+        }
         // SAFETY: Both windows are live and owned by the current thread.
         unsafe { AddClipboardFormatListener(this.listener).map_err(crate::native)? };
         this.listening = true;
@@ -774,6 +790,7 @@ impl Windows {
                                 .requests
                                 .lock()
                                 .map_err(|_| Error::Stopped)?
+                                .queue
                                 .pop_front();
                             let Some((op, reply)) = request else { break };
                             let result = self.control(op, &mode, &commands, events);
@@ -818,6 +835,12 @@ impl Windows {
 
 impl Drop for Windows {
     fn drop(&mut self) {
+        // Disarm Controls::submit before destroying windows so no thread can post
+        // to a destroyed or recycled HWND.
+        if let Ok(mut state) = self.requests.lock() {
+            state.owner = None;
+            state.queue.clear();
+        }
         // SAFETY: This destructor runs on the creating thread and releases only completed registrations.
         unsafe {
             if self.listening {

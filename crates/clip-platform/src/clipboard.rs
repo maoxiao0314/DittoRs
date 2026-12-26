@@ -339,9 +339,11 @@ impl<H: Desktop> PasteGuard<H> {
     }
 
     pub fn check(&self, current: u32) -> Result<()> {
-        if self.expected != current
-            || (current == 0 && !matches!(self.origin, Origin::Popup(_) | Origin::Remote(false, _)))
-        {
+        // On macOS, NSPasteboard.changeCount legitimately starts at 0 after login.
+        let zero_invalid = !cfg!(target_os = "macos")
+            && current == 0
+            && !matches!(self.origin, Origin::Popup(_) | Origin::Remote(false, _));
+        if self.expected != current || zero_invalid {
             return Err(Error::Invalid(i18n::copy_changed()));
         }
         let active = match &self.origin {

@@ -257,9 +257,10 @@ fn parent(path: &Path) -> &Path {
 }
 
 fn flush_and_close(db: Connection) -> Result<()> {
-    let (busy, _, _): (i64, i64, i64) = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-    })?;
+    let (busy, _, _): (i64, i64, i64) =
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
     if busy != 0 {
         return Err(Integrity(i18n::sqlite_check()));
     }

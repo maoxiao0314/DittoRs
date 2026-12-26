@@ -392,7 +392,8 @@ mod tests {
     #[test]
     fn cf_html_start_offset_and_iframe_textarea_boundaries() {
         let body = "<html><body>visible</body></html>";
-        let header = "Version:1.0\r\nStartHTML:00000074\r\nSourceURL:https://example.test/?q=<bad>\r\n";
+        let header =
+            "Version:1.0\r\nStartHTML:00000074\r\nSourceURL:https://example.test/?q=<bad>\r\n";
         assert_eq!(header.len(), 74);
         assert_eq!(html_text(format!("{header}{body}")), "visible");
         assert_eq!(

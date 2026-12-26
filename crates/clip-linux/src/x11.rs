@@ -38,8 +38,14 @@ pub(super) fn wait(conn: &RustConnection, mut wake: &UnixStream, expiring: bool)
         Err(rustix::io::Errno::INTR) => Ok(Ready::Events),
         Err(e) => Err(native(e)),
         Ok(_) if fds[1].revents().is_empty() => Ok(Ready::Events),
-        Ok(_) if wake.read(&mut [0])? == 0 => Ok(Ready::Closed),
-        Ok(_) => Ok(Ready::Request),
+        Ok(_) => loop {
+            match wake.read(&mut [0]) {
+                Ok(0) => return Ok(Ready::Closed),
+                Ok(_) => return Ok(Ready::Request),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        },
     }
 }
 
@@ -159,7 +165,9 @@ impl Display {
     }
 
     fn active(&self) -> XResult<Option<Window>> {
-        self.property(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)
+        Ok(self
+            .property(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)?
+            .filter(|&w| w != NONE))
     }
 
     fn activate(&self, window: Window, focus: Window) -> XResult<()> {

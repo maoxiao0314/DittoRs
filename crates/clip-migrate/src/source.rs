@@ -266,7 +266,9 @@ impl Source {
                  INSERT INTO temp.ditto_parents(parent, rid)
                      SELECT lParentID, {row} FROM main.Data WHERE lParentID IS NOT NULL;"
             ));
-            let _ = self.db.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON");
+            let _ = self
+                .db
+                .execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON");
             result.map_err(ImportError::Lookup)?;
             self.pending_index.set(None);
         }

@@ -32,7 +32,9 @@ fn skip(input: &mut dyn Read, n: usize) -> Result<()> {
     // Avoid setting up an 8 KiB io::copy buffer for tiny 1–8 byte QVariant headers.
     if n <= 64 {
         let mut buf = [0u8; 64];
-        input.read_exact(&mut buf[..n]).map_err(|_| ImportError::InvalidPayload)?;
+        input
+            .read_exact(&mut buf[..n])
+            .map_err(|_| ImportError::InvalidPayload)?;
         return Ok(());
     }
     if io::copy(&mut input.take(n as u64), &mut io::sink())? != n as u64 {
@@ -215,11 +217,7 @@ pub(super) fn tab(input: &mut dyn Read, emit: &mut Emit<'_>) -> Result<bool> {
     tab_bounded(input, None, emit)
 }
 
-fn tab_bounded(
-    input: &mut dyn Read,
-    max_bytes: Option<u64>,
-    emit: &mut Emit<'_>,
-) -> Result<bool> {
+fn tab_bounded(input: &mut dyn Read, max_bytes: Option<u64>, emit: &mut Emit<'_>) -> Result<bool> {
     let count = number(input)?;
     if count > 100_000 {
         // CopyQ MAX_ITEMS per tab
@@ -234,7 +232,9 @@ fn tab_bounded(
             Ok(item) => item,
             // Reject empty/truncated tabs at record 0 so a 4-byte corrupt file
             // cannot amplify into 100,000 skipped records.
-            Err(ImportError::File(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof && index == 0 => {
+            Err(ImportError::File(ref e))
+                if e.kind() == io::ErrorKind::UnexpectedEof && index == 0 =>
+            {
                 return Err(ImportError::InvalidPayload);
             }
             // Individual rows lack a frame length. Resume at the next bounded tab.

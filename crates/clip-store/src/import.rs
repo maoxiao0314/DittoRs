@@ -71,11 +71,8 @@ impl Store {
         // The row triggers normally rotate the cache key on every edit. All
         // changes in this transaction become visible together. Rotate only
         // once at commit if clips actually changed; otherwise restore prev_token.
-        let prev_token: Vec<u8> = tx.query_row(
-            "SELECT token FROM short_terms WHERE id=1",
-            [],
-            |r| r.get(0),
-        )?;
+        let prev_token: Vec<u8> =
+            tx.query_row("SELECT token FROM short_terms WHERE id=1", [], |r| r.get(0))?;
         tx.execute("DELETE FROM short_terms WHERE id=1", [])?;
         // BEGIN IMMEDIATE excludes a racing importer. Increasing source IDs
         // above this watermark are known new without another query per clip.

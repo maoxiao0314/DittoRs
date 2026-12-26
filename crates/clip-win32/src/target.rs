@@ -5,7 +5,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, POINT, RECT},
+        Foundation::{ERROR_ACCESS_DENIED, HANDLE, HWND, POINT, RECT},
         Graphics::Gdi::{
             ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
             MonitorFromPoint,
@@ -29,8 +29,8 @@ use windows::{
             },
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
-                VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+                VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
                 GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
@@ -334,14 +334,23 @@ impl Target {
         } else {
             self.restore();
         }
-        let (Ok(own), Ok(other)) = (
-            integrity(current),
-            process(self.pid).and_then(|p| integrity(*p)),
-        ) else {
+        let Ok(own) = integrity(current) else {
             return Ok(PasteOutcome::InputBlocked);
         };
-        if other > own {
-            return Ok(PasteOutcome::Elevated);
+        let target_proc = match process(self.pid) {
+            Ok(p) => p,
+            Err(Error::Native(msg)) if msg.contains("0x80070005") => {
+                return Ok(PasteOutcome::Elevated);
+            }
+            Err(_) => return Ok(PasteOutcome::InputBlocked),
+        };
+        // From a Medium-IL process targeting a High-IL (Administrator) process,
+        // OpenProcessToken(TOKEN_QUERY) fails with ERROR_ACCESS_DENIED.
+        match integrity_checked(*target_proc) {
+            Ok(other) if other > own => return Ok(PasteOutcome::Elevated),
+            Ok(_) => {}
+            Err(IntegrityError::AccessDenied) => return Ok(PasteOutcome::Elevated),
+            Err(IntegrityError::Other) => return Ok(PasteOutcome::InputBlocked),
         }
         // A failed GUI query still permits clipboard-only fallback, never automatic input.
         if self.focus.is_none() {
@@ -406,6 +415,25 @@ pub fn process_permissions() -> Result<(bool, u32)> {
             integrity_from_token(*token)?,
         ))
     }
+}
+
+enum IntegrityError {
+    AccessDenied,
+    Other,
+}
+
+fn integrity_checked(process: HANDLE) -> std::result::Result<u32, IntegrityError> {
+    let mut token = Owned::<HANDLE>::default();
+    // SAFETY: process handle is valid for TOKEN_QUERY; Owned closes token on drop.
+    let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut *token) };
+    if let Err(err) = opened {
+        return Err(if err.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            IntegrityError::AccessDenied
+        } else {
+            IntegrityError::Other
+        });
+    }
+    integrity_from_token(*token).map_err(|_| IntegrityError::Other)
 }
 
 fn integrity(process: HANDLE) -> Result<u32> {
@@ -485,11 +513,15 @@ fn send_chord(keys: &[VIRTUAL_KEY], mut send: impl FnMut(&[INPUT]) -> usize) -> 
             if key == VK_INSERT {
                 flags |= KEYEVENTF_EXTENDEDKEY;
             }
+            // Populate hardware scan code so RDP, VMware and DirectInput targets accept the chord.
+            // SAFETY: MapVirtualKeyW is a pure layout lookup on documented virtual-key codes.
+            let scan = unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_VSC) as u16 };
             INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
                         wVk: key,
+                        wScan: scan,
                         dwFlags: flags,
                         ..Default::default()
                     },

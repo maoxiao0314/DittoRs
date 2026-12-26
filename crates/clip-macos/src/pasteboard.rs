@@ -8,7 +8,7 @@ use clip_platform::{Config, Error, Permit as _, Result, engine::CapturePermit};
 use image::{ImageFormat, ImageReader};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -105,7 +105,19 @@ fn read(
                             if data.len() > limit {
                                 return None;
                             }
-                            let url = Url::parse(std::str::from_utf8(&data.to_vec()).ok()?).ok()?;
+                            let raw = std::str::from_utf8(&data.to_vec()).ok()?;
+                            // Finder publishes file-reference URLs (`file:///.file/id=...`).
+                            // Resolve them to real filesystem paths through NSURL.filePathURL.
+                            let resolved = if raw.starts_with("file:///.file/id=") {
+                                let ns_str = NSString::from_str(raw);
+                                let ns_url = NSURL::URLWithString(&ns_str)?;
+                                let path_url = ns_url.filePathURL()?;
+                                let abs = path_url.absoluteString()?;
+                                abs.to_string()
+                            } else {
+                                raw.to_owned()
+                            };
+                            let url = Url::parse(&resolved).ok()?;
                             if url.scheme() != "file"
                                 || url.query().is_some()
                                 || url.fragment().is_some()
@@ -235,7 +247,9 @@ fn encode(clip: &ClipItem, plain: bool) -> Result<Vec<objc2::rc::Retained<NSPast
     if !plain || !clip.primary_kind.is_text() || text.is_none() {
         for format in &clip.formats {
             match format.name.to_ascii_lowercase().as_str() {
-                "html format" | "text/html" => set(&first, HTML, &format.data)?,
+                "html format" | "text/html" => {
+                    set(&first, HTML, formats::strip_cf_html(&format.data))?;
+                }
                 "png" | "image/png" => set(&first, PNG, &format.data)?,
                 _ => {}
             }

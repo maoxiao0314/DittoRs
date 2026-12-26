@@ -293,9 +293,21 @@ dispatch!(
 );
 
 fn plan(names: &Names) -> Vec<&'static str> {
+    // Request privacy hint first, then essential formats (files/images) before text/HTML
+    // so a large HTML offer cannot starve an image out of the total byte budget.
+    const ORDER: &[&str] = &[
+        SECRET,
+        "text/uri-list",
+        "image/png",
+        "text/plain;charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "text/html",
+    ];
     let mut plain = false;
-    std::iter::once(SECRET)
-        .chain(MIMES.iter().copied())
+    ORDER
+        .iter()
+        .copied()
         .filter(|name| {
             if !names.contains(*name) {
                 return false;
@@ -378,7 +390,26 @@ impl Reader {
                     self.per.min(self.remaining)
                 };
                 if self.bytes.len() + n > limit {
-                    sink.ignored("size_limit");
+                    if self.mime == SECRET && !sink.respect_markers() {
+                        // Privacy markers disabled: skip oversized hint and continue reading.
+                        self.bytes.clear();
+                    } else if self.mime == SECRET {
+                        sink.ignored("privacy_marker");
+                        return Ok(false);
+                    } else {
+                        // Skip only the oversized format; preserve already-captured formats.
+                        self.bytes.clear();
+                    }
+                    if let Some(mime) = self.pending.next() {
+                        self.mime = mime;
+                        self.file = self.offer.request(mime)?;
+                        return Ok(true);
+                    }
+                    if !self.data.is_empty() {
+                        sink.receive(self.seq, std::mem::take(&mut self.data));
+                    } else {
+                        sink.ignored("size_limit");
+                    }
                     return Ok(false);
                 }
                 self.bytes.extend_from_slice(&buf[..n]);
@@ -535,9 +566,16 @@ impl State {
             }
             drop(guard);
             if !fds[1].revents().is_empty() {
-                if reader.read(&mut [0])? == 0 {
-                    return Ok(());
+                loop {
+                    match reader.read(&mut [0]) {
+                        Ok(0) => return Ok(()),
+                        Ok(_) => break,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e.into()),
+                    }
                 }
+                // Drain any pending compositor selection events before claiming publication.
+                let _ = queue.roundtrip(self);
                 let (formats, publication, reply) = rx.recv().map_err(|_| Error::Stopped)?;
                 let expected = match publication.claim() {
                     Ok(sequence) => sequence,

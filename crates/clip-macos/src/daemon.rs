@@ -89,11 +89,13 @@ impl Gate {
             .iter()
             .any(|e| matches!(e, OsEffect::ReadClipboard { .. }))
         {
-            // Consume each poll once, including a rejected or private selection.
-            engine.reads.accepted(sequence);
             return true;
         }
         false
+    }
+
+    fn accept(&self, sequence: u32) {
+        self.engine().reads.accepted(sequence);
     }
 }
 
@@ -107,20 +109,30 @@ impl Worker {
     fn run(self, rx: Receiver<Option<Task>>) {
         let mut deadline = Instant::now() + POLL;
         loop {
-            if Instant::now() >= deadline {
+            // Park with zero wakeups while paused or screen-locked.
+            let active = self.gate.capture.snapshot().is_some();
+            if active && Instant::now() >= deadline {
                 if let Err(e) = self.poll() {
                     if matches!(e, Error::Stopped) {
                         break;
                     }
-                    let _ = self.events.send(Event::Warning(e));
+                    if !matches!(e, Error::ClipboardChanged) {
+                        let _ = self.events.send(Event::Warning(e));
+                    }
                 }
                 deadline = Instant::now() + POLL;
             }
-            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            let incoming = if active {
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match incoming {
                 Ok(Some(task)) => {
                     if let Err(err) = task(&self) {
                         let _ = self.events.send(Event::Warning(err));
                     }
+                    deadline = Instant::now() + POLL;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => break,
@@ -144,6 +156,8 @@ impl Worker {
             self.gate.engine().reads.failed = true;
             return self.send(Event::Ignored("capture_backpressure"));
         };
+        // Mark sequence accepted only after reserve succeeds so backpressure retries cleanly.
+        self.gate.accept(sequence);
         let source = Target::snapshot()?;
         if config.policy.capture_delay(source.app(), &[]).is_none() {
             self.send(Event::Ignored("source_policy"))
@@ -237,6 +251,8 @@ impl clip_platform::Controls for Controls {
             engine.gate.paused()
         };
         let _ = self.events.send(Event::Paused(paused));
+        // Wake parked worker thread when resuming from pause.
+        let _ = self.submit(|_| Ok(()));
         self.refresh_menu();
     }
     fn notify(&self, text: &str) {
@@ -263,12 +279,18 @@ impl Daemon {
         let gate = Arc::new(Gate::new(config.clone(), pasteboard::sequence()));
         let registry = Arc::new(hotkeys::Registry::default());
         let lock_gate = gate.clone();
+        let lock_work = work.clone();
         let (registration, status) = hotkeys::Registration::start(
             &registry,
             &config,
             tx.clone(),
             instance.is_some(),
-            move |locked| lock_gate.set_locked(locked),
+            move |locked| {
+                lock_gate.set_locked(locked);
+                if !locked {
+                    let _ = lock_work.send(Some(Box::new(|_| Ok(()))));
+                }
+            },
         )?;
         if let Some(owner) = &mut instance {
             owner.listen(tx.clone())?;
@@ -316,6 +338,7 @@ impl Clipboard<MacOS> for Daemon {
     }
     fn invalidate_captures(&self) {
         self.controls.gate.capture.invalidate();
+        self.controls.gate.capture.revoke_private();
     }
     fn after_captures(
         &self,
@@ -357,8 +380,8 @@ impl Clipboard<MacOS> for Daemon {
         let expected = pasteboard::sequence();
         self.controls.submit(move |w| {
             let authorize = |current: u32, check: Option<&(dyn Fn() -> bool + Send)>| {
-                if current == 0
-                    || current != expected
+                // NSPasteboard.changeCount legitimately starts at 0 after login.
+                if current != expected
                     || w.gate.stopping.load(Ordering::Acquire)
                     || (check.is_some() && epoch != w.gate.capture.revision())
                     || check.is_some_and(|c| !c())
@@ -450,6 +473,7 @@ mod tests {
         let gate = Gate::new(Config::default(), 16);
         let ticket = gate.capture.reserve(1, 0).unwrap();
         assert!(gate.changed(17, 0));
+        gate.accept(17);
         assert!(!gate.changed(17, 0));
         gate.engine().writes.record(gate.clock.elapsed(), 18, None);
         assert!(!gate.changed(18, 0));

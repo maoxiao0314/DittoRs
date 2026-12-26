@@ -324,11 +324,13 @@ fn copyq_rejects_eof_amplification_and_handles_invalid_qvariant_and_empty_compre
     // 4-byte truncated tab claiming 100,000 items must fail immediately rather than amplify.
     let truncated = 100_000_u32.to_be_bytes();
     let mut emitted = 0;
-    assert!(qt::tab(&mut truncated.as_slice(), &mut |_| {
-        emitted += 1;
-        Ok(true)
-    })
-    .is_err());
+    assert!(
+        qt::tab(&mut truncated.as_slice(), &mut |_| {
+            emitted += 1;
+            Ok(true)
+        })
+        .is_err()
+    );
     assert_eq!(emitted, 0);
 
     // QVariant::Invalid (type=0, isNull=1) in an ignored setting must not consume a length word.

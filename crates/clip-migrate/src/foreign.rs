@@ -363,7 +363,10 @@ fn uri_list_files(raw: &str) -> Result<ClipItem> {
         if line.starts_with("file:") {
             let parsed = url::Url::parse(line).map_err(|_| InvalidPayload)?;
             let path = parsed.to_file_path().map_err(|_| InvalidPayload)?;
-            let text = path.into_os_string().into_string().map_err(|_| InvalidPayload)?;
+            let text = path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| InvalidPayload)?;
             paths.push(text);
         } else {
             paths.push(line.to_owned());

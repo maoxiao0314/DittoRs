@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 
 // Carbon registrations, AppKit objects and their callbacks belong to the main queue.
@@ -114,6 +115,17 @@ int32_t dt_replace(const DTKey *keys, size_t count, size_t *failed) {
 - (void)performItem:(NSMenuItem *)sender { emit(sender.tag); }
 - (void)lock:(NSNotification *)notification { (void)notification; emit(-17); }
 - (void)unlock:(NSNotification *)notification { (void)notification; emit(-18); }
+- (void)wake:(NSNotification *)notification {
+    (void)notification;
+    CFDictionaryRef info = CGSessionCopyCurrentDictionary();
+    BOOL screenLocked = NO;
+    if (info) {
+        CFBooleanRef locked = CFDictionaryGetValue(info, CFSTR("CGSSessionScreenIsLocked"));
+        screenLocked = (locked == kCFBooleanTrue);
+        CFRelease(info);
+    }
+    if (!screenLocked) emit(-18);
+}
 @end
 
 static DTMenu *status;
@@ -132,6 +144,8 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
             [center addObserver:status selector:@selector(lock:) name:name object:nil];
         [center addObserver:status selector:@selector(unlock:)
             name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+        [center addObserver:status selector:@selector(wake:)
+            name:NSWorkspaceDidWakeNotification object:nil];
         [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(lock:)
             name:@"com.apple.screenIsLocked" object:nil];
         [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(unlock:)

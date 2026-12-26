@@ -252,7 +252,8 @@ impl Writer {
                 && meta.len() >= end
                 && meta.len().saturating_add(size) <= LIMIT
             {
-                let file = BufWriter::with_capacity(64 * 1024, File::options().append(true).open(&p)?);
+                let file =
+                    BufWriter::with_capacity(64 * 1024, File::options().append(true).open(&p)?);
                 self.starts.push((p, meta.len()));
                 self.active = Some(Output {
                     id: loc.id,

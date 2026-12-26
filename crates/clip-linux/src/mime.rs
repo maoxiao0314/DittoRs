@@ -134,13 +134,15 @@ pub fn encode(item: &ClipItem, mode: PasteMode) -> Result<Offer> {
     }
     if mode != PasteMode::PlainText || !item.primary_kind.is_text() || offer.is_empty() {
         for f in &item.formats {
-            let mime = match f.name.to_ascii_lowercase().as_str() {
-                "png" | "image/png" => "image/png",
-                "html format" | "text/html" => "text/html",
-                "text/uri-list" => "text/uri-list",
+            let (mime, payload) = match f.name.to_ascii_lowercase().as_str() {
+                "png" | "image/png" => ("image/png", f.data.clone()),
+                "html format" | "text/html" => {
+                    ("text/html", formats::strip_cf_html(&f.data).to_vec())
+                }
+                "text/uri-list" => ("text/uri-list", f.data.clone()),
                 _ => continue,
             };
-            offer.insert(mime.to_owned(), f.data.clone());
+            offer.insert(mime.to_owned(), payload);
         }
         if !offer.contains_key("text/uri-list") {
             let names = formats::replay_paths(item).ok_or(Error::Unsupported)?;

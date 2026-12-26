@@ -511,6 +511,7 @@ impl Clipboard<Linux> for Daemon {
     }
     fn invalidate_captures(&self) {
         self.controls.gate.capture.invalidate();
+        self.controls.gate.capture.revoke_private();
     }
     fn after_captures(
         &self,
@@ -587,6 +588,7 @@ impl Clipboard<Linux> for Daemon {
         mode: PasteMode,
         hide: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        let allowed = self.controls.gate.capture.publication();
         self.controls.submit(move |w| {
             let config = w.gate.capture.config();
             let mode = mode.resolve(config.plain_text);
@@ -595,6 +597,9 @@ impl Clipboard<Linux> for Daemon {
                 item,
                 mode == PasteMode::CopyOnly || !Linux::capabilities().auto_paste,
                 |item| {
+                    if !allowed() {
+                        return Err(Error::Stopped);
+                    }
                     w.publish(
                         mime::encode(item, mode)?,
                         Linux::clipboard_sequence(),
@@ -606,7 +611,7 @@ impl Clipboard<Linux> for Daemon {
                     if direct && !target.is_foreground() {
                         return Ok(PasteOutcome::FocusLost);
                     }
-                    x11::send(&target, config.rule(target.app()), sequence)
+                    x11::send(&target, config.rule(target.app()), sequence, &allowed)
                 },
             );
             let _ = w.events.send(result.unwrap_or_else(Event::PasteFailed));

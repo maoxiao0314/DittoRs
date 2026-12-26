@@ -227,8 +227,7 @@ fn item(fields: Vec<(String, Vec<u8>)>) -> Option<ClipItem> {
             }
         }
     }
-    (!clip.formats.is_empty()
-        && clip.formats.iter().map(|f| f.data.len()).sum::<usize>() <= LIMIT)
+    (!clip.formats.is_empty() && clip.formats.iter().map(|f| f.data.len()).sum::<usize>() <= LIMIT)
         .then_some(clip)
 }
 

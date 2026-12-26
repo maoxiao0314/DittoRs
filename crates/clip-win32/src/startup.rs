@@ -3,7 +3,10 @@ use std::{env, os::windows::ffi::OsStrExt, path::Path};
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{
+            ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE,
+            WAIT_OBJECT_0, WAIT_TIMEOUT,
+        },
         System::{
             Registry::{
                 HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
@@ -68,6 +71,11 @@ fn registered() -> Result<Option<Vec<u16>>> {
     };
     if result == ERROR_FILE_NOT_FOUND {
         return Ok(None);
+    }
+    // Treat oversized (>260 chars) or non-REG_SZ (e.g. REG_EXPAND_SZ) values as a
+    // foreign/manual entry rather than failing startup queries with an OS error.
+    if result == ERROR_MORE_DATA || result == ERROR_UNSUPPORTED_TYPE {
+        return Ok(Some(Vec::new()));
     }
     result.ok().map_err(crate::native)?;
     data.truncate(bytes as usize / size_of::<u16>());

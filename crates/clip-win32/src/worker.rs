@@ -233,6 +233,7 @@ impl Worker<'_> {
         let stopping = self.stopping;
         let mut engine = Engine::new(self.gate.clone());
         let clock = Instant::now();
+        let mut backpressure_retries = 0u32;
         loop {
             let request = match engine.reads.pending(self.gate.generation()) {
                 Some(p) => rx.recv_timeout(p.due.saturating_sub(clock.elapsed())),
@@ -292,6 +293,7 @@ impl Worker<'_> {
                     continue;
                 }
                 Work::Reload(next) => {
+                    self.gate.configure(&next);
                     config = *next;
                     continue;
                 }
@@ -323,16 +325,24 @@ impl Worker<'_> {
                     let Some(mut permit) =
                         self.gate.reserve(config.policy.max_total_bytes, generation)
                     else {
-                        engine.reads.defer(
-                            clock.elapsed(),
-                            generation,
-                            sequence,
-                            Duration::from_millis(10),
-                            true,
-                            recheck,
-                        );
+                        if backpressure_retries < 20 {
+                            backpressure_retries += 1;
+                            engine.reads.defer(
+                                clock.elapsed(),
+                                generation,
+                                sequence,
+                                Duration::from_millis(10),
+                                true,
+                                recheck,
+                            );
+                            continue;
+                        }
+                        backpressure_retries = 0;
+                        engine.reads.failed = true;
+                        let _ = self.events.send(Event::Ignored("capture_backpressure"));
                         continue;
                     };
+                    backpressure_retries = 0;
                     engine.reads.failed = false;
                     let result = match read(&config.policy, &engine, clock, sequence) {
                         // Opening and enumerating share the same ten-attempt budget.

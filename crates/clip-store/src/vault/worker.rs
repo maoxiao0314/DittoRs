@@ -246,8 +246,8 @@ impl<F: Fn(Update)> Worker<F> {
             }
         }
         let unlocked = self.remaining().is_some_and(|left| !left.is_zero());
-        let initialized = self.vault.is_some()
-            || self.dir.join("vault.db").try_exists().unwrap_or(false);
+        let initialized =
+            self.vault.is_some() || self.dir.join("vault.db").try_exists().unwrap_or(false);
         (self.emit)(Update::State(State {
             initialized,
             unlocked,
