@@ -24,6 +24,7 @@ impl Controller {
         cx: &mut AsyncApp,
     ) -> Result<()> {
         let old = &self.config;
+        let privacy_changed = old.policy.privacy != next.policy.privacy;
         let policy_changed = old.policy != next.policy
             || old.sensitive_policy != next.sensitive_policy
             || old.plain_text != next.plain_text
@@ -85,6 +86,10 @@ impl Controller {
                 design::apply(&self.config, window.appearance(), cx);
             }
             self.view.update(cx, |v, cx| {
+                if privacy_changed {
+                    v.clear_images(window, cx);
+                    cx.notify();
+                }
                 apply(v, cx);
                 if language_changed {
                     v.apply_language(next_language, window, cx);

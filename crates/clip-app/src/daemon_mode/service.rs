@@ -87,7 +87,7 @@ impl Worker {
         id: u64,
         backend: &Backend,
         paused: bool,
-        events: mpsc::Sender<OwnerEvent>,
+        events: mpsc::SyncSender<OwnerEvent>,
     ) -> Result<Self> {
         let (process, super::transport::Streams { reader, writer }) =
             supervisor::spawn(&backend.paths)?;
@@ -485,7 +485,7 @@ impl Session {
     fn ensure_worker(
         &mut self,
         backend: &Backend,
-        events: &mpsc::Sender<OwnerEvent>,
+        events: &mpsc::SyncSender<OwnerEvent>,
     ) -> Result<bool> {
         if self
             .worker
@@ -519,7 +519,7 @@ impl Session {
         &mut self,
         backend: &Backend,
         event: Event,
-        events: &mpsc::Sender<OwnerEvent>,
+        events: &mpsc::SyncSender<OwnerEvent>,
     ) -> Result<()> {
         let reused = self.ensure_worker(backend, events)?;
         let worker = self.worker.as_mut().ok_or(Error::Stopped)?;
@@ -541,6 +541,13 @@ impl Session {
         }
         Ok(())
     }
+    fn protect(&mut self, id: i64) -> Result<()> {
+        // Sensitive OCR is never indexed. Keep the ID across UI restarts.
+        if self.protected.insert(id) {
+            self.forward(frame_u64(PROTECTED, id as u64))?;
+        }
+        Ok(())
+    }
     fn notify(&self, d: &Daemon, msg: &str) -> Result<()> {
         if let Some(w) = &self.worker {
             w.warning(WARNING, msg)
@@ -553,7 +560,7 @@ impl Session {
         &mut self,
         backend: &mut Backend,
         message: Message,
-        events: &mpsc::Sender<OwnerEvent>,
+        events: &mpsc::SyncSender<OwnerEvent>,
     ) -> Result<bool> {
         let BackendDaemon::Local(d) = &backend.daemon else {
             return Err(Error::Stopped);
@@ -694,15 +701,7 @@ impl Session {
                     self.notify(d, &e.to_string())?;
                 }
             }
-            Message::Thumbnail(media::RowImage::Private(id)) => {
-                if self.protected.len() >= 4096 {
-                    self.protected.pop_first();
-                }
-                self.protected.insert(id);
-                let mut f = frame(PROTECTED);
-                number(&mut f, id as u64);
-                self.forward(f)?;
-            }
+            Message::Thumbnail(media::RowImage::Private(id)) => self.protect(id)?,
             Message::Private(update) => {
                 if let Some(w) = &mut self.worker {
                     w.private.update(update, &w.peer.tx, d)?;
@@ -774,7 +773,8 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
         prune: Some(Instant::now() + Duration::from_secs(2)),
         ..Default::default()
     };
-    let (tx, rx) = mpsc::channel();
+    // IPC frames may contain entire clips. Apply backpressure at the pipe reader.
+    let (tx, rx) = mpsc::sync_channel(super::transport::CAPACITY);
     let msg_tx = tx.clone();
     let messages = backend.messages.clone();
     thread::Builder::new()
@@ -788,7 +788,7 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
         })?;
     let mut next_age = Instant::now() + Duration::from_secs(900);
     let handle_worker_failure =
-        |session: &mut Session, backend: &Backend, events: &mpsc::Sender<OwnerEvent>| {
+        |session: &mut Session, backend: &Backend, events: &mpsc::SyncSender<OwnerEvent>| {
             let retry = session.worker.as_mut().and_then(|w| w.pending.take());
             session.disconnect(backend);
             if let Some(wake) = retry
@@ -825,8 +825,8 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
             }
             session.prune = None;
         }
-        // Compute exact next timer deadline: 0 Hz idle wakeups on Linux/Windows,
-        // instant (<0.1ms) wakeup on worker IPC frames or native messages.
+        // Native messages and IPC wake the owner directly. While a worker is
+        // connected, also check its session, clipboard sequence and pending replies.
         let mut next_deadline = next_age;
         if let Some(at) = session.next_check {
             next_deadline = next_deadline.min(at);
@@ -910,6 +910,17 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_ids_survive_large_batches_and_repeated_ocr_without_a_worker() -> Result<()> {
+        let mut session = Session::default();
+        for id in 1..=4097 {
+            session.protect(id)?;
+        }
+        session.protect(4097)?;
+        assert_eq!(session.protected, (1..=4097).collect());
+        Ok(())
+    }
 
     #[test]
     fn paste_completion_survives_a_full_ui_queue_exactly_once() -> Result<()> {

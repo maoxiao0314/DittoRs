@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 const MAX_FRAME: usize = 128 * 1024 * 1024;
 const CHUNK: usize = 4096;
-const CAPACITY: usize = 16;
+pub(super) const CAPACITY: usize = 16;
 type Frame = Zeroizing<Vec<u8>>;
 
 pub(crate) struct Streams {

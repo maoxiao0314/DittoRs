@@ -75,6 +75,29 @@ fn thumbnail_budget_tracks_decoded_bytes_recency_and_hidden_generation() -> Resu
 }
 
 #[test]
+fn clearing_images_revokes_both_decoders_before_the_same_row_is_requested_again() -> Result<()> {
+    let mut cache = Thumbnails::default();
+    let (ui, events) = async_channel::unbounded();
+    let theme = SyntaxPalette::default_dark();
+    cache.request_rows([7], &ui, true);
+    assert!(cache.inspect(1, 7, false, theme, &ui));
+    let Message::Inspect(Request::Thumbnail { ticket, .. }) = events.try_recv()? else {
+        return Err(std::io::Error::other("missing row request").into());
+    };
+    let Message::Inspect(Request::Inspect { active, .. }) = events.try_recv()? else {
+        return Err(std::io::Error::other("missing preview request").into());
+    };
+    cache.clear_cache(|_| {});
+    cache.request_rows([7], &ui, true);
+    assert_eq!(active.strong_count(), 0);
+    assert_eq!(ticket.strong_count(), 0);
+    assert!(!cache.accept(7, ticket, None, |_| {}));
+    assert!(cache.pending.contains_key(&7));
+    assert!(!cache.transient.contains_key(&7));
+    Ok(())
+}
+
+#[test]
 fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;

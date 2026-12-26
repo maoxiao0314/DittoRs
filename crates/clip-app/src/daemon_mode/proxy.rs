@@ -27,6 +27,29 @@ struct State {
     serial: u64,
     urgent: Option<Sender<Message>>,
 }
+impl State {
+    fn activation_target(
+        &mut self,
+        token: u64,
+        identity: [u64; 3],
+        snapshot: Result<Target>,
+    ) -> Target {
+        let Ok(target) = snapshot else {
+            return Target::detached();
+        };
+        // A detached popup may still open, but cannot authorize a paste to the
+        // owner's previously focused window after a focus change.
+        if target.window_identity() != identity {
+            return Target::detached();
+        }
+        self.targets.push_back((target.captured_at(), token));
+        if self.targets.len() > 64 {
+            self.targets.pop_front();
+        }
+        target
+    }
+}
+
 type Shared = Arc<Mutex<State>>;
 
 pub(crate) struct Remote {
@@ -301,14 +324,7 @@ impl Incoming {
                 let sequence = take(&mut body)? as u32;
                 activation = Some(token);
                 let identity = [take(&mut body)?, take(&mut body)?, take(&mut body)?];
-                let target = match Target::snapshot() {
-                    Ok(target) if target.window_identity() == identity => target,
-                    _ => Target::detached(),
-                };
-                state.targets.push_back((target.captured_at(), token));
-                if state.targets.len() > 64 {
-                    state.targets.pop_front();
-                }
+                let target = state.activation_target(token, identity, Target::snapshot());
                 match op {
                     HOTKEY => Event::Hotkey(target),
                     WAKE => Event::Wake(Ok(target)),
@@ -515,4 +531,20 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
         stage,
         preparer,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatched_or_missing_foreground_never_receives_a_paste_token() {
+        let mut state = State::default();
+        let target = Target::detached();
+        let mut identity = target.window_identity();
+        identity[0] ^= 1;
+        state.activation_target(1, identity, Ok(target));
+        state.activation_target(2, identity, Err(Error::Stopped));
+        assert!(state.targets.is_empty());
+    }
 }

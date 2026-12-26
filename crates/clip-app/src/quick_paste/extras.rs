@@ -72,7 +72,7 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub(super) fn clear_images(&mut self, window: &mut Window, cx: &mut Cx) {
+    pub(crate) fn clear_images(&mut self, window: &mut Window, cx: &mut Cx) {
         self.clear_preview(window, cx);
         self.thumbs.clear(window, cx);
     }
