@@ -127,13 +127,13 @@ pub fn import_into_scheduled(
     )
 }
 
-pub(super) enum Opened<'a> {
+pub(super) enum Opened {
     Ditto(Box<source::Source>),
-    Other(Input<'a>),
+    Other(Input),
 }
 
-impl<'a> Opened<'a> {
-    fn open(kind: ImportKind, path: &'a Path, output: &Path) -> Result<Self> {
+impl Opened {
+    fn open(kind: ImportKind, path: &Path, output: &Path) -> Result<Self> {
         if kind == ImportKind::Ditto {
             return Ok(Self::Ditto(Box::new(source::Source::open(path, output)?)));
         }
@@ -164,42 +164,42 @@ enum SourceData {
     Jsonl,
 }
 
-pub(super) struct Input<'a> {
-    path: &'a Path,
+pub(super) struct Input {
+    path: std::path::PathBuf,
     kind: ImportKind,
     data: SourceData,
     key: String,
 }
 
-impl<'a> Input<'a> {
-    fn open(kind: ImportKind, path: &'a Path, output: &Path) -> Result<Self> {
+impl Input {
+    fn open(kind: ImportKind, path: &Path, output: &Path) -> Result<Self> {
+        let canonical = path.canonicalize()?;
         let (data, key) = if matches!(kind, ImportKind::EcoPaste | ImportKind::ClipboardX) {
-            let (db, key) = source::snapshot(path, output)?;
+            let (db, key) = source::snapshot(&canonical, output)?;
             (SourceData::Sqlite(db), key)
         } else {
-            let path = path.canonicalize()?;
             let mut hash = blake3::Hasher::new();
             let mut identify =
                 |p: &Path| file_identity_with_name(&mut hash, p, p.as_os_str().as_encoded_bytes());
             let data = if kind == ImportKind::CopyQ {
-                let files = copyq::files(&path)?;
+                let files = copyq::files(&canonical)?;
                 source::check_destination(files.iter().map(|p| p.as_path()), output)?;
                 for file in &files {
                     identify(file)?;
                 }
                 SourceData::CopyQ(files)
             } else {
-                source::check_destination([path.as_path()], output)?;
-                if !path.is_file() {
+                source::check_destination([canonical.as_path()], output)?;
+                if !canonical.is_file() {
                     return Err(ImportError::InvalidPath);
                 }
-                identify(&path)?;
+                identify(&canonical)?;
                 SourceData::Jsonl
             };
             (data, hash.finalize().to_hex().to_string())
         };
         Ok(Self {
-            path,
+            path: canonical,
             kind,
             data,
             key: format!("{kind:?}:{key}"),
@@ -207,7 +207,7 @@ impl<'a> Input<'a> {
     }
 }
 
-impl HistorySource for Input<'_> {
+impl HistorySource for Input {
     type Batch = Option<Page>;
 
     fn key(&self) -> &str {
@@ -275,8 +275,8 @@ impl HistorySource for Input<'_> {
             emit(item.map_or(Record::Skipped, |v| Record::Clip(id, Box::new(v))))
         };
         match &self.data {
-            SourceData::Jsonl => exchange::read(self.path, &mut emit)?,
-            SourceData::Sqlite(db) => foreign::read(db, self.path, self.kind, &mut push)?,
+            SourceData::Jsonl => exchange::read(&self.path, &mut emit)?,
+            SourceData::Sqlite(db) => foreign::read(db, &self.path, self.kind, &mut push)?,
             SourceData::CopyQ(files) => copyq::read(files, &mut push)?,
         }
         page.link |= groups_pending;

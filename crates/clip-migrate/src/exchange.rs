@@ -79,12 +79,14 @@ pub fn export_jsonl(dir: &Path, path: &Path) -> Result<Progress> {
     }
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = BufWriter::new(output.as_file_mut());
+    // Stage assets in a hidden temporary directory and rename atomically on completion
+    // so an interrupted export never leaves a partial `.assets` blocking retries.
     let staging = tempfile::Builder::new()
-        .prefix(assets.file_name().ok_or(ImportError::InvalidPath)?)
-        .rand_bytes(0)
+        .prefix(".dittors-assets-")
         .tempdir_in(parent)?;
     let mut p = Progress::default();
     let mut written_assets: HashSet<blake3::Hash> = HashSet::new();
+    let mut json_buf = Vec::with_capacity(4096);
     visit_history(dir, MAX_ASSETS, |row| {
         let mut line = Line {
             version: Some(1),
@@ -139,17 +141,23 @@ pub fn export_jsonl(dir: &Path, path: &Path) -> Result<Progress> {
                 p.imported += 1;
             }
         }
-        let json = serde_json::to_vec(&line)?;
-        if json.len() as u64 >= MAX_LINE || !crate::intake::bounded_json(&json) {
+        json_buf.clear();
+        serde_json::to_writer(&mut json_buf, &line)?;
+        if json_buf.len() as u64 >= MAX_LINE || !crate::intake::bounded_json(&json_buf) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        out.write_all(&json)?;
+        out.write_all(&json_buf)?;
         out.write_all(b"\n")
     })?;
     out.flush()?;
+    out.get_ref().sync_data()?;
     drop(out);
-    output.persist_noclobber(path).map_err(|e| e.error)?;
+    std::fs::rename(staging.path(), &assets)?;
     let _ = staging.keep();
+    if let Err(err) = output.persist_noclobber(path) {
+        let _ = std::fs::remove_dir_all(&assets);
+        return Err(err.error.into());
+    }
     p.stored_bytes = p.unique_bytes;
     Ok(p)
 }
@@ -167,13 +175,19 @@ impl Line {
                 && self.formats.is_empty())
             .then(|| Record::Group(id, group, self.created_at_ms.unwrap_or_default()));
         }
-        let mut item = self.item.unwrap_or_default();
+        let explicit_item = self.item.is_some();
+        let mut item = self.item.unwrap_or_else(|| {
+            Box::new(ClipItem {
+                primary_kind: FormatKind::Custom,
+                ..Default::default()
+            })
+        });
         if item.group_id.is_some_and(|g| g <= 0) {
             return None;
         }
         if self.formats.is_empty() {
             let text = self.text?;
-            if text.is_empty() {
+            if text.is_empty() || text.contains('\0') {
                 return None;
             }
             let clip = ClipItem::text(&text);
@@ -189,11 +203,16 @@ impl Line {
         } else {
             let root = assets_root?;
             let mut remaining = MAX_ASSETS;
+            let mut seen_names = HashSet::with_capacity(self.formats.len());
             for f in self.formats {
+                let expected_id = formats::standard_id(&f.name);
                 if let Some(id) = f.win_format_id
-                    && formats::standard_id(&f.name)
+                    && expected_id
                         .map_or(!(0xc000..=0xffff).contains(&id), |expected| id != expected)
                 {
+                    return None;
+                }
+                if !seen_names.insert(f.name.to_ascii_lowercase()) {
                     return None;
                 }
                 let hash = blake3::Hash::from_hex(&f.asset).ok()?;
@@ -212,9 +231,14 @@ impl Line {
                 if blake3::hash(&data) != hash {
                     return None;
                 }
+                let described_id = if explicit_item {
+                    expected_id
+                } else {
+                    formats::describe(&mut item, &f.name, &data)
+                };
                 item.formats.push(ClipFormat {
                     name: f.name,
-                    win_format_id: f.win_format_id,
+                    win_format_id: f.win_format_id.or(described_id),
                     priority: f.priority,
                     data,
                 });
@@ -223,6 +247,15 @@ impl Line {
                 && let Ok(text) = transform::plain_text(&item)
             {
                 item.preview_text = truncate_preview(&text).to_owned();
+            }
+            if item.created_at_ms == 0 {
+                let now = jiff::Timestamp::now().as_millisecond();
+                item.created_at_ms = now;
+                if item.last_used_at_ms == 0 {
+                    item.last_used_at_ms = now;
+                }
+            } else if item.last_used_at_ms == 0 {
+                item.last_used_at_ms = item.created_at_ms;
             }
         }
         // Groups are referenced by ID. Clip IDs are informational and may be absent.
@@ -250,6 +283,12 @@ fn validated_assets_root(assets: &Path) -> Option<PathBuf> {
     same_name.then_some(root)
 }
 
+#[derive(Deserialize)]
+struct Envelope {
+    version: Option<u32>,
+    group: Option<serde::de::IgnoredAny>,
+}
+
 pub(super) fn read(path: &Path, emit: &mut dyn FnMut(Record) -> Result<bool>) -> Result<()> {
     let assets_root = validated_assets_root(&assets(&std::path::absolute(path)?));
     let mut reader = BufReader::new(File::open(path)?);
@@ -259,16 +298,19 @@ pub(super) fn read(path: &Path, emit: &mut dyn FnMut(Record) -> Result<bool>) ->
     while let Some(fits) = crate::intake::read_bounded_line(&mut reader, &mut buf, MAX_LINE)? {
         index += 1;
         let mut record = Record::Skipped;
-        if fits
-            && crate::intake::bounded_json(&buf)
-            && let Ok(line) = serde_json::from_slice::<Line>(&buf)
-        {
-            if line.version.is_some_and(|v| v != 1) || (clips && line.group.is_some()) {
+        if fits && crate::intake::bounded_json(&buf) {
+            // Check version/ordering envelope before strict deny_unknown_fields decoding
+            // so future JSONL v2 records with new fields fail with Schema instead of skipping.
+            if let Ok(env) = serde_json::from_slice::<Envelope>(&buf)
+                && (env.version.is_some_and(|v| v != 1) || (clips && env.group.is_some()))
+            {
                 return Err(ImportError::Schema("DittoRs JSONL v1"));
             }
-            record = line
-                .record(index, assets_root.as_deref())
-                .unwrap_or(Record::Skipped);
+            if let Ok(line) = serde_json::from_slice::<Line>(&buf) {
+                record = line
+                    .record(index, assets_root.as_deref())
+                    .unwrap_or(Record::Skipped);
+            }
         }
         clips |= matches!(record, Record::Clip(..));
         if !emit(record)? {

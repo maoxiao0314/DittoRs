@@ -18,8 +18,22 @@ use crate::{ImportError, Result, intake::MAX_IMPORT_BYTES as LIMIT};
 type Emit<'a> = dyn FnMut(Option<ClipItem>) -> Result<bool> + 'a;
 
 pub(super) fn read(files: &[std::path::PathBuf], emit: &mut Emit<'_>) -> Result<()> {
+    // Assign strictly descending timestamps from one base so CopyQ's newest-first
+    // order survives SQLite tie-breaking by descending id.
+    let mut clock_ms = jiff::Timestamp::now().as_millisecond();
+    let mut stamped = |item: Option<ClipItem>| {
+        let item = item
+            .filter(|c| c.formats.iter().map(|f| f.data.len()).sum::<usize>() <= LIMIT)
+            .map(|mut c| {
+                c.created_at_ms = clock_ms;
+                c.last_used_at_ms = clock_ms;
+                clock_ms = clock_ms.saturating_sub(1);
+                c
+            });
+        emit(item)
+    };
     for file in files {
-        if !read_file(file, emit)? {
+        if !read_file(file, &mut stamped)? {
             break;
         }
     }
@@ -125,7 +139,10 @@ fn json(bytes: &[u8]) -> Option<Value> {
 
 fn json_item(value: Value) -> Option<ClipItem> {
     if value.is_string() {
-        return value.as_str().filter(|s| !s.is_empty()).map(ClipItem::text);
+        return value
+            .as_str()
+            .filter(|s| !s.is_empty() && !s.contains('\0'))
+            .map(ClipItem::text);
     }
     let object = value.as_object()?;
     if object.len() > 1024 {
@@ -139,6 +156,9 @@ fn json_item(value: Value) -> Option<ClipItem> {
             name if name.contains('/') => name,
             _ => continue,
         };
+        if value.is_null() && mime == "application/x-copyq-item-notes" {
+            continue;
+        }
         fields.push((mime.to_owned(), value.as_str()?.as_bytes().to_vec()));
     }
     item(fields)
@@ -157,11 +177,8 @@ fn is_utf8_plain(name: &str) -> bool {
 }
 
 fn item(fields: Vec<(String, Vec<u8>)>) -> Option<ClipItem> {
-    let now = jiff::Timestamp::now().as_millisecond();
     let mut clip = ClipItem {
         primary_kind: FormatKind::Custom,
-        created_at_ms: now,
-        last_used_at_ms: now,
         ..ClipItem::default()
     };
     for (name, data) in fields {
@@ -210,7 +227,9 @@ fn item(fields: Vec<(String, Vec<u8>)>) -> Option<ClipItem> {
             }
         }
     }
-    (!clip.formats.is_empty()).then_some(clip)
+    (!clip.formats.is_empty()
+        && clip.formats.iter().map(|f| f.data.len()).sum::<usize>() <= LIMIT)
+        .then_some(clip)
 }
 
 #[cfg(test)]

@@ -111,23 +111,48 @@ impl Page {
             .iter()
             .filter_map(|record| match record {
                 Pending::Clip(row, _, _, true) => Some(row.id),
+                Pending::Group(row, _, _) if !self.groups => Some(row.id),
                 _ => None,
             })
             .collect();
         if ids.is_empty() {
             return Ok(());
         }
-        let (existing, _) = prep.existing(&ids)?;
-        self.records.retain_mut(|record| {
-            if let Pending::Clip(row, item, _, true) = record
-                && existing.contains(&row.id)
-            {
-                clip_core::privacy::wipe(item);
-                self.existing += 1;
-                return false;
+        let (existing, missing) = prep.existing(&ids)?;
+        let stager = prep.stager();
+        let mut kept = Vec::with_capacity(self.records.len());
+        for record in std::mem::take(&mut self.records) {
+            match record {
+                Pending::Clip(row, mut item, mut staged, true) => {
+                    if existing.contains(&row.id) {
+                        clip_core::privacy::wipe(&mut item);
+                        self.existing += 1;
+                        continue;
+                    }
+                    // When repairing a legacy CAS canonical Unicode clip, stage formats
+                    // explicitly so PreparedClip::new does not take the inline fast path.
+                    if missing.contains(&row.id) && staged.is_empty() {
+                        for f in item.formats.drain(..) {
+                            staged.push(stager.stage(
+                                f.name,
+                                f.win_format_id,
+                                f.data.len(),
+                                f.data.as_slice(),
+                            )?);
+                        }
+                    }
+                    kept.push(Pending::Clip(row, item, staged, true));
+                }
+                Pending::Group(row, group, created) if !self.groups => {
+                    if existing.contains(&row.id) {
+                        continue;
+                    }
+                    kept.push(Pending::Group(row, group, created));
+                }
+                other => kept.push(other),
             }
-            true
-        });
+        }
+        self.records = kept;
         Ok(())
     }
 
@@ -330,12 +355,28 @@ fn collect(replies: Vec<Receiver<Chunk>>, mut checkpoint: impl FnMut() -> bool) 
     Ok(records)
 }
 
-pub(super) fn stream<'a>(
-    open: impl FnOnce(&Path) -> Result<Opened<'a>> + Send,
+pub(super) fn stream(
+    open: impl FnOnce(&Path) -> Result<Opened> + Send,
     store: &mut Store,
     limit: Option<usize>,
     mut checkpoint: impl FnMut(Option<&Progress>, &mut Store) -> bool,
 ) -> Result<Progress> {
+    struct CancelGuard<'a> {
+        cancelled: &'a AtomicBool,
+        interrupt: &'a OnceLock<rusqlite::InterruptHandle>,
+        armed: bool,
+    }
+    impl Drop for CancelGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                self.cancelled.store(true, Ordering::Relaxed);
+                if let Some(handle) = self.interrupt.get() {
+                    handle.interrupt();
+                }
+            }
+        }
+    }
+
     let interrupt = OnceLock::new();
     let cancelled = AtomicBool::new(false);
     let dir = store.directory().to_owned();
@@ -370,6 +411,13 @@ pub(super) fn stream<'a>(
                 };
                 scan(source, &stage, limit, cancelled, tx, ack)
             })?;
+        // Arm a drop guard so even a panic inside `checkpoint` interrupts `import-scan`
+        // before `thread::scope` joins it.
+        let mut guard = CancelGuard {
+            cancelled,
+            interrupt,
+            armed: true,
+        };
         let mut report = Progress::default();
         let result = (|| {
             while let Some(InFlight { key, page, replies }) =
@@ -384,12 +432,10 @@ pub(super) fn stream<'a>(
             }
             Ok(())
         })();
-        if result.is_err() {
-            cancelled.store(true, Ordering::Relaxed);
-            if let Some(handle) = interrupt.get() {
-                handle.interrupt();
-            }
+        if result.is_ok() {
+            guard.armed = false;
         }
+        drop(guard);
         drop(rx);
         drop(resume);
         let prepared = task.join().map_err(|_| failure())?;

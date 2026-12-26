@@ -340,3 +340,43 @@ fn jsonl_many_tiny_assets_are_rejected_without_affecting_later_records() -> Test
     assert_eq!((p.skipped, p.imported), (1, 1));
     Ok(())
 }
+
+#[test]
+fn jsonl_v2_unknown_fields_fail_with_schema_and_format_only_normalizes_kind() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let v2 = tmp.path().join("v2.jsonl");
+    fs::write(&v2, r#"{"version":2,"future_field":true,"text":"hi"}"#)?;
+    assert!(matches!(
+        import(ImportKind::Jsonl, &v2, &tmp.path().join("v2out"), None, |_| {}),
+        Err(ImportError::Schema(_))
+    ));
+
+    let archive = tmp.path().join("img.jsonl");
+    let assets = tmp.path().join("img.jsonl.assets");
+    fs::create_dir(&assets)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(4, 3).write_to(&mut png, image::ImageFormat::Png)?;
+    let png = png.into_inner();
+    let digest = blake3::hash(&png).to_hex().to_string();
+    fs::write(assets.join(&digest), &png)?;
+    fs::write(
+        &archive,
+        format!("{}\n", json!({"formats":[{"name":"PNG","asset":digest}]})),
+    )?;
+    #[cfg(unix)]
+    let source = {
+        let link = tmp.path().join("alias.jsonl");
+        std::os::unix::fs::symlink(&archive, &link)?;
+        link
+    };
+    #[cfg(not(unix))]
+    let source = archive.clone();
+    let out = tmp.path().join("img_out");
+    let p = import(ImportKind::Jsonl, &source, &out, None, |_| {})?;
+    assert_eq!((p.imported, p.skipped), (1, 0));
+    let clip = Store::open(&out)?.load(1)?;
+    assert_eq!(clip.primary_kind, clip_core::model::FormatKind::Image);
+    assert_eq!((clip.image_width, clip.image_height), (Some(4), Some(3)));
+    assert!(clip.created_at_ms > 0);
+    Ok(())
+}

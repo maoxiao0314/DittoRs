@@ -1,14 +1,14 @@
 use std::{
     error::Error,
     fs,
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},
 };
 
-use crate::Host;
+use crate::{Host, sanitize};
 use clap::ValueEnum;
 use clip_platform::{
     Clipboard as _, Config, Desktop, Diagnostics, Foreground as _, Hotkey, PasteMode, Platform,
@@ -38,10 +38,18 @@ pub struct Options {
 
 impl Options {
     pub fn load(self, dir: &Path) -> Result<Config, Box<dyn Error>> {
+        const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
         let optional = self.config.is_none();
         let path = self.config.unwrap_or_else(|| dir.join("config.toml"));
-        let mut config = match fs::read_to_string(&path) {
-            Ok(text) => Config::parse(&text)?,
+        let mut config = match fs::File::open(&path) {
+            Ok(file) => {
+                let mut text = String::new();
+                file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+                if text.len() as u64 > MAX_CONFIG_BYTES {
+                    return Err(format!("{}: config exceeds 4 MiB", path.display()).into());
+                }
+                Config::parse(&text)?
+            }
             Err(e) if optional && e.kind() == ErrorKind::NotFound => Config::default(),
             Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         };
@@ -49,14 +57,6 @@ impl Options {
             config.with_hotkey_override(hotkey)?;
         }
         Ok(config)
-    }
-}
-
-fn sanitize(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.chars().any(char::is_control) {
-        std::borrow::Cow::Owned(text.replace(char::is_control, " "))
-    } else {
-        std::borrow::Cow::Borrowed(text)
     }
 }
 
@@ -282,11 +282,13 @@ pub fn watch(
             };
             match events.recv_timeout(left) {
                 Ok(e) => e,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(e) => return Err(e.into()),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            events.recv()?
+            let Ok(e) = events.recv() else {
+                break;
+            };
+            e
         };
         match event {
             Event::Captured { sequence, item, .. } => {
@@ -365,8 +367,10 @@ pub fn watch(
             Event::CaptureOversize => writeln!(io::stdout(), "capture_oversize")?,
             Event::Recovered(reason) => writeln!(io::stdout(), "recovered reason={reason}")?,
             Event::Paused(paused) => writeln!(io::stdout(), "paused={paused}")?,
-            Event::SessionLocked
-            | Event::Configured(..)
+            Event::SessionLocked => {
+                last = None;
+            }
+            Event::Configured(..)
             | Event::ItemHotkey { .. }
             | Event::QueueHotkey { .. }
             | Event::PlainHotkey { .. }

@@ -274,3 +274,33 @@ fn clipboardx_limits_combined_formats_and_rejects_duplicate_mime() -> Result<()>
     assert_eq!(rows, [None, None, Some("A".to_owned())]);
     Ok(())
 }
+
+#[test]
+fn clipboardx_inline_blob_images_uri_list_and_preframed_html_import_cleanly() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.db");
+    let db = Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE schema_meta(key,value);
+        INSERT INTO schema_meta VALUES ('version','1');
+        CREATE TABLE clip_items(id INTEGER PRIMARY KEY,kind,ocr_text DEFAULT '',alias DEFAULT '',
+        meta_json DEFAULT '{}',source_app_id,is_pinned DEFAULT 0,created_at DEFAULT 10,updated_at DEFAULT 20,payload_inline,blob_ref);")?;
+    db.execute(
+        "INSERT INTO clip_items(id,kind,payload_inline) VALUES (1,'image',?)",
+        [png()],
+    )?;
+    let items = import(&path, ImportKind::ClipboardX)?;
+    let img = items[0].as_ref().unwrap();
+    assert_eq!(img.primary_kind, FormatKind::Image);
+    assert_eq!((img.image_width, img.image_height), (Some(3), Some(2)));
+
+    let preframed = b"Version:1.0\r\nStartHTML:00000025\r\n<html><body>ok</body></html>";
+    let wrapped = html_format(preframed);
+    assert_eq!(
+        wrapped.windows(b"Version:".len()).filter(|w| *w == b"Version:").count(),
+        1
+    );
+
+    let uri_item = uri_list_files("# comment\nfile:///tmp/hello%20world.txt\n")?;
+    assert!(uri_item.file_paths[0].ends_with("hello world.txt"));
+    Ok(())
+}

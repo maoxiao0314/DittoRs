@@ -116,24 +116,18 @@ enum ImportCommand {
 }
 
 impl ImportCommand {
-    fn out(&self) -> Option<&Path> {
+    fn parts(&self) -> (ImportKind, &ImportArgs) {
         match self {
-            Self::Ditto(a)
-            | Self::Jsonl(a)
-            | Self::CopyQ(a)
-            | Self::EcoPaste(a)
-            | Self::ClipboardX(a) => a.out.as_deref(),
+            Self::Ditto(a) => (ImportKind::Ditto, a),
+            Self::Jsonl(a) => (ImportKind::Jsonl, a),
+            Self::CopyQ(a) => (ImportKind::CopyQ, a),
+            Self::EcoPaste(a) => (ImportKind::EcoPaste, a),
+            Self::ClipboardX(a) => (ImportKind::ClipboardX, a),
         }
     }
 
     fn run(self, root: &Path) -> Result<(), Box<dyn Error>> {
-        let (kind, args) = match self {
-            Self::Ditto(args) => (ImportKind::Ditto, args),
-            Self::Jsonl(args) => (ImportKind::Jsonl, args),
-            Self::CopyQ(args) => (ImportKind::CopyQ, args),
-            Self::EcoPaste(args) => (ImportKind::EcoPaste, args),
-            Self::ClipboardX(args) => (ImportKind::ClipboardX, args),
-        };
+        let (kind, args) = self.parts();
         let dir = profile::active(args.out.as_deref().unwrap_or(root))?;
         let start = Instant::now();
         let report = clip_migrate::import(kind, &args.path, &dir, args.limit, |p| {
@@ -149,6 +143,14 @@ impl ImportCommand {
             import_stats(&report, start.elapsed())
         )?;
         Ok(())
+    }
+}
+
+pub(crate) fn sanitize(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        std::borrow::Cow::Owned(text.replace(char::is_control, " "))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }
 
@@ -171,7 +173,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let explicit_out = match &cli.command {
-        Command::Import(cmd) => cmd.out().map(Path::to_path_buf),
+        Command::Import(cmd) => cmd.parts().1.out.clone(),
         _ => None,
     };
     let root = match explicit_out
@@ -200,15 +202,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 dir.display()
             )?;
             let health = storage_health(&dir);
-            if let Err(e) = &health {
-                let _ = writeln!(io::stderr(), "storage_error={e}");
-            }
+            let mut host_err = None;
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             {
-                let config = settings.load(&dir)?;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                host::profile(&dir)?;
-                host::doctor(config)?;
+                let host_res = (|| -> Result<(), Box<dyn Error>> {
+                    let config = settings.load(&dir)?;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    host::profile(&dir)?;
+                    host::doctor(config)
+                })();
+                if let Err(e) = host_res {
+                    host_err = Some(e);
+                }
             }
             #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             if !Host::CAPABILITIES.clipboard_monitoring {
@@ -218,7 +223,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     std::env::consts::OS
                 )?;
             }
-            health?;
+            match (health, host_err) {
+                (Err(se), Some(he)) => {
+                    let _ = writeln!(io::stderr(), "storage_error={se}");
+                    return Err(he);
+                }
+                (Err(se), None) => return Err(se),
+                (Ok(()), Some(he)) => return Err(he),
+                (Ok(()), None) => {}
+            }
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         Command::WatchStdout {
@@ -265,12 +278,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             )?;
             for hit in hits {
                 // A clipboard preview is untrusted terminal input. Keep each hit on one line.
-                if hit.preview_text.chars().any(char::is_control) {
-                    let preview = hit.preview_text.replace(char::is_control, " ");
-                    writeln!(out, "{}\t{preview}", hit.id)?;
-                } else {
-                    writeln!(out, "{}\t{}", hit.id, hit.preview_text)?;
-                }
+                writeln!(out, "{}\t{}", hit.id, sanitize(&hit.preview_text))?;
             }
         }
         Command::Stats => {
@@ -359,7 +367,9 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
         p.raw_bytes,
         p.unique_bytes,
         p.stored_bytes,
-        p.stored_bytes - p.webp_bytes - p.plain_bytes,
+        p.stored_bytes
+            .saturating_sub(p.webp_bytes)
+            .saturating_sub(p.plain_bytes),
         p.webp_bytes,
         p.plain_bytes,
         saved(p.raw_bytes, p.unique_bytes),
@@ -371,7 +381,8 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
 
 fn bench(store: &mut Store, count: usize) -> Result<(), Box<dyn Error>> {
     let run = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
         .as_nanos();
     let start = Instant::now();
     let mut inserted = 0;

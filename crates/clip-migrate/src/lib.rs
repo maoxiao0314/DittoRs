@@ -218,7 +218,7 @@ impl HistorySource for Ditto<'_> {
                     let size = record.pending_bytes().max(reserved.get());
                     reserve(size.saturating_sub(reserved.get()))?;
                     batch.records.push(record);
-                    batch.bytes += size;
+                    batch.bytes = batch.bytes.saturating_add(size);
                     // Feed the encoders before filling the hard page limit.
                     // This overlaps scanning with writes for image-heavy sources.
                     if batch.bytes >= PAGE_BYTES / 4 {
@@ -285,8 +285,14 @@ fn prepare_record(
             buffered = buffered.saturating_add(size);
             Ok(!repair && buffered <= PAGE_BYTES)
         };
-        let (size, in_memory, bytes, blob) = if let Some(bytes) = inline {
-            (bytes.len(), charge(bytes.len())?, bytes.to_vec(), None)
+        let (size, in_memory, owned, blob) = if let Some(bytes) = inline {
+            let in_memory = charge(bytes.len())?;
+            (
+                bytes.len(),
+                in_memory,
+                if in_memory { Some(bytes.to_vec()) } else { None },
+                None,
+            )
         } else {
             let mut blob = source
                 .db
@@ -296,9 +302,10 @@ fn prepare_record(
             let mut bytes = vec![0; if in_memory { size } else { size.min(PREFIX) }];
             blob.read_exact(&mut bytes)
                 .map_err(StoreError::SourceRead)?;
-            (size, in_memory, bytes, Some(blob))
+            (size, in_memory, Some(bytes), Some(blob))
         };
-        let prefix = &bytes[..size.min(PREFIX)];
+        let slice = owned.as_deref().or(inline).unwrap_or_default();
+        let prefix = &slice[..size.min(PREFIX)];
         let win_id = formats::describe(&mut entry.item, name, prefix);
         if entry.item.preview_text.is_empty() {
             formats::fallback_text(&mut fallback, win_id, prefix);
@@ -308,7 +315,7 @@ fn prepare_record(
             entry.item.formats.push(ClipFormat {
                 name,
                 win_format_id: win_id,
-                data: bytes,
+                data: owned.unwrap_or_default(),
                 priority: 0,
             });
         } else {
@@ -322,7 +329,7 @@ fn prepare_record(
             }
             staged.push(match blob {
                 Some(blob) => batch.stage(name, win_id, size, prefix.chain(blob))?,
-                None => batch.stage(name, win_id, size, prefix)?,
+                None => batch.stage(name, win_id, size, slice)?,
             });
         }
     }

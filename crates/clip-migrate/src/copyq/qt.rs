@@ -26,6 +26,15 @@ fn length(input: &mut dyn Read) -> Result<usize> {
 }
 
 fn skip(input: &mut dyn Read, n: usize) -> Result<()> {
+    if n == 0 {
+        return Ok(());
+    }
+    // Avoid setting up an 8 KiB io::copy buffer for tiny 1–8 byte QVariant headers.
+    if n <= 64 {
+        let mut buf = [0u8; 64];
+        input.read_exact(&mut buf[..n]).map_err(|_| ImportError::InvalidPayload)?;
+        return Ok(());
+    }
     if io::copy(&mut input.take(n as u64), &mut io::sink())? != n as u64 {
         return Err(ImportError::InvalidPayload);
     }
@@ -164,7 +173,7 @@ fn variant(
         Role::Data if kind == 12 => {
             let n = length(input)?;
             let mut payload = input.take(n as u64);
-            if !tab(&mut payload, emit)? {
+            if !tab_bounded(&mut payload, Some(n as u64), emit)? {
                 return Ok(false);
             }
             if payload.limit() != 0 {
@@ -172,6 +181,8 @@ fn variant(
             }
         }
         Role::Ignore => match kind {
+            // QVariant::Invalid (type 0) writes only (type=0, isNull=1) with no payload length.
+            0 => {}
             1 => skip(input, 1)?,
             2 | 3 => skip(input, 4)?,
             4..=6 | 21 | 25 => skip(input, 8)?,
@@ -189,7 +200,7 @@ fn variant(
                     skip(input, n)?;
                 }
             }
-            0 | 10 | 12 => {
+            10 | 12 => {
                 let n = length(input)?;
                 skip(input, n)?;
             }
@@ -201,18 +212,35 @@ fn variant(
 }
 
 pub(super) fn tab(input: &mut dyn Read, emit: &mut Emit<'_>) -> Result<bool> {
+    tab_bounded(input, None, emit)
+}
+
+fn tab_bounded(
+    input: &mut dyn Read,
+    max_bytes: Option<u64>,
+    emit: &mut Emit<'_>,
+) -> Result<bool> {
     let count = number(input)?;
     if count > 100_000 {
         // CopyQ MAX_ITEMS per tab
         return Err(ImportError::InvalidPayload);
     }
+    // Every serialized record requires at least a 4-byte version header.
+    if max_bytes.is_some_and(|n| u64::from(count).saturating_mul(4) > n.saturating_sub(4)) {
+        return Err(ImportError::InvalidPayload);
+    }
     for index in 0..count {
         let item = match record(input) {
             Ok(item) => item,
+            // Reject empty/truncated tabs at record 0 so a 4-byte corrupt file
+            // cannot amplify into 100,000 skipped records.
+            Err(ImportError::File(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof && index == 0 => {
+                return Err(ImportError::InvalidPayload);
+            }
             // Individual rows lack a frame length. Resume at the next bounded tab.
             Err(err)
                 if matches!(err, ImportError::InvalidPayload)
-                    || matches!(err,ImportError::File(ref e) if e.kind()==io::ErrorKind::UnexpectedEof) =>
+                    || matches!(err, ImportError::File(ref e) if e.kind() == io::ErrorKind::UnexpectedEof) =>
             {
                 io::copy(input, &mut io::sink())?;
                 for _ in index..count {
@@ -273,7 +301,7 @@ fn record(input: &mut dyn Read) -> Result<Option<ClipItem>> {
             continue;
         }
         let mut data = bytes(input, n)?;
-        if compressed && (version == -2 || n > 0) {
+        if compressed && n > 0 {
             let Some(decoded) = inflate(&data, budget) else {
                 valid = false;
                 continue;

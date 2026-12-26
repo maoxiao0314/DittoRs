@@ -252,16 +252,21 @@ impl Source {
     }
 
     pub fn formats(&self) -> Result<rusqlite::CachedStatement<'_>> {
-        // Old snapshots may lack a parent index. Build it once, only if a clip
-        // needs importing. The main database remains immutable and read-only.
+        // Old snapshots may lack a parent index. Build one compact WITHOUT ROWID
+        // covering lookup table once, with an 8 MiB temp cache to avoid thrashing.
         if let Some(row) = self.pending_index.get() {
             let result = self.db.execute_batch(&format!(
                 "PRAGMA query_only=OFF;
-                 CREATE TEMP TABLE ditto_parents AS
-                     SELECT lParentID AS parent, {row} AS rid FROM main.Data;
-                 CREATE INDEX temp.ditto_parent ON ditto_parents(parent);"
+                 PRAGMA cache_size=-8192;
+                 CREATE TEMP TABLE ditto_parents(
+                     parent INTEGER,
+                     rid INTEGER NOT NULL,
+                     PRIMARY KEY(parent, rid)
+                 ) WITHOUT ROWID;
+                 INSERT INTO temp.ditto_parents(parent, rid)
+                     SELECT lParentID, {row} FROM main.Data WHERE lParentID IS NOT NULL;"
             ));
-            self.db.execute_batch("PRAGMA query_only=ON")?;
+            let _ = self.db.execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON");
             result.map_err(ImportError::Lookup)?;
             self.pending_index.set(None);
         }
@@ -341,29 +346,35 @@ fn sticky(value: Option<f64>) -> Option<f64> {
 
 #[derive(Serialize)]
 struct EntryMeta<'a> {
-    #[serde(rename = "CRC")]
+    #[serde(rename = "CRC", skip_serializing_if = "Option::is_none")]
     crc: Option<i64>,
-    #[serde(rename = "GlobalMoveToGroupShortCut")]
+    #[serde(
+        rename = "GlobalMoveToGroupShortCut",
+        skip_serializing_if = "Option::is_none"
+    )]
     global_move_to_group_short_cut: Option<i64>,
-    #[serde(rename = "MoveToGroupShortCut")]
+    #[serde(
+        rename = "MoveToGroupShortCut",
+        skip_serializing_if = "Option::is_none"
+    )]
     move_to_group_short_cut: Option<i64>,
-    #[serde(rename = "QuickPasteText")]
+    #[serde(rename = "QuickPasteText", skip_serializing_if = "Option::is_none")]
     quick_paste_text: Option<&'a str>,
-    #[serde(rename = "clipGroupOrder")]
+    #[serde(rename = "clipGroupOrder", skip_serializing_if = "Option::is_none")]
     clip_group_order: Option<f64>,
-    #[serde(rename = "clipOrder")]
+    #[serde(rename = "clipOrder", skip_serializing_if = "Option::is_none")]
     clip_order: Option<f64>,
     encoding: &'a str,
-    #[serde(rename = "globalShortCut")]
+    #[serde(rename = "globalShortCut", skip_serializing_if = "Option::is_none")]
     global_short_cut: Option<i64>,
-    #[serde(rename = "lShortCut")]
+    #[serde(rename = "lShortCut", skip_serializing_if = "Option::is_none")]
     l_short_cut: Option<i64>,
-    #[serde(rename = "mText")]
-    m_text: &'a str,
-    note: &'a str,
-    #[serde(rename = "stickyClipGroupOrder")]
+    #[serde(
+        rename = "stickyClipGroupOrder",
+        skip_serializing_if = "Option::is_none"
+    )]
     sticky_clip_group_order: Option<f64>,
-    #[serde(rename = "stickyClipOrder")]
+    #[serde(rename = "stickyClipOrder", skip_serializing_if = "Option::is_none")]
     sticky_clip_order: Option<f64>,
 }
 
@@ -392,14 +403,12 @@ impl Entry {
             crc: r.get(13)?,
             global_move_to_group_short_cut: r.get(12)?,
             move_to_group_short_cut: r.get(11)?,
-            quick_paste_text: quick.as_deref(),
+            quick_paste_text: quick.as_deref().filter(|s| !s.is_empty()),
             clip_group_order: group_order,
             clip_order: order,
             encoding,
             global_short_cut: r.get(10)?,
             l_short_cut: shortcut,
-            m_text: &text,
-            note: &note,
             sticky_clip_group_order: grouped,
             sticky_clip_order: global,
         })

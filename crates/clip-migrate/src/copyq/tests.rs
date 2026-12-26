@@ -318,3 +318,39 @@ fn deterministic_fuzz_copyq_streams() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn copyq_rejects_eof_amplification_and_handles_invalid_qvariant_and_empty_compressed() {
+    // 4-byte truncated tab claiming 100,000 items must fail immediately rather than amplify.
+    let truncated = 100_000_u32.to_be_bytes();
+    let mut emitted = 0;
+    assert!(qt::tab(&mut truncated.as_slice(), &mut |_| {
+        emitted += 1;
+        Ok(true)
+    })
+    .is_err());
+    assert_eq!(emitted, 0);
+
+    // QVariant::Invalid (type=0, isNull=1) in an ignored setting must not consume a length word.
+    let mut archive = Vec::new();
+    field(&mut archive, b"CopyQ v3");
+    archive.extend(2_u32.to_be_bytes());
+    string(&mut archive, "ignored_null");
+    archive.extend([0, 0, 0, 0, 1]); // type=0 (Invalid), isNull=1, NO length
+    string(&mut archive, "tabs");
+    archive.extend([0, 0, 0, 9, 0, 0, 0, 0, 1]); // QVariantList of 1 tab
+    archive.extend([0, 0, 0, 8, 0, 0, 0, 0, 1]); // QVariantMap with 1 key
+    string(&mut archive, "data");
+    archive.extend([0, 0, 0, 12, 0]);
+    let mut tab = 1_u32.to_be_bytes().to_vec();
+    // Empty compressed field (n=0, compressed=true) alongside plain text in v-2.
+    record(&mut tab, &[("4", false, b"kept"), ("3extra", true, b"")]);
+    field(&mut archive, &tab);
+    let mut rows = Vec::new();
+    qt::archive(&mut archive.as_slice(), &mut |r| {
+        rows.push(r.map(|c| c.preview_text));
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(rows, [Some("kept".into())]);
+}

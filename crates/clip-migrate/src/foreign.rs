@@ -23,7 +23,6 @@ pub(super) fn read(
     kind: ImportKind,
     emit: &mut dyn FnMut(Option<ClipItem>) -> Result<bool>,
 ) -> Result<()> {
-    let path = path.canonicalize()?;
     let dir = path.parent().ok_or(crate::ImportError::InvalidPath)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, (MAX * 2) as i32)?;
     let eco = matches!(kind, ImportKind::EcoPaste);
@@ -114,7 +113,7 @@ fn ecopaste(row: &Row<'_>, dir: &Path) -> Result<ClipItem> {
                 let plain = row.get::<_, Option<String>>(3)?;
                 let chosen = match plain.as_deref() {
                     Some(s) if !s.is_empty() => {
-                        if s.contains('\0') {
+                        if s.len() > MAX || s.contains('\0') {
                             return Err(InvalidPayload);
                         }
                         s
@@ -139,31 +138,56 @@ fn ecopaste(row: &Row<'_>, dir: &Path) -> Result<ClipItem> {
             };
             let digest = content.strip_suffix(".png").ok_or(InvalidPayload)?;
             let data = asset(root, "resources/clipboard-images/origin", digest, "png")?;
-            if blake3::hash(&data).to_hex().as_str() != digest {
+            if !blake3::hash(&data).to_hex().eq_ignore_ascii_case(digest) {
                 return Err(InvalidPayload);
             }
             picture(data)?
         }
         _ => return Err(InvalidPayload),
     };
-    item.dont_auto_delete = row.get(4)?;
-    item.is_sticky = row.get(5)?;
+    item.dont_auto_delete = row.get::<_, Option<bool>>(4)?.unwrap_or(false);
+    item.is_sticky = row.get::<_, Option<bool>>(5)?.unwrap_or(false);
     item.note = row.get::<_, Option<String>>(6)?.unwrap_or_default();
     item.source_app = row.get(7)?;
     let time = |index: usize| -> Result<i64> {
-        row.get::<_, String>(index)?
-            .parse::<jiff::Timestamp>()
-            .map(|t| t.as_millisecond())
-            .map_err(|_| InvalidPayload)
+        let raw = row.get::<_, String>(index)?;
+        parse_iso_timestamp(&raw)
     };
     item.created_at_ms = time(8)?;
     item.last_used_at_ms = time(9)?;
     Ok(item)
 }
 
+fn parse_iso_timestamp(raw: &str) -> Result<i64> {
+    if let Ok(ts) = raw.parse::<jiff::Timestamp>() {
+        return Ok(ts.as_millisecond());
+    }
+    // Support SQLite space-separated timestamps (`YYYY-MM-DD HH:MM:SS[.fff]`).
+    if let Some((date, time)) = raw.trim().split_once(' ') {
+        let candidate = if time.ends_with('Z') || time.contains(['+', '-']) {
+            format!("{date}T{time}")
+        } else {
+            format!("{date}T{time}Z")
+        };
+        if let Ok(ts) = candidate.parse::<jiff::Timestamp>() {
+            return Ok(ts.as_millisecond());
+        }
+    }
+    Err(InvalidPayload)
+}
+
 const FORMATS: &str = "SELECT format_name,inline_data,blob_hash FROM item_formats
     WHERE item_id=? AND tier='canonical' AND format_name IN
     ('text/plain','text/html','text/rtf','image/png','text/uri-list') ORDER BY id";
+
+fn inline_bytes<'a>(row: &'a Row<'_>, index: usize) -> Result<Option<&'a [u8]>> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(index)? {
+        ValueRef::Null => Ok(None),
+        ValueRef::Blob(b) | ValueRef::Text(b) => Ok(Some(b)),
+        _ => Err(InvalidPayload),
+    }
+}
 
 fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
     #[derive(serde::Deserialize, Default)]
@@ -183,8 +207,8 @@ fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
         return Err(InvalidPayload);
     }
     let kind = row.get::<_, String>(0)?;
-    let mut item = if let Some(payload) = row.get::<_, Option<String>>(11)? {
-        legacy(&kind, payload.as_bytes())?
+    let mut item = if let Some(payload) = inline_bytes(row, 11)? {
+        legacy(&kind, payload)?
     } else if let Some(hash) = row.get::<_, Option<String>>(12)? {
         legacy(&kind, &blob(dir, &hash)?)?
     } else {
@@ -202,7 +226,7 @@ fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
             }
             let data = match format.get::<_, Option<String>>(2)? {
                 Some(hash) => blob(dir, &hash)?,
-                None => format.get(1)?,
+                None => inline_bytes(format, 1)?.ok_or(InvalidPayload)?.to_vec(),
             };
             total += data.len();
             if total > MAX || data.is_empty() {
@@ -212,7 +236,7 @@ fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
                 ("text" | "rich_text", "text/plain") => body = Some(ClipItem::text(text(&data)?)),
                 ("rich_text", "text/html" | "text/rtf") => extras.push((mime.to_owned(), data)),
                 ("image", "image/png") => body = Some(picture(data)?),
-                ("files", "text/uri-list") => body = Some(files(text(&data)?)?),
+                ("files", "text/uri-list") => body = Some(uri_list_files(text(&data)?)?),
                 _ => (),
             }
         }
@@ -227,12 +251,12 @@ fn clipboardx(row: &Row<'_>, dir: &Path, db: &Connection) -> Result<ClipItem> {
     item.source_app = row.get(5)?;
     let order: Option<i64> = row.get(9)?;
     // ClipboardX stores favorites in is_pinned. Only a pin slot changes list order.
-    item.dont_auto_delete = row.get(6)?;
+    item.dont_auto_delete = row.get::<_, Option<bool>>(6)?.unwrap_or(false);
     item.is_sticky = order.is_some();
     item.sticky_order = order.map_or(0.0, |o| if o == 0 { 0.0 } else { -(o as f64) });
     item.created_at_ms = row.get(7)?;
     item.last_used_at_ms = row.get(8)?;
-    item.paste_count = row.get(10)?;
+    item.paste_count = row.get::<_, Option<u32>>(10)?.unwrap_or(0);
     Ok(item)
 }
 
@@ -283,7 +307,12 @@ pub(super) fn rich(item: &mut ClipItem, sub: &str, data: &[u8]) {
     let (name, bytes) = if sub == "html" {
         ("HTML Format", html_format(data))
     } else {
-        ("Rich Text Format", [data, &[0]].concat())
+        let mut out = Vec::with_capacity(data.len() + 1);
+        out.extend_from_slice(data);
+        if !out.ends_with(&[0]) {
+            out.push(0);
+        }
+        ("Rich Text Format", out)
     };
     let win_format_id = clip_core::formats::describe(item, name, &bytes);
     item.formats.push(ClipFormat {
@@ -295,6 +324,15 @@ pub(super) fn rich(item: &mut ClipItem, sub: &str, data: &[u8]) {
 }
 
 fn html_format(fragment: &[u8]) -> Vec<u8> {
+    // Do not double-wrap payloads that already carry a CF_HTML framing header.
+    if fragment.starts_with(b"Version:") {
+        let mut out = Vec::with_capacity(fragment.len() + 1);
+        out.extend_from_slice(fragment);
+        if !out.ends_with(&[0]) {
+            out.push(0);
+        }
+        return out;
+    }
     use std::io::Write;
     const START: &[u8] = b"<html><body><!--StartFragment-->";
     const END: &[u8] = b"<!--EndFragment--></body></html>";
@@ -315,21 +353,41 @@ fn html_format(fragment: &[u8]) -> Vec<u8> {
     out
 }
 
+fn uri_list_files(raw: &str) -> Result<ClipItem> {
+    let mut paths = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("file:") {
+            let parsed = url::Url::parse(line).map_err(|_| InvalidPayload)?;
+            let path = parsed.to_file_path().map_err(|_| InvalidPayload)?;
+            let text = path.into_os_string().into_string().map_err(|_| InvalidPayload)?;
+            paths.push(text);
+        } else {
+            paths.push(line.to_owned());
+        }
+    }
+    files_iter(paths.iter().map(String::as_str))
+}
+
 fn files(paths: &str) -> Result<ClipItem> {
     files_iter(paths.lines())
 }
 
 fn files_iter<'a>(paths: impl Iterator<Item = &'a str>) -> Result<ClipItem> {
-    let mut data = vec![0u8; 20];
-    data[0] = 20;
-    data[16] = 1;
-    for (index, path) in paths.filter(|s| !s.is_empty()).enumerate() {
-        if index >= 65_536 || path.len() > 128 * 1024 || path.contains('\0') {
+    let mut clean = Vec::new();
+    for path in paths.filter(|s| !s.is_empty()) {
+        if clean.len() >= 65_536 || path.len() > 128 * 1024 || path.contains('\0') {
             return Err(InvalidPayload);
         }
-        data.extend(path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        clean.push(path);
     }
-    data.extend([0, 0]);
+    if clean.is_empty() {
+        return Err(InvalidPayload);
+    }
+    let data = clip_core::formats::encode_dropfiles(&clean);
     let mut item = ClipItem::default();
     let win_format_id = clip_core::formats::describe(&mut item, "CF_HDROP", &data);
     if item.file_paths.is_empty() {
@@ -354,7 +412,7 @@ pub(super) fn validate_picture(bytes: &[u8]) -> Result<(&'static str, u32, u32)>
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(64 * 1024 * 1024);
     let input = std::io::Cursor::new(bytes);
     let (name, decoder): (_, Box<dyn ImageDecoder + '_>) = match image::guess_format(bytes)
         .map_err(|_| InvalidPayload)?
@@ -376,10 +434,9 @@ pub(super) fn validate_picture(bytes: &[u8]) -> Result<(&'static str, u32, u32)>
     limits
         .check_dimensions(width, height)
         .map_err(|_| InvalidPayload)?;
-    limits
-        .reserve(decoder.total_bytes())
-        .map_err(|_| InvalidPayload)?;
-    let mut pixels = vec![0; decoder.total_bytes() as usize];
+    let total = decoder.total_bytes();
+    limits.reserve(total).map_err(|_| InvalidPayload)?;
+    let mut pixels = vec![0; total as usize];
     decoder
         .read_image(&mut pixels)
         .map_err(|_| InvalidPayload)?;
@@ -437,14 +494,21 @@ fn asset(root: &Path, folder: &str, digest: &str, ext: &str) -> Result<Vec<u8>> 
     Ok(data)
 }
 
+fn parse_hex32(hash: &str) -> Result<[u8; 32]> {
+    if hash.len() != 64 {
+        return Err(InvalidPayload);
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16).map_err(|_| InvalidPayload)?;
+    }
+    Ok(out)
+}
+
 fn blob(dir: &Path, hash: &str) -> Result<Vec<u8>> {
+    let expected = parse_hex32(hash)?;
     let raw = asset(dir, "blobs", hash, "blob")?;
-    let matches = |data: &[u8]| {
-        Sha256::digest(data)
-            .iter()
-            .enumerate()
-            .all(|(i, &byte)| u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16) == Ok(byte))
-    };
+    let matches = |data: &[u8]| Sha256::digest(data).as_slice() == expected;
     // Check CXPZ first so compressed blobs only pay one SHA-256 pass instead of two.
     if let Some(frame) = raw.strip_prefix(b"CXPZ")
         && let Ok(decoded) = expand(frame)
@@ -467,7 +531,7 @@ fn expand(frame: &[u8]) -> Result<Vec<u8>> {
     if len > MAX || len > src.len().saturating_mul(44) {
         return Err(InvalidPayload);
     }
-    let mut out = Vec::with_capacity(len);
+    let mut out = Vec::with_capacity(len.min(64 * 1024));
     while let Some(&tag) = src.split_off_first() {
         let count = usize::from(tag & 127) + if tag < 128 { 1 } else { 4 };
         if count > len - out.len() {
