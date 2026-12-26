@@ -33,9 +33,9 @@ pub struct ImportBatch<'a> {
     cjk_cache: &'a std::cell::RefCell<Option<crate::cjk_index::Cached>>,
     root: PathBuf,
     source: i64,
-    max_id: std::cell::Cell<Option<i64>>,
+    mapped_ids: std::cell::Cell<Option<(i64, i64)>>,
     prev_token: Vec<u8>,
-    wrote_clips: std::cell::Cell<bool>,
+    fts: std::cell::RefCell<Option<index::BatchFts>>,
 }
 
 // Drive this lookup from groups. Starting at the source key scans every
@@ -77,29 +77,34 @@ impl Store {
         let prev_token: Vec<u8> =
             tx.query_row("SELECT token FROM short_terms WHERE id=1", [], |r| r.get(0))?;
         tx.execute("DELETE FROM short_terms WHERE id=1", [])?;
-        // BEGIN IMMEDIATE excludes a racing importer. Increasing source IDs
-        // above this watermark are known new without another query per clip.
-        let max_id = tx.query_row(
-            "SELECT max(original_id) FROM import_map WHERE source=?",
+        // Ditto pages are newest first, with IDs decreasing within a timestamp.
+        // Use two index seeks. A combined min/max aggregate scans the entire source.
+        let mapped_ids = tx.query_row(
+            "SELECT (SELECT min(original_id) FROM import_map WHERE source=?1),
+                    (SELECT max(original_id) FROM import_map WHERE source=?1)",
             [source],
-            |row| row.get(0),
+            |row| Ok(row.get::<_, Option<i64>>(0)?.zip(row.get(1)?)),
         )?;
         Ok(ImportBatch {
-            max_id: std::cell::Cell::new(max_id),
+            fts: Default::default(),
+            mapped_ids: std::cell::Cell::new(mapped_ids),
             packs: Default::default(),
             tx,
             cjk_cache: &self.cjk_cache,
             root: self.dir.join("blobs"),
             source,
             prev_token,
-            wrote_clips: std::cell::Cell::new(false),
         })
     }
 }
 
 impl ImportBatch<'_> {
     pub fn contains(&self, id: i64) -> Result<bool> {
-        if self.max_id.get().is_none_or(|max| id > max) {
+        if self
+            .mapped_ids
+            .get()
+            .is_none_or(|(min, max)| id < min || id > max)
+        {
             return Ok(false);
         }
         Ok(self
@@ -113,7 +118,9 @@ impl ImportBatch<'_> {
             "INSERT INTO import_map(source,original_id,original_parent,metadata,group_id,clip_id)
              VALUES (?,?,?,?,?,?)")?
             .execute(params![self.source, row.id, row.parent, row.metadata, group, clip])?;
-        self.max_id.set(self.max_id.get().max(Some(row.id)));
+        let (min, max) = self.mapped_ids.get().unwrap_or((row.id, row.id));
+        self.mapped_ids
+            .set(Some((min.min(row.id), max.max(row.id))));
         for field in row.large_fields {
             let hash = field.hash.to_hex();
             let name = field.name.clone();
@@ -206,15 +213,19 @@ impl ImportBatch<'_> {
 
     fn insert_prepared(&self, row: SourceRow, mut clip: PreparedClip) -> Result<ImportBytes> {
         self.resolve_parent(row.parent, &mut clip.item)?;
-        let hex = clip.digest.to_hex();
+        let hex;
         let inline = clip.formats.is_empty();
         let digest = if inline {
             rusqlite::types::ValueRef::Blob(clip.digest.as_bytes())
         } else {
+            hex = clip.digest.to_hex();
             rusqlite::types::ValueRef::Text(hex.as_bytes())
         };
+        // Group-only batches and mapping checks must not allocate an FTS table.
+        if self.fts.borrow().is_none() {
+            *self.fts.borrow_mut() = Some(index::BatchFts::begin(&self.tx)?);
+        }
         let id = crate::insert_row(&self.tx, &clip.item, digest, clip.bytes, clip.index_text)?;
-        self.wrote_clips.set(true);
         let bytes = if inline {
             let stored = clip.item.preview_text.len() as u64;
             ImportBytes {
@@ -247,7 +258,8 @@ impl ImportBatch<'_> {
     }
 
     pub fn commit(self) -> Result<()> {
-        if self.wrote_clips.get() {
+        if let Some(fts) = self.fts.into_inner() {
+            fts.finish(&self.tx)?;
             self.tx.execute(
                 "INSERT INTO short_terms(id,token) VALUES (1,randomblob(32))",
                 [],

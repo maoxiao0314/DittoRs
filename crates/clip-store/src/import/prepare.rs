@@ -293,6 +293,123 @@ mod tests {
     }
 
     #[test]
+    fn deferred_fts_is_atomic_and_legacy_inserts_still_index_each_row() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let mut store = Store::open(profile.path())?;
+        let observer = Connection::open(profile.path().join("history.db"))?;
+        let matches = |term: &str| -> rusqlite::Result<i64> {
+            observer.query_row(
+                "SELECT count(*) FROM clips_fts WHERE clips_fts MATCH ?",
+                [term],
+                |r| r.get(0),
+            )
+        };
+        let row = |id| SourceRow {
+            id,
+            parent: None,
+            metadata: "{}".to_owned(),
+            large_fields: Vec::new(),
+        };
+        // Roll back the first attempted upgrade together with the failed batch.
+        assert!(
+            store
+                .insert_batch(&[ClipItem::text("abandoned"), ClipItem::default()])
+                .is_err()
+        );
+        assert_eq!(matches("abandoned")?, 0);
+        assert!(
+            !observer
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name='fts_batch'")?
+                .exists([])?
+        );
+        // A legacy rebuild may have restored clips_ai while keeping the marker table.
+        observer.execute_batch("CREATE TABLE fts_batch(id INTEGER PRIMARY KEY CHECK(id=1))")?;
+        store.insert_batch(&[ClipItem::text("previous")])?;
+        let batch = store.import_batch("mixed")?;
+        batch.item(row(91), ClipItem::text("abandoned"))?;
+        drop(batch);
+        assert_eq!(matches("abandoned")?, 0);
+        assert!(!observer.prepare("SELECT 1 FROM fts_batch")?.exists([])?);
+
+        observer.execute_batch("BEGIN")?;
+        assert_eq!(matches("previous")?, 1);
+        let batch = store.import_batch("mixed")?;
+        for id in [91, 23, 8, 25] {
+            assert!(!batch.contains(id)?);
+            let mut item = ClipItem::text("committed");
+            item.ocr_text = "transcribed".into();
+            item.note = "annotation".into();
+            item.quick_paste_key = Some("shortcut".into());
+            item.file_paths = vec!["example.png".into()];
+            item.source_app = Some("application".into());
+            batch.item(row(id), item)?;
+            assert!(batch.contains(id)?);
+        }
+        assert_eq!(matches("committed")?, 0);
+        batch.commit()?;
+        assert_eq!(matches("committed")?, 0);
+        observer.execute_batch("COMMIT")?;
+        for term in [
+            "committed",
+            "transcribed",
+            "annotation",
+            "shortcut",
+            "example",
+            "application",
+        ] {
+            assert_eq!(matches(term)?, 4, "{term}");
+        }
+        let batch = store.import_batch("mixed")?;
+        for id in [91, 23, 8, 25] {
+            assert!(batch.contains(id)?);
+        }
+        assert!(!batch.contains(17)?);
+        batch.commit()?;
+        // A previous client rotates the short-index token without setting the FTS marker.
+        observer.execute_batch(
+            "BEGIN IMMEDIATE;
+             DELETE FROM short_terms WHERE id=1;
+             INSERT INTO clips(content_hash, primary_kind, preview_text, created_at_ms, last_used_at_ms)
+             VALUES ('legacy', 'text', 'legacywriter', 1, 1);
+             INSERT INTO short_terms VALUES(1, randomblob(32));
+             COMMIT;",
+        )?;
+        assert_eq!(matches("legacywriter")?, 1);
+        observer.execute(
+            "INSERT INTO clips_fts(clips_fts,rank) VALUES('integrity-check',1)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn custom_fts_insert_trigger_is_not_replaced() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let mut store = Store::open(profile.path())?;
+        store.db.execute_batch(
+            "CREATE TABLE audit(id INTEGER PRIMARY KEY);
+             DROP TRIGGER clips_ai;
+             CREATE TRIGGER clips_ai AFTER INSERT ON clips BEGIN
+                 INSERT INTO audit VALUES(new.id);
+                 INSERT INTO clips_fts(rowid, search_body) VALUES(new.id, new.search_body);
+             END;",
+        )?;
+        store.insert_batch(&[ClipItem::text("customized")])?;
+        assert!(store.db.prepare("SELECT 1 FROM audit")?.exists([])?);
+        assert!(
+            !store
+                .db
+                .prepare("SELECT 1 FROM sqlite_schema WHERE name='fts_batch'")?
+                .exists([])?
+        );
+        store.db.execute(
+            "INSERT INTO clips_fts(clips_fts,rank) VALUES('integrity-check',1)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[test]
     fn second_writer_preserves_committed_mapping() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let mut store = Store::open(profile.path())?;

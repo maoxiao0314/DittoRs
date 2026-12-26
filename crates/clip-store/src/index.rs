@@ -5,7 +5,7 @@ use clip_core::{
     model::{ClipItem, INDEX_CHARS, PREVIEW_CHARS, truncate_preview},
     policy::{PrivacyRules, detect_sensitive},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{Result, blob};
 
@@ -61,6 +61,61 @@ pub(super) fn staged(item: &ClipItem, pending: &[blob::StagedFormat]) -> Result<
         ));
     }
     Ok(index_text(item, PrivacyRules::standard()))
+}
+
+// SQLite stores the trigger without IF NOT EXISTS or a trailing semicolon.
+// Only replace our original definition. Custom triggers retain their own behavior.
+const ROW_INSERT: &str = "CREATE TRIGGER clips_ai AFTER INSERT ON clips BEGIN
+    INSERT INTO clips_fts(rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
+    VALUES (new.id, new.search_body, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+END";
+
+/// Append-only transactions can feed FTS5 in one statement instead of opening
+/// an FTS savepoint per clip. The marker is never committed, so other writers
+/// (including older clients) continue to use the normal row trigger.
+pub(super) struct BatchFts(Option<i64>);
+
+impl BatchFts {
+    pub(super) fn begin(tx: &Transaction<'_>) -> Result<Self> {
+        let trigger: Option<String> = tx.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='clips_ai' AND tbl_name='clips'",
+            [], |r| r.get(0),
+        ).optional()?;
+        let batch_insert = ROW_INSERT.replacen(
+            " BEGIN",
+            " WHEN NOT EXISTS (SELECT 1 FROM fts_batch) BEGIN",
+            1,
+        );
+        match trigger.as_deref() {
+            Some(ROW_INSERT) => {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS fts_batch (id INTEGER PRIMARY KEY CHECK(id=1));
+                     DROP TRIGGER clips_ai;",
+                )?;
+                tx.execute_batch(&batch_insert)?;
+            }
+            Some(sql) if sql == batch_insert => {}
+            _ => return Ok(Self(None)),
+        }
+        // BEGIN IMMEDIATE holds the sole writer. Both callers only append
+        // auto-assigned clips, even after deletion of the previous largest ID.
+        let last = tx.query_row("SELECT coalesce(max(id),0) FROM clips", [], |r| r.get(0))?;
+        tx.execute("INSERT INTO fts_batch VALUES(1)", [])?;
+        Ok(Self(Some(last)))
+    }
+
+    pub(super) fn finish(self, tx: &Transaction<'_>) -> Result<()> {
+        if let Some(last) = self.0 {
+            tx.execute(
+                "INSERT INTO clips_fts(rowid,search_body,ocr_text,file_paths,note,quick_paste_key,source_app)
+                 SELECT id,search_body,ocr_text,file_paths,note,quick_paste_key,source_app
+                 FROM clips WHERE id>? ORDER BY id",
+                [last],
+            )?;
+            tx.execute("DELETE FROM fts_batch WHERE id=1", [])?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn current(db: &Connection) -> Result<bool> {

@@ -355,6 +355,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let fts = index::BatchFts::begin(&tx)?;
         // Batch short_terms token rotation once per transaction instead of per row.
         let prev_token: Vec<u8> =
             tx.query_row("SELECT token FROM short_terms WHERE id=1", [], |r| r.get(0))?;
@@ -396,6 +397,7 @@ impl Store {
                 [],
             )?;
         }
+        fts.finish(&tx)?;
         packs.sync()?;
         cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)?;
         Ok(ids)
