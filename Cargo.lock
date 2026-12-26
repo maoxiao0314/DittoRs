@@ -1130,10 +1130,8 @@ dependencies = [
 name = "clip-linux"
 version = "0.10.0"
 dependencies = [
- "ashpd 0.13.13",
  "clip-core",
  "clip-platform",
- "futures-lite",
  "image",
  "raw-window-handle",
  "rustix",

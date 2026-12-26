@@ -1,22 +1,23 @@
 use std::{
     borrow::Borrow,
+    collections::HashMap,
     env, fs,
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use crate::{Linux, SEQUENCE, daemon, native, x11};
-use ashpd::desktop::{
-    ResponseError,
-    file_chooser::{FileFilter, SelectedFiles},
-};
 use clip_core::i18n::{Language, Locale};
 use clip_platform::{Desktop, Error, OcrEngine, Result};
+use zbus::{
+    blocking::{Connection, Proxy},
+    zvariant::{OwnedObjectPath, OwnedValue, Value},
+};
 
 clip_core::messages! {
     save_title => "Save image", "保存图片";
@@ -71,29 +72,89 @@ fn entry(exe: &Path, dir: Option<&Path>) -> Result<String> {
     ))
 }
 
-pub(crate) fn save_image_path() -> Result<Option<PathBuf>> {
-    let file = futures_lite::future::block_on(
-        SelectedFiles::save_file()
-            .title(save_title())
-            .current_name("DittoRs.png")
-            .filter(FileFilter::new("PNG / WebP").glob("*.png").glob("*.webp"))
-            .send(),
-    )
-    .and_then(|request| request.response());
-    match file {
-        Ok(selected) => selected
-            .uris()
-            .first()
-            .map(|uri| {
-                url::Url::parse(uri.as_str())
-                    .map_err(native)?
-                    .to_file_path()
-                    .map_err(|_| Error::Unsupported)
-            })
-            .transpose(),
-        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
-        Err(e) => Err(native(e)),
+fn portal_request_path(sender: &str, token: &str) -> String {
+    let clean = sender.trim_start_matches(':').replace('.', "_");
+    format!("/org/freedesktop/portal/desktop/request/{clean}/{token}")
+}
+
+fn parse_portal_save(code: u32, results: &HashMap<String, OwnedValue>) -> Result<Option<PathBuf>> {
+    if code == 1 {
+        return Ok(None);
     }
+    if code != 0 {
+        return Err(Error::Native(format!(
+            "portal file chooser failed ({code})"
+        )));
+    }
+    let Some(raw) = results.get("uris") else {
+        return Ok(None);
+    };
+    let uris: Vec<String> = raw.clone().try_into().map_err(native)?;
+    uris.first()
+        .map(|uri| {
+            url::Url::parse(uri)
+                .map_err(native)?
+                .to_file_path()
+                .map_err(|_| Error::Unsupported)
+        })
+        .transpose()
+}
+
+pub(crate) fn save_image_path() -> Result<Option<PathBuf>> {
+    static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+    let conn = Connection::session().map_err(native)?;
+    let sender = conn.unique_name().ok_or(Error::Unsupported)?;
+    let token = format!(
+        "dittors_{}_{}",
+        std::process::id(),
+        NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+    );
+    let expected = portal_request_path(sender.as_str(), &token);
+    let request = Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        expected.as_str(),
+        "org.freedesktop.portal.Request",
+    )
+    .map_err(native)?;
+    let mut signals = request.receive_signal("Response").map_err(native)?;
+
+    let chooser = Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.FileChooser",
+    )
+    .map_err(native)?;
+    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    options.insert("handle_token", Value::from(token.as_str()));
+    options.insert("current_name", Value::from("DittoRs.png"));
+    options.insert(
+        "filters",
+        Value::from(vec![(
+            "PNG / WebP",
+            vec![(0u32, "*.png"), (0u32, "*.webp")],
+        )]),
+    );
+    let actual: OwnedObjectPath = chooser
+        .call("SaveFile", &("", save_title(), options))
+        .map_err(native)?;
+    if actual.as_str() != expected {
+        let fallback = Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            actual.as_str(),
+            "org.freedesktop.portal.Request",
+        )
+        .map_err(native)?;
+        signals = fallback.receive_signal("Response").map_err(native)?;
+    }
+    let Some(signal) = signals.next() else {
+        return Err(Error::Stopped);
+    };
+    let (code, results): (u32, HashMap<String, OwnedValue>) =
+        signal.body().deserialize().map_err(native)?;
+    parse_portal_save(code, &results)
 }
 
 pub struct NoOcr;
@@ -263,6 +324,26 @@ mod tests {
         )?;
         assert!(s.contains(r#"Exec="/path with spaces/bin" --data-dir "/100%%/\\"x\\$""#));
         assert!(quote(Path::new("/a\nExec=bad")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portal_save_response_parses_uris_and_cancellations() -> Result<()> {
+        assert_eq!(
+            portal_request_path(":1.42", "tok_1"),
+            "/org/freedesktop/portal/desktop/request/1_42/tok_1"
+        );
+        assert_eq!(parse_portal_save(1, &HashMap::new())?, None);
+        assert!(parse_portal_save(2, &HashMap::new()).is_err());
+        let mut results = HashMap::new();
+        results.insert(
+            "uris".to_owned(),
+            OwnedValue::try_from(Value::from(vec!["file:///tmp/my%20clip.png"])).unwrap(),
+        );
+        assert_eq!(
+            parse_portal_save(0, &results)?,
+            Some(PathBuf::from("/tmp/my clip.png"))
+        );
         Ok(())
     }
 }

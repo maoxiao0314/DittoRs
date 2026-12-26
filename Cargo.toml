@@ -39,7 +39,6 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
 
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
 async-signal = "0.2"
 futures-lite = "2.7"
 rustix = { version = "1.1", features = ["event", "pipe", "fs", "process"] }
@@ -60,13 +59,13 @@ rusqlite = { version = "0.44", features = ["bundled", "jiff", "functions", "limi
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 blake3 = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["webp", "bmp", "png", "jpeg", "gif"] }
-curve25519-dalek = "5.1.0"
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["zeroize"] }
 same-file = "1"
 flate2 = "1.1"
 sha2 = "0.11"
 url = "2"
-# Keep legacy frame decoding. The compact codec omits the optional training API.
-zstd = { version = "0.14.6", default-features = false, features = ["legacy", "thin"] }
+# Standard zstd framing only; omit legacy pre-1.0 decoders and the training API.
+zstd = { version = "0.14.6", default-features = false, features = ["thin"] }
 argon2 = { version = "0.6", features = ["zeroize"] }
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1.9"

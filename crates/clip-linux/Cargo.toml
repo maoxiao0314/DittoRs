@@ -13,10 +13,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd.workspace = true
 clip-core.workspace = true
 clip-platform.workspace = true
-futures-lite.workspace = true
 image.workspace = true
 raw-window-handle.workspace = true
 rustix = { workspace = true, features = ["mm", "net"] }
