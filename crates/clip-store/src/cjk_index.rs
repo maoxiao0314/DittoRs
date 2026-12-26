@@ -18,7 +18,11 @@ use rusqlite::{Connection, types::ValueRef};
 use crate::{Reader, Result};
 
 pub(super) const IMAGE: &str = ".short-terms-v2";
-const MAGIC: &[u8; 8] = b"DTST\x02\0\0\0";
+// Older images contain only the six-field union. Reject them before reading
+// or patching, otherwise a missing OCR posting could be mistaken for zero hits.
+const MAGIC: &[u8; 8] = b"DTST\x03\0\0\0";
+// A pair of Unicode scalars uses at most 21 bits in each 32-bit half.
+const OCR: u64 = 1 << 63;
 const LIMIT: usize = 4 * 1024 * 1024;
 // Leave room for allocator rounding, temporary IO buffers and the bounded SQL list.
 // Charge both sets of map nodes while converting scalars to opaque IDs.
@@ -144,7 +148,12 @@ fn term(term: &Term) -> Option<u64> {
     if chars.next().is_some() || text.is_ascii() || text.contains('\0') {
         return None;
     }
-    Some(gram(a, b))
+    let code = gram(a, b);
+    Some(if matches!(term, Term::Ocr(_)) {
+        code | OCR
+    } else {
+        code
+    })
 }
 
 fn token(key: &Token, code: u64) -> Token {
@@ -229,7 +238,7 @@ fn build(db: &Connection, key: &Token) -> Result<Option<Index>> {
     scan(db, key, "FROM clips c ORDER BY c.id", BUDGET)
 }
 
-fn visit(row: &rusqlite::Row<'_>, add: &mut impl FnMut(u64) -> bool) -> Result<bool> {
+fn visit(row: &rusqlite::Row<'_>, add: &mut impl FnMut(u64, bool) -> bool) -> Result<bool> {
     for column in 1..=6 {
         let field = match row.get_ref(column)? {
             ValueRef::Null => continue,
@@ -242,12 +251,12 @@ fn visit(row: &rusqlite::Row<'_>, add: &mut impl FnMut(u64) -> bool) -> Result<b
         let mut previous = None;
         // SQLite LIKE stops at embedded NUL. A pair must not span two fields.
         for c in text.chars().take_while(|&c| c != '\0') {
-            if !c.is_ascii() && !add(gram(c, '\0')) {
+            if !c.is_ascii() && !add(gram(c, '\0'), column == 2) {
                 return Ok(false);
             }
             if let Some(p) = previous
                 && (!c.is_ascii() || !char::is_ascii(&p))
-                && !add(gram(p, c))
+                && !add(gram(p, c), column == 2)
             {
                 return Ok(false);
             }
@@ -276,7 +285,7 @@ fn scan(db: &Connection, key: &Token, source: &str, budget: usize) -> Result<Opt
             bytes += list.push(id);
             bytes <= budget
         };
-        if !visit(row, &mut add)? {
+        if !visit(row, &mut |code, ocr| add(code) && (!ocr || add(code | OCR)))? {
             return Ok(None);
         }
     }
@@ -391,14 +400,13 @@ fn load(path: &Path, key: &Snapshot) -> Option<Index> {
     let mut remaining = BUDGET.checked_sub(len.checked_mul(ENTRY)?)?;
     let mut map = Index::new();
     for _ in 0..len {
-        let mut term = [0; 32];
-        read(&mut term)?;
-        read(&mut number)?;
-        let last = u32::from_le_bytes(number);
-        read(&mut number)?;
-        let count = u32::from_le_bytes(number);
-        read(&mut number)?;
-        let size = u32::from_le_bytes(number) as usize;
+        // Batch the fixed header into a single buffered read and MAC update.
+        let mut header = [0; 44];
+        read(&mut header)?;
+        let term = header[..32].try_into().ok()?;
+        let last = u32::from_le_bytes(header[32..36].try_into().ok()?);
+        let count = u32::from_le_bytes(header[36..40].try_into().ok()?);
+        let size = u32::from_le_bytes(header[40..].try_into().ok()?) as usize;
         remaining = remaining.checked_sub(size)?;
         let mut deltas = vec![0; size];
         read(&mut deltas)?;
@@ -421,14 +429,13 @@ fn load(path: &Path, key: &Snapshot) -> Option<Index> {
 }
 
 impl Reader {
-    /// The index includes all six columns. A lone unqualified literal is exact and
-    /// needs no SQL ranking or materialization for its count.
+    /// The image has exact postings for the six-field union and for OCR alone.
     pub(super) fn short_count(&self, query: &Query) -> Result<Option<usize>> {
         self.short_count_to(query, usize::MAX)
     }
 
     pub(super) fn short_count_to(&self, query: &Query, end: usize) -> Result<Option<usize>> {
-        let [literal @ Term::Text(_)] = query.terms.as_slice() else {
+        let [literal @ (Term::Text(_) | Term::Ocr(_))] = query.terms.as_slice() else {
             return Ok(None);
         };
         let Some(code) = term(literal) else {
@@ -440,8 +447,12 @@ impl Reader {
         let mut cache = self.cjk.borrow_mut();
         let Some((index, key)) = cache.get(&self.db, dir)? else {
             return match cache.disk {
-                Some(key) => disk::count(&self.db, &key, code, end),
-                None => Ok(None),
+                // Existing spill documents only contain the union. Field-specific
+                // counts must still verify candidates against SQLite.
+                Some(key) if matches!(literal, Term::Text(_)) => {
+                    disk::count(&self.db, &key, code, end)
+                }
+                _ => Ok(None),
             };
         };
         Ok(Some(
@@ -496,7 +507,7 @@ impl Reader {
         let mut cache = self.cjk.borrow_mut();
         let Some((index, key)) = cache.get(&self.db, dir)? else {
             return match cache.disk {
-                Some(key) => disk::candidates(&self.db, &key, codes),
+                Some(key) => disk::candidates(&self.db, &key, codes.map(|code| code & !OCR)),
                 None => Ok(None),
             };
         };

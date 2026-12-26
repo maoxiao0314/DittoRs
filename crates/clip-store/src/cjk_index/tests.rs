@@ -95,6 +95,58 @@ fn indexed_pages_and_totals_agree_with_like_under_every_filter() -> Result<()> {
 }
 
 #[test]
+fn dense_ocr_counts_are_field_exact_across_patches_and_image_upgrades() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let tx = store.db.transaction()?;
+    tx.execute_batch(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1800)
+         INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,
+            preview_text,ocr_text,is_sticky)
+         SELECT 'hash','text',0,1800-x,'编译',
+            CASE WHEN x%3=0 THEN '编译编译' ELSE '编' || char(0) || '译' END,x%2 FROM n",
+    )?;
+    commit(tx, dir.path())?;
+    let q = Query::parse("ocr:编译").unwrap();
+    let scope = Scope::default();
+    let reader = store.reader()?;
+    assert_eq!(reader.short_count(&q)?, Some(600));
+    assert_eq!(
+        reader.short_count(&Query::parse("编译").unwrap())?,
+        Some(1800)
+    );
+    assert_eq!(
+        reader.short_count(&Query::parse("ocr:编").unwrap())?,
+        Some(1800)
+    );
+    assert_eq!(reader.count_page(&q, 598, 10)?.1, 2);
+    assert_eq!(reader.ids_in(&q, &scope, 298, 4)?, [1791, 1797, 6, 12]);
+    let pinned = Query::parse("ocr:编译 pin:true").unwrap();
+    assert_eq!(reader.short_count(&pinned)?, None);
+    assert_eq!(reader.count_in(&pinned, &scope)?, 300);
+
+    let tx = store.db.transaction()?;
+    tx.execute_batch("UPDATE clips SET ocr_text='' WHERE id=3; DELETE FROM clips WHERE id=6;")?;
+    commit(tx, dir.path())?;
+    assert_eq!(reader.short_count(&q)?, Some(598));
+    assert_image(&store)?;
+
+    // Simulate a valid v2 image from an older writer on the same revision.
+    let path = dir.path().join(IMAGE);
+    let mut bytes = fs::read(&path)?;
+    bytes[4] = 2;
+    let payload_len = bytes.len() - 32;
+    let (payload, tag) = bytes.split_at_mut(payload_len);
+    tag.copy_from_slice(blake3::keyed_hash(&snapshot(&store.db)?.0.profile, payload).as_bytes());
+    fs::write(path, bytes)?;
+    REBUILDS.set(0);
+    assert_eq!(store.reader()?.short_count(&q)?, Some(598));
+    assert_eq!(REBUILDS.get(), 1);
+    assert_image(&store)?;
+    Ok(())
+}
+
+#[test]
 fn mutation_token_and_wal_snapshot_stay_in_sync() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
@@ -457,7 +509,9 @@ fn spill_indexes_large_clips_once_and_follows_edits_deletes_and_foreign_writes()
        VALUES ('a','text',0,0,?)",
         [sample],
     )?;
-    let ids = store.insert_batch(&[ClipItem::text("中文"), ClipItem::text("其他")])?;
+    let mut other = ClipItem::text("其他");
+    other.ocr_text = "识别".into();
+    let ids = store.insert_batch(&[ClipItem::text("中文"), other])?;
     let head = snapshot(&store.db)?.0;
     assert_eq!(disk::revision(&store.db)?, Some(head.revision));
     assert!(
@@ -473,6 +527,14 @@ fn spill_indexes_large_clips_once_and_follows_edits_deletes_and_foreign_writes()
     let reader = store.reader()?;
     assert_eq!(reader.short_count(&q)?, Some(2));
     assert_eq!(reader.short_candidates(&q)?, Some(vec![1, ids[0] as u32]));
+    let ocr = Query::parse("ocr:识别").unwrap();
+    assert_eq!(reader.short_count(&ocr)?, None);
+    assert_eq!(reader.count_in(&ocr, &Scope::default())?, 1);
+    assert_eq!(reader.ids_in(&ocr, &Scope::default(), 0, 20)?, [ids[1]]);
+    assert_eq!(
+        reader.count_in(&Query::parse("ocr:中文").unwrap(), &Scope::default())?,
+        0
+    );
     store.edit_text(ids[0], "更新", false)?;
     assert_eq!(reader.short_count(&q)?, Some(1));
     store.set_alias(ids[1], Some("中文"))?;

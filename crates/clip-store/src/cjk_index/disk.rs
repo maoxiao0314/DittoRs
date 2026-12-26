@@ -179,7 +179,7 @@ fn refresh(db: &Connection, head: Snapshot, incremental: bool) -> Result<bool> {
             Ok(true)
         };
         let mut status = Ok(true);
-        let valid = visit(row, &mut |code| {
+        let valid = visit(row, &mut |code, _| {
             codes.push(code);
             if codes.len() == SEGMENT {
                 status = flush(&mut codes);
