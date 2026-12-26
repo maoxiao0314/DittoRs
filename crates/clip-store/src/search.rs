@@ -8,18 +8,74 @@ use rusqlite::{Connection, functions::FunctionFlags, params_from_iter, types::Va
 
 use crate::{Reader, ReplayKey, Result, StoreError, kind};
 
+fn trigram_exact_ci(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| {
+            c.is_ascii()
+                || (c.to_lowercase().eq(std::iter::once(c))
+                    && c.to_uppercase().eq(std::iter::once(c)))
+        })
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if !needle.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return haystack.contains(needle);
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    let first_lo = n[0].to_ascii_lowercase();
+    let first_hi = n[0].to_ascii_uppercase();
+    let limit = h.len() - n.len();
+    let mut i = 0;
+    while i <= limit {
+        let b = h[i];
+        if (b == first_lo || b == first_hi) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(super) fn register(db: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     for (name, classify) in [
         ("is_link", is_link as fn(&str) -> bool),
         ("is_code", is_code),
     ] {
-        db.create_scalar_function(
-            name,
-            1,
-            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            move |ctx| Ok(ctx.get_raw(0).as_str().is_ok_and(classify)),
-        )?;
+        db.create_scalar_function(name, 1, flags, move |ctx| {
+            Ok(ctx.get_raw(0).as_str().is_ok_and(classify))
+        })?;
     }
+    db.create_scalar_function("fts_has", 2, flags, |ctx| {
+        let Ok(haystack) = ctx.get_raw(0).as_str() else {
+            return Ok(false);
+        };
+        let Ok(needle) = ctx.get_raw(1).as_str() else {
+            return Ok(false);
+        };
+        Ok(contains_ascii_ci(haystack, needle))
+    })?;
+    db.create_scalar_function("fts_has_any", 7, flags, |ctx| {
+        let Ok(needle) = ctx.get_raw(0).as_str() else {
+            return Ok(false);
+        };
+        for col in 1..=6 {
+            if let Ok(haystack) = ctx.get_raw(col).as_str()
+                && !haystack.is_empty()
+                && contains_ascii_ci(haystack, needle)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?;
     Ok(())
 }
 
@@ -107,6 +163,31 @@ fn bind_like(values: &mut Vec<Value>, text: &str) -> String {
         values.push(format!("%{text}%").into());
         format!("LIKE ?{n}")
     }
+}
+
+fn bind_val(values: &mut Vec<Value>, value: impl Into<Value>) -> String {
+    values.push(value.into());
+    format!("?{}", values.len())
+}
+
+fn bind_in(values: &mut Vec<Value>, ids: &[u32]) -> String {
+    let bucket = ids.len().max(1).next_power_of_two().min(512);
+    let start = values.len() + 1;
+    values.extend(
+        ids.iter()
+            .copied()
+            .chain(std::iter::repeat_n(ids[0], bucket - ids.len()))
+            .map(|id| Value::Integer(id.into())),
+    );
+    let mut out = String::with_capacity(bucket * 4);
+    for i in 0..bucket {
+        if i > 0 {
+            out.push(',');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(out, "?{}", start + i);
+    }
+    out
 }
 
 fn page_params(offset: usize, limit: usize) -> [Value; 2] {
@@ -208,13 +289,13 @@ impl Reader {
 
     // Sample the posting list only to choose a plan. A sparse filter should
     // not pay for two FTS walks, even when the phrase itself is common.
-    fn frequent(&self, filters: &[String], values: &[Value]) -> Result<bool> {
+    fn frequent(&self, filters: &[String], values: &[Value], fts_param: usize) -> Result<bool> {
         let sql = if filters.is_empty() {
-            "SELECT 1 FROM clips_fts WHERE clips_fts MATCH ? LIMIT 1 OFFSET 1023".into()
+            format!("SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?{fts_param} LIMIT 1 OFFSET 255")
         } else {
             format!(
                 "SELECT 1 FROM clips c WHERE {} AND c.id IN (
-                    SELECT rowid FROM clips_fts WHERE clips_fts MATCH ? LIMIT 16 OFFSET 1023
+                    SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{fts_param} LIMIT 16 OFFSET 255
                  )",
                 filters.join(" AND ")
             )
@@ -233,44 +314,87 @@ impl Reader {
         page: Option<(usize, usize)>,
     ) -> Result<(String, Vec<Value>, SearchPlan)> {
         let mut conditions = Vec::new();
+        let mut drive_conditions = Vec::new();
+        let mut drive_values: Vec<Value> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         let mut phrases = Vec::new();
+        let mut phrase_specs: Vec<(Option<&'static str>, &str)> = Vec::new();
         let mut like = false;
+        let mut all_flagged: Option<bool> = None;
         if let Some(group) = scope.group {
-            conditions.push("c.group_id = ?".to_owned());
-            values.push(group.into());
+            let p = bind_val(&mut values, group);
+            drive_values.push(group.into());
+            let cond = format!("c.group_id = {p}");
+            drive_conditions.push(cond.clone());
+            conditions.push(cond);
         }
         if let Some(alias) = &scope.alias {
-            conditions.push(
-                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = ?".to_owned(),
-            );
-            values.push(alias.trim().to_lowercase().into());
+            let p = bind_val(&mut values, alias.trim().to_lowercase());
+            drive_conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+            conditions.push(format!(
+                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = {p}"
+            ));
         }
         for term in &query.terms {
             let (column, text) = match term {
                 Term::Kind(kind) => {
-                    conditions.push("c.primary_kind = ?".to_owned());
-                    values.push(kind.as_str().to_owned().into());
+                    // Including `primary_kind <> 'text'` explicitly lets SQLite's planner
+                    // prove eligibility for the partial index `idx_clips_kind`.
+                    let cond = if *kind != FormatKind::Text {
+                        let c = format!(
+                            "c.primary_kind <> 'text' AND c.primary_kind = '{}'",
+                            kind.as_str()
+                        );
+                        drive_conditions.push(c.clone());
+                        c
+                    } else {
+                        "c.primary_kind = 'text'".to_owned()
+                    };
+                    conditions.push(cond);
                     continue;
                 }
                 Term::Link | Term::Code => {
-                    let predicate = if matches!(term, Term::Link) {
-                        "is_link"
+                    let (mask, predicate) = if matches!(term, Term::Link) {
+                        (1, "is_link")
                     } else {
-                        "is_code"
+                        (2, "is_code")
                     };
-                    conditions.push(format!(
-                        "c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text)"
-                    ));
+                    let flagged = *all_flagged.get_or_insert_with(|| {
+                        self.db
+                            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
+                            .and_then(|mut s| s.exists([]))
+                            .map(|has_unflagged| !has_unflagged)
+                            .unwrap_or(false)
+                    });
+                    let bit = format!("(c.flags & {mask}) != 0");
+                    drive_conditions.push(bit.clone());
+                    if flagged {
+                        conditions.push(bit);
+                    } else {
+                        conditions.push(format!(
+                            "({bit} AND (c.flags >= 0 OR (c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text))))"
+                        ));
+                    }
                     continue;
                 }
-                Term::Pin(value) | Term::Keep(value) => {
-                    let filter = match term {
-                        Term::Pin(_) => "c.is_sticky = ?",
-                        _ => "c.dont_auto_delete = ?",
+                Term::Pin(value) => {
+                    let cond = if *value {
+                        drive_conditions.push("c.is_sticky = 1".to_owned());
+                        "c.is_sticky = 1"
+                    } else {
+                        "c.is_sticky = 0"
                     };
-                    conditions.push(filter.to_owned());
-                    values.push(i64::from(*value).into());
+                    conditions.push(cond.to_owned());
+                    continue;
+                }
+                Term::Keep(value) => {
+                    let cond = if *value {
+                        drive_conditions.push("c.dont_auto_delete = 1".to_owned());
+                        "c.dont_auto_delete = 1"
+                    } else {
+                        "c.dont_auto_delete = 0"
+                    };
+                    conditions.push(cond.to_owned());
                     continue;
                 }
                 Term::Group(group) => {
@@ -289,15 +413,43 @@ impl Reader {
                 Term::Text(text) => (None, text),
             };
             if text.chars().nth(2).is_some() {
+                if let Some(col) = column {
+                    match col {
+                        "quick_paste_key" => {
+                            drive_conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                            conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                        }
+                        "ocr_text" | "file_paths" | "note" => {
+                            let nonempty = format!("c.{col} <> ''");
+                            drive_conditions.push(nonempty.clone());
+                            conditions.push(nonempty);
+                        }
+                        _ => {}
+                    }
+                }
                 let phrase = format!("\"{}\"", text.replace('"', "\"\""));
                 phrases.push(match column {
                     Some(col) => format!("{col} : {phrase}"),
                     None => phrase,
                 });
+                phrase_specs.push((column, text.as_str()));
             } else {
                 like = true;
                 let op = bind_like(&mut values, text);
                 let fields = column.as_ref().map_or(COLUMNS, std::slice::from_ref);
+                if let Some(col) = column {
+                    match col {
+                        "quick_paste_key" => {
+                            drive_conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                        }
+                        "ocr_text" | "file_paths" | "note"
+                            if !text.is_empty() && !text.starts_with('\0') =>
+                        {
+                            drive_conditions.push(format!("c.{col} <> ''"));
+                        }
+                        _ => {}
+                    }
+                }
                 let predicate = fields
                     .iter()
                     .map(|&col| match col {
@@ -334,18 +486,17 @@ impl Reader {
                     conditions.join(" AND ")
                 ))?
                 .exists(params_from_iter(&values))?;
+        let mut bounded_ids = false;
         if like
             && !dense
             && let Some(ids) = self.short_candidates(query)?
         {
+            bounded_ids = true;
             if ids.is_empty() {
                 conditions.push("0".into());
             } else {
-                let marks = std::iter::repeat_n("?", ids.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let marks = bind_in(&mut values, &ids);
                 conditions.push(format!("c.id IN ({marks})"));
-                values.extend(ids.into_iter().map(|id| Value::Integer(id.into())));
             }
         }
 
@@ -358,59 +509,133 @@ impl Reader {
         let mut source = "clips c";
         let mut prefix = String::new();
         if !phrases.is_empty() {
-            values.push(phrases.join(" AND ").into());
-            let n = values.len();
-            let needed = page.map(|(offset, limit)| offset.saturating_add(limit));
-            // Indexed filters can drive their own search, even for a common phrase.
-            if let Some(end @ 1..=512) = needed
-                && scope.group.is_none()
-                && scope.alias.is_none()
-                && !query
-                    .terms
+            let all_exact_ci = phrase_specs.iter().all(|(_, text)| trigram_exact_ci(text));
+            let build_fts_checks = |values: &mut Vec<Value>| -> Vec<String> {
+                phrase_specs
                     .iter()
-                    .any(|t| matches!(t, Term::Pin(_) | Term::Keep(_) | Term::Group(_)))
-                && self.frequent(&conditions, &values)?
-            {
-                // Only a full page *after filtering* proves later ranks are irrelevant.
-                // Limit the ordered index walk even for imports whose newest IDs are oldest.
-                let check = if conditions.is_empty() {
-                    prefix.push_str("WITH ");
-                    ""
-                } else {
-                    prefix = format!(
-                        "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
-                        conditions.join(" AND ")
-                    );
-                    source = "eligible c";
-                    "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
-                };
-                prefix.push_str(&format!(
-                    "recent AS MATERIALIZED (
-                       SELECT id FROM (
-                          SELECT id,is_sticky,sticky_order,last_used_at_ms
-                          FROM clips c ORDER BY {RANK} LIMIT 2048
-                       ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
-                       {check} ORDER BY {RANK} LIMIT ?
-                     ) "
-                ));
-                let required = n + 1;
-                conditions = vec![format!(
-                    "c.id IN (SELECT id FROM recent UNION ALL
-                     SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
-                     CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
-                )];
-                values.push((end as i64).into());
-            } else if page.is_some() {
-                conditions
-                    .push("c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".into());
+                    .map(|&(col, text)| {
+                        let p = bind_val(values, text.to_owned());
+                        match col {
+                            Some(col) => format!("fts_has(c.{col}, {p})"),
+                            None => format!(
+                                "fts_has_any({p}, c.search_body, c.ocr_text, c.file_paths, c.note, c.quick_paste_key, c.source_app)"
+                            ),
+                        }
+                    })
+                    .collect()
+            };
+            // When partial-index or short-candidate filters already narrow the table
+            // to <= 255 rows, evaluate trigram-exact phrases directly without touching FTS5.
+            // Probe only indexed `drive_conditions` so an unindexed LIKE predicate never
+            // triggers a full partial-index table scan just to test selectivity.
+            let tiny_selective = all_exact_ci
+                && (bounded_ids
+                    || (!drive_conditions.is_empty()
+                        && !self
+                            .db
+                            .prepare_cached(&format!(
+                                "SELECT 1 FROM clips c WHERE {} LIMIT 1 OFFSET 255",
+                                drive_conditions.join(" AND ")
+                            ))?
+                            .exists(params_from_iter(&drive_values))?));
+            if tiny_selective {
+                conditions.extend(build_fts_checks(&mut values));
             } else {
-                // Counts don't require ranking or the clips table for pure FTS.
-                source = if conditions.is_empty() {
-                    "clips_fts"
+                let n = values.len() + 1;
+                values.push(phrases.join(" AND ").into());
+                let needed = page.map(|(offset, limit)| offset.saturating_add(limit));
+                let is_frequent = if let Some(1..=512) = needed {
+                    if !drive_conditions.is_empty() && all_exact_ci {
+                        self.frequent(&[], &values, n)?
+                    } else if scope.group.is_none()
+                        && scope.alias.is_none()
+                        && !query.terms.iter().any(|t| matches!(t, Term::Group(_)))
+                    {
+                        self.frequent(&conditions, &values, n)?
+                    } else {
+                        false
+                    }
                 } else {
-                    "clips c JOIN clips_fts ON clips_fts.rowid=c.id"
+                    false
                 };
-                conditions.push("clips_fts MATCH ?".into());
+                if let Some(end @ 1..=512) = needed
+                    && is_frequent
+                {
+                    if all_exact_ci {
+                        // Stream rows in exact display order from the driving index and stop
+                        // immediately once `end` rows satisfy every filter and FTS phrase.
+                        let fts_checks = build_fts_checks(&mut values);
+                        let required = values.len() + 1;
+                        values.push((end as i64).into());
+                        let drive_where = if drive_conditions.is_empty() {
+                            String::new()
+                        } else {
+                            format!("WHERE {}", drive_conditions.join(" AND "))
+                        };
+                        let recent_where = conditions
+                            .iter()
+                            .chain(fts_checks.iter())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" AND ");
+                        prefix = format!(
+                            "WITH recent AS MATERIALIZED (
+                               SELECT id FROM (
+                                  SELECT id,is_sticky,sticky_order,last_used_at_ms,preview_text,
+                                         search_body,ocr_text,file_paths,note,quick_paste_key,
+                                         source_app,primary_kind,dont_auto_delete,group_id,flags
+                                  FROM clips c {drive_where} ORDER BY {RANK} LIMIT 2048
+                               ) c WHERE {recent_where}
+                               LIMIT ?{required}
+                             ) "
+                        );
+                        conditions.push(format!(
+                            "c.id IN (SELECT id FROM recent UNION ALL
+                             SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
+                             CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
+                        ));
+                    } else {
+                        let check = if conditions.is_empty() {
+                            prefix.push_str("WITH ");
+                            ""
+                        } else {
+                            prefix = format!(
+                                "WITH eligible AS NOT MATERIALIZED (SELECT * FROM clips c WHERE {}), ",
+                                conditions.join(" AND ")
+                            );
+                            source = "eligible c";
+                            "AND EXISTS (SELECT 1 FROM eligible e WHERE e.id=c.id)"
+                        };
+                        let required = values.len() + 1;
+                        values.push((end as i64).into());
+                        prefix.push_str(&format!(
+                            "recent AS MATERIALIZED (
+                               SELECT id FROM (
+                                  SELECT id,is_sticky,sticky_order,last_used_at_ms
+                                  FROM clips c ORDER BY {RANK} LIMIT 2048
+                               ) c WHERE id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})
+                               {check} ORDER BY {RANK} LIMIT ?{required}
+                             ) "
+                        ));
+                        conditions = vec![format!(
+                            "c.id IN (SELECT id FROM recent UNION ALL
+                             SELECT clips_fts.rowid FROM (SELECT 1 WHERE (SELECT count(*) FROM recent) < ?{required})
+                             CROSS JOIN clips_fts WHERE clips_fts MATCH ?{n})"
+                        )];
+                    }
+                } else if page.is_some() {
+                    conditions.push(format!(
+                        "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?{n})"
+                    ));
+                } else {
+                    // Counts don't require ranking or the clips table for pure FTS.
+                    source = if conditions.is_empty() {
+                        "clips_fts"
+                    } else {
+                        "clips c JOIN clips_fts ON clips_fts.rowid=c.id"
+                    };
+                    conditions.push(format!("clips_fts MATCH ?{n}"));
+                }
             }
         }
         let mut sql = format!("{prefix}SELECT {columns} FROM {source}");
@@ -419,12 +644,365 @@ impl Reader {
             sql.push_str(&conditions.join(" AND "));
         }
         if let Some((offset, limit)) = page {
+            let [lim, off] = page_params(offset, limit);
+            let p_lim = bind_val(&mut values, lim);
+            let p_off = bind_val(&mut values, off);
             sql.push_str(" ORDER BY ");
             sql.push_str(RANK);
-            sql.push_str(" LIMIT ? OFFSET ?");
-            values.extend(page_params(offset, limit));
+            sql.push_str(&format!(" LIMIT {p_lim} OFFSET {p_off}"));
         }
         Ok((sql, values, plan))
+    }
+
+    /// Stream-intersect unqualified 1–2 char non-ASCII literal(s) against a pure
+    /// covering partial index (e.g. `中文 alias:be`) without touching the `clips` table.
+    fn covering_cjk_count(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        limit: usize,
+    ) -> Result<Option<usize>> {
+        if scope.group.is_some() || scope.alias.is_some() {
+            return Ok(None);
+        }
+        let mut cjk_terms = Vec::new();
+        let mut alias_terms = Vec::new();
+        for term in &query.terms {
+            match term {
+                Term::Text(s)
+                    if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
+                {
+                    cjk_terms.push(term);
+                }
+                Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
+                    alias_terms.push(s.as_str());
+                }
+                _ => return Ok(None),
+            }
+        }
+        if cjk_terms.is_empty() || alias_terms.is_empty() {
+            return Ok(None);
+        }
+        let mut postings = Vec::with_capacity(cjk_terms.len());
+        for t in cjk_terms {
+            let Some(ids) = self.short_exact_ids(t)? else {
+                return Ok(None);
+            };
+            if ids.is_empty() {
+                return Ok(Some(0));
+            }
+            postings.push(ids);
+        }
+        postings.sort_unstable_by_key(Vec::len);
+        let mut values: Vec<Value> = Vec::new();
+        let mut conds = vec!["c.quick_paste_key IS NOT NULL".to_owned()];
+        for s in alias_terms {
+            let op = bind_like(&mut values, s);
+            conds.push(format!("c.quick_paste_key {op}"));
+        }
+        // Covering scan over `idx_clips_quick_key`: zero lookups into the `clips` table.
+        let sql = format!("SELECT c.id FROM clips c WHERE {}", conds.join(" AND "));
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut count = 0usize;
+        while let Some(row) = rows.next()? {
+            let Ok(id) = u32::try_from(row.get::<_, i64>(0)?) else {
+                return Ok(None);
+            };
+            if postings.iter().all(|list| list.binary_search(&id).is_ok()) {
+                count += 1;
+                if count >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(Some(count))
+    }
+
+    /// Stream-rank unqualified 1–2 char non-ASCII literal(s) combined with `alias:<short>`
+    /// using covering `idx_clips_alias` in display order, stopping at `offset + limit`.
+    fn covering_cjk_ids(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        end: usize,
+    ) -> Result<Option<(SearchPlan, Vec<i64>)>> {
+        if scope.group.is_some() || scope.alias.is_some() || end == 0 {
+            return Ok(None);
+        }
+        let mut cjk_terms = Vec::new();
+        let mut alias_terms = Vec::new();
+        for term in &query.terms {
+            match term {
+                Term::Text(s)
+                    if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
+                {
+                    cjk_terms.push(term);
+                }
+                Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
+                    alias_terms.push(s.as_str());
+                }
+                _ => return Ok(None),
+            }
+        }
+        if cjk_terms.is_empty() || alias_terms.is_empty() {
+            return Ok(None);
+        }
+        let mut postings = Vec::with_capacity(cjk_terms.len());
+        for t in cjk_terms {
+            let Some(ids) = self.short_exact_ids(t)? else {
+                return Ok(None);
+            };
+            if ids.is_empty() {
+                return Ok(Some((SearchPlan::Like, Vec::new())));
+            }
+            postings.push(ids);
+        }
+        postings.sort_unstable_by_key(Vec::len);
+        let mut values: Vec<Value> = Vec::new();
+        let mut conds = vec!["c.quick_paste_key IS NOT NULL".to_owned()];
+        for s in alias_terms {
+            let op = bind_like(&mut values, s);
+            conds.push(format!("c.quick_paste_key {op}"));
+        }
+        let sql = format!(
+            "SELECT c.id FROM clips c WHERE {} ORDER BY {RANK}",
+            conds.join(" AND ")
+        );
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut matched = Vec::with_capacity(end.min(256));
+        while let Some(row) = rows.next()? {
+            let raw_id: i64 = row.get(0)?;
+            let Ok(id) = u32::try_from(raw_id) else {
+                return Ok(None);
+            };
+            if postings.iter().all(|list| list.binary_search(&id).is_ok()) {
+                matched.push(raw_id);
+                if matched.len() == end {
+                    break;
+                }
+            }
+        }
+        Ok(Some((SearchPlan::Like, matched)))
+    }
+
+    /// True streaming prefix scan for common FTS5 queries on shallow pages: walks the
+    /// driving index one row at a time in Rust and stops as soon as `offset + limit`
+    /// hits are found, completely avoiding SQLite's 2048-row subquery materialization
+    /// and 25,000-row FTS5 posting-list materialization.
+    fn streaming_fts_ids(
+        &self,
+        query: &Query,
+        scope: &Scope,
+        end: usize,
+    ) -> Result<Option<(SearchPlan, Vec<i64>)>> {
+        if !(1..=512).contains(&end) {
+            return Ok(None);
+        }
+        let mut conditions = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        let mut phrases = Vec::new();
+        let mut phrase_specs: Vec<(Option<usize>, &str)> = Vec::new();
+        let mut like = false;
+        let mut all_flagged: Option<bool> = None;
+        let mut has_drive = false;
+        if let Some(group) = scope.group {
+            let p = bind_val(&mut values, group);
+            conditions.push(format!("c.group_id = {p}"));
+            has_drive = true;
+        }
+        if let Some(alias) = &scope.alias {
+            let p = bind_val(&mut values, alias.trim().to_lowercase());
+            conditions.push(format!(
+                "c.quick_paste_key IS NOT NULL AND alias_fold(c.quick_paste_key) = {p}"
+            ));
+            has_drive = true;
+        }
+        for term in &query.terms {
+            let (col_idx, col_name, text) = match term {
+                Term::Kind(kind) => {
+                    if *kind != FormatKind::Text {
+                        conditions.push(format!(
+                            "c.primary_kind <> 'text' AND c.primary_kind = '{}'",
+                            kind.as_str()
+                        ));
+                        has_drive = true;
+                    } else {
+                        conditions.push("c.primary_kind = 'text'".to_owned());
+                    }
+                    continue;
+                }
+                Term::Link | Term::Code => {
+                    let (mask, predicate) = if matches!(term, Term::Link) {
+                        (1, "is_link")
+                    } else {
+                        (2, "is_code")
+                    };
+                    let flagged = *all_flagged.get_or_insert_with(|| {
+                        self.db
+                            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
+                            .and_then(|mut s| s.exists([]))
+                            .map(|has_unflagged| !has_unflagged)
+                            .unwrap_or(false)
+                    });
+                    has_drive = true;
+                    if flagged {
+                        conditions.push(format!("(c.flags & {mask}) != 0"));
+                    } else {
+                        conditions.push(format!(
+                            "((c.flags & {mask}) != 0 AND (c.flags >= 0 OR (c.primary_kind IN ('text','html','rtf') AND {predicate}(c.preview_text))))"
+                        ));
+                    }
+                    continue;
+                }
+                Term::Pin(v) => {
+                    if *v {
+                        conditions.push("c.is_sticky = 1".to_owned());
+                        has_drive = true;
+                    } else {
+                        conditions.push("c.is_sticky = 0".to_owned());
+                    }
+                    continue;
+                }
+                Term::Keep(v) => {
+                    if *v {
+                        conditions.push("c.dont_auto_delete = 1".to_owned());
+                        has_drive = true;
+                    } else {
+                        conditions.push("c.dont_auto_delete = 0".to_owned());
+                    }
+                    continue;
+                }
+                Term::Group(_) => return Ok(None),
+                Term::App(text) => (Some(6), Some("source_app"), text),
+                Term::Note(text) => (Some(4), Some("note"), text),
+                Term::Alias(text) => (Some(5), Some("quick_paste_key"), text),
+                Term::Ocr(text) => (Some(2), Some("ocr_text"), text),
+                Term::File(text) => (Some(3), Some("file_paths"), text),
+                Term::Text(text) => (None, None, text),
+            };
+            if text.chars().nth(2).is_some() {
+                if !trigram_exact_ci(text) {
+                    return Ok(None);
+                }
+                if let Some(col) = col_name {
+                    match col {
+                        "quick_paste_key" => {
+                            conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                            has_drive = true;
+                        }
+                        "ocr_text" | "file_paths" | "note" => {
+                            conditions.push(format!("c.{col} <> ''"));
+                            has_drive = true;
+                        }
+                        _ => {}
+                    }
+                }
+                let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+                phrases.push(match col_name {
+                    Some(col) => format!("{col} : {phrase}"),
+                    None => phrase,
+                });
+                phrase_specs.push((col_idx, text.as_str()));
+            } else {
+                if text.contains('\0') {
+                    return Ok(None);
+                }
+                like = true;
+                if let Some(col) = col_name {
+                    match col {
+                        "quick_paste_key" => {
+                            conditions.push("c.quick_paste_key IS NOT NULL".to_owned());
+                            has_drive = true;
+                        }
+                        "ocr_text" | "file_paths" | "note" if !text.is_empty() => {
+                            conditions.push(format!("c.{col} <> ''"));
+                            has_drive = true;
+                        }
+                        _ => {}
+                    }
+                }
+                phrase_specs.push((col_idx, text.as_str()));
+            }
+        }
+        if phrases.is_empty() {
+            return Ok(None);
+        }
+        // Check the short CJK index before streaming: sparse or empty CJK terms
+        // resolve in <1ms without walking the driving index.
+        if like && let Some(ids) = self.short_candidates(query)? {
+            if ids.is_empty() {
+                return Ok(Some((SearchPlan::Mixed, Vec::new())));
+            }
+            return Ok(None);
+        }
+        // Only run the streaming scan when FTS5 confirms the phrase is common (>= 256 hits).
+        let fts_query = phrases.join(" AND ");
+        if !self
+            .db
+            .prepare_cached("SELECT 1 FROM clips_fts WHERE clips_fts MATCH ?1 LIMIT 1 OFFSET 255")?
+            .exists([fts_query.as_str()])?
+        {
+            return Ok(None);
+        }
+        // If there's no selective partial index and there are non-FTS filters, sample FTS
+        // once to ensure the combined query isn't sparse (avoiding a wasted 2048-row walk).
+        if !has_drive && !conditions.is_empty() {
+            let fts_param = values.len() + 1;
+            let mut probe_vals = values.clone();
+            probe_vals.push(fts_query.into());
+            if !self.frequent(&conditions, &probe_vals, fts_param)? {
+                return Ok(None);
+            }
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT c.id, c.search_body, c.ocr_text, c.file_paths, c.note, c.quick_paste_key, c.source_app
+             FROM clips c {where_clause} ORDER BY {RANK} LIMIT 2048"
+        );
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut scanned = 0usize;
+        let mut matched = Vec::with_capacity(end.min(256));
+        while let Some(row) = rows.next()? {
+            scanned += 1;
+            let hit = phrase_specs.iter().all(|&(col, needle)| match col {
+                Some(idx) => row
+                    .get_ref(idx)
+                    .ok()
+                    .and_then(|v| v.as_str().ok())
+                    .is_some_and(|s| contains_ascii_ci(s, needle)),
+                None => (1..=6).any(|idx| {
+                    row.get_ref(idx)
+                        .ok()
+                        .and_then(|v| v.as_str().ok())
+                        .is_some_and(|s| contains_ascii_ci(s, needle))
+                }),
+            });
+            if hit {
+                matched.push(row.get(0)?);
+                if matched.len() == end {
+                    break;
+                }
+            }
+        }
+        // Exhausting all matching rows (< 2048) OR filling `end` rows proves no later row
+        // can outrank our results. Only hitting the 2048 cap short of `end` falls back.
+        if matched.len() == end || scanned < 2048 {
+            let plan = if like {
+                SearchPlan::Mixed
+            } else {
+                SearchPlan::Fts5
+            };
+            Ok(Some((plan, matched)))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn count_in(&self, query: &Query, scope: &Scope) -> Result<usize> {
@@ -433,6 +1011,9 @@ impl Reader {
                 && scope.alias.is_none()
                 && let Some(total) = self.short_count(query)?
             {
+                return Ok(total);
+            }
+            if let Some(total) = self.covering_cjk_count(query, scope, usize::MAX)? {
                 return Ok(total);
             }
             let (sql, values, _) = self.select(query, scope, "count(*)", None)?;
@@ -448,7 +1029,11 @@ impl Reader {
         limit: usize,
     ) -> Result<(SearchPlan, usize)> {
         crate::in_read_tx(&self.db, || {
-            if let Some(total) = self.short_count_to(query, offset.saturating_add(limit))? {
+            let cap = offset.saturating_add(limit);
+            if let Some(total) = self.short_count_to(query, cap)? {
+                return Ok((SearchPlan::Like, total.saturating_sub(offset).min(limit)));
+            }
+            if let Some(total) = self.covering_cjk_count(query, &Scope::default(), cap)? {
                 return Ok((SearchPlan::Like, total.saturating_sub(offset).min(limit)));
             }
             // SQLite can count an entire index without stepping through every row.
@@ -457,8 +1042,10 @@ impl Reader {
                 return Ok((SearchPlan::Filter, total.saturating_sub(offset).min(limit)));
             }
             let (sql, mut values, plan) = self.select(query, &Scope::default(), "1", None)?;
-            values.extend(page_params(offset, limit));
-            let sql = format!("SELECT count(*) FROM ({sql} LIMIT ? OFFSET ?)");
+            let [lim, off] = page_params(offset, limit);
+            let p_lim = bind_val(&mut values, lim);
+            let p_off = bind_val(&mut values, off);
+            let sql = format!("SELECT count(*) FROM ({sql} LIMIT {p_lim} OFFSET {p_off})");
             Ok((plan, self.read_count(&sql, values)?))
         })
     }
@@ -466,6 +1053,34 @@ impl Reader {
     fn read_count(&self, sql: &str, values: Vec<Value>) -> Result<usize> {
         let mut stmt = self.db.prepare_cached(sql)?;
         Ok(stmt.query_row(params_from_iter(values), |row| row.get::<_, i64>(0))? as usize)
+    }
+
+    fn fetch_by_ids<T>(
+        &self,
+        ids: &[i64],
+        columns: &str,
+        mut map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(256) {
+            let (bucket, placeholders) = crate::in_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT {columns} FROM clips c WHERE c.id IN ({placeholders}) ORDER BY {RANK}"
+            );
+            let mut stmt = self.db.prepare_cached(&sql)?;
+            let padded = chunk
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(chunk[0], bucket - chunk.len()));
+            let rows = stmt.query_map(params_from_iter(padded), &mut map)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
     }
 
     fn ranked<T>(
@@ -476,6 +1091,20 @@ impl Reader {
         columns: &str,
         map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<(SearchPlan, Vec<T>)> {
+        let (offset, limit) = page;
+        if limit == 0 {
+            let (_, _, plan) = self.select(query, scope, "1", Some((0, 0)))?;
+            return Ok((plan, Vec::new()));
+        }
+        let end = offset.saturating_add(limit);
+        if let Some((plan, ids)) = self.covering_cjk_ids(query, scope, end)? {
+            let slice = ids.get(offset..).unwrap_or(&[]);
+            return Ok((plan, self.fetch_by_ids(slice, columns, map)?));
+        }
+        if let Some((plan, ids)) = self.streaming_fts_ids(query, scope, end)? {
+            let slice = ids.get(offset..).unwrap_or(&[]);
+            return Ok((plan, self.fetch_by_ids(slice, columns, map)?));
+        }
         let (sql, values, plan) = self.select(query, scope, columns, Some(page))?;
         let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), map)?;
@@ -791,6 +1420,43 @@ mod tests {
         let scope = Scope::default();
         assert_eq!(reader.ids_in(&older, &scope, 0, 3)?, [8192, 7169, 7170]);
         assert_eq!(reader.ids_in(&older, &scope, 1, 2)?, [7169, 7170]);
+        Ok(())
+    }
+
+    #[test]
+    fn precomputed_flags_use_partial_indexes_and_invalidate_on_raw_sql_updates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = crate::Store::open(dir.path())?;
+        let mut items: Vec<_> = (0..500)
+            .map(|i| clip_core::model::ClipItem::text(&format!("plain item {i}")))
+            .collect();
+        items[10] = clip_core::model::ClipItem::text("https://example.test/docs");
+        items[20] = clip_core::model::ClipItem::text("fn main() { println!(\"hi\"); }");
+        let ids = store.insert_batch(&items)?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for (term, expected) in [("type:link", ids[10]), ("type:code", ids[20])] {
+            let q = Query::parse(term).unwrap();
+            assert_eq!(reader.ids_in(&q, &scope, 0, 10)?, [expected]);
+            assert_eq!(reader.count_in(&q, &scope)?, 1);
+            let (sql, values, _) = reader.select(&q, &scope, "c.id", Some((0, 10)))?;
+            let mut stmt = reader.db.prepare(&sql)?;
+            assert_eq!(
+                stmt.query_map(params_from_iter(values), |_| Ok(()))?
+                    .count(),
+                1
+            );
+            assert!(stmt.get_status(rusqlite::StatementStatus::FullscanStep) < 10);
+        }
+        // Raw SQL updates to preview_text automatically reset flags to -1 so the
+        // UDF fallback stays exact even for external SQLite mutations.
+        store.db.execute(
+            "UPDATE clips SET preview_text='https://mutated.example' WHERE id=?",
+            [ids[0]],
+        )?;
+        let q = Query::parse("type:link").unwrap();
+        assert_eq!(reader.count_in(&q, &scope)?, 2);
+        assert!(reader.ids_in(&q, &scope, 0, 10)?.contains(&ids[0]));
         Ok(())
     }
 }

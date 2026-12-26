@@ -91,6 +91,7 @@ pub struct Store {
     generation: u64,
     db: Connection,
     dir: PathBuf,
+    cjk_cache: std::cell::RefCell<Option<cjk_index::Cached>>,
 }
 
 pub struct Reader {
@@ -113,6 +114,60 @@ fn kind(name: &str) -> FormatKind {
     FormatKind::parse(name)
 }
 
+pub(crate) fn clip_flags(kind: FormatKind, preview: &str) -> i64 {
+    if !kind.is_text() {
+        return 0;
+    }
+    i64::from(clip_core::query::is_link(preview))
+        | (i64::from(clip_core::query::is_code(preview)) << 1)
+}
+
+/// Power-of-2 placeholder buckets (`1..=512`) so `IN (?, ...)` queries reuse `prepare_cached`.
+pub(crate) fn in_placeholders(len: usize) -> (usize, &'static str) {
+    const P512: &str = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,\
+                        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?";
+    let bucket = len.max(1).next_power_of_two().min(512);
+    (bucket, &P512[..bucket * 2 - 1])
+}
+
+pub(crate) fn is_canonical_unicode(format: &ClipFormat, text: &str) -> bool {
+    format.name == "CF_UNICODETEXT"
+        && format.win_format_id == Some(13)
+        && format.priority == 0
+        && format.data.len().is_multiple_of(2)
+        && {
+            let mut expected = text.encode_utf16().chain([0]);
+            let mut actual = format
+                .data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes);
+            loop {
+                match (expected.next(), actual.next()) {
+                    (Some(a), Some(b)) if a == b => {}
+                    (None, None) => break true,
+                    _ => break false,
+                }
+            }
+        }
+}
+
 pub(crate) fn in_read_tx<T>(db: &Connection, read: impl FnOnce() -> Result<T>) -> Result<T> {
     if db.is_autocommit() {
         let tx = db.unchecked_transaction()?;
@@ -131,28 +186,99 @@ impl Store {
         let mut db = Connection::open(dir.join("history.db"))?;
         db.execute_batch(PRAGMAS)?;
         organize::register_alias_fold(&db)?;
+        search::register(&db)?;
         if !index::current(&db)? {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             index::install(&tx, &dir.join("blobs"))?;
             cjk_index::commit(tx, &dir)?;
         }
-        // Additive indexes also benefit existing v1 profiles without rewriting their history.
-        db.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_blobs_pack ON blobs(pack_id,pack_offset) WHERE pack_id IS NOT NULL;
-             CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
-             CREATE INDEX IF NOT EXISTS idx_clips_prunable ON clips(created_at_ms,id)
-                 WHERE is_sticky=0 AND dont_auto_delete=0;
-             CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
-                 WHERE custom_hotkey IS NOT NULL;
-             CREATE INDEX IF NOT EXISTS idx_clips_kept ON clips(is_sticky,sticky_order,last_used_at_ms)
-                 WHERE dont_auto_delete=1;"
+        // Fast path: skip DDL parsing on already-upgraded profiles.
+        let ready: bool = db.query_row(
+            "SELECT count(*)=15 FROM sqlite_schema
+             WHERE type='index' AND name IN (
+                 'idx_blobs_pack','idx_clips_created','idx_clips_prunable','idx_clips_hotkey',
+                 'idx_clips_kept','idx_clips_unflagged','idx_clips_link','idx_clips_code',
+                 'idx_clips_kind','idx_clips_pinned','idx_clips_ocr','idx_clips_note',
+                 'idx_clips_files','idx_clips_alias','idx_clips_inline'
+             )",
+            [],
+            |r| r.get(0),
         )?;
+        let mut upgraded = false;
+        if !ready {
+            // Additive column & partial indexes also benefit existing v2 profiles without rewriting history.
+            if !db
+                .prepare("SELECT 1 FROM pragma_table_info('clips') WHERE name='flags'")?
+                .exists([])?
+            {
+                db.execute_batch(
+                    "ALTER TABLE clips ADD COLUMN flags INTEGER NOT NULL DEFAULT -1;",
+                )?;
+            }
+            db.execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS clips_flags_au AFTER UPDATE OF preview_text, primary_kind ON clips
+                 WHEN (old.preview_text <> new.preview_text OR old.primary_kind <> new.primary_kind)
+                   AND (new.flags & 4) = (old.flags & 4) AND new.flags >= 0
+                 BEGIN
+                     UPDATE clips SET flags = -1 WHERE id = new.id;
+                 END;
+                 CREATE INDEX IF NOT EXISTS idx_blobs_pack ON blobs(pack_id,pack_offset) WHERE pack_id IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_at_ms);
+                 CREATE INDEX IF NOT EXISTS idx_clips_prunable ON clips(created_at_ms,id)
+                     WHERE is_sticky=0 AND dont_auto_delete=0;
+                 CREATE INDEX IF NOT EXISTS idx_clips_hotkey ON clips(id,custom_hotkey)
+                     WHERE custom_hotkey IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_clips_kept ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE dont_auto_delete=1;
+                 CREATE INDEX IF NOT EXISTS idx_clips_unflagged ON clips(id) WHERE flags < 0;
+                 CREATE INDEX IF NOT EXISTS idx_clips_link ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE (flags & 1) != 0;
+                 CREATE INDEX IF NOT EXISTS idx_clips_code ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE (flags & 2) != 0;
+                 CREATE INDEX IF NOT EXISTS idx_clips_kind ON clips(primary_kind,is_sticky,sticky_order,last_used_at_ms)
+                     WHERE primary_kind <> 'text';
+                 CREATE INDEX IF NOT EXISTS idx_clips_pinned ON clips(sticky_order,last_used_at_ms)
+                     WHERE is_sticky = 1;
+                 CREATE INDEX IF NOT EXISTS idx_clips_ocr ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE ocr_text <> '';
+                 CREATE INDEX IF NOT EXISTS idx_clips_note ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE note <> '';
+                 CREATE INDEX IF NOT EXISTS idx_clips_files ON clips(is_sticky,sticky_order,last_used_at_ms)
+                     WHERE file_paths <> '';
+                 CREATE INDEX IF NOT EXISTS idx_clips_alias ON clips(is_sticky,sticky_order,last_used_at_ms,quick_paste_key)
+                     WHERE quick_paste_key IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_clips_inline ON clips(id)
+                     WHERE typeof(content_hash) = 'blob';",
+            )?;
+            upgraded = true;
+        }
+        if db
+            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")?
+            .exists([])?
+        {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE clips SET flags = CASE
+                    WHEN primary_kind IN ('text','html','rtf') THEN
+                        (CASE WHEN is_link(preview_text) THEN 1 ELSE 0 END) |
+                        (CASE WHEN is_code(preview_text) THEN 2 ELSE 0 END)
+                    ELSE 0
+                 END WHERE flags < 0",
+                [],
+            )?;
+            tx.commit()?;
+            upgraded = true;
+        }
+        if upgraded {
+            let _ = db.execute_batch("PRAGMA analysis_limit = 400; ANALYZE;");
+        }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Self {
             privacy: Default::default(),
             db,
             dir,
             generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            cjk_cache: Default::default(),
         })
     }
 
@@ -211,25 +337,56 @@ impl Store {
     }
 
     pub fn insert_batch(&mut self, clips: &[ClipItem]) -> Result<Vec<i64>> {
+        if clips.is_empty() {
+            return Ok(Vec::new());
+        }
         let root = self.dir.join("blobs");
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Batch short_terms token rotation once per transaction instead of per row.
+        let prev_token: Vec<u8> =
+            tx.query_row("SELECT token FROM short_terms WHERE id=1", [], |r| r.get(0))?;
+        tx.execute("DELETE FROM short_terms WHERE id=1", [])?;
         let mut packs = pack::Writer::default();
         let mut ids = Vec::with_capacity(clips.len());
         for item in clips {
-            let formats = stage_formats(&root, item)?;
-            ids.push(insert(
-                &tx,
-                &root,
-                item,
-                formats,
-                &self.privacy,
-                &mut packs,
-            )?);
+            if let Some((digest, bytes)) = inline_candidate(item) {
+                let id = insert_row(
+                    &tx,
+                    item,
+                    ValueRef::Blob(digest.as_bytes()),
+                    bytes,
+                    self.privacy
+                        .detect(&item.preview_text)
+                        .map(|_| String::new()),
+                )?;
+                ids.push(id);
+            } else {
+                let formats = stage_formats(&root, item)?;
+                ids.push(insert(
+                    &tx,
+                    &root,
+                    item,
+                    formats,
+                    &self.privacy,
+                    &mut packs,
+                )?);
+            }
+        }
+        if ids.is_empty() {
+            tx.execute(
+                "INSERT INTO short_terms(id,token) VALUES (1,?)",
+                [prev_token],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO short_terms(id,token) VALUES (1,randomblob(32))",
+                [],
+            )?;
         }
         packs.sync()?;
-        cjk_index::commit(tx, &self.dir)?;
+        cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)?;
         Ok(ids)
     }
 
@@ -263,7 +420,7 @@ impl Store {
     pub fn delete(&self, id: i64) -> Result<bool> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let deleted = tx.execute("DELETE FROM clips WHERE id = ?", [id])? != 0;
-        cjk_index::commit(tx, &self.dir)?;
+        cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)?;
         Ok(deleted)
     }
 }
@@ -308,6 +465,18 @@ fn insert(
     Ok(id)
 }
 
+fn inline_candidate(item: &ClipItem) -> Option<(blake3::Hash, usize)> {
+    if item.primary_kind == FormatKind::Text
+        && let [f] = item.formats.as_slice()
+        && can_inline(&item.preview_text, f.data.len() as i64)
+        && is_canonical_unicode(f, &item.preview_text)
+    {
+        Some((unicode_digest(f), f.data.len()))
+    } else {
+        None
+    }
+}
+
 fn insert_row(
     db: &Connection,
     item: &ClipItem,
@@ -316,13 +485,14 @@ fn insert_row(
     index_text: Option<String>,
 ) -> Result<i64> {
     let preview = truncate_preview(&item.preview_text);
+    let flags = clip_flags(item.primary_kind, preview);
     let id = db
         .prepare_cached(
             "INSERT INTO clips(group_id, content_hash, primary_kind, preview_text, ocr_text,
             file_paths, note, quick_paste_key, source_app, source_title, image_width, image_height,
             total_bytes, is_sticky, sticky_order, dont_auto_delete, custom_hotkey, paste_count,
-            created_at_ms, last_used_at_ms, index_text)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            created_at_ms, last_used_at_ms, index_text, flags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )?
         .insert(params![
             item.group_id,
@@ -345,7 +515,8 @@ fn insert_row(
             item.paste_count,
             item.created_at_ms,
             item.last_used_at_ms,
-            index_text
+            index_text,
+            flags
         ])?;
     Ok(id)
 }

@@ -65,7 +65,7 @@ fn bench_persists_searchable_history_across_commands() {
 
     success(dir, &["bench", "--count", "1"]);
     let stats = success(dir, &["stats"]);
-    assert!(stats.contains("clips=13 blobs=13 references=13 "));
+    assert!(stats.contains("clips=13 blobs=0 references=0 "));
     assert_eq!(success(dir, &["gc"]).trim(), "removed=0");
     assert_eq!(success(dir, &["stats"]), stats);
 }
@@ -211,11 +211,11 @@ fn full_backup_round_trip_refuses_overwrite_and_follows_active_profile() {
     let file = archive.to_str().unwrap();
     success(root, &["bench", "--count", "8"]);
     let stats = success(root, &["stats"]);
-    assert!(success(root, &["backup", file]).contains("backup=ok blobs=8"));
+    assert!(success(root, &["backup", file]).contains("backup=ok blobs=0"));
     assert!(!run(root, &["backup", file]).status.success());
     assert!(!run(root, &["restore", file]).status.success());
     let restored = root.join("restored-test");
-    assert!(success(&restored, &["restore", file]).contains("restore=ok blobs=8"));
+    assert!(success(&restored, &["restore", file]).contains("restore=ok blobs=0"));
     assert_eq!(success(&restored, &["stats"]), stats);
     success(root, &["bench", "--count", "1"]);
     clip_store::profile::activate(root, "restored-test").unwrap();
@@ -232,7 +232,7 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
     success(dir, &["bench", "--count", "4"]);
     let ok = success(dir, &["doctor"]);
     assert!(ok.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
-    assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=4 orphans=0"));
+    assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=0 orphans=0"));
     #[cfg(target_os = "linux")]
     if std::env::var("DITTORS_TEST_X11").as_deref() == Ok("1") {
         assert!(ok.contains("host=linux session=x11 listener=true"), "{ok}");
@@ -270,7 +270,7 @@ fn doctor_reports_host_and_storage_without_clipboard_previews() {
     let report = String::from_utf8(probe.stdout).unwrap();
     assert!(report.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
     assert!(
-        report.contains("sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok blobs=12 orphans=0")
+        report.contains("sqlite=ok wal=true foreign_keys=ok clips=12 cas=ok blobs=0 orphans=0")
     );
     assert!(report.contains("permissions elevated=") && report.contains("integrity_rid="));
     assert!(report.contains("ocr_available="));

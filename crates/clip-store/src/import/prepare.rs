@@ -130,12 +130,12 @@ impl ImportPreparation {
         if ids.is_empty() {
             return Ok(Default::default());
         }
-        let mut existing = HashSet::new();
+        let mut existing = HashSet::with_capacity(ids.len());
         let mut missing = HashSet::new();
+        let mut seen_ok: HashSet<blake3::Hash> = HashSet::new();
+        let mut seen_bad: HashSet<blake3::Hash> = HashSet::new();
         for chunk in ids.chunks(256) {
-            let args = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
+            let (bucket, args) = crate::in_placeholders(chunk.len());
             let sql = format!(
                 "WITH page AS MATERIALIZED (
                    SELECT source,original_id,clip_id FROM import_map
@@ -149,28 +149,39 @@ impl ImportPreparation {
                  SELECT o.original_id,o.blob_hash,b.compression,b.raw_size,b.pack_id,b.pack_offset,b.stored_size FROM objects o
                  LEFT JOIN blobs b ON b.hash=o.blob_hash"
             );
-            let mut stmt = self.db.prepare(&sql)?;
+            let mut stmt = self.db.prepare_cached(&sql)?;
             let mut rows = stmt.query(params_from_iter(
-                std::iter::once(&self.source as &dyn rusqlite::ToSql)
-                    .chain(chunk.iter().map(|id| id as &dyn rusqlite::ToSql)),
+                std::iter::once(&self.source as &dyn rusqlite::ToSql).chain(
+                    chunk
+                        .iter()
+                        .chain(std::iter::repeat_n(&chunk[0], bucket - chunk.len()))
+                        .map(|id| id as &dyn rusqlite::ToSql),
+                ),
             ))?;
             while let Some(row) = rows.next()? {
                 let id = row.get(0)?;
                 existing.insert(id);
                 if let Some(hash) = row.get::<_, Option<String>>(1)? {
                     let hash = blob::parse_hash(&hash)?;
+                    if seen_ok.contains(&hash) {
+                        continue;
+                    }
+                    if seen_bad.contains(&hash) {
+                        missing.insert(id);
+                        continue;
+                    }
                     if blob::Metadata::from_row(row, 2)?
                         .open(&self.blobs, &hash)
                         .is_err()
                     {
+                        seen_bad.insert(hash);
                         missing.insert(id);
+                    } else {
+                        seen_ok.insert(hash);
                     }
                 }
             }
         }
-        // Each page probes a different set of mappings. Release their SQLite
-        // pages before the next batch instead of retaining the whole scan.
-        self.db.release_memory()?;
         existing.retain(|id| !missing.contains(id));
         Ok((existing, missing))
     }

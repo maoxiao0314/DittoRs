@@ -218,7 +218,9 @@ fn import_rejects_pack_paths_and_hard_links_including_copyq_children() -> Test {
     let dir = tempfile::tempdir()?;
     let dest = dir.path().join("profile");
     let mut store = Store::open(&dest)?;
-    store.insert_batch(&[ClipItem::text("original")])?;
+    let mut original = ClipItem::text("original");
+    original.formats[0].priority = 1;
+    store.insert_batch(&[original])?;
     let pack = dest.join("blobs/pack-000001.dtp");
     // A torn tail can be a valid exchange record even after an invalid binary line.
     let line = json!({"text": "synthetic".repeat(512)});

@@ -77,29 +77,27 @@ fn metadata(db: &Connection, id: i64) -> Result<ClipItem> {
 pub(crate) fn keys(db: &Connection, generation: u64, ids: &[i64]) -> Result<Vec<ReplayKey>> {
     let mut result = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(256) {
-        let mut cached;
-        let mut adhoc;
-        let stmt = if chunk.len() == 1 {
-            cached = db.prepare_cached(
-                "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
-                        f.format_name,f.win_format_id,f.priority,f.raw_size,f.blob_hash
-                 FROM clips c LEFT JOIN clip_formats f ON f.clip_id=c.id
-                 WHERE c.id=? ORDER BY c.id,f.priority DESC,f.id",
-            )?;
-            &mut *cached
+        let (bucket, placeholders) = crate::in_placeholders(chunk.len());
+        let sql = if bucket == 1 {
+            "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
+                    f.format_name,f.win_format_id,f.priority,f.raw_size,f.blob_hash
+             FROM clips c LEFT JOIN clip_formats f ON f.clip_id=c.id
+             WHERE c.id=? ORDER BY c.id,f.priority DESC,f.id"
+                .to_owned()
         } else {
-            let params = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            adhoc = db.prepare(&format!(
+            format!(
                 "SELECT c.id,c.primary_kind,c.content_hash,c.total_bytes,
                         f.format_name,f.win_format_id,f.priority,f.raw_size,f.blob_hash
                  FROM clips c LEFT JOIN clip_formats f ON f.clip_id=c.id
-                 WHERE c.id IN ({params}) ORDER BY c.id,f.priority DESC,f.id"
-            ))?;
-            &mut adhoc
+                 WHERE c.id IN ({placeholders}) ORDER BY c.id,f.priority DESC,f.id"
+            )
         };
-        let mut rows = stmt.query(params_from_iter(chunk))?;
+        let mut stmt = db.prepare_cached(&sql)?;
+        let padded = chunk
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(chunk[0], bucket - chunk.len()));
+        let mut rows = stmt.query(params_from_iter(padded))?;
         let mut map = HashMap::with_capacity(chunk.len());
         let mut current = None;
         let mut hash = blake3::Hasher::new();

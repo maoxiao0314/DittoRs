@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS clips (
     custom_hotkey     TEXT NULL,
     paste_count       INTEGER NOT NULL DEFAULT 0,
     created_at_ms     INTEGER NOT NULL,
-    last_used_at_ms   INTEGER NOT NULL
+    last_used_at_ms   INTEGER NOT NULL,
+    flags             INTEGER NOT NULL DEFAULT -1
 );
 
 CREATE INDEX IF NOT EXISTS idx_clips_order
@@ -132,6 +133,13 @@ CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF preview_text, index_text, 
     VALUES ('delete', old.id, old.search_body, old.ocr_text, old.file_paths, old.note, old.quick_paste_key, old.source_app);
     INSERT INTO clips_fts(rowid, search_body, ocr_text, file_paths, note, quick_paste_key, source_app)
     VALUES (new.id, new.search_body, new.ocr_text, new.file_paths, new.note, new.quick_paste_key, new.source_app);
+END;
+
+CREATE TRIGGER IF NOT EXISTS clips_flags_au AFTER UPDATE OF preview_text, primary_kind ON clips
+WHEN (old.preview_text <> new.preview_text OR old.primary_kind <> new.primary_kind)
+  AND (new.flags & 4) = (old.flags & 4) AND new.flags >= 0
+BEGIN
+    UPDATE clips SET flags = -1 WHERE id = new.id;
 END;
 
 -- Rowid is the implicit final key. Reverse iteration also breaks timestamp ties by descending id.

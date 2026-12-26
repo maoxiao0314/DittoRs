@@ -136,6 +136,7 @@ struct Preparation {
     base: Option<Hash>,
     key: Hash,
     exact: Hash,
+    inline_bytes: Option<usize>,
     pending: Vec<blob::StagedFormat>,
 }
 
@@ -154,8 +155,14 @@ impl Preparation {
         }
         // Decode and compress outside the SQLite write lock.
         let base = base_fingerprint(item);
-        let pending = stage_formats(&root, item)?;
-        let exact = blob::content_hash(&pending);
+        let (inline_bytes, pending, exact) =
+            if let Some((digest, bytes)) = crate::inline_candidate(item) {
+                (Some(bytes), Vec::new(), digest)
+            } else {
+                let pending = stage_formats(&root, item)?;
+                let exact = blob::content_hash(&pending);
+                (None, pending, exact)
+            };
         let key = match (item.primary_kind, base) {
             (FormatKind::Image, Some(pixels)) => image_key(pixels, &item.formats),
             _ => base.unwrap_or(exact),
@@ -166,6 +173,7 @@ impl Preparation {
             base,
             key,
             exact,
+            inline_bytes,
             pending,
         })
     }
@@ -232,6 +240,7 @@ impl Store {
             base,
             key,
             exact,
+            inline_bytes,
             pending,
         } = stage;
         if !current() || self.dir.join("blobs") != root {
@@ -270,11 +279,13 @@ impl Store {
             // Adopt an exact pre-upgrade match lazily, without scanning or decoding history.
             None => tx
                 .query_row(
-                    "SELECT id,created_at_ms FROM clips c WHERE content_hash=? AND typeof(content_hash)='text'
+                    "SELECT id,created_at_ms FROM clips c
+                WHERE ((typeof(content_hash)='text' AND content_hash=?1)
+                    OR (typeof(content_hash)='blob' AND content_hash=?2))
                 AND NOT EXISTS(SELECT 1 FROM import_map WHERE clip_id=c.id)
                 AND NOT EXISTS(SELECT 1 FROM capture_keys WHERE clip_id=c.id)
                 ORDER BY created_at_ms DESC,id DESC LIMIT 1",
-                    [exact.to_hex().as_str()],
+                    params![exact.to_hex().as_str(), exact.as_bytes()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?,
@@ -282,14 +293,45 @@ impl Store {
         let mut packs = crate::pack::Writer::default();
         let (id, burst_start) = if let Some((id, last)) = existing {
             let staged = same_burst(&tx, id, last, item)?;
-            if staged {
-                retain_supplements(&tx, id, &pending, remaining)?;
+            let has_cas_supplements = staged
+                && tx
+                    .prepare_cached("SELECT 1 FROM clip_formats WHERE clip_id=? LIMIT 1")?
+                    .exists([id])?;
+            if let Some(bytes) = inline_bytes
+                && !has_cas_supplements
+            {
+                if !staged {
+                    tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
+                }
+                refresh_inline(&tx, id, item, exact, bytes, staged, &self.privacy)?;
             } else {
-                tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
+                let pending = if inline_bytes.is_some() {
+                    stage_formats(&root, item)?
+                } else {
+                    pending
+                };
+                if staged {
+                    retain_supplements(&tx, id, &pending, remaining)?;
+                } else {
+                    tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
+                }
+                publish_formats(&tx, &root, id, pending, &mut packs)?;
+                refresh(&tx, id, item, staged, &self.privacy)?;
             }
-            publish_formats(&tx, &root, id, pending, &mut packs)?;
-            refresh(&tx, id, item, staged, &self.privacy)?;
             (id, if staged { last } else { item.created_at_ms })
+        } else if let Some(bytes) = inline_bytes {
+            (
+                crate::insert_row(
+                    &tx,
+                    item,
+                    rusqlite::types::ValueRef::Blob(exact.as_bytes()),
+                    bytes,
+                    self.privacy
+                        .detect(&item.preview_text)
+                        .map(|_| String::new()),
+                )?,
+                item.created_at_ms,
+            )
         } else {
             (
                 insert(&tx, &root, item, pending, &self.privacy, &mut packs)?,
@@ -321,14 +363,14 @@ impl Store {
             [id],
         )?;
         packs.sync()?;
-        let image = crate::cjk_index::prepare(&tx, &self.dir)?;
+        let image = crate::cjk_index::prepare_cached(&tx, &self.dir, &self.cjk_cache)?;
         if !current() {
             packs.revoke()?;
             return Err(StoreError::HistoryChanged);
         }
         tx.commit()?;
         if let Some(image) = image {
-            image.publish(&self.dir);
+            image.publish_cached(&self.dir, &self.cjk_cache);
         }
         Ok(id)
     }
@@ -365,6 +407,42 @@ fn retain_supplements(
     Ok(())
 }
 
+fn refresh_inline(
+    db: &Connection,
+    id: i64,
+    item: &ClipItem,
+    hash: Hash,
+    bytes: usize,
+    staged: bool,
+    privacy: &clip_core::policy::PrivacyRules,
+) -> Result<()> {
+    let preview = truncate_preview(&item.preview_text);
+    let flags = crate::clip_flags(FormatKind::Text, preview);
+    db.execute(
+        "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind='text',preview_text=?,file_paths='',
+        source_app=coalesce(?,case when ?9 then source_app end),
+        source_title=coalesce(?5,case when ?9 then source_title end),
+        image_width=NULL,image_height=NULL,
+        created_at_ms=?6,last_used_at_ms=?7,index_text=?10,
+        ocr_text=CASE WHEN primary_kind='text' THEN ocr_text ELSE '' END,
+        flags=?11 | (4 - (flags & 4)) WHERE id=?8",
+        params![
+            hash.as_bytes(),
+            bytes as i64,
+            preview,
+            item.source_app,
+            item.source_title,
+            item.created_at_ms,
+            item.last_used_at_ms,
+            id,
+            staged,
+            privacy.detect(&item.preview_text).map(|_| String::new()),
+            flags
+        ],
+    )?;
+    Ok(())
+}
+
 fn refresh(
     db: &Connection,
     id: i64,
@@ -394,6 +472,7 @@ fn refresh(
     }
     let hash = blob::hash_parts(parts.iter().map(|(name, hash)| (name.as_str(), hash)));
     let preview = truncate_preview(&item.preview_text);
+    let flags = crate::clip_flags(merged.primary_kind, preview);
     db.execute(
         "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind=?,preview_text=?,file_paths=?,
         source_app=coalesce(?,case when ?11 then source_app end),
@@ -401,7 +480,8 @@ fn refresh(
         image_width=coalesce(?13,case when ?11 then image_width end),
         image_height=coalesce(?14,case when ?11 then image_height end),
         created_at_ms=?8,last_used_at_ms=?9,index_text=?12,
-        ocr_text=CASE WHEN primary_kind=?3 THEN ocr_text ELSE '' END WHERE id=?10",
+        ocr_text=CASE WHEN primary_kind=?3 THEN ocr_text ELSE '' END,
+        flags=?15 | (4 - (flags & 4)) WHERE id=?10",
         params![
             hash.to_hex().as_str(),
             bytes,
@@ -416,7 +496,8 @@ fn refresh(
             staged,
             super::index_text(item, privacy),
             item.image_width,
-            item.image_height
+            item.image_height,
+            flags
         ],
     )?;
     Ok(())

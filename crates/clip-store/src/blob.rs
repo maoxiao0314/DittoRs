@@ -1,9 +1,37 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+
+thread_local! {
+    static ZSTD_ENC: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+    static ZSTD_DEC: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
+}
+
+fn zstd_compress(src: &[u8]) -> io::Result<Vec<u8>> {
+    ZSTD_ENC.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let enc = match slot.as_mut() {
+            Some(c) => c,
+            None => slot.insert(zstd::bulk::Compressor::new(3)?),
+        };
+        enc.compress(src)
+    })
+}
+
+fn zstd_decompress_bounded(src: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
+    ZSTD_DEC.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let dec = match slot.as_mut() {
+            Some(d) => d,
+            None => slot.insert(zstd::bulk::Decompressor::new()?),
+        };
+        dec.decompress(src, capacity)
+    })
+}
 
 use blake3::Hash;
 use rusqlite::{Connection, params};
@@ -136,7 +164,7 @@ fn precompressed_image(name: &str) -> bool {
 }
 
 fn incompressible(sample: &[u8]) -> io::Result<bool> {
-    Ok(zstd::bulk::compress(sample, 3)?.len() >= sample.len())
+    Ok(zstd_compress(sample)?.len() >= sample.len())
 }
 
 impl StagedFormat {
@@ -195,7 +223,7 @@ impl StagedFormat {
         } else if image_raw && raw_size > CHUNK && incompressible(&raw[..CHUNK])? {
             ("raw", raw)
         } else {
-            let compressed = zstd::bulk::compress(&raw, 3)?;
+            let compressed = zstd_compress(&raw)?;
             if image_raw && compressed.len() >= raw_size {
                 ("raw", raw)
             } else {
@@ -429,6 +457,15 @@ fn decode(
             out.write_all(&dib::decode(&encoded, size).ok_or(StoreError::InvalidBlob)?)?;
         }
         "raw" if stored == size as u64 => copy_exact(input, out, stored)?,
+        "zstd" if size <= IN_MEMORY && stored <= IN_MEMORY as u64 => {
+            let mut compressed = Vec::with_capacity(stored as usize);
+            copy_exact(input, &mut compressed, stored)?;
+            let plain = zstd_decompress_bounded(&compressed, size)?;
+            if plain.len() != size {
+                return Err(StoreError::InvalidBlob);
+            }
+            out.write_all(&plain)?;
+        }
         "zstd" => copy_exact(zstd::stream::read::Decoder::new(input)?, out, size as u64)?,
         _ => return Err(StoreError::InvalidBlob),
     }

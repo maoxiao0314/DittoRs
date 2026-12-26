@@ -10,7 +10,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
 };
-pub(super) use update::{commit, prepare};
+pub(super) use update::{Cached, commit, commit_cached, prepare, prepare_cached};
 
 use clip_core::query::{Query, Term};
 use rusqlite::{Connection, types::ValueRef};
@@ -292,7 +292,7 @@ fn scan(db: &Connection, key: &Token, source: &str, budget: usize) -> Result<Opt
 // Stream entries to avoid retaining another copy of the index in memory.
 fn save(dir: &Path, key: &Snapshot, index: &Index) -> io::Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut out = BufWriter::new(&mut tmp);
+    let mut out = BufWriter::with_capacity(64 * 1024, &mut tmp);
     let mut mac = blake3::Hasher::new_keyed(&key.profile);
     let mut append = |bytes: &[u8]| -> io::Result<()> {
         mac.update(bytes);
@@ -341,7 +341,8 @@ fn open_image(path: &Path) -> Option<BufReader<File>> {
     if !meta.is_file() || meta.len() > LIMIT as u64 {
         return None;
     }
-    Some(BufReader::new(File::open(path).ok()?))
+    let capacity = meta.len().clamp(8192, 128 * 1024) as usize;
+    Some(BufReader::with_capacity(capacity, File::open(path).ok()?))
 }
 
 #[cfg(windows)]
@@ -448,6 +449,31 @@ impl Reader {
                 .get(&token(&key, code))
                 .map_or(0, |list| list.count as usize),
         ))
+    }
+
+    /// Decode the exact sorted ID list for an unqualified 1–2 char non-ASCII literal
+    /// from the in-memory index, even when cardinality exceeds `MAX_IDS`, so callers
+    /// can intersect it against a covering partial index without touching `clips`.
+    pub(super) fn short_exact_ids(&self, literal: &Term) -> Result<Option<Vec<u32>>> {
+        if !matches!(literal, Term::Text(_)) {
+            return Ok(None);
+        }
+        let Some(code) = term(literal) else {
+            return Ok(None);
+        };
+        let Some(dir) = self.blobs.parent() else {
+            return Ok(None);
+        };
+        let mut cache = self.cjk.borrow_mut();
+        let Some((index, key)) = cache.get(&self.db, dir)? else {
+            return Ok(None);
+        };
+        let Some(list) = index.get(&token(&key, code)) else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut ids = Vec::with_capacity(list.count as usize);
+        ids.extend(list.ids());
+        Ok(Some(ids))
     }
 
     /// Use indexed row lookups for sparse intersections. For dense pages the

@@ -517,16 +517,15 @@ pub(crate) fn files(root: &Path) -> Result<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Store, backup};
-    use clip_core::model::ClipItem;
+    use crate::{Store, backup, tests::cas_text};
 
     #[test]
     fn torn_tail_is_not_replayed_or_archived_and_full_slabs_rotate() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("src");
         let mut store = Store::open(&src)?;
-        let a = ClipItem::text("a");
-        let b = ClipItem::text("b");
+        let a = cas_text("a");
+        let b = cas_text("b");
         let first = store.insert_batch(std::slice::from_ref(&a))?[0];
         let pack = path(&src.join("blobs"), 1);
         let committed = fs::metadata(&pack)?.len();
@@ -548,7 +547,7 @@ mod tests {
         assert!(slabs(&reopened.db)?.iter().all(|s| s.live == s.end));
         assert!(committed < fs::metadata(&pack)?.len());
         File::options().write(true).open(&pack)?.set_len(LIMIT)?;
-        let third = store.insert_batch(&[ClipItem::text("rotated")])?[0];
+        let third = store.insert_batch(&[cas_text("rotated")])?[0];
         assert!(path(&src.join("blobs"), 2).exists());
         assert_eq!(store.load(third)?.preview_text, "rotated");
         Ok(())
@@ -559,7 +558,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("blobs");
         let mut store = Store::open(dir.path())?;
-        let ids = store.insert_batch(&["abc", "def", "ghi"].map(ClipItem::text))?;
+        let ids = store.insert_batch(&["abc", "def", "ghi"].map(cas_text))?;
         let original = path(&root, 1);
         let before = fs::metadata(&original)?.len();
         let lease = blob::snapshot(&root)?;
@@ -583,9 +582,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("live");
         let mut store = Store::open(&src)?;
-        let loose = store.insert_batch(&[ClipItem::text("legacy")])?[0];
+        let loose = store.insert_batch(&[cas_text("legacy")])?[0];
         crate::tests::loose_fixture(&store)?;
-        let ids = store.insert_batch(&["one", "dead", "three"].map(ClipItem::text))?;
+        let ids = store.insert_batch(&["one", "dead", "three"].map(cas_text))?;
         store.delete(ids[1])?;
         let before = fs::read(path(&src.join("blobs"), 1))?;
         let archive = dir.path().join("copy.tar");
@@ -615,7 +614,7 @@ mod tests {
     fn every_header_field_is_checked_against_metadata_before_decoding() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
-        let id = store.insert_batch(&[ClipItem::text("payload")])?[0];
+        let id = store.insert_batch(&[cas_text("payload")])?[0];
         let p = path(&dir.path().join("blobs"), 1);
         let original = fs::read(&p)?;
         for offset in [0, 4, 12, 20, 21, 52] {
@@ -629,7 +628,7 @@ mod tests {
         assert_eq!(store.load(id)?.preview_text, "payload");
         fs::remove_file(&p)?;
         assert!(store.formats(id).is_err());
-        store.insert_batch(&[ClipItem::text("payload")])?;
+        store.insert_batch(&[cas_text("payload")])?;
         assert_eq!(store.load(id)?.preview_text, "payload");
         Ok(())
     }
@@ -638,9 +637,7 @@ mod tests {
     fn independent_positional_reads_do_not_share_a_cursor() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
-        let items: Vec<_> = (0..80)
-            .map(|i| ClipItem::text(&format!("line-{i}")))
-            .collect();
+        let items: Vec<_> = (0..80).map(|i| cas_text(&format!("line-{i}"))).collect();
         let ids = store.insert_batch(&items)?;
         std::thread::scope(|scope| {
             for n in 0..4 {
@@ -663,7 +660,7 @@ mod tests {
     fn invalid_offset_does_not_partially_publish_a_compaction() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
-        let legacy = ClipItem::text("unreferenced loose object");
+        let legacy = cas_text("unreferenced loose object");
         let loose = store.insert_batch(std::slice::from_ref(&legacy))?[0];
         crate::tests::loose_fixture(&store)?;
         let loose_path = blob::path(
@@ -672,7 +669,7 @@ mod tests {
             "zstd",
         );
         store.delete(loose)?;
-        let ids = store.insert_batch(&["one", "two", "three"].map(ClipItem::text))?;
+        let ids = store.insert_batch(&["one", "two", "three"].map(cas_text))?;
         store.delete(ids[0])?;
         store.delete(ids[1])?;
         store.db.execute(
@@ -681,7 +678,7 @@ mod tests {
         )?;
         assert!(store.gc().is_err());
         assert!(loose_path.exists());
-        assert!(store.insert_batch(&[ClipItem::text("later")]).is_err());
+        assert!(store.insert_batch(&[cas_text("later")]).is_err());
         assert!(path(&dir.path().join("blobs"), 1).exists());
         assert_eq!(
             store

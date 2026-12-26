@@ -53,6 +53,12 @@ pub(super) fn loose_fixture(store: &Store) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn cas_text(text: &str) -> ClipItem {
+    let mut item = ClipItem::text(text);
+    item.formats[0].priority = 1;
+    item
+}
+
 #[test]
 fn v1_read_only_exchange_and_in_place_upgrade_retain_loose_objects() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -107,7 +113,7 @@ fn v1_read_only_exchange_and_in_place_upgrade_retain_loose_objects() -> Result<(
         2
     );
     assert_eq!(store.formats(1)?[0].data, *raw);
-    let id = store.insert_batch(&[ClipItem::text("v2写入")])?[0];
+    let id = store.insert_batch(&[cas_text("v2写入")])?[0];
     assert_eq!(store.load(id)?.preview_text, "v2写入");
     assert_eq!(fs::read(file)?, bytes);
     assert_eq!(
@@ -417,10 +423,10 @@ fn cas_shares_exact_bytes_and_reclaims_only_the_last_reference() -> Result<()> {
 fn rollback_leaves_no_search_hits_and_gc_recovers_uncommitted_files() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let id = store.insert_batch(&[ClipItem::text("保留此项")])?[0];
+    let id = store.insert_batch(&[cas_text("保留此项")])?[0];
     assert!(
         store
-            .insert_batch(&[ClipItem::text("回滚此项"), ClipItem::default()])
+            .insert_batch(&[cas_text("回滚此项"), ClipItem::default()])
             .is_err()
     );
     let reader = store.reader()?;
@@ -440,7 +446,7 @@ fn rollback_leaves_no_search_hits_and_gc_recovers_uncommitted_files() -> Result<
 fn replacing_or_removing_a_thumbnail_updates_shared_references() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let ids = store.insert_batch(&[ClipItem::text("one"), ClipItem::text("two")])?;
+    let ids = store.insert_batch(&[cas_text("one"), cas_text("two")])?;
     store.db.execute("UPDATE clips SET thumbnail_hash=(SELECT blob_hash FROM clip_formats WHERE clip_id=?) WHERE id=?", params![ids[0], ids[1]])?;
     store.delete(ids[0])?;
     assert_eq!(store.reader()?.stats()?.references, 2);
@@ -456,7 +462,7 @@ fn replacing_or_removing_a_thumbnail_updates_shared_references() -> Result<()> {
 fn recapture_repairs_blob_size_metadata_for_every_reference() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let clip = ClipItem::text("shared payload");
+    let clip = cas_text("shared payload");
     let id = store.insert_batch(std::slice::from_ref(&clip))?[0];
     for column in ["stored_size", "raw_size"] {
         store
@@ -475,7 +481,7 @@ fn recapture_repairs_blob_size_metadata_for_every_reference() -> Result<()> {
 fn a_duplicate_repairs_a_corrupted_blob_even_if_its_length_is_unchanged() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let clip = ClipItem::text("完整性校验");
+    let clip = cas_text("完整性校验");
     let id = store.insert_batch(std::slice::from_ref(&clip))?[0];
     let hash = blake3::hash(&clip.formats[0].data).to_hex();
     let (file, _) = packed_bytes(&store, &hash)?;

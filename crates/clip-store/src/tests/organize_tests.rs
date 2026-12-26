@@ -268,7 +268,7 @@ fn editing_replaces_formats_and_fts_but_preserves_identity_and_metadata() -> Res
     assert_eq!(store.editable_text(id)?, "更改后的文本");
     assert_eq!(ids(&reader, "独立副本"), [copy]);
     store.gc()?;
-    assert_eq!(backup::inspect(dir.path())?.blobs, 2);
+    assert_eq!(backup::inspect(dir.path())?.blobs, 0);
     Ok(())
 }
 
@@ -419,7 +419,7 @@ fn retention_exempts_keep_and_pinned_and_observes_cutoff_and_id_ties() -> Result
         assert_eq!(store.editable_text(keys[i])?, clips[i].preview_text);
     }
     assert!(ids(&reader, "expired").is_empty());
-    assert_eq!(backup::inspect(dir.path())?.blobs, 3);
+    assert_eq!(backup::inspect(dir.path())?.blobs, 0);
     Ok(())
 }
 
@@ -466,7 +466,7 @@ fn history_metadata_stays_available_during_blob_collection() -> Result<()> {
 fn pruning_and_gc_defer_shared_blob_deletion_until_snapshot_ends() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let keys = store.insert_batch(&[ClipItem::text("snapshot"), ClipItem::text("latest")])?;
+    let keys = store.insert_batch(&[cas_text("snapshot"), cas_text("latest")])?;
     let reader = store.reader()?;
     let mut other = Store::open(dir.path())?;
     reader.snapshot(&mut None, || {

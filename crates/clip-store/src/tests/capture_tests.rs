@@ -59,7 +59,7 @@ fn staged_text_upgrades_formats_and_later_recopy_replaces_stale_html() -> Result
     assert_eq!(refreshed.formats.len(), 1);
     db.gc()?;
     let stats = db.reader()?.stats()?;
-    assert_eq!((stats.references, stats.blobs, stats.clips), (2, 2, 2));
+    assert_eq!((stats.references, stats.blobs, stats.clips), (0, 0, 2));
     db.edit_text(id, "replacement", false)?;
     assert_ne!(db.capture(&plain)?, id);
     assert_eq!(db.load(id)?.preview_text, "replacement");
@@ -332,7 +332,7 @@ fn ten_thousand_imports_keep_fts_like_and_resume_identity() -> Result<()> {
 fn unversioned_imports_migrate_once_with_source_identity_and_blob_references() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let item = ClipItem::text("old format");
+    let item = cas_text("old format");
     store.insert_batch(std::slice::from_ref(&item))?;
     loose_fixture(&store)?;
     store.db.execute_batch(
@@ -438,7 +438,7 @@ fn damaged_inline_payload_is_never_replayed_or_archived() -> Result<()> {
     let batch = store.import_batch("sample")?;
     batch.item(import_row(1), ClipItem::text("first"))?;
     batch.commit()?;
-    let other = store.insert_batch(&[ClipItem::text("second")])?[0];
+    let other = store.insert_batch(&[cas_text("second")])?[0];
     store.db.execute("UPDATE clip_formats SET clip_id=1", [])?;
     assert!(matches!(store.formats(1), Err(StoreError::InvalidBlob)));
     assert!(matches!(
@@ -506,7 +506,7 @@ fn export_rejects_inconsistent_payload_accounting_before_emitting_a_clip() -> Re
     let mut store = Store::open(dir.path())?;
     let item = ClipItem::text("accounted");
     let bytes = item.formats[0].data.len() as u64;
-    store.insert_batch(std::slice::from_ref(&item))?;
+    store.insert_batch(&[cas_text("accounted")])?;
     let batch = store.import_batch("sample")?;
     batch.item(import_row(1), item)?;
     batch.commit()?;
@@ -540,7 +540,7 @@ fn export_rejects_inconsistent_payload_accounting_before_emitting_a_clip() -> Re
 fn replay_is_bound_to_the_displayed_order_and_profile_not_just_content_hash() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;
-    let ids = db.insert_batch(&["alpha", "beta"].map(ClipItem::text))?;
+    let ids = db.insert_batch(&["alpha", "beta"].map(cas_text))?;
     let search = db.reader()?;
     let loader = db.reader()?;
     let query = Query::parse("").unwrap();
@@ -624,7 +624,7 @@ fn revoked_capture_rolls_back_when_policy_changes_during_publication() -> Result
 fn revoking_a_supplement_discards_only_new_files_without_gc() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;
-    let mut item = ClipItem::text("kept");
+    let mut item = cas_text("kept");
     let id = db.capture(&item)?;
     let original = item.formats.clone();
     item.formats.push(ClipFormat {
@@ -654,7 +654,7 @@ fn revoking_a_supplement_discards_only_new_files_without_gc() -> Result<()> {
 fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;
-    let mut item = ClipItem::text("shared");
+    let mut item = cas_text("shared");
     let bytes = item.formats[0].data.clone();
     let id = db.insert_batch(std::slice::from_ref(&item))?[0];
     let root = dir.path().join("blobs");

@@ -1,6 +1,5 @@
 use super::*;
-use crate::{Store, vault::Vault};
-use clip_core::model::ClipItem;
+use crate::{Store, tests::cas_text, vault::Vault};
 use std::time::Duration;
 use tempfile::tempdir;
 
@@ -67,7 +66,7 @@ fn snapshots_include_live_wal_shared_blobs_and_only_encrypted_vault() -> Result<
     db.db
         .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")?;
     let main = fs::read(dir.join(HISTORY))?;
-    let ids = db.insert_batch(&[ClipItem::text("多份引用"), ClipItem::text("多份引用")])?;
+    let ids = db.insert_batch(&[cas_text("多份引用"), cas_text("多份引用")])?;
     let config = "theme = 'dark'\npreview = true\n";
     fs::write(dir.join(CONFIG), config)?;
     let ttl = Duration::from_secs(100);
@@ -88,7 +87,7 @@ fn snapshots_include_live_wal_shared_blobs_and_only_encrypted_vault() -> Result<
             .windows(secret.len())
             .any(|w| w == secret)
     );
-    db.insert_batch(&[ClipItem::text("not in snapshot")])?;
+    db.insert_batch(&[cas_text("not in snapshot")])?;
     let dest = root.path().join("restored");
     fs::create_dir(&dest)?;
     assert_eq!(restore(&archive, &dest)?, summary);
@@ -112,9 +111,9 @@ fn backup_skips_deleted_payloads_without_collecting_the_live_store() -> Result<(
     let tmp = tempdir()?;
     let dir = tmp.path().join("live");
     let mut db = Store::open(&dir)?;
-    let removed = ClipItem::text("deleted before export");
+    let removed = cas_text("deleted before export");
     let hash = blake3::hash(&removed.formats[0].data);
-    let ids = db.insert_batch(&[ClipItem::text("shared"), removed, ClipItem::text("shared")])?;
+    let ids = db.insert_batch(&[cas_text("shared"), removed, cas_text("shared")])?;
     crate::tests::loose_fixture(&db)?;
     db.delete(ids[0])?;
     db.delete(ids[1])?;
@@ -137,7 +136,7 @@ fn missing_history_and_corrupt_cas_never_create_or_publish() -> Result<()> {
     assert!(inspect(&dir).is_err());
     assert!(!dir.exists());
     let mut db = Store::open(&dir)?;
-    let item = ClipItem::text("example");
+    let item = cas_text("example");
     let hash = blake3::hash(&item.formats[0].data);
     db.insert_batch(&[item])?;
     let archive = root.path().join("backup.tar");
@@ -242,7 +241,7 @@ fn backup_snapshot_pins_cas_against_another_process_until_archive_finishes() -> 
     let dir = tempdir()?;
     let live = dir.path().join("live");
     let mut store = Store::open(&live)?;
-    store.insert_batch(&[ClipItem::text("still in archive"), ClipItem::text("latest")])?;
+    store.insert_batch(&[cas_text("still in archive"), cas_text("latest")])?;
     let destination = tempdir()?;
     let lease = snapshot(&live, destination.path())?;
     let output = std::process::Command::new(std::env::current_exe()?)

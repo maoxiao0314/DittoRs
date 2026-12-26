@@ -17,6 +17,7 @@ impl crate::Reader {
 
 impl Store {
     pub fn release_memory(&self) -> Result<()> {
+        self.cjk_cache.borrow_mut().take();
         // Never wait for a live reader during idle maintenance. A busy WAL can retry next time.
         let timeout: u32 = self.db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
         self.db.busy_timeout(std::time::Duration::ZERO)?;
@@ -95,29 +96,65 @@ impl Store {
         };
         let mut item = ClipItem::text(text);
         item.group_id = group;
-        let pending = stage_formats(&root, &item)?;
         let mut packs = crate::pack::Writer::default();
-        let saved = if as_new {
-            insert(&tx, &root, &item, pending, &self.privacy, &mut packs)?
+        let flags = crate::clip_flags(clip_core::model::FormatKind::Text, &item.preview_text);
+        let saved = if let Some((digest, bytes)) = crate::inline_candidate(&item) {
+            if as_new {
+                crate::insert_row(
+                    &tx,
+                    &item,
+                    rusqlite::types::ValueRef::Blob(digest.as_bytes()),
+                    bytes,
+                    self.privacy
+                        .detect(&item.preview_text)
+                        .map(|_| String::new()),
+                )?
+            } else {
+                tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
+                tx.execute(
+                    "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
+                   ocr_text='',file_paths='',image_width=NULL,image_height=NULL,thumbnail_hash=NULL,
+                   flags=?5 | (4 - (flags & 4))
+                   WHERE id=?6",
+                    params![
+                        digest.as_bytes(),
+                        item.preview_text,
+                        self.privacy
+                            .detect(&item.preview_text)
+                            .map(|_| String::new()),
+                        bytes as i64,
+                        flags,
+                        id
+                    ],
+                )?;
+                id
+            }
         } else {
-            tx.execute(
-                "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
-               ocr_text='',file_paths='',image_width=NULL,image_height=NULL,thumbnail_hash=NULL
-               WHERE id=?",
-                params![
-                    blob::content_hash(&pending).to_hex().as_str(),
-                    item.preview_text,
-                    super::index_text(&item,&self.privacy),
-                    pending.iter().map(|f| f.raw_size as i64).sum::<i64>(),
-                    id
-                ],
-            )?;
-            tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
-            publish_formats(&tx, &root, id, pending, &mut packs)?;
-            id
+            let pending = stage_formats(&root, &item)?;
+            if as_new {
+                insert(&tx, &root, &item, pending, &self.privacy, &mut packs)?
+            } else {
+                tx.execute(
+                    "UPDATE clips SET primary_kind='text',content_hash=?,preview_text=?,index_text=?,total_bytes=?,
+                   ocr_text='',file_paths='',image_width=NULL,image_height=NULL,thumbnail_hash=NULL,
+                   flags=?5 | (4 - (flags & 4))
+                   WHERE id=?6",
+                    params![
+                        blob::content_hash(&pending).to_hex().as_str(),
+                        item.preview_text,
+                        super::index_text(&item, &self.privacy),
+                        pending.iter().map(|f| f.raw_size as i64).sum::<i64>(),
+                        flags,
+                        id
+                    ],
+                )?;
+                tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
+                publish_formats(&tx, &root, id, pending, &mut packs)?;
+                id
+            }
         };
         packs.sync()?;
-        crate::cjk_index::commit(tx, &self.dir)?;
+        crate::cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)?;
         Ok(saved)
     }
 
@@ -157,7 +194,7 @@ impl Store {
                 [max_items],
             )?;
         }
-        crate::cjk_index::commit(tx, &self.dir)?;
+        crate::cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)?;
         // Commit reference changes before unlinking. Rolling back a failed sweep must
         // never resurrect clips whose files have already been removed.
         self.collect(false)?;

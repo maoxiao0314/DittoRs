@@ -22,15 +22,10 @@ fn label(key: &Token, code: u64) -> blake3::Hash {
     blake3::keyed_hash(key, &code.to_le_bytes())
 }
 
-fn matching(
-    db: &Connection,
-    key: &Token,
-    code: u64,
-    mut hit: impl FnMut(u32) -> bool,
-) -> Result<bool> {
+fn matching_query(db: &Connection, expr: &str, mut hit: impl FnMut(u32) -> bool) -> Result<bool> {
     let mut stmt =
         db.prepare_cached("SELECT rowid FROM short_disk WHERE short_disk MATCH ? ORDER BY rowid")?;
-    let mut rows = stmt.query([label(key, code).to_hex().as_str()])?;
+    let mut rows = stmt.query([expr])?;
     let mut last = 0;
     while let Some(row) = rows.next()? {
         let id = row.get::<_, i64>(0)? >> SHIFT;
@@ -47,24 +42,49 @@ fn matching(
 
 pub(super) fn count(db: &Connection, key: &Token, code: u64, end: usize) -> Result<Option<usize>> {
     let mut count = 0;
-    let complete = matching(db, key, code, |_| {
+    let complete = matching_query(db, label(key, code).to_hex().as_str(), |_| {
         count += 1;
         count < end
     })?;
     Ok((complete || count >= end).then_some(count))
 }
 
-// Any complete posting is a superset of the final intersection. SQL still
-// verifies every predicate, its field restrictions, and the display order.
+// Intersect multi-term queries via FTS5 implicit AND before falling back to
+// single-term superset probes (for segmented clips whose terms span segments).
 pub(super) fn candidates(
     db: &Connection,
     key: &Token,
     codes: impl Iterator<Item = u64>,
 ) -> Result<Option<Vec<u32>>> {
+    let codes: Vec<u64> = codes.collect();
+    if codes.is_empty() {
+        return Ok(None);
+    }
     let mut ids = Vec::new();
+    // Each segment holds up to 8192 unique grams; only unsegmented clips can be
+    // intersected in one FTS5 MATCH without missing cross-segment matches.
+    let multi_segment: bool = db
+        .prepare_cached("SELECT 1 FROM short_sizes WHERE entries > ? LIMIT 1")?
+        .exists([SEGMENT as i64])?;
+    if codes.len() > 1 && !multi_segment {
+        let mut expr = String::with_capacity(codes.len() * 65);
+        for (i, &code) in codes.iter().enumerate() {
+            if i > 0 {
+                expr.push(' ');
+            }
+            expr.push_str(label(key, code).to_hex().as_str());
+        }
+        if matching_query(db, &expr, |id| {
+            ids.push(id);
+            ids.len() <= MAX_IDS
+        })? {
+            return Ok(Some(ids));
+        }
+        return Ok(None);
+    }
     for code in codes {
         ids.clear();
-        if matching(db, key, code, |id| {
+        if matching_query(db, label(key, code).to_hex().as_str(), |id| {
             ids.push(id);
             ids.len() <= MAX_IDS
         })? {

@@ -3,7 +3,7 @@ mod prepare;
 pub use prepare::{ImportPreparation, ImportStager};
 use std::path::{Path, PathBuf};
 
-use clip_core::model::{ClipFormat, ClipItem, FormatKind, GroupNode};
+use clip_core::model::{ClipItem, FormatKind, GroupNode};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::blob::StagedFormat;
@@ -27,6 +27,7 @@ pub struct SourceRow {
 
 pub struct ImportBatch<'a> {
     tx: Transaction<'a>,
+    cjk_cache: &'a std::cell::RefCell<Option<crate::cjk_index::Cached>>,
     packs: std::cell::RefCell<crate::pack::Writer>,
     root: PathBuf,
     source: i64,
@@ -85,6 +86,7 @@ impl Store {
             max_id: std::cell::Cell::new(max_id),
             packs: Default::default(),
             tx,
+            cjk_cache: &self.cjk_cache,
             root: self.dir.join("blobs"),
             source,
             prev_token,
@@ -256,7 +258,7 @@ impl ImportBatch<'_> {
         }
         self.packs.into_inner().sync()?;
         let dir = self.root.parent().ok_or(StoreError::InvalidBlob)?;
-        crate::cjk_index::commit(self.tx, dir)
+        crate::cjk_index::commit_cached(self.tx, dir, self.cjk_cache)
     }
 }
 
@@ -268,30 +270,6 @@ pub struct PreparedClip {
     bytes: usize,
 }
 
-fn is_canonical_unicode(format: &ClipFormat, text: &str) -> bool {
-    format.name == "CF_UNICODETEXT"
-        && format.win_format_id == Some(13)
-        && format.priority == 0
-        && format.data.len().is_multiple_of(2)
-        && {
-            let mut expected = text.encode_utf16().chain([0]);
-            let mut actual = format
-                .data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .copied()
-                .map(u16::from_le_bytes);
-            loop {
-                match (expected.next(), actual.next()) {
-                    (Some(a), Some(b)) if a == b => {}
-                    (None, None) => break true,
-                    _ => break false,
-                }
-            }
-        }
-}
-
 impl PreparedClip {
     fn new(root: &Path, mut item: ClipItem, mut formats: Vec<StagedFormat>) -> Result<Self> {
         // Preserve non-canonical text and any additional representations in CAS.
@@ -299,7 +277,7 @@ impl PreparedClip {
             && item.primary_kind == FormatKind::Text
             && let [f] = item.formats.as_slice()
             && crate::can_inline(&item.preview_text, f.data.len() as i64)
-            && is_canonical_unicode(f, &item.preview_text)
+            && crate::is_canonical_unicode(f, &item.preview_text)
         {
             let bytes = f.data.len();
             let digest = crate::unicode_digest(f);
@@ -375,6 +353,7 @@ pub fn visit_history(
         generation: 0,
         db: crate::backup::read_only(&dir.join("history.db"))?,
         dir: dir.to_owned(),
+        cjk_cache: Default::default(),
     };
     crate::backup::check_payloads(&store.db)?;
     let mut groups = store.db.prepare(

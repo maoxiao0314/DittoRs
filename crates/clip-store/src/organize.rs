@@ -60,15 +60,17 @@ impl Store {
         }
         let mut map = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(256) {
-            let placeholders = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
+            let (bucket, placeholders) = crate::in_placeholders(chunk.len());
             let sql = format!(
                 "SELECT id, substr(preview_text,1,120), substr(file_paths,1,120), primary_kind
                  FROM clips WHERE id IN ({placeholders})"
             );
-            let mut stmt = self.db.prepare(&sql)?;
-            let mut rows = stmt.query(params_from_iter(chunk))?;
+            let mut stmt = self.db.prepare_cached(&sql)?;
+            let padded = chunk
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(chunk[0], bucket - chunk.len()));
+            let mut rows = stmt.query(params_from_iter(padded))?;
             while let Some(row) = rows.next()? {
                 let id: i64 = row.get(0)?;
                 let preview: String = row.get(1)?;
@@ -242,7 +244,7 @@ impl Store {
         if rows == 0 {
             return Err(StoreError::Edit(i18n::alias_taken()));
         }
-        crate::cjk_index::commit(tx, &self.dir)
+        crate::cjk_index::commit_cached(tx, &self.dir, &self.cjk_cache)
     }
 
     pub fn set_hotkey(&self, id: i64, value: Option<&str>) -> Result<()> {

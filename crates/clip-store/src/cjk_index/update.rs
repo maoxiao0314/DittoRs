@@ -22,6 +22,23 @@ impl Posting {
             }
             return Some(used);
         }
+        if additions.count == 0 && changed.len() <= 16 {
+            let mut present = false;
+            let mut removed = changed.iter().copied().peekable();
+            for old in self.ids() {
+                while removed.next_if(|&id| id < old).is_some() {}
+                if removed.peek() == Some(&old) {
+                    present = true;
+                    break;
+                }
+                if removed.peek().is_none() {
+                    break;
+                }
+            }
+            if !present {
+                return Some(0);
+            }
+        }
         let mut updated = Self::default();
         let mut extra = additions.ids().peekable();
         let mut removed = changed.iter().copied().peekable();
@@ -94,6 +111,8 @@ fn patch(db: &Connection, profile: &Token, mut previous: Index) -> Result<Option
     Ok(Some(previous))
 }
 
+pub(crate) struct Cached(Snapshot, Index);
+
 pub(crate) struct Publication(Snapshot, Index);
 
 impl Publication {
@@ -101,9 +120,34 @@ impl Publication {
         // Permission failures must never report a committed capture as failed.
         let _ = save(dir, &self.0, &self.1);
     }
+
+    pub(crate) fn publish_cached(self, dir: &Path, cache: &std::cell::RefCell<Option<Cached>>) {
+        let saved = save(dir, &self.0, &self.1).is_ok();
+        if saved {
+            *cache.borrow_mut() = Some(Cached(self.0, self.1));
+        } else {
+            *cache.borrow_mut() = None;
+        }
+    }
 }
 
 pub(crate) fn prepare(db: &Transaction<'_>, dir: &Path) -> Result<Option<Publication>> {
+    prepare_impl(db, dir, None)
+}
+
+pub(crate) fn prepare_cached(
+    db: &Transaction<'_>,
+    dir: &Path,
+    cache: &std::cell::RefCell<Option<Cached>>,
+) -> Result<Option<Publication>> {
+    prepare_impl(db, dir, Some(cache))
+}
+
+fn prepare_impl(
+    db: &Transaction<'_>,
+    dir: &Path,
+    cache: Option<&std::cell::RefCell<Option<Cached>>>,
+) -> Result<Option<Publication>> {
     let (snapshot, published, disabled) = snapshot(db)?;
     if published == Some(snapshot.revision) {
         return Ok(None);
@@ -120,22 +164,33 @@ pub(crate) fn prepare(db: &Transaction<'_>, dir: &Path) -> Result<Option<Publica
          FROM short_spill WHERE id=1", [], |r|r.get::<_,i64>(0)
     )? < (BUDGET/ENTRY) as i64);
     if retry {
-        if let Some(revision) = published
-            && let Some(old) = load(
-                &dir.join(IMAGE),
-                &Snapshot {
-                    revision,
-                    ..snapshot
-                },
-            )
-        {
-            index = patch(db, &snapshot.profile, old)?;
+        if let Some(revision) = published {
+            let expected = Snapshot {
+                revision,
+                ..snapshot
+            };
+            let cached_old = cache.and_then(|slot| {
+                let mut guard = slot.borrow_mut();
+                if guard.as_ref().is_some_and(|c| c.0 == expected) {
+                    guard.take().map(|c| c.1)
+                } else {
+                    *guard = None;
+                    None
+                }
+            });
+            let old = cached_old.or_else(|| load(&dir.join(IMAGE), &expected));
+            if let Some(old) = old {
+                index = patch(db, &snapshot.profile, old)?;
+            }
         }
         if index.is_none() {
             index = build(db, &snapshot.profile)?;
         }
     }
     if index.is_none() && (incremental || !disabled) {
+        if let Some(slot) = cache {
+            *slot.borrow_mut() = None;
+        }
         disk::update(db, snapshot, incremental)?;
     } else if index.is_some() && disk_revision.is_some() {
         disk::clear(db)?;
@@ -153,6 +208,19 @@ pub(crate) fn commit(tx: Transaction<'_>, dir: &Path) -> Result<()> {
     tx.commit()?;
     if let Some(image) = publication {
         image.publish(dir);
+    }
+    Ok(())
+}
+
+pub(crate) fn commit_cached(
+    tx: Transaction<'_>,
+    dir: &Path,
+    cache: &std::cell::RefCell<Option<Cached>>,
+) -> Result<()> {
+    let publication = prepare_cached(&tx, dir, cache)?;
+    tx.commit()?;
+    if let Some(image) = publication {
+        image.publish_cached(dir, cache);
     }
     Ok(())
 }

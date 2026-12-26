@@ -5,7 +5,7 @@ use image::{
     codecs::webp::{WebPDecoder, WebPEncoder},
 };
 
-pub(super) const MAX_DIB_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_DIB_BYTES: usize = 25 * 1024 * 1024;
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
