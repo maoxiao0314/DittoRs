@@ -27,7 +27,12 @@ pub(super) enum Pending {
     Group(SourceRow, GroupNode, i64),
     // Only the exchange formats and third-party sources require the ordinary-history
     // privacy filter. Ditto preserves original data and suppresses sensitive index text.
-    Clip(SourceRow, Box<ClipItem>, Vec<StagedFormat>, bool),
+    Ditto(SourceRow, Box<ClipItem>, Vec<StagedFormat>),
+    Exchange {
+        row: SourceRow,
+        item: Box<ClipItem>,
+        repair: bool,
+    },
 }
 
 impl Pending {
@@ -39,7 +44,7 @@ impl Pending {
                     + group.color.as_ref().map_or(0, String::len)
                     + group.hotkey.as_ref().map_or(0, String::len)
             }
-            Self::Clip(row, item, _, _) => {
+            Self::Ditto(row, item, _) | Self::Exchange { row, item, .. } => {
                 row.pending_bytes()
                     + intake::metadata(item).map(str::len).sum::<usize>()
                     + item.preview_text.len()
@@ -57,15 +62,26 @@ impl Pending {
     fn prepare(self, stage: ImportStager<'_>) -> Result<Record> {
         Ok(match self {
             Self::Group(row, group, created) => Record::Group(row, group, created),
-            Self::Clip(row, item, staged, filter) => {
-                let item = if filter {
-                    let Some(item) = intake::ordinary(item) else {
-                        return Ok(Record::Skipped);
-                    };
-                    item
-                } else {
-                    item
+            Self::Ditto(row, item, staged) => {
+                Record::Clip(row, Box::new(stage.clip(*item, staged)?))
+            }
+            Self::Exchange { row, item, repair } => {
+                let Some(mut item) = intake::ordinary(item) else {
+                    return Ok(Record::Skipped);
                 };
+                // Verify every original format before draining it. Repairs need
+                // the original CAS bytes even for text now eligible for inlining.
+                let mut staged = Vec::new();
+                if repair {
+                    for f in item.formats.drain(..) {
+                        staged.push(stage.stage(
+                            f.name,
+                            f.win_format_id,
+                            f.data.len(),
+                            f.data.as_slice(),
+                        )?);
+                    }
+                }
                 Record::Clip(row, Box::new(stage.clip(*item, staged)?))
             }
         })
@@ -110,7 +126,7 @@ impl Page {
             .records
             .iter()
             .filter_map(|record| match record {
-                Pending::Clip(row, _, _, true) => Some(row.id),
+                Pending::Exchange { row, .. } => Some(row.id),
                 Pending::Group(row, _, _) if !self.groups => Some(row.id),
                 _ => None,
             })
@@ -119,40 +135,19 @@ impl Page {
             return Ok(());
         }
         let (existing, missing) = prep.existing(&ids)?;
-        let stager = prep.stager();
-        let mut kept = Vec::with_capacity(self.records.len());
-        for record in std::mem::take(&mut self.records) {
-            match record {
-                Pending::Clip(row, mut item, mut staged, true) => {
-                    if existing.contains(&row.id) {
-                        clip_core::privacy::wipe(&mut item);
-                        self.existing += 1;
-                        continue;
-                    }
-                    // When repairing a legacy CAS canonical Unicode clip, stage formats
-                    // explicitly so PreparedClip::new does not take the inline fast path.
-                    if missing.contains(&row.id) && staged.is_empty() {
-                        for f in item.formats.drain(..) {
-                            staged.push(stager.stage(
-                                f.name,
-                                f.win_format_id,
-                                f.data.len(),
-                                f.data.as_slice(),
-                            )?);
-                        }
-                    }
-                    kept.push(Pending::Clip(row, item, staged, true));
+        self.records.retain_mut(|record| match record {
+            Pending::Exchange { row, item, repair } => {
+                if existing.contains(&row.id) {
+                    clip_core::privacy::wipe(item);
+                    self.existing += 1;
+                    return false;
                 }
-                Pending::Group(row, group, created) if !self.groups => {
-                    if existing.contains(&row.id) {
-                        continue;
-                    }
-                    kept.push(Pending::Group(row, group, created));
-                }
-                other => kept.push(other),
+                *repair = missing.contains(&row.id);
+                true
             }
-        }
-        self.records = kept;
+            Pending::Group(row, _, _) if !self.groups => !existing.contains(&row.id),
+            _ => true,
+        });
         Ok(())
     }
 

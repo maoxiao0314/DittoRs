@@ -388,3 +388,53 @@ fn jsonl_v2_unknown_fields_fail_with_schema_and_format_only_normalizes_kind() ->
     assert!(clip.created_at_ms > 0);
     Ok(())
 }
+
+#[test]
+fn jsonl_retry_checks_payloads_before_repairing_missing_history_assets() -> Test {
+    let temp = tempfile::tempdir()?;
+    let input = temp.path().join("example.jsonl");
+    let profile = temp.path().join("out");
+    let text = "demo".repeat(2000);
+    fs::write(&input, json!({"text":text}).to_string())?;
+    let load = || import(ImportKind::Jsonl, &input, &profile, None, |_| {});
+    assert_eq!(load()?.imported, 1);
+    let db = rusqlite::Connection::open(profile.join("history.db"))?;
+    assert_eq!(
+        db.execute("UPDATE blobs SET pack_offset=pack_offset+100000000", [])?,
+        1
+    );
+    drop(db);
+    let repaired = load()?;
+    assert_eq!((repaired.existing, repaired.skipped), (1, 0));
+    assert_eq!(
+        Store::open(&profile)?.formats(1)?[0].data,
+        ClipFormat::unicode(&text).data
+    );
+    Ok(())
+}
+
+#[test]
+fn ditto_jsonl_round_trip_preserves_repeated_names_and_epoch_timestamps() -> Test {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    let archive = dir.path().join("history.jsonl");
+    rusqlite::Connection::open(&source)?.execute_batch(
+        "CREATE TABLE Main(lID INTEGER PRIMARY KEY, mText TEXT);
+         CREATE TABLE Data(lParentID INTEGER, strClipBoardFormat TEXT, ooData BLOB);
+         INSERT INTO Main VALUES(1,'entry');
+         INSERT INTO Data VALUES(1,'CF_UNICODETEXT',X'41000000'),(1,'CF_UNICODETEXT',X'42000000');",
+    )?;
+    assert_eq!(
+        import(ImportKind::Ditto, &source, &first, None, |_| {})?.formats,
+        2
+    );
+    assert_eq!(export_jsonl(&first, &archive)?.formats, 2);
+    let report = import(ImportKind::Jsonl, &archive, &second, None, |_| {})?;
+    assert_eq!((report.imported, report.formats, report.skipped), (1, 2, 0));
+    let restored = Store::open(&second)?.load(1)?;
+    assert_eq!((restored.created_at_ms, restored.last_used_at_ms), (0, 0));
+    assert!(restored.formats == Store::open(&first)?.formats(1)?);
+    Ok(())
+}

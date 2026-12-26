@@ -203,16 +203,12 @@ impl Line {
         } else {
             let root = assets_root?;
             let mut remaining = MAX_ASSETS;
-            let mut seen_names = HashSet::with_capacity(self.formats.len());
             for f in self.formats {
                 let expected_id = formats::standard_id(&f.name);
                 if let Some(id) = f.win_format_id
                     && expected_id
                         .map_or(!(0xc000..=0xffff).contains(&id), |expected| id != expected)
                 {
-                    return None;
-                }
-                if !seen_names.insert(f.name.to_ascii_lowercase()) {
                     return None;
                 }
                 let hash = blake3::Hash::from_hex(&f.asset).ok()?;
@@ -232,7 +228,7 @@ impl Line {
                     return None;
                 }
                 let described_id = if explicit_item {
-                    expected_id
+                    None
                 } else {
                     formats::describe(&mut item, &f.name, &data)
                 };
@@ -248,14 +244,10 @@ impl Line {
             {
                 item.preview_text = truncate_preview(&text).to_owned();
             }
-            if item.created_at_ms == 0 {
+            if !explicit_item {
                 let now = jiff::Timestamp::now().as_millisecond();
                 item.created_at_ms = now;
-                if item.last_used_at_ms == 0 {
-                    item.last_used_at_ms = now;
-                }
-            } else if item.last_used_at_ms == 0 {
-                item.last_used_at_ms = item.created_at_ms;
+                item.last_used_at_ms = now;
             }
         }
         // Groups are referenced by ID. Clip IDs are informational and may be absent.

@@ -343,12 +343,7 @@ fn prepare_record(
     if staged.is_empty() && entry.item.formats.is_empty() {
         return Err(ImportError::InvalidPayload);
     }
-    Ok(Pending::Clip(
-        entry.source,
-        Box::new(entry.item),
-        staged,
-        false,
-    ))
+    Ok(Pending::Ditto(entry.source, Box::new(entry.item), staged))
 }
 
 impl Progress {

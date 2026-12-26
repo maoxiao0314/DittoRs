@@ -257,7 +257,7 @@ impl Source {
         if let Some(row) = self.pending_index.get() {
             let result = self.db.execute_batch(&format!(
                 "PRAGMA query_only=OFF;
-                 PRAGMA cache_size=-8192;
+                 PRAGMA temp.cache_size=-8192;
                  CREATE TEMP TABLE ditto_parents(
                      parent INTEGER,
                      rid INTEGER NOT NULL,
@@ -266,9 +266,7 @@ impl Source {
                  INSERT INTO temp.ditto_parents(parent, rid)
                      SELECT lParentID, {row} FROM main.Data WHERE lParentID IS NOT NULL;"
             ));
-            let _ = self
-                .db
-                .execute_batch("PRAGMA cache_size=-512; PRAGMA query_only=ON");
+            self.db.execute_batch("PRAGMA query_only=ON")?;
             result.map_err(ImportError::Lookup)?;
             self.pending_index.set(None);
         }
@@ -348,6 +346,10 @@ fn sticky(value: Option<f64>) -> Option<f64> {
 
 #[derive(Serialize)]
 struct EntryMeta<'a> {
+    #[serde(rename = "mText", skip_serializing_if = "Option::is_none")]
+    full_title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'a str>,
     #[serde(rename = "CRC", skip_serializing_if = "Option::is_none")]
     crc: Option<i64>,
     #[serde(
@@ -402,6 +404,11 @@ impl Entry {
         let quick = r.get::<_, Option<String>>(17)?;
         let note = r.get::<_, Option<String>>(19)?.unwrap_or_default();
         let metadata = serde_json::to_string(&EntryMeta {
+            // The list caps mText at PREVIEW_CHARS, and GroupNode has no note.
+            // Larger source fields are already streamed into separate assets.
+            full_title: (text.len() > PREVIEW_CHARS && text.chars().nth(PREVIEW_CHARS).is_some())
+                .then_some(text.as_str()),
+            note: (!note.is_empty()).then_some(note.as_str()),
             crc: r.get(13)?,
             global_move_to_group_short_cut: r.get(12)?,
             move_to_group_short_cut: r.get(11)?,

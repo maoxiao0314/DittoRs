@@ -202,36 +202,28 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 dir.display()
             )?;
             let health = storage_health(&dir);
-            let mut host_err = None;
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            {
-                let host_res = (|| -> Result<(), Box<dyn Error>> {
-                    let config = settings.load(&dir)?;
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    host::profile(&dir)?;
-                    host::doctor(config)
-                })();
-                if let Err(e) = host_res {
-                    host_err = Some(e);
-                }
-            }
+            let host = settings.load(&dir).and_then(|config| {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                host::profile(&dir)?;
+                host::doctor(config)
+            });
             #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-            if !Host::CAPABILITIES.clipboard_monitoring {
-                writeln!(
-                    io::stdout(),
-                    "host={} win32=unavailable run the MSVC executable on Windows",
-                    std::env::consts::OS
-                )?;
-            }
-            match (health, host_err) {
-                (Err(se), Some(he)) => {
-                    let _ = writeln!(io::stderr(), "storage_error={se}");
-                    return Err(he);
+            let host: Result<(), Box<dyn Error>> = {
+                if !Host::CAPABILITIES.clipboard_monitoring {
+                    writeln!(
+                        io::stdout(),
+                        "host={} clipboard=unavailable",
+                        std::env::consts::OS
+                    )?;
                 }
-                (Err(se), None) => return Err(se),
-                (Ok(()), Some(he)) => return Err(he),
-                (Ok(()), None) => {}
+                Ok(())
+            };
+            if let (Err(storage), Err(_)) = (&health, &host) {
+                let _ = writeln!(io::stderr(), "storage_error={storage}");
             }
+            host?;
+            health?;
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         Command::WatchStdout {

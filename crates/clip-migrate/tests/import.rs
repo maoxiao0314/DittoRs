@@ -635,3 +635,36 @@ fn oversized_record_commits_alone_and_retries_repair_missing_objects() -> Result
     assert_eq!(std::fs::read_dir(output.join("import-staging"))?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn compact_source_metadata_keeps_long_ditto_titles_and_group_notes() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    let db = fixture(&source)?;
+    let title = format!("{}tail", "文".repeat(clip_core::model::PREVIEW_CHARS));
+    db.execute_batch(
+        "ALTER TABLE Main ADD COLUMN mNote TEXT;
+         INSERT INTO Main(lID,mText,bIsGroup,mNote) VALUES(1,'group',1,'group note');
+         INSERT INTO Data VALUES(1,2,'CF_UNICODETEXT',X'41000000');",
+    )?;
+    db.execute(
+        "INSERT INTO Main(lID,mText,lParentID) VALUES (2,?,1)",
+        [&title],
+    )?;
+    drop(db);
+    let p = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((p.groups, p.imported), (1, 1));
+    let db = Connection::open(output.join("history.db"))?;
+    let metadata = |id: i64| -> Result<serde_json::Value, Box<dyn Error>> {
+        let json: String = db.query_row(
+            "SELECT metadata FROM import_map WHERE original_id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&json)?)
+    };
+    assert_eq!(metadata(1)?["note"], "group note");
+    assert_eq!(metadata(2)?["mText"], title);
+    Ok(())
+}

@@ -232,12 +232,11 @@ impl HistorySource for Input {
                 }
                 Record::Clip(id, mut item) => {
                     scanned += 1;
-                    Some(Pending::Clip(
-                        row(id, item.group_id.take()),
+                    Some(Pending::Exchange {
+                        row: row(id, item.group_id.take()),
                         item,
-                        vec![],
-                        true,
-                    ))
+                        repair: false,
+                    })
                 }
                 Record::Skipped => {
                     scanned += 1;
