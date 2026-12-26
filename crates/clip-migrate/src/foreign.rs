@@ -353,6 +353,34 @@ fn html_format(fragment: &[u8]) -> Vec<u8> {
     out
 }
 
+fn decode_file_uri_path(raw: &str) -> Result<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes.get(i + 1).copied().ok_or(InvalidPayload)?;
+            let lo = bytes.get(i + 2).copied().ok_or(InvalidPayload)?;
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                b'A'..=b'F' => Ok(b - b'A' + 10),
+                _ => Err(InvalidPayload),
+            };
+            let decoded = (hex(hi)? << 4) | hex(lo)?;
+            if decoded == 0 {
+                return Err(InvalidPayload);
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| InvalidPayload)
+}
+
 fn uri_list_files(raw: &str) -> Result<ClipItem> {
     let mut paths = Vec::new();
     for line in raw.lines() {
@@ -362,12 +390,22 @@ fn uri_list_files(raw: &str) -> Result<ClipItem> {
         }
         if line.starts_with("file:") {
             let parsed = url::Url::parse(line).map_err(|_| InvalidPayload)?;
-            let path = parsed.to_file_path().map_err(|_| InvalidPayload)?;
-            let text = path
-                .into_os_string()
-                .into_string()
-                .map_err(|_| InvalidPayload)?;
-            paths.push(text);
+            if let Ok(path) = parsed.to_file_path() {
+                let text = path
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| InvalidPayload)?;
+                paths.push(text);
+            } else if parsed.scheme() == "file"
+                && parsed
+                    .host_str()
+                    .is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost"))
+            {
+                // Cross-OS exports (e.g., POSIX `file:///tmp/...` imported on Windows).
+                paths.push(decode_file_uri_path(parsed.path())?);
+            } else {
+                return Err(InvalidPayload);
+            }
         } else {
             paths.push(line.to_owned());
         }
@@ -479,8 +517,9 @@ fn asset(root: &Path, folder: &str, digest: &str, ext: &str) -> Result<Vec<u8>> 
             return Err(InvalidPayload);
         }
     }
+    let canonical_root = root.canonicalize().map_err(|_| InvalidPayload)?;
     let path = path.canonicalize().map_err(|_| InvalidPayload)?;
-    if !path.starts_with(root) || !path.is_file() {
+    if !path.starts_with(&canonical_root) || !path.is_file() {
         return Err(InvalidPayload);
     }
     let meta = fs::symlink_metadata(&path).map_err(|_| InvalidPayload)?;

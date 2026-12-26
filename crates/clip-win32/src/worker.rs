@@ -293,7 +293,9 @@ impl Worker<'_> {
                     continue;
                 }
                 Work::Reload(next) => {
-                    self.gate.configure(&next);
+                    // `pump.rs` already updates `gate` synchronously before queuing `Work::Reload`;
+                    // only prune stale retries and update the worker's local policy snapshot here.
+                    engine.reads.pending(self.gate.generation());
                     config = *next;
                     continue;
                 }
