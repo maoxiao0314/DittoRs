@@ -20,7 +20,7 @@ use crate::ui::theme::SyntaxPalette;
 use async_channel::Sender;
 use clip_core::{
     model::ClipItem,
-    policy::detect_sensitive,
+    policy::PrivacyRules,
     privacy::{Secret, SensitivePolicy},
 };
 use clip_platform::PopupWindow as _;
@@ -100,7 +100,11 @@ fn next_request(
 }
 
 impl Media {
-    pub fn start(store: &Store, ui: Sender<Message>) -> Result<Self> {
+    pub fn start(
+        store: &Store,
+        ui: Sender<Message>,
+        privacy: crate::history::WriterPrivacy,
+    ) -> Result<Self> {
         let mut previews = WorkerReader::new(store);
         let images = WorkerReader::new(store);
         let log = MediaLog::new(store.directory().join("ocr.log"));
@@ -131,12 +135,15 @@ impl Media {
                                 continue;
                             }
                             let cached = cached.and_then(|weak| weak.upgrade()).as_deref().cloned();
+                            let rules = privacy.snapshot();
                             let result = {
                                 let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
                                 previews
                                     .get()
                                     .map_err(Into::into)
-                                    .and_then(|db| preview::build(db, id, original, &theme, cached))
+                                    .and_then(|db| {
+                                        preview::build(db, id, original, &theme, cached, &rules)
+                                    })
                                     .map(Box::new)
                             };
                             if active.strong_count() == 0 {
@@ -145,9 +152,10 @@ impl Media {
                             Message::Inspected(ticket, result)
                         }
                         Request::Thumbnail { id, ticket } => {
+                            let rules = privacy.snapshot();
                             let row = {
                                 let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
-                                row_log.row(previews.get(), id)
+                                row_log.row(previews.get(), id, &rules)
                             };
                             Message::Thumbnail(RowImage::Loaded(id, ticket, row))
                         }
@@ -303,8 +311,13 @@ impl MediaLog {
         self.record("ocr", reason);
     }
 
-    fn row(&mut self, db: clip_store::Result<&Reader>, id: i64) -> Option<Thumbnail> {
-        match db.and_then(|reader| row_image(reader, id)) {
+    fn row(
+        &mut self,
+        db: clip_store::Result<&Reader>,
+        id: i64,
+        rules: &PrivacyRules,
+    ) -> Option<Thumbnail> {
+        match db.and_then(|reader| row_image(reader, id, rules)) {
             Ok(entry) => entry,
             Err(_) => {
                 self.record("thumbnail", "cannot read source image");

@@ -1,4 +1,4 @@
-use super::{Message, Reader, Request, Sender, SyntaxPalette, detect_sensitive, preview};
+use super::{Message, PrivacyRules, Reader, Request, Sender, SyntaxPalette, preview};
 use clip_store::media::Details;
 use gpui_kit::{App, RenderImage, Window};
 use std::{
@@ -26,8 +26,8 @@ pub enum RowImage {
     Stopped,
 }
 
-fn sensitive(details: &Details) -> bool {
-    detect_sensitive(&details.text).is_some() || detect_sensitive(&details.ocr_text).is_some()
+fn sensitive(details: &Details, rules: &PrivacyRules) -> bool {
+    rules.detect(&details.text).is_some() || rules.detect(&details.ocr_text).is_some()
 }
 
 fn decode(
@@ -64,19 +64,24 @@ pub(crate) fn preview_image(
     details: &Details,
     original: bool,
     cached: Option<Thumbnail>,
+    rules: &PrivacyRules,
 ) -> clip_store::Result<Thumbnail> {
     decode(
         db,
         details,
         (!original).then_some(PREVIEW_EDGE),
         cached,
-        !original && !sensitive(details),
+        !original && !sensitive(details, rules),
     )
 }
 
-pub(super) fn row_image(db: &Reader, id: i64) -> clip_store::Result<Option<Thumbnail>> {
+pub(super) fn row_image(
+    db: &Reader,
+    id: i64,
+    rules: &PrivacyRules,
+) -> clip_store::Result<Option<Thumbnail>> {
     let details = db.details(id)?;
-    if sensitive(&details) {
+    if sensitive(&details, rules) {
         return Ok(None);
     }
     decode(db, &details, Some(ROW_EDGE), None, true).map(Some)
@@ -230,17 +235,27 @@ impl Thumbnails {
         id: i64,
         ticket: Weak<()>,
         entry: Option<Thumbnail>,
-        drop_image: impl FnMut(Arc<RenderImage>),
+        mut drop_image: impl FnMut(Arc<RenderImage>),
     ) -> bool {
         if ticket.strong_count() == 0 {
+            if let Some(thumb) = entry {
+                drop_image(thumb.image);
+            }
             return false;
         }
         self.pending.remove(&id);
+        if self.private.contains(&id) {
+            if let Some(thumb) = entry {
+                drop_image(thumb.image);
+            }
+            return false;
+        }
         if !entry
             .as_ref()
-            .is_some_and(|thumb| self.insert((id, ROW_EDGE), thumb.clone(), drop_image))
+            .is_some_and(|thumb| self.insert((id, ROW_EDGE), thumb.clone(), &mut drop_image))
+            && let Some(Some(old)) = self.transient.insert(id, entry)
         {
-            self.transient.insert(id, entry);
+            drop_image(old.image);
         }
         true
     }
@@ -276,7 +291,7 @@ impl Thumbnails {
         theme: Arc<SyntaxPalette>,
         ui: &Sender<Message>,
     ) -> bool {
-        let cached = if original {
+        let cached = if original || self.private.contains(&id) {
             None
         } else {
             self.touch((id, PREVIEW_EDGE)).map(Arc::downgrade)

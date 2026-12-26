@@ -18,6 +18,7 @@ mod wheel;
 mod window_test;
 
 use std::{
+    cell::RefCell,
     collections::{HashSet, VecDeque},
     sync::Arc,
 };
@@ -195,6 +196,7 @@ pub struct QuickPasteWindow {
     burst: Option<wheel::Burst>,
     paused: bool,
     error: Option<String>,
+    footer_widths: RefCell<chrome::FooterCache>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -275,6 +277,7 @@ impl QuickPasteWindow {
             burst: None,
             paused: false,
             error: None,
+            footer_widths: RefCell::default(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -561,8 +564,29 @@ impl QuickPasteWindow {
     }
 
     pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Cx) {
+        let private_id = match result {
+            crate::media::RowImage::Private(id) => Some(id),
+            _ => None,
+        };
         if self.thumbs.receive(result, cx) {
             self.regions.list(cx);
+        }
+        if let Some(id) = private_id {
+            if self.preview.as_ref().is_some_and(|p| p.id == id) {
+                if let Some(old) = self.preview.take()
+                    && let Some(image) = old.image
+                {
+                    self.thumbs.release(image, None, cx);
+                }
+                self.inspecting = None;
+                self.preview_ticket += 1;
+                self.regions.preview(cx);
+                cx.notify();
+            } else if self.inspecting.is_some_and(|(cur, _)| cur == id) {
+                self.inspecting = None;
+                self.preview_ticket += 1;
+                self.regions.preview(cx);
+            }
         }
     }
 

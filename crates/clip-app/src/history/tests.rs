@@ -21,6 +21,7 @@ fn shutdown_drains_staged_captures_and_latest_observes_the_barrier() -> Result<(
         ui,
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let (stage, preparer) = replay::stager(dir.path().to_owned(), jobs.clone())?;
@@ -331,7 +332,7 @@ fn restoring_invalid_shortcuts_does_not_echo_the_stored_value() -> Result<()> {
         bind: Box::new(|_, _| Ok(())),
         active: HashMap::new(),
     };
-    writer.restore(&db)?;
+    writer.restore(&db, true)?;
     assert!(matches!(messages.try_recv(), Ok(Message::Error(error))
         if !error.contains("private sample") && error.contains(&id.to_string())));
     Ok(())
@@ -349,6 +350,7 @@ fn range_cannot_silently_shift_to_unseen_captures() -> Result<()> {
         tx,
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let version = search.reset();
@@ -404,6 +406,7 @@ fn paged_results_ignore_superseded_searches_and_load_full_formats() -> Result<()
         tx.clone(),
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let stale = search.reset();
@@ -499,6 +502,7 @@ fn copyq_folder_reaches_the_history_writer_and_refreshes_search() -> Result<()> 
         tx,
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     assert!(
@@ -533,8 +537,14 @@ fn background_import_reports_groups_aliases_and_lossless_originals() -> Result<(
     let out = dir.path().join("history");
     let (tx, rx) = async_channel::unbounded();
     let (jobs, work) = async_channel::bounded(4);
-    let History { search, writer, .. } =
-        open(&out, tx, work, Default::default(), Box::new(|_, _| Ok(())))?;
+    let History { search, writer, .. } = open(
+        &out,
+        tx,
+        work,
+        Default::default(),
+        true,
+        Box::new(|_, _| Ok(())),
+    )?;
     assert!(
         jobs.send_blocking(Job::Import(ImportKind::Ditto, source.clone()))
             .is_ok()
@@ -635,6 +645,7 @@ fn reloaded_rules_protect_both_sides_of_an_open_editor() -> Result<()> {
         ui,
         work,
         privacy.clone(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let save = |value: &str| -> Result<_> {

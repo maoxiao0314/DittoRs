@@ -9,6 +9,43 @@ use clip_core::{
 use clip_platform::Shortcut;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::{prelude::FluentBuilder as _, *};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct FooterCache {
+    scale_bits: u32,
+    widths: HashMap<(bool, String), Pixels>,
+}
+
+impl FooterCache {
+    fn measure(&mut self, text: &str, mono: bool, window: &Window) -> Pixels {
+        let scale_bits = window.scale_factor().to_bits();
+        if self.scale_bits != scale_bits {
+            self.scale_bits = scale_bits;
+            self.widths.clear();
+        }
+        let key = (mono, text.to_owned());
+        if let Some(&width) = self.widths.get(&key) {
+            return width;
+        }
+        let font = if mono { design::mono() } else { design::ui() };
+        let run = TextRun {
+            len: text.len(),
+            font,
+            ..Default::default()
+        };
+        let width = window
+            .text_system()
+            .shape_line(SharedString::from(text.to_owned()), px(11.), &[run], None)
+            .width
+            .ceil();
+        if self.widths.len() >= 128 {
+            self.widths.clear();
+        }
+        self.widths.insert(key, width);
+        width
+    }
+}
 
 enum HintKey {
     Fixed(&'static str),
@@ -431,22 +468,37 @@ impl QuickPasteWindow {
             tr::lower_bound(self.selected + 1, self.total)
         };
         let hints = self.hints();
-        let measure = |text: SharedString, font| {
-            let run = TextRun {
-                len: text.len(),
-                font,
-                ..Default::default()
-            };
-            window
-                .text_system()
-                .shape_line(text, px(11.), &[run], None)
-                .width
-                .ceil()
-        };
+        let mut cache = self.footer_widths.borrow_mut();
         let status: SharedString = status.into();
         // Outer padding, border, status dot and gap. Each hint reserves its own leading gap.
         let mut available =
-            window.viewport_size().width - px(60.) - measure(status.clone(), design::mono());
+            window.viewport_size().width - px(60.) - cache.measure(status.as_ref(), true, window);
+        let visible_hints: Vec<(SharedString, &'static str)> = hints
+            .iter()
+            .filter_map(|(key, label)| {
+                let key: SharedString = match key {
+                    HintKey::Fixed(s) => (*s).into(),
+                    HintKey::Binding(action)
+                        if !crate::capabilities().supports_shortcut(*action) =>
+                    {
+                        return None;
+                    }
+                    HintKey::Binding(action) => self.key_label(*action).into(),
+                };
+                Some((key, label()))
+            })
+            .filter(|(key, label)| {
+                let width = px(12. + GRID * 3. + 2.)
+                    + cache.measure(key.as_ref(), true, window)
+                    + cache.measure(label, false, window);
+                if width > available {
+                    return false;
+                }
+                available -= width;
+                true
+            })
+            .collect();
+        drop(cache);
         h_flex()
             .flex_none()
             .h(px(FOOTER))
@@ -479,47 +531,21 @@ impl QuickPasteWindow {
                             .child(status),
                     ),
             )
-            .children(
-                hints
-                    .iter()
-                    .filter_map(|(key, label)| {
-                        let key: SharedString = match key {
-                            HintKey::Fixed(s) => (*s).into(),
-                            HintKey::Binding(action)
-                                if !crate::capabilities().supports_shortcut(*action) =>
-                            {
-                                return None;
-                            }
-                            HintKey::Binding(action) => self.key_label(*action).into(),
-                        };
-                        Some((key, label()))
-                    })
-                    .filter(|(key, label)| {
-                        let width = px(12. + GRID * 3. + 2.)
-                            + measure(key.clone(), design::mono())
-                            + measure((*label).into(), design::ui());
-                        if width > available {
-                            return false;
-                        }
-                        available -= width;
-                        true
-                    })
-                    .map(|(key, label)| {
-                        h_flex()
-                            .flex_none()
-                            .gap(px(GRID))
-                            .child(
-                                div()
-                                    .bg(t.foreground.opacity(0.065))
-                                    .px(px(GRID))
-                                    .rounded(px(4.))
-                                    .text_color(t.foreground)
-                                    .font(design::mono())
-                                    .child(key),
-                            )
-                            .child(label)
-                    }),
-            )
+            .children(visible_hints.into_iter().map(|(key, label)| {
+                h_flex()
+                    .flex_none()
+                    .gap(px(GRID))
+                    .child(
+                        div()
+                            .bg(t.foreground.opacity(0.065))
+                            .px(px(GRID))
+                            .rounded(px(4.))
+                            .text_color(t.foreground)
+                            .font(design::mono())
+                            .child(key),
+                    )
+                    .child(label)
+            }))
     }
 
     pub(super) fn import_progress(&self, cx: &Cx) -> Option<AnyElement> {

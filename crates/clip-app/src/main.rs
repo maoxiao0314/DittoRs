@@ -504,6 +504,7 @@ fn start_backend(paths: Paths, instance: Instance, settings: config::Settings) -
         ui.clone(),
         work,
         privacy.clone(),
+        true,
         Box::new(move |id, key| controls.bind(id, key)),
     )?;
     startup::mark("history");

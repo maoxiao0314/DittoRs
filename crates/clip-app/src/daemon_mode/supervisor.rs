@@ -18,7 +18,7 @@ use crate::{
 
 const HELLO: &[u8; 8] = b"DTRUI001";
 
-pub(crate) fn spawn(paths: &Paths) -> io::Result<(Child, Link)> {
+pub(crate) fn spawn(paths: &Paths) -> io::Result<(Child, super::transport::Streams)> {
     // Synchronous Windows pipe handles serialize reads and writes. Give each
     // direction an independent handle, also on Unix for identical EOF semantics.
     let down = Endpoint::bind()?;
@@ -30,10 +30,11 @@ pub(crate) fn spawn(paths: &Paths) -> io::Result<(Child, Link)> {
         .arg(std::process::id().to_string())
         .arg(&paths.root)
         .arg(&paths.current)
-        .arg(if paths.explicit.is_some() {
-            "explicit"
-        } else {
-            "default"
+        .arg(match (paths.explicit.is_some(), paths.daemon) {
+            (true, true) => "explicit:daemon",
+            (true, false) => "explicit:normal",
+            (false, true) => "default:daemon",
+            (false, false) => "default:normal",
         })
         // Child owns the only writer until the worker exits. Its stdin is
         // a private lifetime signal, independent of the two data channels.
@@ -44,7 +45,7 @@ pub(crate) fn spawn(paths: &Paths) -> io::Result<(Child, Link)> {
         let mut writer = accept(&down, &mut child)?;
         let reader = accept(&up, &mut child)?;
         writer.write_all(HELLO)?;
-        Link::open(reader, writer, false)
+        Ok(super::transport::Streams { reader, writer })
     };
     match connect() {
         Ok(link) => Ok((child, link)),
@@ -68,9 +69,11 @@ pub(crate) fn connect() -> io::Result<(Paths, Link)> {
         .ok_or_else(invalid)?;
     let root = PathBuf::from(args.next().ok_or_else(invalid)?);
     let current = PathBuf::from(args.next().ok_or_else(invalid)?);
-    let explicit = match args.next().as_deref().and_then(|s| s.to_str()) {
-        Some("explicit") => Some(root.clone()),
-        Some("default") => None,
+    let (explicit, daemon) = match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some("explicit:daemon") | Some("explicit") => (Some(root.clone()), true),
+        Some("explicit:normal") => (Some(root.clone()), false),
+        Some("default:daemon") | Some("default") => (None, true),
+        Some("default:normal") => (None, false),
         _ => return Err(invalid()),
     };
     if args.next().is_some() || down == up || !root.is_absolute() {
@@ -96,7 +99,7 @@ pub(crate) fn connect() -> io::Result<(Paths, Link)> {
         root,
         current,
         explicit,
-        daemon: true,
+        daemon,
         owner_pid: pid,
         #[cfg(unix)]
         show: None,

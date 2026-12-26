@@ -81,28 +81,44 @@ fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> 
     let ids = db.insert_batch(&[clip(800, 20, 10)?, clip(32, 32, 11)?, clip(800, 20, 12)?])?;
     let reader = db.reader()?;
     let theme = SyntaxPalette::default_dark();
-    let large = preview::build(&reader, ids[0], false, &theme, None)?;
+    let rules = PrivacyRules::default();
+    let large = preview::build(&reader, ids[0], false, &theme, None, &rules)?;
     let cached = large
         .thumbnail
         .ok_or_else(|| std::io::Error::other("missing scaled preview"))?;
-    let different = preview::build(&reader, ids[2], false, &theme, Some(cached.clone()))?;
+    let different = preview::build(&reader, ids[2], false, &theme, Some(cached.clone()), &rules)?;
     assert_ne!(different.image.as_ref(), Some(&cached.image));
     assert!(
-        preview::build(&reader, ids[0], true, &theme, Some(cached.clone()))?
+        preview::build(&reader, ids[0], true, &theme, Some(cached.clone()), &rules)?
             .thumbnail
             .is_none()
     );
     assert!(
-        preview::build(&reader, ids[1], false, &theme, None)?
+        preview::build(&reader, ids[1], false, &theme, None, &rules)?
             .thumbnail
             .is_none()
     );
     let mut private = clip(800, 20, 10)?;
     private.ocr_text = "password=synthetic;".into();
     let private_id = db.insert_batch(&[private])?[0];
-    let sensitive = preview::build(&reader, private_id, false, &theme, Some(cached))?;
+    let sensitive = preview::build(&reader, private_id, false, &theme, Some(cached), &rules)?;
     assert!(sensitive.thumbnail.is_none());
-    assert!(row_image(&reader, private_id)?.is_none());
+    assert!(row_image(&reader, private_id, &rules)?.is_none());
+    // Custom keyword rules also prevent caching and row thumbnail decoding.
+    let custom = PrivacyRules::compile(clip_core::policy::PrivacySettings {
+        keywords: vec!["top-secret-badge".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut custom_private = clip(800, 20, 14)?;
+    custom_private.ocr_text = "employee top-secret-badge 99".into();
+    let custom_id = db.insert_batch(&[custom_private])?[0];
+    assert!(
+        preview::build(&reader, custom_id, false, &theme, None, &custom)?
+            .thumbnail
+            .is_none()
+    );
+    assert!(row_image(&reader, custom_id, &custom)?.is_none());
     Ok(())
 }
 
@@ -116,10 +132,11 @@ fn alternating_preview_reuses_scaled_pixels() -> Result<()> {
     let mut cache = Thumbnails::default();
     let start = Instant::now();
     let mut decoded = 0;
+    let rules = PrivacyRules::default();
     for id in ids.into_iter().cycle().take(12) {
         let key = (id, PREVIEW_EDGE);
         let previous = cache.touch(key).map(|thumb| thumb.as_ref().clone());
-        let image = preview::build(&reader, id, false, &theme, previous.clone())?;
+        let image = preview::build(&reader, id, false, &theme, previous.clone(), &rules)?;
         let entry = image
             .thumbnail
             .ok_or_else(|| std::io::Error::other("expected scaled image"))?;
@@ -188,17 +205,18 @@ fn invalid_image_is_diagnosed_once_without_logging_private_content() -> Result<(
     let reader = db.reader()?;
     let path = dir.path().join("thumbnail.log");
     let mut log = MediaLog::new(path.clone());
-    assert!(row_image(&reader, ids[0]).is_err());
-    assert!(row_image(&reader, ids[1])?.is_none());
-    assert!(log.row(Ok(&reader), ids[1]).is_none());
+    let rules = PrivacyRules::default();
+    assert!(row_image(&reader, ids[0], &rules).is_err());
+    assert!(row_image(&reader, ids[1], &rules)?.is_none());
+    assert!(log.row(Ok(&reader), ids[1], &rules).is_none());
     assert!(!path.exists());
     assert!(
-        log.row(Err(clip_store::StoreError::HistoryChanged), ids[2])
+        log.row(Err(clip_store::StoreError::HistoryChanged), ids[2], &rules)
             .is_none()
     );
-    assert!(log.row(Ok(&reader), ids[2]).is_some());
+    assert!(log.row(Ok(&reader), ids[2], &rules).is_some());
     for _ in 0..4 {
-        assert!(log.row(Ok(&reader), ids[0]).is_none());
+        assert!(log.row(Ok(&reader), ids[0], &rules).is_none());
     }
     let text = std::fs::read_to_string(path)?;
     assert_eq!(text.lines().count(), 1);

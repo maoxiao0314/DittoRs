@@ -52,14 +52,20 @@ fn flush_paste(tx: &Tx, pending: &mut Option<Frame>) -> Result<()> {
     Ok(())
 }
 
+enum OwnerEvent {
+    Message(Message),
+    Frame(u64, Frame),
+    WorkerClosed(u64),
+}
+
 struct Worker {
+    id: u64,
     starting: Option<Instant>,
     pending: Option<Event>,
     paste_result: Option<Frame>,
     bindings: BTreeSet<i64>,
     process: Child,
     peer: Peer,
-    incoming: mpsc::Receiver<Frame>,
     targets: VecDeque<(u64, Target)>,
     serial: u64,
     private: private::Parent,
@@ -77,16 +83,31 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    fn start(backend: &Backend, paused: bool) -> Result<Self> {
-        let (process, Link { tx, rx }) = supervisor::spawn(&backend.paths)?;
+    fn start(
+        id: u64,
+        backend: &Backend,
+        paused: bool,
+        events: mpsc::Sender<OwnerEvent>,
+    ) -> Result<Self> {
+        let (process, super::transport::Streams { reader, writer }) =
+            supervisor::spawn(&backend.paths)?;
+        let on_close = events.clone();
+        let tx = Link::open_sink(
+            reader,
+            writer,
+            move |frame| events.send(OwnerEvent::Frame(id, frame)).is_ok(),
+            move || {
+                let _ = on_close.send(OwnerEvent::WorkerClosed(id));
+            },
+        )?;
         let worker = Self {
+            id,
             starting: Some(Instant::now()),
             pending: None,
             paste_result: None,
             bindings: BTreeSet::new(),
             process,
             peer: Peer::new(tx),
-            incoming: rx,
             targets: VecDeque::new(),
             serial: 0,
             private: private::Parent::default(),
@@ -393,23 +414,13 @@ impl Worker {
         }
         Ok(Flow::Continue)
     }
-    fn pump(&mut self, backend: &mut Backend) -> Result<Flow> {
+    fn housekeep(&mut self, backend: &Backend) -> Result<()> {
         self.private.check_session(&backend.secrets);
         flush_paste(&self.peer.tx, &mut self.paste_result)?;
         let seq = Host::clipboard_sequence();
         if self.last_sequence != seq {
             self.send(status())?;
             self.last_sequence = seq;
-        }
-        for _ in 0..32 {
-            match self.incoming.try_recv() {
-                Ok(f) => match self.handle(backend, f)? {
-                    Flow::Continue => {}
-                    other => return Ok(other),
-                },
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Stopped),
-            }
         }
         if self
             .starting
@@ -418,7 +429,7 @@ impl Worker {
         {
             return Err(Error::Stopped);
         }
-        Ok(Flow::Continue)
+        Ok(())
     }
 }
 
@@ -452,6 +463,7 @@ struct Session {
     protected: BTreeSet<i64>,
     rebind: BTreeSet<i64>,
     worker: Option<Worker>,
+    worker_serial: u64,
     paused: bool,
     prune: Option<Instant>,
     checks: updates::Checks,
@@ -478,7 +490,11 @@ impl Session {
             self.rebind = pending;
         }
     }
-    fn ensure_worker(&mut self, backend: &Backend) -> Result<bool> {
+    fn ensure_worker(
+        &mut self,
+        backend: &Backend,
+        events: &mpsc::Sender<OwnerEvent>,
+    ) -> Result<bool> {
         if self
             .worker
             .as_mut()
@@ -488,7 +504,8 @@ impl Session {
         }
         let reused = self.worker.is_some();
         if !reused {
-            let worker = Worker::start(backend, self.paused)?;
+            self.worker_serial = self.worker_serial.wrapping_add(1);
+            let worker = Worker::start(self.worker_serial, backend, self.paused, events.clone())?;
             if !self.protected.is_empty() {
                 let mut f = frame(PROTECTED);
                 for id in &self.protected {
@@ -506,8 +523,13 @@ impl Session {
         }
         Ok(reused)
     }
-    fn activate(&mut self, backend: &Backend, event: Event) -> Result<()> {
-        let reused = self.ensure_worker(backend)?;
+    fn activate(
+        &mut self,
+        backend: &Backend,
+        event: Event,
+        events: &mpsc::Sender<OwnerEvent>,
+    ) -> Result<()> {
+        let reused = self.ensure_worker(backend, events)?;
         let worker = self.worker.as_mut().ok_or(Error::Stopped)?;
         if let Err(e) = worker.open(event, reused) {
             if matches!(e, Error::Busy) {
@@ -515,7 +537,7 @@ impl Session {
             }
             if let Some(retry) = worker.pending.take() {
                 self.disconnect(backend);
-                return self.activate(backend, retry);
+                return self.activate(backend, retry, events);
             }
             return Err(e);
         }
@@ -535,7 +557,12 @@ impl Session {
             Ok(())
         }
     }
-    fn message(&mut self, backend: &mut Backend, message: Message) -> Result<bool> {
+    fn message(
+        &mut self,
+        backend: &mut Backend,
+        message: Message,
+        events: &mpsc::Sender<OwnerEvent>,
+    ) -> Result<bool> {
         let BackendDaemon::Local(d) = &backend.daemon else {
             return Err(Error::Stopped);
         };
@@ -550,7 +577,7 @@ impl Session {
                 | Event::ItemHotkey { .. }
                 | Event::ImportDitto),
             ) => {
-                self.activate(backend, event)?;
+                self.activate(backend, event, events)?;
             }
             Message::System(Event::Stopped) => return Ok(false),
             Message::System(Event::SessionLocked) => {
@@ -584,7 +611,7 @@ impl Session {
                 // unloaded. Show manual feedback in the HUD, keeping history hidden.
                 #[cfg(target_os = "macos")]
                 if manual {
-                    self.ensure_worker(backend)?;
+                    self.ensure_worker(backend, events)?;
                 }
                 self.checks.request(
                     manual,
@@ -676,6 +703,9 @@ impl Session {
                 }
             }
             Message::Thumbnail(media::RowImage::Private(id)) => {
+                if self.protected.len() >= 4096 {
+                    self.protected.pop_first();
+                }
                 self.protected.insert(id);
                 let mut f = frame(PROTECTED);
                 number(&mut f, id as u64);
@@ -753,65 +783,76 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
         ..Default::default()
     };
     let (tx, rx) = mpsc::channel();
+    let msg_tx = tx.clone();
     let messages = backend.messages.clone();
     thread::Builder::new()
         .name("owner-events".into())
         .spawn(move || {
             while let Ok(event) = messages.recv_blocking() {
-                if tx.send(event).is_err() {
+                if msg_tx.send(OwnerEvent::Message(event)).is_err() {
                     break;
                 }
             }
         })?;
-    let mut age = Instant::now();
+    let mut next_age = Instant::now() + Duration::from_secs(900);
+    let handle_worker_failure =
+        |session: &mut Session, backend: &Backend, events: &mpsc::Sender<OwnerEvent>| {
+            let retry = session.worker.as_mut().and_then(|w| w.pending.take());
+            session.disconnect(backend);
+            if let Some(wake) = retry
+                && let Err(e) = session.activate(backend, wake, events)
+                && let BackendDaemon::Local(d) = &backend.daemon
+            {
+                session.disconnect(backend);
+                d.controls().notify(&e.to_string());
+            }
+        };
     loop {
         #[cfg(target_os = "macos")]
         Host::dispatch_cli_events();
         session.reconcile(&backend.jobs);
         if let Some(w) = &mut session.worker {
-            match w.pump(&mut backend) {
-                Ok(Flow::Stop) => break,
-                Ok(Flow::Retire) if session.checks.manual_pending() => {}
-                Ok(Flow::Retire) => {
-                    w.close();
-                    session.disconnect(&backend);
-                }
-                Ok(Flow::Continue) | Err(Error::Busy) => {}
-                Err(_) => {
-                    let retry = w.pending.take();
-                    session.disconnect(&backend);
-                    if let Some(wake) = retry
-                        && let Err(e) = session.activate(&backend, wake)
-                        && let BackendDaemon::Local(d) = &backend.daemon
-                    {
-                        session.disconnect(&backend);
-                        d.controls().notify(&e.to_string());
-                    }
-                }
+            match w.housekeep(&backend) {
+                Ok(()) | Err(Error::Busy) => {}
+                Err(_) => handle_worker_failure(&mut session, &backend, &tx),
             }
         }
-        if session.next_check.is_some_and(|at| Instant::now() >= at) {
-            session.next_check = Some(Instant::now() + updates::DAY);
+        let now = Instant::now();
+        if session.next_check.is_some_and(|at| now >= at) {
+            session.next_check = Some(now + updates::DAY);
             let _ = backend.ui.try_send(Message::AutomaticCheck);
         }
-        if age.elapsed() >= Duration::from_secs(900) {
-            age = Instant::now();
-            session.prune = Some(age);
+        if now >= next_age {
+            next_age = now + Duration::from_secs(900);
+            session.prune = Some(now);
         }
-        if session.prune.is_some_and(|due| due <= Instant::now()) {
+        if session.prune.is_some_and(|due| due <= now) {
             let c = &backend.config;
             if session.worker.is_none() && (c.max_items != 0 || c.max_days != 0) {
                 let _ = backend.jobs.try_send(Job::Prune(c.max_items, c.max_days));
             }
             session.prune = None;
         }
-        let wait = if session.worker.is_some() || cfg!(target_os = "macos") {
-            10
-        } else {
-            250
-        };
-        match rx.recv_timeout(Duration::from_millis(wait)) {
-            Ok(message) => match session.message(&mut backend, message) {
+        // Compute exact next timer deadline: 0 Hz idle wakeups on Linux/Windows,
+        // instant (<0.1ms) wakeup on worker IPC frames or native messages.
+        let mut next_deadline = next_age;
+        if let Some(at) = session.next_check {
+            next_deadline = next_deadline.min(at);
+        }
+        if let Some(at) = session.prune {
+            next_deadline = next_deadline.min(at);
+        }
+        if !session.rebind.is_empty() {
+            next_deadline = next_deadline.min(now + Duration::from_millis(250));
+        }
+        if cfg!(target_os = "macos") {
+            next_deadline = next_deadline.min(now + Duration::from_millis(10));
+        } else if session.worker.is_some() {
+            next_deadline = next_deadline.min(now + Duration::from_millis(250));
+        }
+        let wait = next_deadline.saturating_duration_since(now);
+        match rx.recv_timeout(wait) {
+            Ok(OwnerEvent::Message(message)) => match session.message(&mut backend, message, &tx) {
                 Ok(false) => break,
                 Err(e) => {
                     if !matches!(e, Error::Busy) {
@@ -823,6 +864,27 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
                 }
                 _ => {}
             },
+            Ok(OwnerEvent::Frame(id, frame)) => {
+                if let Some(w) = &mut session.worker
+                    && w.id == id
+                {
+                    match w.handle(&mut backend, frame) {
+                        Ok(Flow::Stop) => break,
+                        Ok(Flow::Retire) if session.checks.manual_pending() => {}
+                        Ok(Flow::Retire) => {
+                            w.close();
+                            session.disconnect(&backend);
+                        }
+                        Ok(Flow::Continue) | Err(Error::Busy) => {}
+                        Err(_) => handle_worker_failure(&mut session, &backend, &tx),
+                    }
+                }
+            }
+            Ok(OwnerEvent::WorkerClosed(id)) => {
+                if session.worker.as_ref().is_some_and(|w| w.id == id) {
+                    handle_worker_failure(&mut session, &backend, &tx);
+                }
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }

@@ -209,9 +209,7 @@ impl RenderOnce for Scrollbar {
         canvas(
             move |_, window, cx| {
                 let offset = handle.offset();
-                if !state.visible(offset, window, cx) {
-                    return None;
-                }
+                let visible = state.visible(offset, window, cx);
                 let tracks = [Axis::Vertical, Axis::Horizontal].map(|axis| {
                     if axis == Axis::Horizontal && !self.horizontal {
                         return None;
@@ -220,8 +218,12 @@ impl RenderOnce for Scrollbar {
                         || state.drag.get().is_some_and(|(a, _)| a == axis);
                     let track =
                         Track::new(axis, handle.bounds(), handle.max_offset(), offset, active)?;
-                    let hitbox =
-                        window.insert_hitbox(track.bounds, HitboxBehavior::BlockMouseExceptScroll);
+                    let behavior = if visible {
+                        HitboxBehavior::BlockMouseExceptScroll
+                    } else {
+                        HitboxBehavior::Normal
+                    };
+                    let hitbox = window.insert_hitbox(track.bounds, behavior);
                     Some((track, hitbox))
                 });
                 if let Some(axis) = state.hover.get()
@@ -234,12 +236,12 @@ impl RenderOnce for Scrollbar {
                 {
                     state.drag.set(None);
                 }
-                Some((tracks, state, handle))
+                Some((tracks, visible, state, handle))
             },
             |_, paint, window, cx| {
-                if let Some((tracks, state, handle)) = paint {
+                if let Some((tracks, visible, state, handle)) = paint {
                     for (track, hitbox) in tracks.into_iter().flatten() {
-                        track.paint(hitbox, state.clone(), handle.clone(), window, cx);
+                        track.paint(hitbox, visible, state.clone(), handle.clone(), window, cx);
                     }
                 }
             },
@@ -253,6 +255,7 @@ impl Track {
     fn paint(
         self,
         hitbox: Hitbox,
+        visible: bool,
         state: Rc<State>,
         handle: ScrollHandle,
         window: &mut Window,
@@ -260,6 +263,17 @@ impl Track {
     ) {
         let axis = self.axis;
         let view = window.current_view();
+        if !visible {
+            // Keep the track hoverable when auto-hidden without blocking clicks underneath.
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase.bubble() && hitbox.is_hovered(window) {
+                    state.hover.set(Some(axis));
+                    state.last.set(Some(Instant::now()));
+                    cx.notify(view);
+                }
+            });
+            return;
+        }
         let color = if state.drag.get().is_some_and(|(a, _)| a == axis) {
             cx.theme().primary
         } else if state.hover.get() == Some(axis) {

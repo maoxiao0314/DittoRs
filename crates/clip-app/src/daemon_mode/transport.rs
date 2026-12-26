@@ -11,9 +11,62 @@ const CHUNK: usize = 4096;
 const CAPACITY: usize = 16;
 type Frame = Zeroizing<Vec<u8>>;
 
+pub(crate) struct Streams {
+    pub reader: Stream,
+    pub writer: Stream,
+}
+
 pub(crate) struct Link {
     pub rx: Receiver<Frame>,
     pub tx: SyncSender<Frame>,
+}
+
+impl Link {
+    pub(super) fn open_sink(
+        mut reader: Stream,
+        mut writer: Stream,
+        mut on_frame: impl FnMut(Frame) -> bool + Send + 'static,
+        on_close: impl FnOnce() + Send + 'static,
+    ) -> io::Result<SyncSender<Frame>> {
+        let (tx, outgoing) = mpsc::sync_channel::<Frame>(CAPACITY);
+        thread::Builder::new()
+            .name("ui-ipc-write".into())
+            .spawn(move || {
+                for frame in outgoing {
+                    if send(&mut writer, &frame).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        thread::Builder::new()
+            .name("ui-ipc-read".into())
+            .spawn(move || {
+                while let Ok(frame) = receive(&mut reader) {
+                    if !on_frame(frame) {
+                        return;
+                    }
+                }
+                on_close();
+            })?;
+        Ok(tx)
+    }
+
+    pub(super) fn open(reader: Stream, writer: Stream, worker: bool) -> io::Result<Self> {
+        let (incoming, rx) = mpsc::sync_channel(CAPACITY);
+        let tx = Self::open_sink(
+            reader,
+            writer,
+            move |frame| incoming.send(frame).is_ok(),
+            move || {
+                if worker {
+                    // The owner keeps its sender alive through orderly UI shutdown.
+                    // EOF (including a truncated frame) revokes this entire UI session.
+                    std::process::exit(1);
+                }
+            },
+        )?;
+        Ok(Self { rx, tx })
+    }
 }
 
 fn receive(reader: &mut impl Read) -> io::Result<Frame> {
@@ -62,39 +115,6 @@ pub(super) fn deliver(
             }
             result => return result,
         }
-    }
-}
-
-impl Link {
-    pub(super) fn open(mut reader: Stream, mut writer: Stream, worker: bool) -> io::Result<Self> {
-        let (incoming, rx) = mpsc::sync_channel(CAPACITY);
-        let (tx, outgoing) = mpsc::sync_channel::<Frame>(CAPACITY);
-        thread::Builder::new()
-            .name("ui-ipc-write".into())
-            .spawn(move || {
-                for frame in outgoing {
-                    if send(&mut writer, &frame).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        thread::Builder::new()
-            .name("ui-ipc-read".into())
-            .spawn(move || {
-                while let Ok(frame) = receive(&mut reader) {
-                    // Bound memory and preserve order without treating a slow
-                    // consumer as a dead peer. Owner death has a separate pipe.
-                    if incoming.send(frame).is_err() {
-                        return;
-                    }
-                }
-                if worker {
-                    // The owner keeps its sender alive through orderly UI shutdown.
-                    // EOF (including a truncated frame) revokes this entire UI session.
-                    std::process::exit(1);
-                }
-            })?;
-        Ok(Self { rx, tx })
     }
 }
 

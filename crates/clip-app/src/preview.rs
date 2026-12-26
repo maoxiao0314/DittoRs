@@ -103,6 +103,7 @@ pub fn build(
     original: bool,
     theme: &SyntaxPalette,
     cached: Option<crate::media::Thumbnail>,
+    rules: &clip_core::policy::PrivacyRules,
 ) -> Result<Preview> {
     let mut details = db.details(id)?;
     let mut thumbnail = None;
@@ -110,7 +111,7 @@ pub fn build(
     let mut dimensions = None;
     let mut image_error = None;
     let text = if details.kind == FormatKind::Image {
-        match crate::media::preview_image(db, &details, original, cached) {
+        match crate::media::preview_image(db, &details, original, cached, rules) {
             Ok(picture) => {
                 dimensions = Some(picture.dimensions);
                 image = Some(picture.image.clone());
@@ -619,7 +620,8 @@ mod tests {
         ])?;
         let reader = db.reader()?;
         let theme = SyntaxPalette::default_light();
-        let json = build(&reader, ids[0], false, &theme, None)?;
+        let rules = clip_core::policy::PrivacyRules::default();
+        let json = build(&reader, ids[0], false, &theme, None, &rules)?;
         assert_eq!(json.body.language, Some("json"));
         assert_eq!(json.caption(), "JSON");
         for token in [r#""名称""#, r#""示例""#, "1"] {
@@ -636,7 +638,7 @@ mod tests {
         for row in json.body.rows(0..json.body.line_count) {
             let _line = json.body.line(row);
         }
-        let long = build(&reader, ids[1], false, &theme, None)?;
+        let long = build(&reader, ids[1], false, &theme, None, &rules)?;
         assert_eq!(long.body.text, text);
         assert!(long.body.line_count > 1000);
         assert!(
@@ -644,7 +646,7 @@ mod tests {
                 .rows(0..long.body.line_count)
                 .all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
         );
-        let swatch = build(&reader, ids[2], false, &theme, None)?;
+        let swatch = build(&reader, ids[2], false, &theme, None, &rules)?;
         assert_eq!(swatch.color, Some(0x00ff00ff));
         assert!(matches!(swatch.caption().as_str(), "Color" | "颜色"));
         assert_eq!(swatch.body.text, "hsl(120, 100%, 50%)");

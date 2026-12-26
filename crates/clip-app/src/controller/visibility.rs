@@ -23,7 +23,15 @@ impl Controller {
         next: Config,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        self.invalidate(None, cx);
+        let old = &self.config;
+        let policy_changed = old.policy != next.policy
+            || old.sensitive_policy != next.sensitive_policy
+            || old.plain_text != next.plain_text
+            || old.separator != next.separator
+            || old.ocr_enabled != next.ocr_enabled;
+        if policy_changed {
+            self.invalidate(None, cx);
+        }
         let old = &self.config;
         if next.preview != old.preview {
             self.post(Message::Preview(next.preview));

@@ -125,13 +125,15 @@ impl WriterPrivacy {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = rules;
     }
 
+    pub fn snapshot(&self) -> clip_core::policy::PrivacyRules {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn apply(&self, db: &mut Store) {
-        db.set_privacy_rules(
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
+        db.set_privacy_rules(self.snapshot());
     }
 }
 
@@ -155,18 +157,20 @@ struct Writer {
 }
 
 impl Writer {
-    fn restore(&mut self, store: &Store) -> Result<()> {
+    fn restore(&mut self, store: &Store, register: bool) -> Result<()> {
         for (id, key) in store.hotkeys()? {
             // Ditto also stores numeric local accelerators. Only an explicit global chord is registered.
             if key.parse::<u32>().is_ok() {
                 continue;
             }
             let result = key.parse().and_then(|hotkey| {
-                (self.bind)(id, Some(hotkey))?;
+                if register {
+                    (self.bind)(id, Some(hotkey))?;
+                }
                 self.active.insert(id, hotkey);
                 Ok(())
             });
-            if let Err(error) = result {
+            if register && let Err(error) = result {
                 let _ = self
                     .ui
                     .try_send(Message::Error(t::binding_failed(id, error)));
@@ -457,12 +461,13 @@ pub fn open(
     ui: Sender<Message>,
     jobs: Receiver<Job>,
     privacy: WriterPrivacy,
+    register_hotkeys: bool,
     bind: Box<Bind>,
 ) -> Result<History> {
     let store = Store::open(dir)?;
     crate::startup::mark("database");
     let recheck = WorkerReader::new(&store);
-    let media = Media::start(&store, ui.clone())?;
+    let media = Media::start(&store, ui.clone(), privacy.clone())?;
     let loader = Loader::start(&store, ui.clone())?;
     let db = store.reader()?;
     let groups = store.groups()?;
@@ -474,7 +479,7 @@ pub fn open(
         active: HashMap::new(),
     };
     if crate::capabilities().global_hotkeys {
-        service.restore(&store)?;
+        service.restore(&store, register_hotkeys)?;
     }
     let stopping = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
     let stop = stopping.clone();

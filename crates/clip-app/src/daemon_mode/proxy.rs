@@ -307,12 +307,10 @@ impl Incoming {
                 activation = Some(token);
                 let identity = [take(&mut body)?, take(&mut body)?, take(&mut body)?];
                 let target = match Target::snapshot() {
-                    Ok(target) if target.window_identity() == identity => {
-                        state.targets.push_back((target.captured_at(), token));
-                        target
-                    }
+                    Ok(target) if target.window_identity() == identity => target,
                     _ => Target::detached(),
                 };
+                state.targets.push_back((target.captured_at(), token));
                 if state.targets.len() > 64 {
                     state.targets.pop_front();
                 }
@@ -495,6 +493,7 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
         ui.clone(),
         work,
         privacy,
+        false,
         Box::new(move |id, key| {
             let mut f = frame(BIND);
             number(&mut f, id as u64);

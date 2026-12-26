@@ -29,6 +29,7 @@ fn hidden_resource_probe() -> Result<()> {
         ui.clone(),
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let (search, groups) = (state.search, state.groups);

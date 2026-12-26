@@ -45,6 +45,7 @@ fn hidden_popup_dispatches_group_selection_forms_and_special_paste() -> Result<(
         ui.clone(),
         work,
         Default::default(),
+        true,
         Box::new(|_, _| Ok(())),
     )?;
     let (done, outcome) = mpsc::channel();

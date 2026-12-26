@@ -408,7 +408,9 @@ impl Field {
         let focus = cx.focus_handle();
         let blur = cx.on_blur(&focus, window, |this, w, cx| {
             this.view.dragging = false;
-            this.doc.marked = None;
+            if this.doc.marked.take().is_some() {
+                w.notify_text_input_changed(&this.focus);
+            }
             if this.doc.masked && !this.doc.text.is_empty() {
                 this.clear_secret(w, cx);
                 // The privacy tester must also discard any in-flight result on blur.
@@ -537,10 +539,10 @@ impl Field {
         }
         let k = &event.keystroke;
         let m = k.modifiers;
-        let (primary, word_key) = if cfg!(target_os = "macos") {
-            (m.platform, m.alt)
+        let (primary, word_key, secondary) = if cfg!(target_os = "macos") {
+            (m.platform && !m.control, m.alt, m.control)
         } else {
-            (m.control, m.control)
+            (m.control && !m.platform, m.control, m.platform)
         };
         // AltGr supplies printable characters on many Windows layouts.
         if m.control && m.alt {
@@ -558,8 +560,8 @@ impl Field {
             (false, false) => prev(text, here),
         };
         match key {
-            "a" if primary => self.select_all(w, cx),
-            "c" | "x" | "insert" if primary => {
+            "a" if primary && !m.alt && !m.shift => self.select_all(w, cx),
+            "c" | "x" | "insert" if primary && !m.alt && !m.shift => {
                 if let Some(value) = self.doc.copy() {
                     cx.write_to_clipboard(ClipboardItem::new_string(value));
                     if key == "x" {
@@ -567,12 +569,15 @@ impl Field {
                     }
                 }
             }
-            "v" | "insert" if primary || (key == "insert" && m.shift) => {
+            "v" | "insert"
+                if (primary && !m.alt && !m.shift)
+                    || (key == "insert" && m.shift && !primary && !m.alt && !secondary) =>
+            {
                 if let Some(item) = cx.read_from_clipboard() {
                     self.paste(item, w, cx);
                 }
             }
-            "z" | "y" if primary => {
+            "z" | "y" if primary && !m.alt => {
                 if self.doc.history(key == "y" || m.shift) {
                     self.changed(true, w, cx);
                 }
@@ -588,9 +593,11 @@ impl Field {
                     self.replace(Some(span), "", false, None, w, cx);
                 }
             }
-            "enter" | "tab" if self.options.multiline && !primary && !m.alt => {
-                let insert = if key == "enter" { "\n" } else { "\t" };
-                self.replace(None, insert, false, None, w, cx);
+            "enter" if self.options.multiline && !primary && !m.alt && !secondary => {
+                self.replace(None, "\n", false, None, w, cx);
+            }
+            "tab" if self.options.multiline && !primary && !m.alt && !m.shift && !secondary => {
+                self.replace(None, "\t", false, None, w, cx);
             }
             _ => {
                 let edge = |r: Range<usize>| if forward { r.end } else { r.start };
@@ -627,7 +634,9 @@ impl Field {
         }
         self.focus(w, cx);
         if let Some(i) = self.view.hit(&self.doc, e.position) {
-            self.doc.marked = None;
+            if self.doc.marked.take().is_some() {
+                w.notify_text_input_changed(&self.focus);
+            }
             if e.click_count >= 3 {
                 self.doc.cursor = Cursor::select(self.view.range(&self.doc.text, self.view.row(i)));
             } else if e.click_count == 2 {

@@ -230,6 +230,17 @@ fn engine_for_frame(engine: &mut Option<Engine>) -> Result<&mut Engine> {
     })
 }
 
+enum CopyProbe {
+    NeedEngine,
+    Store(clip_store::StoreError),
+}
+
+impl From<clip_store::StoreError> for CopyProbe {
+    fn from(error: clip_store::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
 fn recognize(
     db: &Reader,
     engine: &mut Option<Engine>,
@@ -238,22 +249,35 @@ fn recognize(
 ) -> Result<(OcrSource, Zeroizing<String>, bool)> {
     // Initialize the OCR engine before locking the shared image decoder so
     // preview/thumbnail decodes are never stalled behind WinRT/Vision startup.
-    let preloaded_max = if job.how == Recognition::Copy {
-        None
-    } else {
-        Some(engine_for_frame(engine)?.max_dimension())
-    };
+    if job.how == Recognition::Copy && engine.is_none() {
+        let probe = {
+            let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
+            db.ocr_frame_for(job.id, job.selected, |cached| {
+                if cached {
+                    // Validate the decoded representation without starting WinRT.
+                    Ok(Some(1))
+                } else {
+                    Err(CopyProbe::NeedEngine)
+                }
+            })
+        };
+        match probe {
+            Ok((source, _)) if !source.cached().is_empty() => {
+                let text = Zeroizing::new(source.cached().to_owned());
+                return Ok((source, text, true));
+            }
+            Ok(_) | Err(CopyProbe::NeedEngine) => {}
+            Err(CopyProbe::Store(error)) => return Err(error.into()),
+        }
+    }
+    let max_edge = engine_for_frame(engine)?.max_dimension();
     let (source, picture) = {
         let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
         db.ocr_frame_for(job.id, job.selected, |cached| -> Result<_> {
             if job.how == Recognition::Copy && cached {
-                // Validate the decoded representation without starting WinRT.
                 return Ok(Some(1));
             }
-            if let Some(max) = preloaded_max {
-                return Ok(Some(max));
-            }
-            Ok(Some(engine_for_frame(engine)?.max_dimension()))
+            Ok(Some(max_edge))
         })?
     };
     if job.how == Recognition::Copy && !source.cached().is_empty() {
