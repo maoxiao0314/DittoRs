@@ -105,17 +105,17 @@ fn read(
                             if data.len() > limit {
                                 return None;
                             }
-                            let raw = std::str::from_utf8(&data.to_vec()).ok()?;
+                            let raw = String::from_utf8(data.to_vec()).ok()?;
                             // Finder publishes file-reference URLs (`file:///.file/id=...`).
                             // Resolve them to real filesystem paths through NSURL.filePathURL.
                             let resolved = if raw.starts_with("file:///.file/id=") {
-                                let ns_str = NSString::from_str(raw);
+                                let ns_str = NSString::from_str(&raw);
                                 let ns_url = NSURL::URLWithString(&ns_str)?;
                                 let path_url = ns_url.filePathURL()?;
                                 let abs = path_url.absoluteString()?;
                                 abs.to_string()
                             } else {
-                                raw.to_owned()
+                                raw
                             };
                             let url = Url::parse(&resolved).ok()?;
                             if url.scheme() != "file"

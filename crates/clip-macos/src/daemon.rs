@@ -85,17 +85,19 @@ impl Gate {
                 generation,
             },
         );
-        if effects
+        effects
             .iter()
             .any(|e| matches!(e, OsEffect::ReadClipboard { .. }))
-        {
-            return true;
-        }
-        false
     }
 
-    fn accept(&self, sequence: u32) {
-        self.engine().reads.accepted(sequence);
+    fn accept(&self, sequence: u32, generation: u32) {
+        self.engine().handle(
+            self.clock.elapsed(),
+            OsEvent::Read {
+                sequence,
+                generation,
+            },
+        );
     }
 }
 
@@ -132,7 +134,6 @@ impl Worker {
                     if let Err(err) = task(&self) {
                         let _ = self.events.send(Event::Warning(err));
                     }
-                    deadline = Instant::now() + POLL;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => break,
@@ -157,7 +158,7 @@ impl Worker {
             return self.send(Event::Ignored("capture_backpressure"));
         };
         // Mark sequence accepted only after reserve succeeds so backpressure retries cleanly.
-        self.gate.accept(sequence);
+        self.gate.accept(sequence, generation);
         let source = Target::snapshot()?;
         if config.policy.capture_delay(source.app(), &[]).is_none() {
             self.send(Event::Ignored("source_policy"))
@@ -275,7 +276,7 @@ impl Daemon {
         capture: Option<Capture>,
     ) -> Result<Self> {
         let (tx, events) = mpsc::channel();
-        let (work, rx) = mpsc::channel();
+        let (work, rx) = mpsc::channel::<Option<Task>>();
         let gate = Arc::new(Gate::new(config.clone(), pasteboard::sequence()));
         let registry = Arc::new(hotkeys::Registry::default());
         let lock_gate = gate.clone();
@@ -473,7 +474,7 @@ mod tests {
         let gate = Gate::new(Config::default(), 16);
         let ticket = gate.capture.reserve(1, 0).unwrap();
         assert!(gate.changed(17, 0));
-        gate.accept(17);
+        gate.accept(17, 0);
         assert!(!gate.changed(17, 0));
         gate.engine().writes.record(gate.clock.elapsed(), 18, None);
         assert!(!gate.changed(18, 0));
@@ -484,6 +485,19 @@ mod tests {
         assert!(!gate.changed(19, 2));
         assert!(!ticket.is_current());
         assert!(gate.changed(20, 2));
+    }
+
+    #[test]
+    fn stale_accept_cannot_replace_the_resume_baseline() {
+        let gate = Gate::new(Config::default(), 16);
+        assert!(gate.changed(17, 0));
+        assert!(gate.changed(17, 0));
+        gate.capture.toggle();
+        gate.engine().reads.accepted(18);
+        gate.capture.toggle();
+        gate.accept(17, 0);
+        assert!(!gate.changed(18, 2));
+        assert!(gate.changed(19, 2));
     }
 
     #[test]

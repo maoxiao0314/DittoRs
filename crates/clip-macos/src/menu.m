@@ -101,6 +101,9 @@ int32_t dt_replace(const DTKey *keys, size_t count, size_t *failed) {
 @interface DTMenu : NSObject
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, strong) NSMenu *menu;
+@property(nonatomic) BOOL screenLocked;
+@property(nonatomic) BOOL inactive;
+@property(nonatomic) BOOL asleep;
 @end
 
 @implementation DTMenu
@@ -113,18 +116,26 @@ int32_t dt_replace(const DTKey *keys, size_t count, size_t *failed) {
     }
 }
 - (void)performItem:(NSMenuItem *)sender { emit(sender.tag); }
-- (void)lock:(NSNotification *)notification { (void)notification; emit(-17); }
-- (void)unlock:(NSNotification *)notification { (void)notification; emit(-18); }
-- (void)wake:(NSNotification *)notification {
-    (void)notification;
-    CFDictionaryRef info = CGSessionCopyCurrentDictionary();
-    BOOL screenLocked = NO;
-    if (info) {
-        CFBooleanRef locked = CFDictionaryGetValue(info, CFSTR("CGSSessionScreenIsLocked"));
-        screenLocked = (locked == kCFBooleanTrue);
-        CFRelease(info);
+// Sleep, screen lock and fast user switching can overlap. Clearing one
+// condition must not resume monitoring while another is still active.
+- (void)sessionChanged:(NSNotification *)notification {
+    NSString *name = notification.name;
+    if ([name isEqualToString:NSWorkspaceWillSleepNotification]) _asleep = YES;
+    else if ([name isEqualToString:NSWorkspaceDidWakeNotification]) _asleep = NO;
+    else if ([name isEqualToString:NSWorkspaceSessionDidResignActiveNotification]) _inactive = YES;
+    else if ([name isEqualToString:NSWorkspaceSessionDidBecomeActiveNotification]) _inactive = NO;
+    else if ([name isEqualToString:@"com.apple.screenIsLocked"]) _screenLocked = YES;
+    else if ([name isEqualToString:@"com.apple.screenIsUnlocked"]) _screenLocked = NO;
+    if (_asleep || _inactive || _screenLocked) {
+        emit(-17);
+        return;
     }
-    if (!screenLocked) emit(-18);
+    // If the session query fails, wait for a later notification before resuming.
+    CFDictionaryRef info = CGSessionCopyCurrentDictionary();
+    if (!info) return;
+    BOOL locked = CFDictionaryGetValue(info, CFSTR("CGSSessionScreenIsLocked")) == kCFBooleanTrue;
+    CFRelease(info);
+    if (!locked) emit(-18);
 }
 @end
 
@@ -140,16 +151,13 @@ int32_t dt_start(DTDispatch dispatch, bool tray) {
         bindings = [NSMutableDictionary new];
         status = [DTMenu new];
         NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
-        for (NSString *name in @[NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification])
-            [center addObserver:status selector:@selector(lock:) name:name object:nil];
-        [center addObserver:status selector:@selector(unlock:)
-            name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
-        [center addObserver:status selector:@selector(wake:)
-            name:NSWorkspaceDidWakeNotification object:nil];
-        [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(lock:)
-            name:@"com.apple.screenIsLocked" object:nil];
-        [NSDistributedNotificationCenter.defaultCenter addObserver:status selector:@selector(unlock:)
-            name:@"com.apple.screenIsUnlocked" object:nil];
+        for (NSString *name in @[NSWorkspaceSessionDidResignActiveNotification,
+                                 NSWorkspaceSessionDidBecomeActiveNotification,
+                                 NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification])
+            [center addObserver:status selector:@selector(sessionChanged:) name:name object:nil];
+        for (NSString *name in @[@"com.apple.screenIsLocked", @"com.apple.screenIsUnlocked"])
+            [NSDistributedNotificationCenter.defaultCenter addObserver:status
+                selector:@selector(sessionChanged:) name:name object:nil];
         if (!tray) return;
         status.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         NSStatusBarButton *button = status.item.button;
