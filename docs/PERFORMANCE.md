@@ -1,5 +1,7 @@
 # Measuring DittoRs
 
+For the development build against v0.10.0, see [paired search, import and binary measurements](VNEXT_PRINCIPAL_OVERHAUL.md). Measurements below retain their original versions and workloads.
+
 See the [startup, storage and installation breakdown](FOOTPRINT.md), the [paired efficiency review](EFFICIENCY.md) and the [integration measurements](INTERACTION_RESULTS.zh-CN.md#集成复验) for results and limitations.
 
 ## Current release

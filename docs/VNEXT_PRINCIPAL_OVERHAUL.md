@@ -1,308 +1,142 @@
-# DittoRS vNext Principal Engineering Overhaul & v2 Architecture Review
+# DittoRs integration review
 
-- **Baseline**: `main` @ `c1c1788` (DittoRS v0.10.0, untouched at repo root)
-- **Overhaul branch**: `arch/vnext-principal-overhaul` (isolated worktree `.worktrees/vnext-overhaul`)
-- **Toolchain**: Rust `1.100.1` (`edition = "2024"`), `gpui-kit = "=1.1.0"` (`gpui = "=0.3.0"`), `rusqlite = "0.44"`, `windows = "0.101"`, `jiff = "1.1.1"`
-- **Host**: WSL2 Ubuntu (x86_64 Linux) + Windows 11 x64 host (WSL Interop), `cargo-xwin`, `llvm-rc-23`, precompiled D3D11 release shaders
+26 December 2026 · Development changes after [v0.10.0](PRINCIPAL_REVIEW.md) · No release number assigned
 
----
+**Recommendation** · Keep the nine crates, SQLite WAL, FTS5 and the optional background owner. Put the next round of engineering time into import throughput, dense OCR counts and native Mac validation. The measurements support targeted indexes and bounded work. They do not establish a case for replacing the search engine or splitting the executables.
 
-## 1. Executive Summary & Honest Goal-by-Goal Scorecard
+**结论** · 保留现有架构。10 万条历史中，20 组首屏查询有 14 组更快，最慢一组的中位数由 58.097 ms 降至 1.592 ms。万条普通写入的目录占用减少 52.1%，混合迁移减少 12.3%，但迁移中位耗时增加 20.7%。优先拆解导入写入成本和 OCR 全量计数，补做 Mac 原生验收。独立守护程序和整套新索引先做可回退实验。
 
-Every engineering constraint was evaluated honestly against physical, OS, and framework lower bounds rather than gaming metrics, deleting tests, or cutting features.
+The baseline is `c1c1788`. The incoming branch ended at `2ea063d` with ten commits across 98 files. The corrected code and comparison harness are at `dacc5b3`. The original proposal remains available through `git show 2ea063d:docs/VNEXT_PRINCIPAL_OVERHAUL.md`. This review supersedes its estimates. The [backup procedure](MIGRATION.md#upgrading-dittors) applies before the first writable open.
 
-| Goal | Target | Achieved (Measured) | Honest Assessment & Bound |
-| :--- | :--- | :--- | :--- |
-| **1. Performance** | 1000× speedup | **`type:link [count]` 466.3×** (`78.34 → 0.168 ms`), **`type:link` 436.5×** (`102.15 → 0.234 ms`), **`type:img 剪贴板` 78.2×** (`52.56 → 0.672 ms`), **`type:code [count]` 32.1×** (`81.65 → 2.544 ms`), worst-case 100k page **49.7×** (`102.15 → 2.057 ms`), daemon IPC latency **~100×** (`10 ms → <0.1 ms`), idle daemon wakeups **∞×** (`4 Hz → 0 Hz`) | O(N)→O(log N)/O(1) paths reached 30×–466× and polling→event-driven reached ∞×. Sub-millisecond SQLite index probes (`0.25 ms`) and OS process spawn (`~7 ms`) sit near kernel/B-tree physical floors. |
-| **2. Footprint** | 1000× reduction | 10k plain-text CAS blobs **∞×** (`10,000 → 0`), 10k profile disk **2.21× smaller** (`10.34 → 4.68 MiB`, `-54.7%`), realistic 10k Ditto import & backup **-6.5%** (`10.14 → 9.49 MiB`), **all 4 release binaries shrank** (`-19 KiB` to `-116 KiB`), GPU texture leaks fixed, zero extra IPC threads, bounded `Session::protected` | Binary floor is dominated by `gpui-kit` + `wgpu`/`naga`/D3D11 + `sqlite` + `zstd` + static CRT (plus transitive dual `zbus 5+6` / `ashpd 0.13+0.14` inside Linux `gpui-kit`). Reaching >10× idle RAM/binary reduction requires splitting a ~1.5 MiB non-GPUI native daemon binary (see §6). |
-| **3. Code Reduction** | Delete 50% LOC, keep 100% features | Removed **15 pure-alias `AppTheme` fields**, **8 unused Lucide SVGs**, **3 tiny i18n files**, **~200 lines of duplicated search/CTE logic**, **3× OS hotkey/tray tables**, **dead vault IPC ops**, and direct `ashpd 0.13` dep. Net workspace delta across all 9 crates: **`+1,917` prod LOC / `+516` test LOC** (`43,623 → 45,540` prod) | Fixing 45+ real bugs across 9 crates and adding custom Rust streaming/covering SQLite fast paths added ~2,400 lines while lossless in-place deduplication removed ~500 lines. Deleting 50% (~22k prod LOC) without dropping OS backends, importers, or tests is impossible in-place; §4 details the exact v2 rewrite path that achieves ~45–52% LOC reduction. |
-| **4. Edge Cases & Bugs** | Find & fix all flaws | **45+ real bugs, privacy leaks, race conditions, DoS vectors, GPU leaks, and Windows-specific defects fixed** across all 9 crates with targeted regression tests | Including 2 genuine Windows-only defects (`worker.rs` duplicate `gate.configure` reload race and `foreign.rs` `\\?\` verbatim canonical root + cross-OS `file://` URI handling) caught by executing real `.exe` tests on Windows 11. |
-| **5. Infinite-Time Review** | Re-examine whole architecture | Complete **DittoRS v2 Architectural Blueprint** (§6) with split native daemon, unified inverted index, zero-copy typed IPC, and schema-driven UI/settings | Concrete trade-off matrix contrasting SQLite vs LMDB/redb+Roaring, GPUI vs thin native shell, and split-binary memory/size economics. |
-| **6. Principal Polish** | Top-tier engineering quality | **9 atomic commits**, **534/534 Linux tests**, **540/540 Windows 11 host tests** (incl. D3D11 GPUI window suite), **0 clippy warnings** (incl. `-D unwrap_used -D expect_used -D panic`), `cargo deny` & `cargo fmt` green | Explicit validation gaps (macOS hardware, Xvfb/Wayland live GUI, Windows Sandbox cold-start/MSI) documented transparently in §7. |
+## What changed
 
----
+| Area | v0.10.0 | Reviewed build |
+| --- | --- | --- |
+| History | Trigram FTS, short-term postings and SQL filters | Derived code/link flags, partial indexes, display-order scans with an exact fallback and bounded alias intersections |
+| Short text | Eligible Ditto imports can already use inline Unicode | Extend that representation to eligible live captures, edits and batch writes. One hash index covers inline and external data |
+| Attachments | Loose objects and shared packs | Preserve both readers. Order pack finalization, GC leases and write transactions consistently. Close stale Windows handles |
+| Migration | Ordered import batches and retry mappings | Compact source metadata while keeping original titles and notes. Check raw formats before repair. Handle more CopyQ and ClipboardX edge cases |
+| Desktop | Optional profile owner starts and reaps the popup | Queue native events and UI frames directly. Reject a mismatched paste target. Invalidate image work when privacy rules change |
+| Dependencies | Older direct portal API and optional codec features | Typed portal calls on the already resolved ashpd 0.14.3, smaller optional tables and no pre-1.0 Zstandard decoder |
 
-## 2. Goal 1 — Performance Optimization (Paired Benchmarks)
+The code under `crates/` grew by 2,868 lines across 99 files through `dacc5b3` (4,052 added and 1,184 removed, including tests and manifests). Shared shortcuts, tray descriptions, theme names and text handling removed duplication. The added indexes, fallback paths and tests more than offset that reduction. A 50% source reduction was not achieved.
 
-### 2.1 Architectural Changes Implemented
-1. **Precomputed `clips.flags` bitmask + 10 additive partial indexes (`crates/clip-store/src/schema.sql`, `lib.rs`)**:
-   - Bit 0 = `is_link`, bit 1 = `is_code`, bit 2 = Rust update toggle `(4 - (flags & 4))` with SQLite `AFTER UPDATE` trigger (`clips_flags_au`) invalidating `flags = -1` on raw SQL edits.
-   - Partial indexes: `idx_clips_unflagged`, `idx_clips_link`, `idx_clips_code`, `idx_clips_kind` (`WHERE primary_kind <> 'text'`), `idx_clips_pinned`, `idx_clips_ocr`, `idx_clips_note`, `idx_clips_files`, `idx_clips_alias`, `idx_clips_inline`.
-   - Single-query `Store::open` fast-path skipping redundant DDL on already-upgraded profiles + `PRAGMA mmap_size = 67108864` (64 MiB) + bounded `PRAGMA analysis_limit = 400; ANALYZE;` on upgrade.
-2. **True Rust streaming FTS5 prefix scan (`crates/clip-store/src/search.rs`)**:
-   - Replaces SQLite's non-flattenable `WITH recent AS MATERIALIZED (... LIMIT 2048)` subquery with a direct Rust streaming cursor over the driving partial/rank index that checks `contains_ascii_ci` inline and stops immediately at `offset + limit` (~40–80 rows instead of 2,048–25,000 rows), with upfront `short_candidates` pruning for sparse CJK mixed queries (`file:模块1 ocr:无`).
-   - Explicitly emits `c.primary_kind <> 'text' AND c.primary_kind = '...'` and literal `1`/`0` flags so SQLite's partial-index planner provably selects `idx_clips_kind`, `idx_clips_pinned`, and `idx_clips_kept`.
-3. **Covering CJK + Alias intersection (`search.rs::covering_cjk_scan`, `cjk_index.rs::short_exact_ids`)**:
-   - Intersects exact sorted short-term postings against covering `idx_clips_quick_key` / `idx_clips_alias` in display order without ever reading the `clips` table heap.
-4. **In-memory `Store::cjk_cache`, reusable thread-local Zstd contexts, buffered packfile writes, and O(1) intra-tx dedup (`blob.rs`, `pack.rs`, `cjk_index.rs`, `import/prepare.rs`)**:
-   - Eliminates repeated `.short-terms-v2` disk reloads across consecutive writes, reuses `zstd::bulk::Compressor`/`Decompressor` for `<= 1 MiB` blobs, buffers packfile appends with `BufWriter<File>`, and caches verified blob hashes inside `ImportPreparation::existing`.
-5. **Event-driven daemon IPC & UI rendering (`clip-app/src/daemon_mode/`, `quick_paste/chrome.rs`, `clip-macos/src/daemon.rs`)**:
-   - Multiplexed `OwnerEvent { Message, Frame, WorkerClosed }` via `Link::open_sink` eliminates the 10 ms active polling loop (`10 ms → <0.1 ms` IPC latency, `0 Hz` idle wakeups on Linux/Windows) and 0 Hz worker parking when paused/locked on macOS.
-   - Cached measured footer text widths (`QuickPasteWindow::footer_widths`) eliminating ~10 `shape_line` text-shaping calls per arrow keystroke.
+## Findings fixed during integration
 
-### 2.2 Paired 100,000-Row Search Benchmark (`scripts/compare-search.py --count 100000`)
+Priorities describe user impact. The references point to the implementation or the regression that exercises it.
 
-Exact same 100,000-row synthetic database, alternating baseline (`c1c1788`) vs candidate (`c04d11f`) release CLIs, 1 warm-up + 9 measured pairs (median reported). **All 33/33 query outputs matched baseline byte-for-byte.**
+| Priority | Trigger and impact | Resolution and evidence |
+| --- | --- | --- |
+| P1 | A short Bearer header or a real password following a code example could enter normal history | Check subsequent matches and restrict prose exemptions. [Paired credential cases](../crates/clip-core/src/policy.rs#L646) and [HTML envelope handling](../crates/clip-core/src/formats.rs#L93) |
+| P1 | Changed privacy rules could admit a stale decoded image. More than 4,096 protected IDs could lose protection on UI restart | [Invalidate both decoders](../crates/clip-app/src/media/thumbnails/tests.rs#L78) and [remember protected IDs](../crates/clip-app/src/daemon_mode/service.rs#L915) until the owner exits. The set uses memory proportional to protected IDs |
+| P1 | The requested foreground identity differs from the new snapshot | [Reject the paste token](../crates/clip-app/src/daemon_mode/proxy.rs#L541). Bound incoming events to 16, preserving backpressure. Large frames can still consume substantial memory |
+| P1 | A partial index upgrade or two first opens could expose stale filter results | [Serialize installation and rebuild invalid flags](../crates/clip-store/src/tests.rs#L685). Older writers invalidate flags through a trigger |
+| P1 | A term spans short-index segments, or the fast path disagrees with SQLite on folding or NULs | [Intersect across segments](../crates/clip-store/src/cjk_index/tests.rs#L526) and [test pages and counts](../crates/clip-store/src/search.rs#L1271). Fall back when the optimized path cannot prove equivalence |
+| P1 | Compacted Ditto metadata discarded a group note or a title longer than the preview | Preserve original fields separately from the [2,000-character summary](../crates/clip-migrate/tests/import.rs#L640) |
+| P1 | Asset repair saw an empty error case after staging had consumed its bytes. Repeated names or timestamp zero were lost | [Check representations before staging](../crates/clip-migrate/tests/exchange.rs#L393) and [round-trip repeated names and epoch values](../crates/clip-migrate/tests/exchange.rs#L417) |
+| P1 | An editor and a full sweep could hold the writer and blob lease in reverse order | [Reacquire the writer first](../crates/clip-store/src/maintenance.rs#L293). A busy lease defers collection. [Import](../crates/clip-store/src/import.rs) retains rollback and pack cleanup boundaries |
+| P1 | The macOS worker channel inferred a concrete closure and a file URL borrowed temporary data | Use a typed task queue and retain the bytes through URL conversion. [Worker](../crates/clip-macos/src/daemon.rs#L279) and [pasteboard](../crates/clip-macos/src/pasteboard.rs) passed Rust target checks. Native linking remains open |
+| P2 | Every new capture missing the dedup table could scan 10,000 imported rows under a write lock | Probe both digest forms in the same index. [The capture regression](../crates/clip-store/src/tests/capture_tests.rs#L304) requires fewer than 500 SQLite VM steps. It is separate from the insert benchmark |
+| P2 | Repeated filter terms could expand multiple copies of large posting lists | [Deduplicate and bound this optimization](../crates/clip-store/src/search.rs#L1305) to 16 terms and 4 MiB of decoded row IDs. SQL handles larger inputs |
+| P2 | A failed Windows hotkey rollback could dispatch a placeholder item. Clipboard retries could outlive their sequence | [Reserve failed IDs without dispatch](../crates/clip-win32/src/hotkeys.rs#L240), scope retries to the current snapshot, test input recovery and taskbar transitions |
+| P2 | Linux clipboard publication raced with revocation. A hand-written portal client added cancellation paths | Share the publication permit, handle key layout changes and disconnects, and [test portal cancellation and URI conversion](../crates/clip-linux/src/desktop.rs#L248) |
 
-| Query | Limit | Baseline (ms) | Candidate (ms) | Speedup | Base Wall (ms) | Cand Wall (ms) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `type:link [count]` | 100000 | 78.338 | **0.168** | **466.3×** | 92.311 | 7.301 |
-| `type:link` | 20 | 102.146 | **0.234** | **436.5×** | 111.843 | 8.624 |
-| `type:img 剪贴板` | 20 | 52.555 | **0.672** | **78.2×** | 65.067 | 9.260 |
-| `type:code [count]` | 100000 | 81.648 | **2.544** | **32.1×** | 93.225 | 11.561 |
-| `type:text pin:true app:code` | 20 | 14.693 | **1.440** | **10.2×** | 22.220 | 10.537 |
-| `file:模块1 type:img` | 20 | 5.728 | **0.605** | **9.47×** | 12.426 | 9.700 |
-| `app:code 中文` | 20 | 19.392 | **2.057** | **9.43×** | 26.901 | 9.485 |
-| `剪贴板` | 20 | 10.585 | **1.264** | **8.37×** | 18.303 | 8.858 |
-| `pin:true 剪贴板` | 20 | 11.401 | **1.383** | **8.24×** | 20.138 | 9.668 |
-| `type:text 剪贴板` | 20 | 11.033 | **1.406** | **7.85×** | 18.305 | 8.950 |
-| `中文 alias:be [count]` | 100000 | 41.143 | **5.298** | **7.77×** | 53.496 | 14.290 |
-| `alias:be` | 20 | 2.576 | **0.341** | **7.55×** | 9.602 | 7.335 |
-| `note:待复核` | 20 | 4.857 | **0.897** | **5.41×** | 11.218 | 9.415 |
-| `中文 alias:be` | 20 | 6.708 | **1.951** | **3.44×** | 14.823 | 10.781 |
-| `type:code` | 20 | 1.137 | **0.369** | **3.08×** | 9.279 | 8.701 |
-| `ocr:编译` | 20 | 1.976 | **1.344** | **1.47×** | 8.330 | 8.164 |
-| `(all) [count]` | 100000 | 4.675 | **3.659** | **1.28×** | 12.194 | 13.993 |
-| `中文 [count]` | 100000 | 1.032 | **0.840** | **1.23×** | 8.372 | 7.519 |
-| `file:模块1 ocr:无` | 20 | 1.400 | **1.175** | **1.19×** | 9.435 | 9.523 |
-| `ocr:编译 [count]` | 100000 | 44.821 | **38.960** | **1.15×** | 54.827 | 54.603 |
-| `keep:true` | 20 | 0.221 | **0.182** | **1.21×** | 7.660 | 7.932 |
-| `9999` | 20 | 0.975 | 0.967 | 1.01× | 7.184 | 8.179 |
-| `xyz_missing` | 20 | 0.580 | 0.579 | 1.00× | 7.979 | 7.523 |
-| `(all)` | 20 | 0.250 | 0.272 | 0.92× | 7.553 | 8.177 |
-| `中文` | 20 | 1.105 | 1.247 | 0.89× | 7.305 | 8.717 |
-| `无` | 20 | 1.545 | 1.715 | 0.90× | 9.171 | 10.468 |
-| `剪贴板 [count]` | 20 | 0.448 | 0.470 | 0.95× | 7.231 | 7.903 |
-| `9999 [count]` | 20 | 0.601 | 0.770 | 0.78× | 7.761 | 9.345 |
-| `app:code 中文 [count]` | 20 | 2.443 | 2.099 | 1.16× | 8.734 | 10.835 |
-| `无 [count]` | 100000 | 1.106 | 1.192 | 0.93× | 8.996 | 9.592 |
-| `alias:be [count]` | 100000 | 2.002 | 2.651 | 0.76× | 9.637 | 11.549 |
-| `alias:无 [count]` | 100000 | 1.079 | 1.193 | 0.90× | 8.204 | 9.575 |
-| `keep:true [count]` | 100000 | 0.164 | 0.175 | 0.94× | 7.510 | 8.141 |
+The branch also hardened backup snapshots, vault transactions, image bounds, CopyQ decompression, file URLs, Wayland disconnects and X11 retries. The [architecture](ARCHITECTURE.md), [migration guide](MIGRATION.md) and [privacy policy](../PRIVACY.md) describe remaining constraints. JSONL is still **v1**. A newer explicit version stops import.
 
-**Key takeaway**: Worst-case interactive 20-row page latency across all 20 page queries dropped from **102.15 ms → 2.06 ms** (**49.7× faster**, well under the 15 ms UX budget even at 100,000 clips).
+## Paired measurements
 
-### 2.3 Ingestion, Cold Short-Term Gate & Footprint Gate
+Intel Core i7-14700HX, x86-64 Linux 6.18.64.2 under WSL2, Windows 11 build 26300, Rust 1.100.1. Release binaries used the same platform-specific build commands. All input was synthetic. The primary measurements ran after release builds completed on a shared host. They are local observations, with no fixed CPU frequency or claim about other machines.
 
-- **`bench --count 10000`** (fresh profile, paired back-to-back):
-  - Insert 10,000 clips: `1,733.991 ms → 1,317.659 ms` (**1.32× faster**)
-  - `query=中文`: `1.120 ms → 0.400 ms` (**2.80× faster**)
-  - `query=剪贴板`: `1.123 ms → 1.459 ms` (both `<15 ms=PASS`)
-- **`cold_short.rs` (20k fresh import, release CLI)**:
-  - `term=无`: cold **`0.474 ms`**, warm **`0.347 ms`** (PASS)
-  - `term=中文`: cold **`0.377 ms`**, warm **`0.342 ms`** (PASS)
-- **`check-footprint.py linux target/release`**:
-  - `single cold` median **`0.513 ms`** (`< 1.5 ms` PASS), `single warm` **`0.457 ms`**, `double cold` **`0.333 ms`**, `double warm` **`0.389 ms`**.
+### Search
 
----
+One baseline-generated 100,000-row history, two independent databases, ten alternating A/B passes per query. The first pair warms each path. Medians use the other nine. [All 33 cases](benchmarks/vnext-search.tsv) matched after stripping the CLI timing field. Twenty request a first page, three request a capped count and ten request a full count. Fourteen page queries and five counts improved. Small changes can fall within run-to-run variability.
 
-## 3. Goal 2 — Resource Footprint Optimization
+| Query | Requested result | v0.10.0 ms | Reviewed ms | Reviewed process wall ms |
+| --- | --- | ---: | ---: | ---: |
+| `type:link` | First 20 | 58.097 | 0.088 | 4.350 |
+| `type:img 剪贴板` | First 20 | 28.475 | 0.278 | 3.775 |
+| `app:code 中文` | First 20 | 8.664 | 1.155 | 5.286 |
+| `type:text pin:true app:code` | First 20 | 10.946 | 1.592 | 7.127 |
+| `中文` | First 20 | 0.466 | 0.476 | 5.010 |
+| `无` | First 20 | 1.078 | 1.250 | 7.228 |
+| `中文 alias:be` | Full count | 27.498 | 3.724 | 9.743 |
+| `type:code` | Full count | 54.249 | 1.219 | 6.216 |
+| `中文` | Full count | 0.541 | 0.745 | 5.649 |
+| `ocr:编译` | Full count | 26.155 | 22.903 | 32.447 |
 
-### 3.1 Storage & Archive Footprint
+The largest first-page median across the 20 cases fell from 58.097 to 1.592 ms. The slowest query changed. This statistic is neither a tail percentile nor keyboard-to-paint latency. The median across the 20 page medians fell from 1.616 to 0.456 ms. The corresponding process wall medians were 5.761 and 4.823 ms. The OCR count took less query time but slightly more wall time (31.909 → 32.447 ms).
 
-| Workload / Metric | Baseline v0.10.0 (`c1c1788`) | Candidate (`c04d11f`) | Delta |
-| :--- | ---: | ---: | ---: |
-| `bench --count 10000`: external CAS blobs | 10,000 | **0** | **-100% (∞×)** |
-| `bench --count 10000`: `stored_bytes` | 808,082 B | **538,890 B** | **-33.3%** |
-| `bench --count 10000`: profile disk (`du -sb`) | 10,837,507 B (10.34 MiB) | **4,904,903 B (4.68 MiB)** | **-54.7% (2.21× smaller)** |
-| `compare-storage.py` (9k texts + 1k PNGs): `db_bytes` | 9,736,192 B | **9,080,832 B** | **-655,360 B (-6.7%)** |
-| `compare-storage.py`: `short_index_bytes` | 28,426 B | **28,405 B** | -21 B |
-| `compare-storage.py`: total `profile_bytes` | 10,141,049 B | **9,485,668 B** | **-655,381 B (-6.5%)** |
-| `compare-storage.py`: `backup_bytes` (`.tar`) | 10,118,656 B | **9,463,296 B** | **-655,360 B (-6.5%)** |
-| `compare-storage.py`: restore verification | `9000+1000`, `source_unchanged=true` | `9000+1000`, `source_unchanged=true` | Exact parity |
+The [first run during compilation](benchmarks/vnext-search-busy.tsv) also had 14 faster first-page cases, with worst medians of 106.191 and 2.366 ms. Keep the runs separate. The CLI excludes profile opening from its query timer. These cases do not cover all languages, offsets or distributions. In a separate debug [delivery probe](../crates/clip-app/src/history/search.rs#L325), Linux and Windows agreed on the signatures of seven result sets, including the empty page and quoted phrase.
 
-Unified inline canonical `CF_UNICODETEXT` storage (`<= 4 KiB`) across live capture, `insert_batch`, `edit_text`, and `import_batch` eliminated CAS metadata/packfile overhead for ordinary short text — shrinking `history.db` by **655 KiB** even after adding **10 new partial indexes** and `clips.flags`.
+### Storage and restore
 
-### 3.2 Release Binary Sizes (Exact Bytes, Identical Release Scripts & Profiles)
+| Workload | v0.10.0 | Reviewed | Change |
+| --- | ---: | ---: | ---: |
+| [10,000 batch inserts](benchmarks/vnext-batch.tsv), median | 1,395.621 ms | 1,089.388 ms | −21.9% |
+| Same workload, logical profile | 10,887,738 B | 5,216,199 B | −52.1% |
+| External objects for that history | 10,000 | 0 | Canonical Unicode fits inline |
+| [Ditto import](benchmarks/vnext-storage.tsv), 9,000 texts and 1,000 PNGs | 0.673 s | 0.812 s | +20.7% |
+| Mixed profile, logical bytes | 11,148,623 B | 9,780,559 B | −12.3% |
+| Mixed database | 10,743,808 B | 9,375,744 B | −1,368,064 B |
+| Backup of first mixed profile | 11,126,272 B | 9,758,208 B | −12.3% |
 
-| Binary | Baseline v0.10.0 (`c1c1788`) | Candidate (`c04d11f`) | Delta | Footprint Limit |
-| :--- | ---: | ---: | ---: | ---: |
-| Linux x64 GUI (`dittors`) | 18,894,640 B (18.019 MiB) | **18,775,984 B (17.906 MiB)** | **-118,656 B (-115.9 KiB)** | 19.5 MiB (PASS) |
-| Linux x64 CLI (`dittors-cli`) | 5,553,056 B (5.296 MiB) | **5,528,608 B (5.272 MiB)** | **-24,448 B (-23.9 KiB)** | 5.35 MiB (PASS) |
-| Windows x64 GUI (`dittors.exe`) | 11,067,392 B (10.555 MiB) | **11,047,936 B (10.536 MiB)** | **-19,456 B (-19.0 KiB)** | 10.6 MiB (PASS) |
-| Windows x64 CLI (`dittors-cli.exe`) | 4,456,448 B (4.250 MiB) | **4,418,560 B (4.214 MiB)** | **-37,888 B (-37.0 KiB)** | 4.5 MiB (PASS) |
+The batch and import measurements each use three fresh profiles per build in AB, BA, AB order. Byte counts sum logical file lengths. Timestamps and page allocation can vary. External object count is a CAS statistic, not a count of loose files. Batch writes do not model every step of a live clipboard capture.
 
-**Dependency & Runtime Trims**:
-- Dropped `curve25519-dalek` default `precomputed-tables` & `alloc` (`vault.rs` uses Montgomery X25519 only).
-- Dropped dead `zstd` `"legacy"` pre-v0.8 decoder (keeping `"thin"`).
-- Replaced `ashpd 0.13.13` + `futures-lite` in `clip-linux` with direct `zbus::blocking` XDG Desktop Portal `FileChooser.SaveFile` calls (completely removed `ashpd` from `dittors-cli` and root `Cargo.toml`; note `gpui_platform_linux` still transitively pulls `oo7 → ashpd 0.13` + `ashpd 0.14` and `accesskit → zbus 5` + `ashpd → zbus 6` in the Linux GUI binary).
-- Removed 8 unused embedded Lucide SVGs from `design.rs` and fixed 3 GPU texture leaks in `Thumbnails::accept`.
-- Eliminated 3× heap over-allocation in `clip-core::privacy::sensitive_bytes`, bounded `Session::protected` at 4,096 IDs, and eliminated polling wakeups (`4 Hz → 0 Hz`).
+Both mixed profiles had one 376,431-byte pack, a 28,384-byte short index and zero remaining WAL bytes. The mixed storage reduction was in SQLite. The original importer already inlined eligible text. During compilation mixed imports also slowed (1.444 → 1.563 s) while logical profile size fell 11.6%. Additional indexes impose write work. The individual costs of index maintenance, classifier evaluation and metadata preparation have yet to be isolated.
 
----
+Both the old and new backups were restored by the reviewed build. For each, the test checked counts, mapped every exported row back to its original Ditto ID and compared all 10,000 format names and raw payloads. The source checksum stayed unchanged. Separate tests cover multiple formats, missing assets, long titles and group notes. This does not certify every third-party archive or a downgrade. Keep a pre-upgrade backup.
 
-## 4. Goal 3 — Code Simplification & Honest 50%-LOC Analysis
+### Installed executables and owner memory
 
-### 4.1 Crate-by-Crate LOC Accounting (`c1c1788` vs `c04d11f`)
+| x64 release | v0.10.0 bytes | Reviewed bytes | Delta |
+| --- | ---: | ---: | ---: |
+| Windows GUI | 11,067,392 | 11,054,080 | −13,312 |
+| Windows CLI | 4,456,448 | 4,422,656 | −33,792 |
+| Linux GUI | 18,894,640 | 18,882,480 | −12,160 |
+| Linux CLI | 5,553,056 | 5,532,704 | −20,352 |
 
-| Crate | Base Files | Cand Files | Base Prod | Cand Prod | Prod Δ | Base Test | Cand Test | Test Δ |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `clip-app` | 74 | **71** | 18,619 | 18,789 | +170 | 6,267 | 6,313 | +46 |
-| `clip-cli` | 4 | 4 | 821 | 836 | +15 | 499 | 499 | +0 |
-| `clip-core` | 12 | 12 | 2,231 | 2,476 | +245 | 1,555 | 1,609 | +54 |
-| `clip-linux` | 12 | 12 | 2,509 | 2,672 | +163 | 1,849 | 1,877 | +28 |
-| `clip-macos` | 10 | 10 | 1,793 | 1,820 | +27 | 401 | 402 | +1 |
-| `clip-migrate` | 13 | 13 | 2,904 | 3,166 | +262 | 1,961 | 2,080 | +119 |
-| `clip-platform` | 17 | 17 | 3,157 | 3,186 | +29 | 1,432 | 1,432 | +0 |
-| `clip-store` | 32 | 32 | 7,363 | 8,294 | +931 | 5,380 | 5,648 | +268 |
-| `clip-win32` | 19 | 19 | 4,226 | 4,301 | +75 | 1,904 | 1,904 | +0 |
-| `tests` | 1 | 1 | 0 | 0 | +0 | 12 | 12 | +0 |
-| **TOTAL** | **194** | **191** | **43,623** | **45,540** | **+1,917** | **21,260** | **21,776** | **+516** |
+Both Windows executables retained static CRT linkage. The import tables had 26 and 11 system DLL entries and no dynamic VC++ runtime. The Linux GUI still resolves two ashpd and two zbus versions through the desktop stack. Standard DittoRs Zstandard frames remain readable. Pre-1.0 Zstandard frames from unrelated tools were outside the test.
 
-### 4.2 Genuine Lossless Consolidations Shipped
-- **Theme surface (-38%)**: Stripped 15 pure-alias color fields from `AppTheme` (`ui/theme.rs`, `design.rs`), migrating all callers to canonical tokens (`primary`, `success`, `border`, `ring`, `primary_foreground`).
-- **Module consolidation**: Merged 3 tiny i18n files (`about.rs`, `editor.rs`, `private.rs`) inline into `i18n.rs`.
-- **Cross-OS deduplication**: Unified `clip_core::formats::strip_cf_html` (Linux + macOS), `Config::global_shortcuts()` (Win32 + Linux + macOS), and `clip_platform::i18n::tray::menu_labels(paused)` (Linux + macOS).
-- **Store & protocol cleanup**: Unified `covering_cjk_scan`, `push_scope`, and `push_structured_term` in `search.rs` (deleting ~200 lines of duplicated filter & dead SQL `MATERIALIZED` CTE code); removed dead `Op::Seal`/`Op::Ids` from `vault/ipc.rs`; added `wire::frame_u64`/`frame_bytes` helpers in `daemon_mode`.
+Five samples of the optional owner with the renderer unloaded reported 4,612,096 private bytes on Windows and 13,288 KiB on Linux. These are different OS counters, measured on empty synthetic profiles. Neither sample represents the memory of a visible app. The Windows debug hidden-window probe trimmed working set from 77,176,832 to 4,026,368 bytes while private bytes stayed near 96 MB. Working-set eviction alone does not show that memory was freed.
 
-### 4.3 Why True 50% LOC Reduction Requires a v2 Clean-Slate Architecture
-v0.10.0 is already an aggressively stripped Rust codebase (every OS backend, 5 importers, custom GPUI controls, and vault broker were hand-tuned through v0.1–v0.10). Deleting ~22,000 production lines without dropping OSes, formats, or safety invariants is only achievable via structural v2 replacements:
+## Verification scope
 
-| Subsystem | Current Prod LOC | v2 Structural Replacement | Est. LOC Saved |
-| :--- | ---: | :--- | ---: |
-| `clip-app/src/daemon_mode/` + `broker_transport/` | ~2,780 | Serde-derived typed RPC enum (`postcard`) over one unified length-prefixed framing layer | **~1,900** |
-| `clip-app/src/quick_paste/` + `settings/` + `preferences.rs` | ~6,950 | Schema-driven config/settings metadata table (single source for TOML keys, validation, UI controls, i18n) + composable dialog/list primitives | **~3,800** |
-| `clip-app/src/ui/` (custom `input.rs`, `scroll.rs`, `switch.rs`) | ~1,900 | Upstream battle-tested `gpui-kit` controls once binary-size bloat is modularized | **~1,500** |
-| `clip-store/src/search.rs` + `cjk_index/` | ~2,600 | Unified inverted index (character bigrams + trigrams + Roaring filter bitsets) replacing dual FTS5 + `.short-terms-v2` + SQL fallback planner | **~1,600** |
-| `clip-store/src/blob.rs` + `pack.rs` (loose + pack dual paths) | ~1,390 | Single packfile-only format after one-time v1→v2 migration | **~650** |
-| `clip-migrate` (`source.rs`, `foreign.rs`, `copyq.rs`, `exchange.rs`) | ~3,170 | Declarative row-adapter trait + shared streaming/staging harness | **~900** |
-| `clip-win32` + `clip-linux` + `clip-macos` + `clip-platform` | ~11,980 | Unified OS event-loop reactor trait + declarative shortcut/menu descriptors | **~2,200** |
-| **Total Realistic v2 Savings** | **~45,540** | **Unified v2 architecture (~20k–24k prod LOC, ~47–55% smaller)** | **~12.5k–22k** |
+| Surface | Evidence from the review |
+| --- | --- |
+| Portable Rust | 293 tests passed across core, store, migrate and CLI. This is a subset of the Linux run |
+| Linux x64 | 524 default tests passed. All nine opt-in tests also ran separately, covering Xvfb, private D-Bus, Sway, renderer restart, short-index reuse and staged results |
+| Windows x64 | 569 default tests passed. All four opt-in tests also passed, covering staged results, first searches, hidden resources and renderer restart |
+| Desktop | The X11 test exercised focus, synthetic paste, hotkeys and selection replay. Sway used `ext-data-control-v1`. Windows Edge delivered ten distinct writes in order at a requested 20 ms interval. Staged formats merged and the privacy marker was honored. One run cannot establish a lossless rate for every browser |
+| Windows interaction | The single-instance test verified pause preservation across an alias and a second profile. Both WinForms and Notepad received the exact synthetic value and regained focus in the completed test. Overlapping desktop activity invalidated earlier runs. Both 90-frame recordings used real popups and a blank test target |
+| macOS | Default-feature Clippy and production lint passed on the Rust backend for both Darwin targets with Clang. The Apple Silicon dependency build used the Darwin C headers shipped by Zig. No native macOS session was available |
 
----
+The [updated English](../assets/screenshots/demo.gif) and [Chinese recordings](../assets/screenshots/demo-zh.gif) show the same synthetic history. The [corner crops](../assets/screenshots/corners-150.png) compare the released and development windows at 150%. Settings screens that reproduced byte-for-byte retain their existing files.
 
-## 5. Goal 4 — Edge-Case, Logic, Privacy & Security Bug Register
+## Decisions on the proposed redesign
 
-Over 45 real defects were discovered and fixed across all 9 crates, each backed by regression tests:
+The following are proposed experiment gates, not commitments or measured improvements.
 
-### Commit `776f57e` — `clip-core` & `clip-store`
-1. **Privacy false positives (`clip-core/src/policy.rs`)**: `SensitiveKind::Bearer` and `ConnectionString` misclassified ordinary prose/code (`"bearer of bad news"`, `"postgres://localhost/docs"` docs snippets). Tightened token/credential structure checks.
-2. **File-drop & image header guards (`clip-core/src/formats.rs`)**: `encode_dropfiles` now skips empty and NUL-containing paths; added bounds-checked JPEG/GIF/WebP/BMP header dimension parsing.
-3. **3× heap over-allocation (`clip-core/src/privacy.rs`)**: Eliminated redundant byte copying in `sensitive_bytes`.
-4. **Windows packfile `DELETE_PENDING` & inode identity (`clip-store/src/pack.rs`, `blob.rs`)**: Added `same-file` handle identity on Windows, `pack::evict()`, and bounded retry on Windows `DELETE_PENDING` during compaction/unlink.
-5. **WAL write-lock races (`clip-store/src/lib.rs`, `organize.rs`, `blob.rs`)**: Upgraded `Store::delete`, `set_alias`, and `blob::sweep` to `BEGIN IMMEDIATE`; preserved `collect_durable` errors instead of swallowing them; returned explicit missing-ID errors on `delete_group`/`set_sticky`.
-6. **Capture collision & HTML stripping (`clip-store/src/capture.rs`, `html.rs`)**: Fixed `UPDATE OR IGNORE` in `legacy_caption`; honored `CF_HTML` `StartHTML` offset and stripped `<iframe|noembed|noframes|textarea|xmp>` raw-text elements.
-7. **Backup & Vault hardening (`clip-store/src/backup.rs`, `vault.rs`, `cjk_index.rs`, `import.rs`)**: Forced WAL checkpoint & clean close in backup, snapshotted live `config.toml`, added tar trailer bounds & `tmp.keep()`, enabled `PRAGMA secure_delete = ON; PRAGMA trusted_schema = OFF;` + `purge_expired` + fail-closed startup in `vault.rs`, added Windows persist retry in `cjk_index.rs`, and preserved short tokens on `ImportBatch::commit`.
+1. **Do first — isolate the regressions.** Measure the same 10k import with timings for metadata decode, flag classification, indexing, pack flush and commit. Repeat at 100k. Compare warm and cold count-only results, especially `中文` and `ocr:编译`. Require byte parity, bounded cancellation and recovery after an interrupted batch. Track first-page latency alongside total counts.
+2. **Try a narrow settings pilot.** Use two scalar retention settings to share bounds, defaults and labels. Keep `toml_edit` patching, the runtime snapshot and the editable draft separate. Test comment preservation, both locales, failed writes, external edits and hotkey conflict rollback. Expand only if the pilot reduces duplicated validation without making changes harder to trace.
+3. **Measure the process boundary before splitting binaries.** Existing owner and UI processes already have distinct lifetimes. Mapping executable code does not imply private allocation. Record process-tree private memory, wakeups, first and repeated hotkey-to-visible P50/P95, shutdown and crash recovery. Consider a separate owner binary only if it cuts steady-state private memory materially (proposed threshold 20%) without a P95 regression. The 250 ms housekeeping interval and 10 ms Mac menu pump are not IPC latency measurements.
+4. **Keep SQLite and test a narrow search accelerator in shadow mode.** Start with column-specific candidates for dense OCR counts. A trigram intersection can match `abc … bcd` while the phrase `abcd` is absent. Candidates still need verification, ordering, offsets and revision checks. Compare pages and counts against the current implementation at 100k and 1M rows, including mixed scripts, updates, deletes, crash recovery, index rebuild time, peak memory and bytes written. Reject any mismatch. Defer a global bitmap/FST replacement.
+5. **Keep loose-object reads and opt-in compaction.** A forced conversion can double temporary space and break recovery from older archives. A future converter must be resumable, verify every digest and leave originals intact until an atomic publication succeeds. Keep thumbnails ephemeral because a persistent copy would change the privacy model.
+6. **Treat dependency work as a separate measurement.** Trace both portal stacks with `cargo tree --locked -d`. Propose upstream feature changes only with a linked-size comparison and real portal cancellation tests. A missing direct dependency cannot prove any particular binary saving.
 
-### Commit `e35d398` — `clip-migrate` & `clip-cli`
-8. **Symlink `.assets` TOCTOU (`intake.rs`, `exchange.rs`)**: Closed race between checking and opening adjacent `.assets` directories; used atomic `.dittors-assets-*` staging.
-9. **JSONL v2 strict schema & format normalization (`exchange.rs`)**: Rejected unknown `Envelope` fields with `Schema` error; normalized format-only entries consistently.
-10. **ClipboardX v1–v4 & EcoPaste fidelity (`foreign.rs`)**: Fixed inline image blobs in v1–v3, `text/uri-list` decoding, double-wrapped `CF_HTML`/RTF prevention, EcoPaste uppercase hex digests, nullable booleans, and SQLite space-separated timestamps.
-11. **CopyQ parser DoS & corruption handling (`copyq.rs`, `copyq/qt.rs`)**: Handled `QVariant::Invalid` and empty compressed payloads, blocked 4-byte EOF amplification DoS, and fixed descending timestamp ordering.
-12. **Migration cancellation & staging (`pipeline.rs`, `source.rs`)**: Added RAII `CancelGuard`, `WITHOUT ROWID` unindexed temp mapping table, and compact `EntryMeta`.
+## Reproduction
 
-### Commit `7759b1b` — `clip-platform`, `clip-win32`, `clip-linux`, `clip-macos`
-13. **macOS `sun_path` overflow (`clip-platform/src/unix.rs`)**: Prevented 104-byte Darwin Unix socket path truncation/overflow.
-14. **macOS sleep/lock, Finder URLs & paste guard (`clip-macos/src/daemon.rs`, `pasteboard.rs`, `hotkeys.rs`, `menu.m`)**: Fixed `changeCount == 0` in `PasteGuard`/`Daemon::copy`, subscribed to `NSWorkspaceDidWakeNotification` + `CGSSessionScreenIsLocked`, resolved Finder `file:///.file/id=...` via `NSURL::filePathURL`, parked worker at 0 Hz when paused/locked with wake-on-unlock, and mapped Carbon `-9874` to `Error::Stopped`.
-15. **Win32 UIPI, scan codes, menu lifecycle & startup (`clip-win32/`)**: Checked `ERROR_ACCESS_DENIED` for UIPI elevation, populated `KEYBDINPUT.wScan` via `MapVirtualKeyW`, fixed `pump.rs` `EndMenu` drop & `owner` mutex lifecycle, fixed hotkey rollback leak, bounded backpressure retries, and handled `ERROR_MORE_DATA` in `startup.rs`.
-16. **Linux X11/Wayland/signal edge cases (`clip-linux/`)**: Handled `EINTR`, `_NET_ACTIVE_WINDOW == 0`, X11 multi-group & `MappingNotify` & modifier cleanup, `revoke_private()` + `allowed()`, Wayland event draining / MIME priority / byte cap, and `/proc/<pid>/stat` zombie (`Z`/`X`) detection in `wait_for_exit`.
+Use separate clean checkouts at `c1c1788` and `dacc5b3`. In each, build with `bash scripts/build-linux-release.sh` or the corresponding Windows release command in [testing](TESTING.md). Keep both binaries outside the other checkout. From the reviewed tree run the following commands with the two local CLI paths set.
 
-### Commit `f3a056a` — `clip-app`
-17. **Thumbnail/preview custom privacy bypass & GPU texture leaks (`media.rs`, `media/thumbnails.rs`, `quick_paste.rs`)**: Threaded live `WriterPrivacy` into `Media::start → preview::build & row_image`, fixed 3 GPU texture leaks in `Thumbnails::accept`, checked `self.private.contains(&id)` in `Thumbnails::inspect`, and evicted active `preview` on `RowImage::Private(id)`.
-18. **OCR mutex contention (`media/recognition.rs`)**: Stopped holding `decoder` mutex across `Engine::new()` on uncached `Recognition::Copy`.
-19. **Scrollbar hover & IME sync (`ui/scroll.rs`, `ui/input.rs`)**: Restored hover reachability on auto-hidden scrollbars without stealing underlying clicks; called `notify_text_input_changed` on blur/click clearing IME preedit; tightened `Shift+Tab`/modifier handling.
-20. **Daemon IPC startup storm & unbounded set (`daemon_mode/proxy.rs`, `service.rs`, `supervisor.rs`)**: Recorded `Target::detached()` for `CopyOnly`, skipped startup `BIND` IPC storm when `register_hotkeys: false`, preserved `paths.daemon`, and bounded `Session::protected` at 4,096.
-
-### Commit `c04d11f` — Caught Live on Windows 11 Host
-21. **Win32 reload generation race (`clip-win32/src/worker.rs`)**: Removed duplicate `self.gate.configure(&next)` in `worker.rs` (`pump.rs` already updates `gate` synchronously before dispatching `Work::Reload`), preventing revocation of in-flight snapshots across reloads.
-22. **Windows verbatim `\\?\` canonical root & cross-OS `file://` URIs (`clip-migrate/src/foreign.rs`)**: Canonicalized `root` before `path.starts_with(&canonical_root)` so EcoPaste/ClipboardX external blobs pass on Windows `\\?\C:\...` paths, and added percent-decoded fallback for cross-OS POSIX `file:///...` URIs imported on Windows.
-
----
-
-## 6. Goal 5 — Infinite-Time Architecture Blueprint (DittoRS v2)
-
-Assuming infinite engineering time and freedom from v0.x incremental constraints, here is how a Principal Engineer would redesign DittoRS from first principles to break through the physical/framework walls encountered above:
-
-```mermaid
-flowchart LR
-    subgraph NativeDaemon["dittors-daemon (~1.5 MiB, ~3 MiB RSS, 0 Hz idle)"]
-        OS["OS Reactor (Win32 Msg / epoll+Wayland+X11 / CFRunLoop)"]
-        Pol["Policy & Privacy Pipeline"]
-        Vault["Isolated Vault Broker (mlock + ChaCha20)"]
-        Eng["Storage Engine (SQLite WAL + Unified Inverted Index + Packfile CAS)"]
-        IPC["Zero-Copy Typed RPC (postcard over NamedPipe/UDS)"]
-        OS --> Pol --> Eng
-        Pol --> Vault
-        Eng <--> IPC
-        Vault <--> IPC
-    end
-    subgraph ThinUI["dittors-ui (on-demand or warm hidden GPU worker)"]
-        RPC["Async RPC Client"]
-        State["Single-Source Reactive State + Schema-Driven Settings"]
-        Render["GPU View Layer (GPUI / Native Shell)"]
-        IPC <--> RPC --> State --> Render
-    end
+```bash
+python3 scripts/compare-search.py "$BASE_CLI" "$NEW_CLI" --count 100000
+python3 scripts/compare-storage.py "$BASE_CLI" "$NEW_CLI"
+python3 scripts/check-footprint.py linux target/release
+for cli in "$BASE_CLI" "$NEW_CLI" "$NEW_CLI" "$BASE_CLI" "$BASE_CLI" "$NEW_CLI"; do
+  profile=$(mktemp -d)
+  "$cli" --data-dir "$profile" bench --count 10000
+  "$cli" --data-dir "$profile" stats
+  find "$profile" -type f -printf '%s\n' | awk '{ bytes += $1 } END { print bytes }'
+done
 ```
 
-### 6.1 Five Structural Upgrades for v2
-
-1. **Split Binary Architecture (`dittors-daemon` + `dittors-ui`) — Breaking the 10×–15× Idle Footprint Wall**:
-   - **Today**: `--daemon` mode spawns the *same* 11–18 MiB executable that links `gpui`, `wgpu`/`D3D11`, `cosmic-text`, `resvg`, and `accesskit`. Even without constructing a GPUI window, its executable text/rodata pages and DLL/SO dependencies impose ~13–20 MiB working set and 11–18 MiB install size.
-   - **v2**: Extract a tiny pure-Rust `dittors-daemon` (~1.2–1.8 MiB binary, ~2–4 MiB private RSS, 0 GPU handles, 0 fontconfig/DirectWrite init) that owns clipboard capture, hotkeys, tray, storage writes, and OCR. Launch `dittors-ui` purely as a thin client over the already-proven authenticated IPC channel (kept warm only when user prefers sub-10 ms popup, or unloaded cleanly to ~3 MiB total system footprint).
-
-2. **Unified Inverted Search Engine (Replacing Dual FTS5 + `.short-terms-v2` + SQL Fallback)**:
-   - **Today**: Search maintains *three* separate indexing/query paths (`clips_fts` trigram virtual table, custom `.short-terms-v2` binary sidecar with FTS5 spill, and SQL `LIKE` + Rust streaming scans). `search.rs` + `cjk_index/` alone cost ~2,600 lines and must constantly reconcile revision/staleness across two storage layers.
-   - **v2**: Keep SQLite WAL strictly as the durable source of truth for rows/metadata/ACID transactions, and maintain one unified, mmap-backed **Roaring-Bitmap + FST Inverted Index** (indexing 1-char CJK, 2-char bigrams, 3-char trigrams, *and* structured facet bitmaps: `is_link`, `is_code`, `kind`, `pinned`, `keep`, `has_ocr`, `has_note`, `has_files`, `group_id`).
-   - **Result**: *Every* query — including `ocr:编译 [count]` (currently 39 ms on 100k) and arbitrary multi-facet intersections — becomes a sub-millisecond **bitwise AND of Roaring bitmaps** (`< 0.1 ms` at 100k rows, `< 1 ms` at 1M rows) with **half the search code** and **smaller disk footprint** than FTS5's B-tree shadow tables.
-
-```mermaid
-sequenceDiagram
-    participant UI as dittors-ui
-    participant RPC as Typed IPC
-    participant Idx as Roaring + FST Index
-    participant DB as SQLite WAL (mmap)
-    UI->>RPC: Query(text, facets, offset, limit)
-    RPC->>Idx: Bitwise AND (facet bitmaps ∩ term postings)
-    Idx-->>RPC: Exact total + Top-K ranked clip IDs (<0.2 ms)
-    RPC->>DB: Point lookup K rows by PRIMARY KEY (mmap)
-    DB-->>UI: Zero-copy page frame (<0.5 ms total)
-```
-
-3. **Storage Engine Trade-off Evaluation (SQLite vs LMDB / redb)**:
-   - *Keep SQLite* for metadata, backups, ad-hoc `dittors-cli doctor` inspection, and crash-safe WAL snapshots — SQLite's battle-tested recovery and tooling beat custom storage engines on reliability.
-   - *Drop legacy loose-blob dual paths* in v2 after an automatic one-time packfile compaction pass (`blob.rs` + `pack.rs` shrinks by ~45%).
-   - *Inline small text + thumbnails* directly in SQLite (already proven in this overhaul: `-54.7%` profile size and `10,000 → 0` blobs).
-
-4. **Single-Source Schema-Driven Config, IPC, and Settings UI**:
-   - **Today**: Adding one preference requires editing 5–7 files (`clip-platform/src/config.rs`, `clip-app/src/preferences.rs`, `quick_paste/settings.rs`, `quick_paste/settings/panel.rs`, `i18n/settings.rs`, `daemon_mode/wire.rs`, plus tests).
-   - **v2**: Define one declarative `SettingsSchema` table (or proc-macro) generating TOML serialization, validation, comment-preserving edits, typed IPC diffs, and GPUI settings controls automatically — cutting UI/config/IPC boilerplate by >50% and eliminating config/UI drift bugs by construction.
-
-5. **Eliminating Transitive Dependency Bloat on Linux**:
-   - Upstream/contribute feature flags to `gpui-platform-linux` to unify `zbus` (single major version instead of `5.19` + `6.8`) and `ashpd` (single version instead of `0.13` + `0.14`), and make `oo7`/keyring optional. This alone recovers **~2.5–4 MiB** from the Linux GUI ELF.
-
----
-
-## 7. Goal 6 — Verification Matrix & Explicit Gaps
-
-### 7.1 Commit History on `arch/vnext-principal-overhaul`
-
-1. `776f57e` — `fix(core,store): resolve privacy false positives, packfile DELETE_PENDING, WAL locking, backup & vault edge cases`
-2. `e35d398` — `fix(migrate,cli): close symlink TOCTOU, JSONL/ClipboardX/CopyQ edge cases and optimize staging`
-3. `7759b1b` — `fix(platform,os): fix Win32 UIPI/pump/worker, Linux EINTR/X11/Wayland, macOS sleep/Finder/paste`
-4. `f3a056a` — `fix(app): fix thumbnail privacy & texture leaks, scrollbar hover, IME sync, and event-driven daemon IPC`
-5. `e96f8f8` — `perf(store,migrate): add precomputed flags, partial indexes, streaming FTS5, inline text, and cached CJK index`
-6. `e3bb90c` — `perf(deps): trim curve25519 tables, legacy zstd decoder, and duplicate ashpd crate`
-7. `4b3cf78` — `refactor(store,platform,os): unify search filter/covering scan, global shortcuts, tray menus, and drop dead vault ops`
-8. `deae9a0` — `refactor(app): trim 15 theme token aliases, consolidate small i18n modules, and tighten daemon wire helpers`
-9. `c04d11f` — `fix(win32,migrate): avoid duplicate gate.configure on reload and fix Windows canonical root & file URI handling`
-
-### 7.2 Automated Verification Scorecard
-
-| Gate | Target / Environment | Result |
-| :--- | :--- | :--- |
-| `cargo fmt --all -- --check` | Workspace | **PASS** |
-| `cargo deny --locked check` | Advisories, bans, licenses, sources | **PASS** (`ok`) |
-| `python3 -m unittest discover -s scripts` | Packaging, footprint, sandbox scripts | **24 / 24 PASS** |
-| Native Linux Rust test suite (`clip-core`, `clip-store`, `clip-migrate`, `clip-cli`, `clip-platform`, `clip-linux`, `clip-app`, `cold_short`) | x86_64 Linux | **534 / 534 PASS** (0 failed) |
-| Windows 11 host `.exe` suite via WSL Interop (`clip_core`, `clip_platform`, `clip_win32`, `clip_store`, `clip_migrate`, `import`, `exchange`, `dittors` w/ D3D11 shaders) | Windows 11 x64 host | **540 / 540 PASS** (0 failed) |
-| `cargo clippy --all-targets -- -D warnings` | Linux all crates | **0 warnings** |
-| `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings` | Windows full workspace | **0 warnings** |
-| `cargo xwin clippy --workspace --lib --bins --target x86_64-pc-windows-msvc -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic` | Windows production targets | **0 warnings** |
-| `check-footprint.py` | Linux full (size + cold/warm search) & Windows size-only | **PASS** |
-| `compare-search.py --count 100000` & `compare-storage.py` | Paired vs untouched `c1c1788` | **33/33 exact output match, restore verified** |
-
-### 7.3 Explicit Validation Gaps (Not Live-Tested Here)
-- **macOS (`clip-macos`)**: Rust and Objective-C (`menu.m`) changes were audited carefully and verified against crate/framework APIs, but were **not compiled or executed on macOS hardware** (requires an Apple Silicon/Intel macOS 13+ host for AppKit, Carbon, Vision OCR, and `NSWorkspace` wake/lock verification).
-- **Linux interactive desktop session**: The 6 Xvfb/D-Bus/Wayland compositor ignored tests in `clip-linux` and the 1 Xvfb daemon-mode GUI integration test in `clip-app` were not executed because no disposable Xvfb/Wayland compositor was active in this headless shell.
-- **Windows Sandbox cold-start / MSI / interactive Explorer tests**: `Run-SandboxBench.ps1`, `Test-MsiSandbox.ps1`, and `Bench-Compare.ps1` (live Explorer tray, interactive hotkey-to-first-frame, working set/private bytes soak) require launching interactive Windows Sandbox/GUI sessions on the Windows host.
-- **Cross-compiled Windows `cli.exe` / `daemon_mode.exe` / `vault_broker.exe` integration binaries**: Cross-compiling from Linux bakes Linux paths into `env!("CARGO_BIN_EXE_*")`; these integration tests were verified natively on Linux (13/13 `cli` + 1/1 `daemon_mode` + 4/4 `vault_broker`) while Windows unit tests (including `clip_win32` 72/72 and D3D11 `dittors.exe` 134/134) ran directly on the Windows 11 host.
+Run the [isolated desktop tests](TESTING.md#isolated-linux-desktop-tests) separately. The review covered Xvfb, headless Sway, Windows x64 and the two Darwin Rust targets. The Linux checks do not cover a real GNOME/KDE session. Cross-target Clippy does not compile the Objective-C bridge on Linux. Native macOS compilation, sleep/lock transitions, menu handling, Vision and real cross-app pasting remain release gates.

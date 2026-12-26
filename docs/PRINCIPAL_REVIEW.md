@@ -1,5 +1,7 @@
 # DittoRs v0.10.0 compared with v0.9.0
 
+For the development build against v0.10.0, see [paired search, import and binary measurements](VNEXT_PRINCIPAL_OVERHAUL.md). Measurements below retain their original versions and workloads.
+
 The main gains are smaller executables, fewer individual attachment files and faster lookups for rare short Chinese terms. Common searches can cost more, and the new index takes space. The default app still starts with a hidden popup ready to use.
 
 ## What changed
