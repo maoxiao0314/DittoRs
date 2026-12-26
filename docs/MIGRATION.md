@@ -29,9 +29,9 @@ dittors-cli --data-dir ./trial-profile doctor
 dittors-cli --data-dir ./trial-profile stats
 ```
 
-v0.10.0 introduced schema version 2. The development build adds derived search flags and indexes to v2 on the first writable open. Allow time and disk space for this step on a large profile. Two writers serialize this work. Existing attachments are read in place. Existing loose blobs remain usable. New payloads can share files under `blobs/pack-*.dtp`. Let the app maintain these packs and `.short-terms-v2`. Copying only `history.db` loses attachments. For a downgrade, restore the pre-upgrade backup with the previous version into another empty profile. Never alternate older and newer writers on the same database.
+v0.10.0 introduced schema version 2. v0.11.0 adds derived search flags and indexes to v2 on the first writable open. Short searches may rebuild the disposable index once. The first batch insert updates the built-in full-text trigger in the same transaction as its data. Allow time and disk space for this step on a large profile. Two writers serialize this work. Existing attachments are read in place. Existing loose blobs remain usable. New payloads can share files under `blobs/pack-*.dtp`. Let the app maintain these packs and `.short-terms-v2`. Copying only `history.db` loses attachments. For a downgrade, restore the pre-upgrade backup with the previous version into another empty profile. Never alternate older and newer writers on the same database.
 
-When testing an upgrade from v0.10.0, compare the restored history with the source by clip ID, format and bytes. Matching item counts alone cannot detect two swapped attachments. The [paired check](VNEXT_PRINCIPAL_OVERHAUL.md#reproduction) does this with disposable archives.
+When testing an upgrade from v0.10.0, compare the restored history with the source by clip ID, format and bytes. Matching item counts alone cannot detect two swapped attachments. The [paired check](benchmarks/v0.11.0.md#reproduce) does this with disposable archives.
 
 The importer rejects a source that aliases a destination database, its journals, the short index or an existing pack. Keep a CopyQ directory and its files separate from the target profile, including when using hard links.
 

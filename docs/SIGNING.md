@@ -11,10 +11,10 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.10.0_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.11.0_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.10.0
+            --source-ref refs/tags/v0.11.0
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
@@ -27,11 +27,11 @@ Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance
 ```sh
 (
     set -e
-    dmg=DittoRs-0.10.0-macos-arm64.dmg
+    dmg=DittoRs-0.11.0-macos-arm64.dmg
     for file in "$dmg" SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.10.0
+            --source-ref refs/tags/v0.11.0
     done
     shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
     hdiutil verify "$dmg"
@@ -45,12 +45,12 @@ After copying the app to Applications, run `codesign --verify --deep --strict --
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.10.0-windows-x64.msi'
+$package = 'DittoRs-0.11.0-windows-x64.msi'
 Get-FileHash -Algorithm SHA256 -LiteralPath $package
 Get-Content -LiteralPath .\SHA256SUMS.txt
 
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.10.0
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.0
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 ```
