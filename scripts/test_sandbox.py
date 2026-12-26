@@ -1,5 +1,7 @@
 """Run the benchmark corpus checks against disposable files only."""
 
+import json
+import runpy
 import sqlite3
 import tempfile
 import unittest
@@ -15,6 +17,33 @@ class SandboxCorpusTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+
+    def test_restore_comparison_rejects_swapped_payloads_even_when_counts_match(self):
+        check = runpy.run_path(str(Path(__file__).with_name("compare-storage.py")))["check_restored"]
+        source = self.root / "Ditto.db"
+        with closing(sqlite3.connect(source)) as db:
+            db.executescript("""
+                CREATE TABLE Data(lParentID, strClipBoardFormat, ooData);
+                INSERT INTO Data VALUES(7,'PNG',X'41'),(9,'PNG',X'42');
+            """)
+        with closing(sqlite3.connect(self.root / "history.db")) as db:
+            db.executescript("""
+                CREATE TABLE import_map(clip_id,original_id);
+                INSERT INTO import_map VALUES(1,9),(2,7);
+            """)
+        manifest = self.root / "sample.jsonl"
+        assets = self.root / "sample.jsonl.assets"
+        assets.mkdir()
+        rows = []
+        for n, body in enumerate((b"B", b"A"), 1):
+            (assets / str(n)).write_bytes(body)
+            rows.append(json.dumps({"id": n, "formats": [{"name": "PNG", "asset": str(n)}]}))
+        manifest.write_text("\n".join(rows), encoding="utf-8")
+        check(source, self.root, manifest)
+        (assets / "1").write_bytes(b"A")
+        (assets / "2").write_bytes(b"B")
+        with self.assertRaisesRegex(ValueError, "payload mismatch"):
+            check(source, self.root, manifest)
 
     def test_copyq_tab_is_repeatable_and_refuses_overwrite(self):
         path = self.root / "sample.cpq"

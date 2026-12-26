@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import sqlite3
 import subprocess
 import tempfile
@@ -57,6 +58,31 @@ def measure(root, binary, source, label):
     )
 
 
+def check_restored(source, profile, manifest):
+    # This corpus has exactly one representation per clip. Pair by the
+    # original Ditto ID so a swap between two rows cannot pass a count check.
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+        expected = {
+            row_id: (name, data)
+            for row_id, name, data in db.execute(
+                "SELECT lParentID, strClipBoardFormat, ooData FROM Data"
+            )
+        }
+    history = profile / "history.db"
+    with closing(sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)) as db:
+        mapping = dict(db.execute("SELECT clip_id,original_id FROM import_map"))
+    assets = manifest.with_suffix(".jsonl.assets")
+    with manifest.open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            original = mapping.pop(row["id"])
+            (fmt,) = row["formats"]
+            if expected.pop(original) != (fmt["name"], (assets / fmt["asset"]).read_bytes()):
+                raise ValueError(f"Restored payload mismatch at source row {original}")
+    if mapping or expected:
+        raise ValueError("Incomplete source mapping or restored payloads")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -84,7 +110,10 @@ def main():
                 result = cli(binaries[1], restored, "search", term, "--limit", "10000", "--count-only")
                 if f"returned={expected}" not in result.split():
                     raise ValueError(result)
-            print(f"{name} backup_bytes={archive.stat().st_size} restored=9000+1000")
+            manifest = root / f"{name}.jsonl"
+            cli(binaries[1], restored, "export-jsonl", manifest)
+            check_restored(source, root / f"{name}-0", manifest)
+            print(f"{name} backup_bytes={archive.stat().st_size} restored=9000+1000 payloads_equal=10000")
         print("source_unchanged=true")
 
 
