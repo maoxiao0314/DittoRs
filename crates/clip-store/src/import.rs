@@ -26,9 +26,11 @@ pub struct SourceRow {
 }
 
 pub struct ImportBatch<'a> {
+    // Fields drop in declaration order. Flush buffered appends before rollback
+    // releases the writer lock and another importer measures the pack's EOF.
+    packs: std::cell::RefCell<crate::pack::Writer>,
     tx: Transaction<'a>,
     cjk_cache: &'a std::cell::RefCell<Option<crate::cjk_index::Cached>>,
-    packs: std::cell::RefCell<crate::pack::Writer>,
     root: PathBuf,
     source: i64,
     max_id: std::cell::Cell<Option<i64>>,

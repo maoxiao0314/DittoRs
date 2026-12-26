@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS clips (
 
 CREATE INDEX IF NOT EXISTS idx_clips_order
     ON clips(group_id, is_sticky DESC, sticky_order DESC, last_used_at_ms DESC) WHERE group_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash) WHERE typeof(content_hash)='text';
+CREATE INDEX IF NOT EXISTS idx_clips_exact ON clips(content_hash);
 CREATE INDEX IF NOT EXISTS idx_clips_quick_key ON clips(quick_paste_key) WHERE quick_paste_key IS NOT NULL;
 
 -- Only live captures participate. Imported rows retain their source identity.

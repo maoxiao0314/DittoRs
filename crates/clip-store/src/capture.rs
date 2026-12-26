@@ -9,6 +9,12 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError, blob, insert, media, publish_formats, stage_formats};
 
+pub(super) const ADOPT_EXACT: &str =
+    "SELECT id,created_at_ms FROM clips c WHERE content_hash IN (?1,?2)
+     AND NOT EXISTS(SELECT 1 FROM import_map WHERE clip_id=c.id)
+     AND NOT EXISTS(SELECT 1 FROM capture_keys WHERE clip_id=c.id)
+     ORDER BY created_at_ms DESC,id DESC LIMIT 1";
+
 fn base_fingerprint(item: &ClipItem) -> Option<Hash> {
     let mut h = Hasher::new();
     match item.primary_kind {
@@ -279,12 +285,7 @@ impl Store {
             // Adopt an exact pre-upgrade match lazily, without scanning or decoding history.
             None => tx
                 .query_row(
-                    "SELECT id,created_at_ms FROM clips c
-                WHERE ((typeof(content_hash)='text' AND content_hash=?1)
-                    OR (typeof(content_hash)='blob' AND content_hash=?2))
-                AND NOT EXISTS(SELECT 1 FROM import_map WHERE clip_id=c.id)
-                AND NOT EXISTS(SELECT 1 FROM capture_keys WHERE clip_id=c.id)
-                ORDER BY created_at_ms DESC,id DESC LIMIT 1",
+                    ADOPT_EXACT,
                     params![exact.to_hex().as_str(), exact.as_bytes()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )

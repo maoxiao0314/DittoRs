@@ -521,3 +521,26 @@ fn spill_capacity_failure_does_not_publish_an_incomplete_index() -> Result<()> {
     assert_eq!(reader.count_in(&q, &Scope::default())?, 2);
     Ok(())
 }
+
+#[test]
+fn spill_intersects_terms_across_low_cardinality_segments() -> Result<()> {
+    use clip_core::model::ClipItem;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    // Force a spill with separate, individually unsegmented rows.
+    let mut items = Vec::new();
+    for start in [0x5400, 0x6000, 0x7000] {
+        let value: String = (start..start + 1900).filter_map(char::from_u32).collect();
+        items.push(ClipItem::text(&value));
+    }
+    // Segment boundaries precede deduplication, so both segments together
+    // contribute only a handful of distinct grams to short_sizes.
+    items.push(ClipItem::text(&format!("甲{}乙", "中".repeat(5000))));
+    let ids = store.insert_batch(&items)?;
+    assert!(disk::revision(&store.db)?.is_some());
+    let query = Query::parse("甲 乙").unwrap();
+    let reader = store.reader()?;
+    assert_eq!(reader.ids_in(&query, &Scope::default(), 0, 2)?, [ids[3]]);
+    assert_eq!(reader.count_in(&query, &Scope::default())?, 1);
+    Ok(())
+}

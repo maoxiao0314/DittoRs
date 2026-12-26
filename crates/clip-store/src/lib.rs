@@ -194,28 +194,37 @@ impl Store {
         }
         // Fast path: skip DDL parsing on already-upgraded profiles.
         let ready: bool = db.query_row(
-            "SELECT count(*)=15 FROM sqlite_schema
-             WHERE type='index' AND name IN (
+            "SELECT count(*)=16 FROM sqlite_schema
+             WHERE (type='trigger' AND name='clips_flags_au' AND tbl_name='clips')
+                OR (type='index' AND name IN (
                  'idx_blobs_pack','idx_clips_created','idx_clips_prunable','idx_clips_hotkey',
                  'idx_clips_kept','idx_clips_unflagged','idx_clips_link','idx_clips_code',
                  'idx_clips_kind','idx_clips_pinned','idx_clips_ocr','idx_clips_note',
-                 'idx_clips_files','idx_clips_alias','idx_clips_inline'
-             )",
+                 'idx_clips_files','idx_clips_alias','idx_clips_exact'
+             ))",
             [],
             |r| r.get(0),
         )?;
         let mut upgraded = false;
         if !ready {
+            // Serialize the column check and ALTER with other v2 openers.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let has_trigger = tx
+                .prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='clips_flags_au' AND tbl_name='clips'")?
+                .exists([])?;
             // Additive column & partial indexes also benefit existing v2 profiles without rewriting history.
-            if !db
+            if !tx
                 .prepare("SELECT 1 FROM pragma_table_info('clips') WHERE name='flags'")?
                 .exists([])?
             {
-                db.execute_batch(
+                tx.execute_batch(
                     "ALTER TABLE clips ADD COLUMN flags INTEGER NOT NULL DEFAULT -1;",
                 )?;
+            } else if !has_trigger {
+                // Edits made without the invalidation trigger may have stale bits.
+                tx.execute("UPDATE clips SET flags=-1 WHERE flags >= 0", [])?;
             }
-            db.execute_batch(
+            tx.execute_batch(
                 "CREATE TRIGGER IF NOT EXISTS clips_flags_au AFTER UPDATE OF preview_text, primary_kind ON clips
                  WHEN (old.preview_text <> new.preview_text OR old.primary_kind <> new.primary_kind)
                    AND (new.flags & 4) = (old.flags & 4) AND new.flags >= 0
@@ -247,9 +256,11 @@ impl Store {
                      WHERE file_paths <> '';
                  CREATE INDEX IF NOT EXISTS idx_clips_alias ON clips(is_sticky,sticky_order,last_used_at_ms,quick_paste_key)
                      WHERE quick_paste_key IS NOT NULL;
-                 CREATE INDEX IF NOT EXISTS idx_clips_inline ON clips(id)
-                     WHERE typeof(content_hash) = 'blob';",
+                 DROP INDEX IF EXISTS idx_clips_inline;
+                 DROP INDEX IF EXISTS idx_clips_hash;
+                 CREATE INDEX IF NOT EXISTS idx_clips_exact ON clips(content_hash);",
             )?;
+            tx.commit()?;
             upgraded = true;
         }
         if db

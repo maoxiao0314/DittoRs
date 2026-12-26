@@ -10,6 +10,7 @@ use crate::{Reader, ReplayKey, Result, StoreError, kind};
 
 fn trigram_exact_ci(s: &str) -> bool {
     !s.is_empty()
+        && !s.contains(['\0', '\u{fffd}', '\u{fffe}', '\u{ffff}'])
         && s.chars().all(|c| {
             c.is_ascii()
                 || (c.to_lowercase().eq(std::iter::once(c))
@@ -43,6 +44,32 @@ fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
     false
 }
 
+// For the uncased/ASCII needles admitted by trigram_exact_ci, FTS5 also
+// folds long s and Kelvin sign to ASCII and skips embedded NULs. LIKE stops
+// at the first NUL and only folds ASCII.
+fn contains_search_term(haystack: &str, needle: &str) -> bool {
+    if needle.chars().nth(2).is_none() {
+        let visible = haystack.split_once('\0').map_or(haystack, |(s, _)| s);
+        return contains_ascii_ci(visible, needle);
+    }
+    if contains_ascii_ci(haystack, needle) {
+        return true;
+    }
+    if !haystack.contains('\0') && !haystack.contains('ſ') && !haystack.contains('K') {
+        return false;
+    }
+    let folded: String = haystack
+        .chars()
+        .filter(|&c| c != '\0')
+        .map(|c| match c {
+            'ſ' => 's',
+            'K' => 'k',
+            _ => c,
+        })
+        .collect();
+    contains_ascii_ci(&folded, needle)
+}
+
 pub(super) fn register(db: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     for (name, classify) in [
@@ -60,7 +87,7 @@ pub(super) fn register(db: &Connection) -> Result<()> {
         let Ok(needle) = ctx.get_raw(1).as_str() else {
             return Ok(false);
         };
-        Ok(contains_ascii_ci(haystack, needle))
+        Ok(contains_search_term(haystack, needle))
     })?;
     db.create_scalar_function("fts_has_any", 7, flags, |ctx| {
         let Ok(needle) = ctx.get_raw(0).as_str() else {
@@ -69,7 +96,7 @@ pub(super) fn register(db: &Connection) -> Result<()> {
         for col in 1..=6 {
             if let Ok(haystack) = ctx.get_raw(col).as_str()
                 && !haystack.is_empty()
-                && contains_ascii_ci(haystack, needle)
+                && contains_search_term(haystack, needle)
             {
                 return Ok(true);
             }
@@ -306,14 +333,16 @@ impl Reader {
             .exists(params_from_iter(values))?)
     }
 
-    fn all_flagged(&self, cache: &mut Option<bool>) -> bool {
-        *cache.get_or_insert_with(|| {
-            self.db
-                .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")
-                .and_then(|mut s| s.exists([]))
-                .map(|has_unflagged| !has_unflagged)
-                .unwrap_or(false)
-        })
+    fn all_flagged(&self, cache: &mut Option<bool>) -> Result<bool> {
+        if let Some(ready) = *cache {
+            return Ok(ready);
+        }
+        let ready = !self
+            .db
+            .prepare_cached("SELECT 1 FROM clips WHERE flags < 0 LIMIT 1")?
+            .exists([])?;
+        *cache = Some(ready);
+        Ok(ready)
     }
 
     fn push_scope(
@@ -349,7 +378,7 @@ impl Reader {
         all_flagged: &mut Option<bool>,
         conditions: &mut Vec<String>,
         drive: &mut Vec<String>,
-    ) -> bool {
+    ) -> Result<bool> {
         match term {
             Term::Kind(kind) => {
                 // Including `primary_kind <> 'text'` explicitly lets SQLite's planner
@@ -374,7 +403,7 @@ impl Reader {
                 };
                 let bit = format!("(c.flags & {mask}) != 0");
                 drive.push(bit.clone());
-                if self.all_flagged(all_flagged) {
+                if self.all_flagged(all_flagged)? {
                     conditions.push(bit);
                 } else {
                     conditions.push(format!(
@@ -400,9 +429,9 @@ impl Reader {
                 };
                 conditions.push(cond.to_owned());
             }
-            _ => return false,
+            _ => return Ok(false),
         }
-        true
+        Ok(true)
     }
 
     fn select(
@@ -433,7 +462,7 @@ impl Reader {
                 &mut all_flagged,
                 &mut conditions,
                 &mut drive_conditions,
-            ) {
+            )? {
                 continue;
             }
             let (column, text) = match term {
@@ -674,25 +703,36 @@ impl Reader {
                 Term::Text(s)
                     if s.chars().nth(2).is_none() && !s.is_ascii() && !s.contains('\0') =>
                 {
-                    cjk_terms.push(term);
+                    if !cjk_terms.contains(&term) {
+                        cjk_terms.push(term);
+                    }
                 }
                 Term::Alias(s) if s.chars().nth(2).is_none() && !s.contains('\0') => {
-                    alias_terms.push(s.as_str());
+                    if !alias_terms.contains(&s.as_str()) {
+                        alias_terms.push(s.as_str());
+                    }
                 }
                 _ => return Ok(false),
+            }
+            if cjk_terms.len() + alias_terms.len() > 16 {
+                return Ok(false);
             }
         }
         if cjk_terms.is_empty() || alias_terms.is_empty() {
             return Ok(false);
         }
         let mut postings = Vec::with_capacity(cjk_terms.len());
+        // Bound all decoded postings for this optimization to 4 MiB. The
+        // ordinary SQL path still verifies every clause when the budget runs out.
+        let mut remaining = 4 * 1024 * 1024 / size_of::<u32>();
         for t in cjk_terms {
-            let Some(ids) = self.short_exact_ids(t)? else {
+            let Some(ids) = self.short_exact_ids(t, remaining)? else {
                 return Ok(false);
             };
             if ids.is_empty() {
                 return Ok(true);
             }
+            remaining -= ids.len();
             postings.push(ids);
         }
         postings.sort_unstable_by_key(Vec::len);
@@ -784,7 +824,7 @@ impl Reader {
         let mut all_flagged: Option<bool> = None;
         Self::push_scope(scope, &mut conditions, &mut drive, None, &mut values);
         for term in &query.terms {
-            if self.push_structured_term(term, &mut all_flagged, &mut conditions, &mut drive) {
+            if self.push_structured_term(term, &mut all_flagged, &mut conditions, &mut drive)? {
                 continue;
             }
             let (col_idx, col_name, text) = match term {
@@ -877,12 +917,12 @@ impl Reader {
                     .get_ref(idx)
                     .ok()
                     .and_then(|v| v.as_str().ok())
-                    .is_some_and(|s| contains_ascii_ci(s, needle)),
+                    .is_some_and(|s| contains_search_term(s, needle)),
                 None => (1..=6).any(|idx| {
                     row.get_ref(idx)
                         .ok()
                         .and_then(|v| v.as_str().ok())
-                        .is_some_and(|s| contains_ascii_ci(s, needle))
+                        .is_some_and(|s| contains_search_term(s, needle))
                 }),
             });
             if hit {
@@ -1224,6 +1264,56 @@ mod tests {
             let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
             assert!(steps < 500, "{input} took {steps} VM steps");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn fast_phrases_preserve_fts_folding_and_short_like_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::Store::open(dir.path())?;
+        store.db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<256)
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text)
+             SELECT 'hash','text',0,x,'key see common a' || char(65534) || 'b' FROM n;
+             INSERT INTO clips(content_hash,primary_kind,created_at_ms,last_used_at_ms,preview_text,is_sticky,note)
+             VALUES ('hash','text',0,257,'Key ſee co' || char(0) || 'mmon a' || char(65535) || 'b',1,'before' || char(0) || 'xy')",
+        )?;
+        let reader = store.reader()?;
+        let scope = Scope::default();
+        for word in [
+            "key",
+            "see",
+            "common",
+            "a\u{fffd}b",
+            "a\u{fffe}b",
+            "a\u{ffff}b",
+        ] {
+            let query = Query::parse(word).unwrap();
+            assert_eq!(reader.count_in(&query, &scope)?, 257);
+            assert_eq!(reader.ids_in(&query, &scope, 0, 2)?, [257, 256], "{word}");
+            let pinned = Query::parse(&format!("pin:true {word}")).unwrap();
+            assert_eq!(reader.count_in(&pinned, &scope)?, 1, "{word}");
+            assert_eq!(reader.ids_in(&pinned, &scope, 0, 1)?, [257]);
+        }
+        let mixed = Query::parse("common note:xy").unwrap();
+        assert_eq!(reader.count_in(&mixed, &scope)?, 0);
+        assert!(reader.ids_in(&mixed, &scope, 0, 1)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn covering_alias_scan_deduplicates_terms_and_respects_decode_budget() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = crate::Store::open(dir.path())?;
+        let mut item = clip_core::model::ClipItem::text("中文样本");
+        item.quick_paste_key = Some("bench".into());
+        store.insert_batch(&[item])?;
+        let reader = store.reader()?;
+        let query = Query::parse(&format!("{} alias:be", "中 ".repeat(512))).unwrap();
+        let scope = Scope::default();
+        assert_eq!(reader.covering_cjk_count(&query, &scope, 20)?, Some(1));
+        assert!(reader.short_exact_ids(&query.terms[0], 0)?.is_none());
+        assert_eq!(reader.ids_in(&query, &scope, 0, 1)?, [1]);
         Ok(())
     }
 

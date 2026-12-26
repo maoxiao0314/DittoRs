@@ -317,6 +317,14 @@ fn ten_thousand_imports_keep_fts_like_and_resume_identity() -> Result<()> {
     let stats = reader.stats()?;
     assert_eq!(stats.blobs, 0);
     assert_eq!((stats.raw_bytes, stats.stored_bytes), (180000, 120000));
+    // Every new clipboard value misses capture_keys. This fallback runs under
+    // the SQLite writer lock, even if all ten thousand entries are imports.
+    let mut adoption = store.db.prepare(capture::ADOPT_EXACT)?;
+    let hash = blake3::hash(b"new capture");
+    assert!(!adoption.exists(rusqlite::params![hash.to_hex().as_str(), hash.as_bytes()])?);
+    let steps = adoption.get_status(rusqlite::StatementStatus::VmStep);
+    assert!(steps < 500, "capture miss took {steps} steps");
+    drop(adoption);
     // Rechecking group links on retry must not walk the 10,000 clip mappings.
     let mut links = store.db.prepare(import::GROUP_LINKS_PENDING)?;
     assert!(!links.exists(["synthetic"])?);

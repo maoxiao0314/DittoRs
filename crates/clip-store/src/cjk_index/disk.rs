@@ -61,12 +61,14 @@ pub(super) fn candidates(
         return Ok(None);
     }
     let mut ids = Vec::new();
-    // Each segment holds up to 8192 unique grams; only unsegmented clips can be
-    // intersected in one FTS5 MATCH without missing cross-segment matches.
-    let multi_segment: bool = db
-        .prepare_cached("SELECT 1 FROM short_sizes WHERE entries > ? LIMIT 1")?
-        .exists([SEGMENT as i64])?;
-    if codes.len() > 1 && !multi_segment {
+    // Segments are split before deduplication, so even a few distinct grams
+    // can span multiple rows. Inspect the actual segment suffix on older and
+    // newer spills alike. A single term never needs this probe.
+    if codes.len() > 1
+        && !db
+            .prepare_cached("SELECT 1 FROM short_disk WHERE (rowid & ?) <> 0 LIMIT 1")?
+            .exists([(1_i64 << SHIFT) - 1])?
+    {
         let mut expr = String::with_capacity(codes.len() * 65);
         for (i, &code) in codes.iter().enumerate() {
             if i > 0 {

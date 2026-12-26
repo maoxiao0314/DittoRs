@@ -223,7 +223,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(_lease) = blob::try_collect(&root)? else {
+        let Some(lease) = blob::try_collect(&root)? else {
             return Ok(0);
         };
         let mut packed = std::collections::BTreeSet::new();
@@ -288,11 +288,15 @@ impl Store {
             }
         }
         if full {
-            // Hold an IMMEDIATE transaction throughout sweep so a concurrent writer
-            // cannot publish a loose object mid-scan before its SQLite row commits.
+            // An editor may now hold the SQLite writer and be waiting for a
+            // shared lease. Reacquire in the same order as the first phase.
+            drop(lease);
             let sweep_tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(_lease) = blob::try_collect(&root)? else {
+                return Ok(removed);
+            };
             removed += blob::sweep(&sweep_tx, &root)?;
             sweep_tx.commit()?;
         } else {

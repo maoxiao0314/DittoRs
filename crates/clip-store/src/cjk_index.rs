@@ -454,7 +454,11 @@ impl Reader {
     /// Decode the exact sorted ID list for an unqualified 1–2 char non-ASCII literal
     /// from the in-memory index, even when cardinality exceeds `MAX_IDS`, so callers
     /// can intersect it against a covering partial index without touching `clips`.
-    pub(super) fn short_exact_ids(&self, literal: &Term) -> Result<Option<Vec<u32>>> {
+    pub(super) fn short_exact_ids(
+        &self,
+        literal: &Term,
+        remaining: usize,
+    ) -> Result<Option<Vec<u32>>> {
         if !matches!(literal, Term::Text(_)) {
             return Ok(None);
         }
@@ -471,6 +475,9 @@ impl Reader {
         let Some(list) = index.get(&token(&key, code)) else {
             return Ok(Some(Vec::new()));
         };
+        if list.count as usize > remaining {
+            return Ok(None);
+        }
         let mut ids = Vec::with_capacity(list.count as usize);
         ids.extend(list.ids());
         Ok(Some(ids))

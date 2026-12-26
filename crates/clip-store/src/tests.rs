@@ -680,3 +680,43 @@ fn history_uses_image_dimensions_and_first_file_when_text_is_empty() -> Result<(
 
 mod capture_tests;
 mod organize_tests;
+
+#[test]
+fn concurrent_v2_openers_add_flags_and_repair_missing_invalidation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.insert_batch(&[cas_text("https://legacy.example")])?;
+    store.db.execute_batch(
+        "DROP TRIGGER clips_flags_au;
+         DROP INDEX idx_clips_unflagged;
+         DROP INDEX idx_clips_link;
+         DROP INDEX idx_clips_code;
+         ALTER TABLE clips DROP COLUMN flags;",
+    )?;
+    drop(store);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                let store = Store::open(dir.path()).unwrap();
+                assert_eq!(ids(&store.reader().unwrap(), "type:link"), [1]);
+            });
+        }
+    });
+    let store = Store::open(dir.path())?;
+    store.db.execute_batch(
+        "DROP TRIGGER clips_flags_au;
+         UPDATE clips SET preview_text='fn main() {}';",
+    )?;
+    drop(store);
+    let store = Store::open(dir.path())?;
+    let reader = store.reader()?;
+    assert!(ids(&reader, "type:link").is_empty());
+    assert_eq!(ids(&reader, "type:code"), [1]);
+    store
+        .db
+        .execute_batch("UPDATE clips SET preview_text='plain'")?;
+    assert!(ids(&reader, "type:code").is_empty());
+    Ok(())
+}
