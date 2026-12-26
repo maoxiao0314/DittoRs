@@ -21,6 +21,9 @@ Windows 10 22H2 (build 19045) is the compatibility target. The Windows 10 paths 
 
 ## Paste and placement
 
+- **Target changes.** Switch foreground applications between opening and confirming a paste. A stale target must never send input to the newly focused application. Test an elevated target separately. A copy-only outcome must leave the clipboard usable.
+- **Registration failure.** Force a failed replacement of a per-clip hotkey. Check that the old action is restored, without a placeholder binding to item zero. Retrying an empty clipboard must be scoped to the same sequence.
+
 - **Formats.** Plain-text mode keeps original image and file formats. Copy-only must never send a keystroke. Test Office private formats with the receiving application.
 - **Focus and elevation.** Snapshot the target before showing the popup. Write, hide, restore focus, then wait up to 400 ms for modifier release. A stale target, changed focus or elevated destination must prevent automatic input. Check manual paste after a successful write and verify per-app rules in a terminal and Remote Desktop.
 - **Visibility.** A left click on the tray icon toggles the popup once, including when the mouse press already dismissed it. Open the notification overflow area and click the icon after one second. Switching to another app ends this grace period. A right click offers Settings, Check for updates and Open logs folder. Pause and resume capture to verify both icons. Switch apps from Settings, the editor, vault, forms, context menu and file pickers. These should stay visible. Check Keep Open and the hide-on-blur preference independently.

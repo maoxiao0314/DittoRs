@@ -69,7 +69,7 @@ CI also runs `cargo deny --locked check` in a separate job. For dependency chang
 
 ### Storage, UI and footprint checks
 
-Use [paired synthetic measurements](docs/PRINCIPAL_REVIEW.md#reproduce-the-comparison) for storage and search changes. Test both older and newly created archives. Keep native calls in the platform backends and shared event decisions in `clip-platform`. For input or rendering changes, check composition, undo after hiding, both locales and [worker restart](docs/TESTING.md#optional-desktop-process-and-search-checks).
+Use [paired synthetic measurements](docs/VNEXT_PRINCIPAL_OVERHAUL.md#reproduction) for storage and search changes. Keep a release CLI from each revision. Separate query time from process startup and report slower cases. Restore both older and newly created archives and verify original IDs, format names and bytes. Keep native calls in the platform backends and shared event decisions in `clip-platform`. For input or rendering changes, check composition, undo after hiding, both locales and [worker restart](docs/TESTING.md#optional-desktop-process-and-search-checks).
 
 Build Linux release binaries with `bash scripts/build-linux-release.sh`. The x64 CI jobs run `scripts/check-footprint.py` against the actual release binaries. Report the reason and measured impact before changing a size or timing limit.
 

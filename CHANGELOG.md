@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Link, code and combined filters can read the first page in display order. Long texts spanning index segments, Unicode case folding and short aliases have regression coverage. The first writable open adds derived fields and indexes to existing v2 profiles. [Back up before testing](docs/MIGRATION.md#upgrading-dittors).
+- Eligible short Unicode captures, edits and batch writes share the inline representation already used for imports. A digest index avoids a full history scan on a capture miss. Mixed imports used less disk but took longer in the [paired tests](docs/VNEXT_PRINCIPAL_OVERHAUL.md).
+- Preserve long Ditto titles, group notes, repeated JSONL format names and epoch timestamps. Validate assets before repairing an incomplete import. Handle malformed CopyQ streams, ClipboardX file URLs and existing HTML envelopes.
+- Keep short authorization tokens private, reject stale paste targets, and revoke in-flight thumbnails when privacy rules change. The background owner carries protected image IDs across popup restarts.
+- Coordinate pack cleanup with writers and readers. Serialize upgrades and keep retries, backup snapshots and vault changes consistent.
+- Fix Windows hotkey rollback and input recovery, Linux selection and portal handling, and overlapping sleep, lock and session changes on macOS. Improve IME selection tracking and scrollbar hit testing.
+
 ## v0.10.0 · Short searches, packed history and an optional background mode
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.10.0/README_zh.md)

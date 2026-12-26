@@ -14,6 +14,10 @@ In **Settings → Privacy**, system flags are checked before reading clipboard c
 
 Built-in detectors cover private keys and certificates, known API key prefixes, password assignments and connection strings, Bearer tokens and JWTs, and high-entropy strings. Categories can overlap. The same text checks guard OCR results and prevent saving sensitive text edits. Detection is imperfect. Changing rules does not reclassify existing history or encrypt imports. OCR runs after image capture, so a protected result cannot remove the original screenshot.
 
+An explicit authorization header can contain a short Bearer token. The detector also checks later matches on the same input when the first occurrence looks like prose or code. A credential-shaped value can still be legitimate text. Use the in-memory tester to check your own examples.
+
+Changing text rules invalidates cached thumbnails and pending preview work. In background mode the profile owner remembers IDs of images flagged by OCR across popup restarts for the lifetime of that owner. This costs memory as the set grows. This guard does not erase saved images, re-scan old history or persist a new classification across app restarts.
+
 Custom keywords are literal, case-sensitive substrings. Regular expressions use Rust regex syntax. An exception allows the **whole matching text**, including any secrets it contains. Other clipboard representations are still checked independently. Prefer narrow exceptions such as `^project-0$`. Protection and exception lists each accept up to 32 entries of at most 256 bytes each. Invalid, excessively complex or empty-matching patterns are rejected.
 
 Rules are saved in `config.toml` in plain text. Use synthetic examples in the rule tester. The tester evaluates the text in memory and does not save it to history, configuration or logs. Copying a sample in another application can still trigger normal capture before it reaches the tester. Optional skip notices show only a category. Locking the vault cannot recall content already copied elsewhere.

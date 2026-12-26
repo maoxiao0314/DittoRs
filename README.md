@@ -13,9 +13,11 @@
 
 DittoRs is a native clipboard manager built with Rust and GPUI. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
-**New in v0.10.0** · Search short Chinese terms across large histories, store new attachments in fewer files and optionally unload the popup while it is hidden. [See timings and trade-offs](docs/PRINCIPAL_REVIEW.md).
+**Stable release · v0.10.0** · The downloads below include short Chinese searches, packed attachments and optional unloading of the hidden popup. [Release comparison](docs/PRINCIPAL_REVIEW.md).
 
-**Upgrading from v0.9 or earlier?** [Back up your profile](docs/MIGRATION.md#upgrading-dittors) before first launch. The new version reads existing attachments in place. Keep the original backup if you need to go back.
+**In development** · Faster link and code filters, smaller text histories and fixes for imported notes, clipboard privacy and paste targets. [See the measured gains and regressions](docs/VNEXT_PRINCIPAL_OVERHAUL.md).
+
+[Back up your profile](docs/MIGRATION.md#upgrading-dittors) before trying a newer build. The first writable open updates the indexes. Keep the original backup for rollback.
 
 **25.43 GB → 1.78 GB** · In [one read-only import](docs/PERFORMANCE.md), DittoRs preserved **38,088 clips and 90,234 format payloads**. The figures compare the source database with the deduplicated, losslessly compressed payloads.
 
@@ -27,19 +29,21 @@ DittoRs is a native clipboard manager built with Rust and GPUI. Import your [Dit
 
 [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
-![Search, filter, preview and paste synthetic clips on Windows 11](assets/screenshots/demo.gif)
+![Search for ditto, filter code, preview an image and paste a color into a blank field](assets/screenshots/demo.gif)
+
+*Windows 11 at 150% scale. The demo uses a disposable history. It ends by copying and pasting `#D97757` into a test window.*
 
 <details>
-<summary>English interface · light and dark screenshots</summary>
+<summary>English screenshots · Quick Paste, image preview and settings</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-en-dark.png">
   <img src="assets/screenshots/quick-paste-en-light.png" alt="Quick Paste with a pinned JSON clip, its alias and a syntax-highlighted preview">
 </picture>
 
-*Quick Paste in English, previewing a pinned JSON clip. Windows 11 at 150% scaling, with synthetic data. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
+*The pinned JSON clip has the alias `lookup`. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
 
-[Shortcuts](assets/screenshots/shortcuts-en-dark.png) · [Privacy](assets/screenshots/privacy-en-light.png) · [Window corners at 150%](assets/screenshots/corners-150.png). The demo profile uses dedicated test shortcuts.
+[Image preview](assets/screenshots/image-en-dark.png) · [Shortcuts](assets/screenshots/shortcuts-en-dark.png) · [Privacy](assets/screenshots/privacy-en-light.png) · [Narrow Data tab](assets/screenshots/data-en-light.png) · [Window corners at 150%](assets/screenshots/corners-150.png). The demo profile uses dedicated test shortcuts.
 
 </details>
 
@@ -252,7 +256,7 @@ These examples cover workflows documented by each project. Follow the links for 
 
 On Windows, DittoRs has **42 configurable shortcuts**. The four global actions use `RegisterHotKey`. DittoRs installs no `WH_KEYBOARD_LL` keyboard hook.
 
-On 20,000 synthetic rows, the Linux CLI ruled out a match for the single character (`无`) in **0.309 ms**, down from 9.138 ms in v0.9.0. Counting all matches for `中文` fell from 5.275 to **0.120 ms**. Fetching the first 20 for that common term rose from 0.273 to 0.353 ms. These are query medians, excluding startup. [All 33 comparisons](docs/benchmarks/v0.10.0-search.tsv).
+On 100,000 synthetic clips, the development build and v0.10.0 returned the same results in [33 paired Linux CLI checks](docs/benchmarks/vnext-search.tsv). Fetching the first 20 matches for `app:code 中文` fell from 8.664 to **1.155 ms**. Counting all matches for `中文` rose from 0.541 to **0.745 ms**. These are query medians, excluding process startup. [Method, import costs and limits](docs/VNEXT_PRINCIPAL_OVERHAUL.md).
 
 In a [Windows 11 scrolling test](docs/PERFORMANCE.md#rapid-scrolling) with 10,000 synthetic clips and 300 events, the P95 difference between requested and actual list position was **0 px** for both line and pixel input. This excludes device and display latency.
 

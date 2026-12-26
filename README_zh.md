@@ -13,9 +13,11 @@
 
 DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
-**v0.10.0 新增** · 大库可用短词索引查找一两个汉字，新附件合并存放。还可以在弹窗隐藏后卸载界面，降低常驻内存。[实测对比与取舍](docs/PRINCIPAL_REVIEW.md)
+**稳定版 · v0.10.0** · 下方下载提供中文短词检索、附件合并存储和可选的隐藏后卸载界面功能。[与上一版对比](docs/PRINCIPAL_REVIEW.md)
 
-**从 v0.9 或更早版本升级时，请先[备份当前数据](docs/MIGRATION.md#upgrading-dittors)**。新版可直接读取原有附件。如需回退，请用旧版恢复升级前的备份。
+**开发中** · 加快链接与代码筛选，减少短文本历史占用，修复导入备注丢失、隐私规则更新和粘贴目标切换问题。[实测收益、回退与下一步](docs/VNEXT_PRINCIPAL_OVERHAUL.md)
+
+试用新版前请先[备份当前数据](docs/MIGRATION.md#upgrading-dittors)。第一次以可写方式打开时会更新索引，回退时请用旧版恢复原备份。
 
 **25.43 GB → 1.78 GB** · 一次[只读迁移实测](docs/PERFORMANCE.md)中，完整迁入 **38,088 条记录、90,234 个格式载荷**。前者为源库大小，后者为去重、无损压缩后的载荷大小。
 
@@ -27,19 +29,21 @@ DittoRs 是用 Rust 和 GPUI 编写的原生剪贴板管理器。可从 [Ditto](
 
 [SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.10.0/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
-![在 Windows 11 上搜索、筛选、预览并粘贴合成条目](assets/screenshots/demo-zh.gif)
+![搜索 ditto、筛选代码、预览图片并将色值粘贴到空白输入框](assets/screenshots/demo-zh.gif)
+
+*Windows 11，150% 缩放。演示使用独立合成历史，最后将色值 `#D97757` 复制并粘贴到测试窗口。*
 
 <details>
-<summary>简体中文界面 · 浅色与深色截图</summary>
+<summary>简体中文截图 · 快速粘贴、图片预览与设置</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/quick-paste-dark.png">
   <img src="assets/screenshots/quick-paste-light.png" alt="快速粘贴窗口中置顶的 JSON 条目、别名与右侧语法高亮预览">
 </picture>
 
-*快速粘贴 · 简体中文界面，置顶 JSON 的格式化预览。Windows 11，150% 缩放，使用合成数据。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
+*置顶 JSON 条目的别名为 `lookup`。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
 
-[快捷键](assets/screenshots/shortcuts-light.png) · [隐私](assets/screenshots/privacy-dark.png) · [150% 缩放下的窗口边角](assets/screenshots/corners-150.png)。演示使用独立测试配置，热键与默认值不同。
+[图片预览](assets/screenshots/image-dark.png) · [快捷键](assets/screenshots/shortcuts-light.png) · [隐私](assets/screenshots/privacy-dark.png) · [窄窗数据页](assets/screenshots/data-dark.png) · [150% 缩放下的窗口边角](assets/screenshots/corners-150.png)。演示配置中的热键与默认值不同。
 
 </details>
 
@@ -252,7 +256,7 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 Windows 版可自定义 **42 项快捷键**，其中 4 项为全局操作，使用 `RegisterHotKey`，不安装 `WH_KEYBOARD_LL` 键盘钩子。
 
-在 Linux 上对同一份 2 万条合成历史做对照，检索未命中的单字 `无` 从 v0.9.0 的 9.138 ms 降至 **0.309 ms**，`中文` 的全量计数从 5.275 ms 降至 **0.120 ms**。高频词 `中文` 取前 20 条则从 0.273 ms 增至 0.353 ms。以上为查询中位数，不含进程启动。[完整 33 组对照](docs/benchmarks/v0.10.0-search.tsv)
+在 Linux 上对 10 万条合成历史做[33 组 CLI 对照](docs/benchmarks/vnext-search.tsv)，开发版和 v0.10.0 返回结果一致。`app:code 中文` 取前 20 条从 8.664 ms 降到 **1.155 ms**，`中文` 全量计数从 0.541 ms 增到 **0.745 ms**。数字为查询中位数，不含进程启动。[测试口径、导入成本与适用范围](docs/VNEXT_PRINCIPAL_OVERHAUL.md)
 
 [Windows 11 快滚测试](docs/PERFORMANCE.md#rapid-scrolling)使用 10,000 条合成记录，连续发送 300 次滚动事件。按行和按像素滚动时，列表位置与请求位置的偏差 P95 均为 **0 px**。测试不含设备输入和屏幕显示延迟。
 
