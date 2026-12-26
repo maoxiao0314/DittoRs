@@ -246,8 +246,10 @@ impl<F: Fn(Update)> Worker<F> {
             }
         }
         let unlocked = self.remaining().is_some_and(|left| !left.is_zero());
+        let initialized = self.vault.is_some()
+            || self.dir.join("vault.db").try_exists().unwrap_or(false);
         (self.emit)(Update::State(State {
-            initialized: self.vault.is_some(),
+            initialized,
             unlocked,
             permit: self.permit(revealed.as_ref().map(|(id, _)| *id)),
             ids,
@@ -410,6 +412,11 @@ impl<F: Fn(Update)> Worker<F> {
                     }
                 } else if let Some(vault) = &mut self.vault {
                     vault.unlock(password.as_bytes(), self.timeout)?;
+                } else if self.dir.join("vault.db").try_exists()? {
+                    // Retry opening an existing vault after a transient startup failure.
+                    let mut vault = Vault::open(&self.dir)?;
+                    vault.unlock(password.as_bytes(), self.timeout)?;
+                    self.vault = Some(vault);
                 } else {
                     self.vault = Some(Vault::create(&self.dir, password.as_bytes(), self.timeout)?);
                 }

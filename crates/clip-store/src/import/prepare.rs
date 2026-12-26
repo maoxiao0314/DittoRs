@@ -215,6 +215,7 @@ impl ImportBatch<'_> {
                 &mut ImportBytes::default(),
                 &mut self.packs.borrow_mut(),
             )?;
+            self.packs.borrow_mut().flush()?;
             blob::metadata(&self.tx, &hash)?
                 .ok_or(StoreError::InvalidBlob)?
                 .verify(&self.root, &hash)?;

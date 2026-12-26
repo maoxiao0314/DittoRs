@@ -286,19 +286,27 @@ impl Vault {
         // Publish only a complete vault. A failed setup must not look initialized on restart.
         let staging = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
         let mut db = Connection::open(&staging)?;
+        db.execute_batch(
+            "PRAGMA trusted_schema = OFF;
+             PRAGMA secure_delete = ON;",
+        )?;
+        let profile_id = random::<16>()?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE header (
                 id INTEGER PRIMARY KEY CHECK(id = 1),
-                salt BLOB NOT NULL, nonce BLOB NOT NULL, verifier BLOB NOT NULL
+                salt BLOB NOT NULL, nonce BLOB NOT NULL, verifier BLOB NOT NULL,
+                profile_id BLOB NOT NULL
              );
              CREATE TABLE entries (
-                id INTEGER PRIMARY KEY, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL
+                id INTEGER PRIMARY KEY, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
+                format_version INTEGER NOT NULL DEFAULT 2,
+                expires_at_ms INTEGER NOT NULL DEFAULT 0
              );",
         )?;
         tx.execute(
-            "INSERT INTO header VALUES(1, ?, ?, ?)",
-            params![salt, nonce, verifier],
+            "INSERT INTO header VALUES(1, ?, ?, ?, ?)",
+            params![salt, nonce, verifier, profile_id],
         )?;
         install_recipient(&tx, &cipher)?;
         let session = Some(Session::start(cipher, ttl)?);
@@ -317,6 +325,8 @@ impl Vault {
             Connection::open_with_flags(dir.join("vault.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.execute_batch(
             "PRAGMA busy_timeout = 5000;
+             PRAGMA trusted_schema = OFF;
+             PRAGMA secure_delete = ON;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;",
         )?;
@@ -339,12 +349,23 @@ impl Vault {
         }
         let profile_id =
             tx.query_row("SELECT profile_id FROM header WHERE id=1", [], |r| r.get(0))?;
+        tx.execute(
+            "DELETE FROM entries WHERE expires_at_ms > 0 AND expires_at_ms <= ?",
+            [jiff::Timestamp::now().as_millisecond()],
+        )?;
         tx.commit()?;
         Ok(Self {
             db,
             profile_id,
             session: None,
         })
+    }
+
+    pub fn purge_expired(&self) -> Result<usize> {
+        Ok(self.db.execute(
+            "DELETE FROM entries WHERE expires_at_ms > 0 AND expires_at_ms <= ?",
+            [jiff::Timestamp::now().as_millisecond()],
+        )?)
     }
 
     /// Called inside the isolated broker, immediately after a successful unlock.
@@ -375,6 +396,10 @@ impl Vault {
         )?;
         let tx = self.db.transaction()?;
         install_recipient(&tx, &cipher)?;
+        tx.execute(
+            "DELETE FROM entries WHERE expires_at_ms > 0 AND expires_at_ms <= ?",
+            [jiff::Timestamp::now().as_millisecond()],
+        )?;
         tx.commit()?;
         self.session = Some(Session::start(cipher, ttl)?);
         Ok(())

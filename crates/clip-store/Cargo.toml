@@ -22,6 +22,7 @@ getrandom.workspace = true
 image.workspace = true
 jiff.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
+same-file.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

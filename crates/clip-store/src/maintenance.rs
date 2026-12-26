@@ -173,8 +173,12 @@ impl Store {
         // unlinking, even when ordinary WAL commits use synchronous=NORMAL.
         self.db.execute_batch("PRAGMA synchronous=FULL")?;
         let result = self.collect_durable(full);
-        self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
-        result
+        let restore = self.db.execute_batch("PRAGMA synchronous=NORMAL");
+        match (result, restore) {
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err.into()),
+            (Ok(count), Ok(())) => Ok(count),
+        }
     }
 
     fn collect_durable(&mut self, full: bool) -> Result<usize> {
@@ -239,6 +243,7 @@ impl Store {
         tx.commit()?;
         // Never unlink a slab while its old offset map could still be recovered on rollback.
         for file in retire {
+            crate::pack::evict(&file);
             if let Err(e) = fs::remove_file(file)
                 && e.kind() != io::ErrorKind::NotFound
             {
@@ -246,7 +251,13 @@ impl Store {
             }
         }
         if full {
-            removed += blob::sweep(&self.db, &root)?;
+            // Hold an IMMEDIATE transaction throughout sweep so a concurrent writer
+            // cannot publish a loose object mid-scan before its SQLite row commits.
+            let sweep_tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            removed += blob::sweep(&sweep_tx, &root)?;
+            sweep_tx.commit()?;
         } else {
             for file in loose {
                 match fs::remove_file(file) {

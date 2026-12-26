@@ -302,6 +302,9 @@ impl StagedFormat {
     ) -> Result<()> {
         let hex = self.hash.to_hex();
         sizes.raw_bytes += self.raw_size as u64;
+        if packs.has_written(&self.hash, self.raw_size) {
+            return Ok(());
+        }
         let known = metadata(db, &self.hash)?;
         if let Some(old) = &known
             && old.raw == self.raw_size

@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -61,16 +61,32 @@ type Pool = VecDeque<(PathBuf, Rc<File>)>;
 thread_local! { static POOL: RefCell<Pool> = const { RefCell::new(VecDeque::new()) }; }
 
 #[cfg(unix)]
-fn same_file(old: &fs::Metadata, new: &fs::Metadata) -> bool {
+fn same_file(file: &File, _path: &Path, new: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    (old.dev(), old.ino()) == (new.dev(), new.ino())
+    file.metadata()
+        .is_ok_and(|old| (old.dev(), old.ino()) == (new.dev(), new.ino()))
 }
 
 #[cfg(not(unix))]
-fn same_file(old: &fs::Metadata, new: &fs::Metadata) -> bool {
-    old.len() == new.len()
-        && old.created().is_ok_and(|t| new.created().ok() == Some(t))
-        && old.modified().is_ok_and(|t| new.modified().ok() == Some(t))
+fn same_file(file: &File, path: &Path, _new: &fs::Metadata) -> bool {
+    let Ok(cloned) = file.try_clone() else {
+        return false;
+    };
+    let (Ok(old), Ok(new)) = (
+        same_file::Handle::from_file(cloned),
+        same_file::Handle::from_path(path),
+    ) else {
+        return false;
+    };
+    old == new
+}
+
+pub(crate) fn evict(path: &Path) {
+    POOL.with_borrow_mut(|pool| {
+        if let Some(idx) = pool.iter().position(|(p, _)| p == path) {
+            pool.remove(idx);
+        }
+    });
 }
 
 fn pooled(path: PathBuf, end: u64) -> Result<Rc<File>> {
@@ -83,7 +99,7 @@ fn pooled(path: PathBuf, end: u64) -> Result<Rc<File>> {
             .iter()
             .position(|(p, _)| *p == path)
             .and_then(|idx| pool.remove(idx))
-            .filter(|(_, f)| f.metadata().is_ok_and(|m| same_file(&m, &meta)));
+            .filter(|(_, f)| same_file(f, &path, &meta));
         let file = match cached {
             Some((_, file)) => file,
             None => Rc::new(File::open(&path)?),
@@ -206,7 +222,7 @@ impl Location {
 struct Output {
     id: u64,
     len: u64,
-    file: File,
+    file: BufWriter<File>,
 }
 
 /// One writer per IMMEDIATE transaction. SQLite serializes appenders across processes.
@@ -216,6 +232,7 @@ struct Output {
 pub(crate) struct Writer {
     active: Option<Output>,
     starts: Vec<(PathBuf, u64)>,
+    written: std::collections::HashSet<(Hash, usize)>,
 }
 
 impl Writer {
@@ -235,7 +252,7 @@ impl Writer {
                 && meta.len() >= end
                 && meta.len().saturating_add(size) <= LIMIT
             {
-                let file = File::options().append(true).open(&p)?;
+                let file = BufWriter::with_capacity(64 * 1024, File::options().append(true).open(&p)?);
                 self.starts.push((p, meta.len()));
                 self.active = Some(Output {
                     id: loc.id,
@@ -249,19 +266,36 @@ impl Writer {
     }
 
     fn create(&mut self, root: &Path, mut id: u64) -> Result<()> {
+        #[cfg(windows)]
+        let mut denied = 0u32;
         while id <= i64::MAX as u64 {
             let p = path(root, id);
             match File::create_new(&p) {
                 Ok(file) => {
                     self.starts.push((p, 0));
-                    self.active = Some(Output { id, len: 0, file });
+                    self.active = Some(Output {
+                        id,
+                        len: 0,
+                        file: BufWriter::with_capacity(64 * 1024, file),
+                    });
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => id += 1,
+                // On Windows, a retired pack held open by a pooled reader stays
+                // DELETE_PENDING and causes create_new to fail with ACCESS_DENIED.
+                #[cfg(windows)]
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && denied < 64 => {
+                    denied += 1;
+                    id += 1;
+                }
                 Err(e) => return Err(e.into()),
             }
         }
         Err(StoreError::InvalidBlob)
+    }
+
+    pub(crate) fn has_written(&self, hash: &Hash, raw: usize) -> bool {
+        self.written.contains(&(*hash, raw))
     }
 
     pub(crate) fn append(
@@ -269,15 +303,17 @@ impl Writer {
         db: &Connection,
         root: &Path,
         record: Record<'_>,
-        write: impl FnOnce(&mut File) -> io::Result<u64>,
+        write: impl FnOnce(&mut dyn Write) -> io::Result<u64>,
     ) -> Result<Location> {
         let size = HEADER
             .checked_add(record.stored)
             .ok_or(StoreError::InvalidBlob)?;
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             if active.len != 0 && active.len.saturating_add(size) > LIMIT {
-                active.file.sync_data()?;
-                self.create(root, active.id + 1)?;
+                active.file.flush()?;
+                active.file.get_ref().sync_data()?;
+                let next_id = active.id + 1;
+                self.create(root, next_id)?;
             }
         } else {
             self.start(db, root, size)?;
@@ -293,12 +329,21 @@ impl Writer {
             return Err(StoreError::InvalidBlob);
         }
         out.len += size;
+        self.written.insert((*record.hash, record.raw));
         Ok(location)
     }
 
-    pub(crate) fn sync(&self) -> Result<()> {
-        if let Some(out) = &self.active {
-            out.file.sync_data()?;
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        if let Some(out) = &mut self.active {
+            out.file.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&mut self) -> Result<()> {
+        if let Some(out) = &mut self.active {
+            out.file.flush()?;
+            out.file.get_ref().sync_data()?;
         }
         #[cfg(unix)]
         if let Some((p, _)) = self.starts.iter().find(|(_, start)| *start == 0)

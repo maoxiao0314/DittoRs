@@ -256,6 +256,17 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+fn flush_and_close(db: Connection) -> Result<()> {
+    let (busy, _, _): (i64, i64, i64) = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    if busy != 0 {
+        return Err(Integrity(i18n::sqlite_check()));
+    }
+    db.close().map_err(|(_, e)| e)?;
+    Ok(())
+}
+
 fn snapshot(dir: &Path, destination: &Path) -> Result<File> {
     let lease = blob::snapshot(&dir.join("blobs"))?;
     for name in [HISTORY, VAULT] {
@@ -270,10 +281,12 @@ fn snapshot(dir: &Path, destination: &Path) -> Result<File> {
     }
     // Only prune the private snapshot. The live store may still be waiting for GC.
     // Enforce foreign keys so a damaged reference count cannot discard live data.
-    Connection::open_with_flags(destination.join(HISTORY), OpenFlags::SQLITE_OPEN_READ_WRITE)?
-        .execute_batch(
-            "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; DELETE FROM blobs WHERE ref_count=0;",
-        )?;
+    let db =
+        Connection::open_with_flags(destination.join(HISTORY), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; DELETE FROM blobs WHERE ref_count=0;",
+    )?;
+    flush_and_close(db)?;
     Ok(lease)
 }
 
@@ -314,10 +327,11 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let defaults = include_bytes!("../../../docs/windows-config.example.toml");
         fs::write(tmp.path().join(CONFIG), defaults)?;
-        add(tmp.path(), Path::new(CONFIG), None)?;
     } else {
-        add(dir, Path::new(CONFIG), None)?;
+        // Copy live config into the staging dir so concurrent edits cannot truncate tar output.
+        fs::copy(dir.join(CONFIG), tmp.path().join(CONFIG))?;
     }
+    add(tmp.path(), Path::new(CONFIG), None)?;
 
     if tmp.path().join(VAULT).try_exists()? {
         add(tmp.path(), Path::new(VAULT), None)?;
@@ -351,6 +365,7 @@ pub fn export(dir: &Path, archive: &Path) -> Result<Summary> {
             output.push((pack::path(source, id), id, slab.live));
         }
         tx.commit()?;
+        flush_and_close(db)?;
     }
     add(tmp.path(), Path::new(HISTORY), None)?;
     for (file, id, size) in output {
@@ -403,6 +418,9 @@ fn extract(mut file: File, dir: &Path) -> Result<Summary> {
     let total = file.metadata()?.len();
     // A final 32-byte digest, its block padding and the two tar end markers.
     const TRAILER: usize = 3 * 512 - 32;
+    if total < TRAILER as u64 {
+        return Err(Integrity(i18n::truncated()));
+    }
     file.seek(SeekFrom::End(-(TRAILER as i64)))?;
     let mut trailer = [0; TRAILER];
     file.read_exact(&mut trailer)?;
@@ -483,6 +501,7 @@ pub fn restore(archive: &Path, dir: &Path) -> Result<Summary> {
         }
         return Err(err.into());
     }
+    let _ = tmp.keep();
     Ok(summary)
 }
 

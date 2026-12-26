@@ -1218,6 +1218,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "rusqlite",
+ "same-file",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

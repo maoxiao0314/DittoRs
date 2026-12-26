@@ -99,8 +99,13 @@ fn sensitive_bytes(rules: &PrivacyRules, bytes: &[u8]) -> Option<Hit> {
             }
             continue;
         }
-        // Pre-allocate once so invalid UTF-8 decoding never frees unzeroized heap chunks.
-        let mut text = Zeroizing::new(String::with_capacity(segment.len().saturating_mul(3)));
+        // Compute exact decoded UTF-8 length first so we never allocate 3x segment
+        // bytes for a single bad byte and never reallocate unzeroized heap chunks.
+        let capacity: usize = segment
+            .utf8_chunks()
+            .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { 3 })
+            .sum();
+        let mut text = Zeroizing::new(String::with_capacity(capacity));
         for chunk in segment.utf8_chunks() {
             text.push_str(chunk.valid());
             if !chunk.invalid().is_empty() {

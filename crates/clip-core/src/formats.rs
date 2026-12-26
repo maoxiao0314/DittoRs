@@ -95,7 +95,12 @@ pub fn encode_dropfiles<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
     data[0] = 20;
     data[16] = 1;
     for path in paths {
-        for unit in path.as_ref().encode_utf16().chain([0]) {
+        let s = path.as_ref();
+        // Embedded NULs would split or prematurely terminate the double-NUL list.
+        if s.is_empty() || s.contains('\0') {
+            continue;
+        }
+        for unit in s.encode_utf16().chain([0]) {
             data.extend_from_slice(&unit.to_le_bytes());
         }
     }
@@ -273,22 +278,85 @@ fn drop_paths(bytes: &[u8]) -> Option<Vec<String>> {
     saw_terminator.then_some(paths)
 }
 
+fn dib_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let size = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let header = bytes.get(..size)?;
+    match size {
+        12 => Some((
+            u16::from_le_bytes(header[4..6].try_into().ok()?) as u32,
+            u16::from_le_bytes(header[6..8].try_into().ok()?) as u32,
+        )),
+        40 | 52 | 56 | 108 | 124 => Some((
+            u32::from_le_bytes(header[4..8].try_into().ok()?),
+            i32::from_le_bytes(header[8..12].try_into().ok()?).unsigned_abs(),
+        )),
+        _ => None,
+    }
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut i = 2usize;
+    while i < bytes.len() {
+        while bytes.get(i) == Some(&0xff) {
+            i += 1;
+        }
+        let marker = *bytes.get(i)?;
+        i += 1;
+        if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd9) {
+            continue;
+        }
+        let seg_len = u16::from_be_bytes(bytes.get(i..i + 2)?.try_into().ok()?) as usize;
+        if seg_len < 2 {
+            return None;
+        }
+        if matches!(
+            marker,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+        ) {
+            let height = u16::from_be_bytes(bytes.get(i + 3..i + 5)?.try_into().ok()?) as u32;
+            let width = u16::from_be_bytes(bytes.get(i + 5..i + 7)?.try_into().ok()?) as u32;
+            return Some((width, height));
+        }
+        i = i.checked_add(seg_len)?;
+    }
+    None
+}
+
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
+        return None;
+    }
+    match bytes.get(12..16)? {
+        b"VP8 " if bytes.get(23..26) == Some(&[0x9d, 0x01, 0x2a]) => {
+            let w = u16::from_le_bytes(bytes.get(26..28)?.try_into().ok()?) & 0x3fff;
+            let h = u16::from_le_bytes(bytes.get(28..30)?.try_into().ok()?) & 0x3fff;
+            Some((u32::from(w), u32::from(h)))
+        }
+        b"VP8L" if bytes.get(20) == Some(&0x2f) => {
+            let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        b"VP8X" => {
+            let b = bytes.get(24..30)?;
+            let w = 1 + (u32::from(b[0]) | (u32::from(b[1]) << 8) | (u32::from(b[2]) << 16));
+            let h = 1 + (u32::from(b[3]) | (u32::from(b[4]) << 8) | (u32::from(b[5]) << 16));
+            Some((w, h))
+        }
+        _ => None,
+    }
+}
+
 fn dimensions(name: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     let (width, height) =
         if name.eq_ignore_ascii_case("CF_DIB") || name.eq_ignore_ascii_case("CF_DIBV5") {
-            let size = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-            let header = bytes.get(..size)?;
-            match size {
-                12 => (
-                    u16::from_le_bytes(header[4..6].try_into().ok()?) as u32,
-                    u16::from_le_bytes(header[6..8].try_into().ok()?) as u32,
-                ),
-                40 | 52 | 56 | 108 | 124 => (
-                    u32::from_le_bytes(header[4..8].try_into().ok()?),
-                    i32::from_le_bytes(header[8..12].try_into().ok()?).unsigned_abs(),
-                ),
-                _ => return None,
-            }
+            dib_dimensions(bytes)?
+        } else if (name.eq_ignore_ascii_case("BMP") || name.eq_ignore_ascii_case("image/bmp"))
+            && bytes.starts_with(b"BM")
+        {
+            dib_dimensions(bytes.get(14..)?)?
         } else if (name.eq_ignore_ascii_case("PNG") || name.eq_ignore_ascii_case("image/png"))
             && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
         {
@@ -296,6 +364,18 @@ fn dimensions(name: &str, bytes: &[u8]) -> Option<(u32, u32)> {
                 u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
                 u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
             )
+        } else if name.eq_ignore_ascii_case("GIF") || name.eq_ignore_ascii_case("image/gif") {
+            if !matches!(bytes.get(..6), Some(b"GIF87a" | b"GIF89a")) {
+                return None;
+            }
+            (
+                u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?) as u32,
+                u16::from_le_bytes(bytes.get(8..10)?.try_into().ok()?) as u32,
+            )
+        } else if name.eq_ignore_ascii_case("WEBP") || name.eq_ignore_ascii_case("image/webp") {
+            webp_dimensions(bytes)?
+        } else if name.eq_ignore_ascii_case("JPEG") || name.eq_ignore_ascii_case("image/jpeg") {
+            jpeg_dimensions(bytes)?
         } else {
             return None;
         };
@@ -421,5 +501,33 @@ mod tests {
         assert_eq!(dimensions("CF_DIB", &dib[..39]), None);
         dib[8..12].copy_from_slice(&i32::MIN.to_le_bytes());
         assert_eq!(dimensions("CF_DIB", &dib), None);
+
+        // GIF, JPEG, WebP (VP8L) and BMP headers are also parsed.
+        assert_eq!(
+            dimensions("image/gif", b"GIF89a\x10\x00\x20\x00"),
+            Some((16, 32))
+        );
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01,
+            0xe0, 0x02, 0x80, 0x03, 0x00,
+        ];
+        assert_eq!(dimensions("image/jpeg", &jpeg), Some((640, 480)));
+        let mut webp = b"RIFF\x14\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00".to_vec();
+        let bits = 99u32 | (49u32 << 14);
+        webp[21..25].copy_from_slice(&bits.to_le_bytes());
+        assert_eq!(dimensions("image/webp", &webp), Some((100, 50)));
+        let mut bmp = b"BM\0\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        dib[8..12].copy_from_slice(&12i32.to_le_bytes());
+        bmp.extend_from_slice(&dib);
+        assert_eq!(dimensions("BMP", &bmp), Some((21, 12)));
+    }
+
+    #[test]
+    fn encode_dropfiles_skips_empty_and_embedded_nul_paths() {
+        let data = encode_dropfiles(&["C:\\a.txt", "C:\\bad\0split.txt", "", "D:\\b.txt"]);
+        assert_eq!(
+            complete_paths(&data, false).unwrap(),
+            ["C:\\a.txt", "D:\\b.txt"]
+        );
     }
 }

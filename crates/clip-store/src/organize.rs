@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use clip_core::model::ClipLabel;
 use rusqlite::{
-    Connection, TransactionBehavior, functions::FunctionFlags, params, params_from_iter,
+    Connection, OptionalExtension, TransactionBehavior, functions::FunctionFlags, params,
+    params_from_iter,
 };
 
 use crate::{Result, Store, StoreError, i18n};
@@ -143,10 +144,12 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let parent: Option<i64> =
-            tx.query_row("SELECT parent_id FROM groups WHERE id=?", [id], |r| {
+        let parent: Option<i64> = tx
+            .query_row("SELECT parent_id FROM groups WHERE id=?", [id], |r| {
                 r.get(0)
-            })?;
+            })
+            .optional()?
+            .ok_or(StoreError::Edit(i18n::entry_missing()))?;
         tx.execute(
             "INSERT OR IGNORE INTO moved_groups SELECT id FROM groups WHERE parent_id=?",
             [id],
@@ -185,8 +188,10 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let group: Option<i64> =
-            tx.query_row("SELECT group_id FROM clips WHERE id=?", [id], |r| r.get(0))?;
+        let group: Option<i64> = tx
+            .query_row("SELECT group_id FROM clips WHERE id=?", [id], |r| r.get(0))
+            .optional()?
+            .ok_or(StoreError::Edit(i18n::entry_missing()))?;
         let mut pins: Vec<i64> = tx
             .prepare_cached(
                 "SELECT id FROM clips WHERE group_id IS ? AND is_sticky=1
@@ -226,7 +231,7 @@ impl Store {
 
     pub fn set_alias(&self, id: i64, value: Option<&str>) -> Result<()> {
         let value = value.map(name).transpose()?;
-        let tx = self.db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let rows = tx.execute(
             "UPDATE clips SET quick_paste_key=?1 WHERE id=?2 AND NOT EXISTS (
                 SELECT 1 FROM clips WHERE id<>?2 AND quick_paste_key IS NOT NULL

@@ -261,7 +261,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: i64) -> Result<bool> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let deleted = tx.execute("DELETE FROM clips WHERE id = ?", [id])? != 0;
         cjk_index::commit(tx, &self.dir)?;
         Ok(deleted)

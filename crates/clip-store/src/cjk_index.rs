@@ -311,8 +311,29 @@ fn save(dir: &Path, key: &Snapshot, index: &Index) -> io::Result<()> {
     out.write_all(mac.finalize().as_bytes())?;
     out.flush()?;
     drop(out);
-    tmp.persist(dir.join(IMAGE))?;
-    Ok(())
+    let dest = dir.join(IMAGE);
+    #[cfg(windows)]
+    {
+        let mut temp = tmp.into_temp_path();
+        for attempt in 0..4 {
+            match temp.persist(&dest) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if attempt < 3 && err.error.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    temp = err.path;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        tmp.persist(dest)?;
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]

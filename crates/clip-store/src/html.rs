@@ -1,17 +1,32 @@
 //! Clipboard HTML is displayed as inert text. Only visible text enters the output;
 //! tags, attributes and hidden subtrees require no storage proportional to their size.
 
+fn cf_html_start(html: &str) -> &str {
+    if !html.starts_with("Version:") {
+        return html;
+    }
+    for line in html.lines().take(12) {
+        if let Some(rest) = line.strip_prefix("StartHTML:")
+            && let Ok(offset) = rest.trim().parse::<usize>()
+            && offset <= html.len()
+            && html.is_char_boundary(offset)
+        {
+            return &html[offset..];
+        }
+        if line.starts_with('<') {
+            break;
+        }
+    }
+    html.trim_start_matches(|c| c != '<')
+}
+
 /// CF_HTML can include a source URL and other headers before the first tag.
 /// Recognize fragment markers only in ordinary comments, never in attributes or scripts.
 pub(super) fn html_text(bytes: impl AsRef<[u8]>) -> String {
     let bytes = bytes.as_ref();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let html = String::from_utf8_lossy(&bytes[..end]);
-    let mut input = if html.starts_with("Version:") {
-        html.trim_start_matches(|c| c != '<')
-    } else {
-        &html
-    };
+    let mut input = cf_html_start(&html);
     let mut text = Text::default();
     let (mut templates, mut noscripts) = (0usize, 0usize);
     let mut fragment = false;
@@ -75,9 +90,19 @@ pub(super) fn html_text(bytes: impl AsRef<[u8]>) -> String {
         match &*name {
             b"template" if noscripts == 0 => depth(&mut templates, closing),
             b"noscript" => depth(&mut noscripts, closing),
-            b"script" | b"style" | b"title" if !closing => input = after_raw(input, name),
-            b"textarea" | b"xmp" | b"iframe" | b"noembed" | b"noframes" if hidden && !closing => {
+            b"script" | b"style" | b"title" | b"iframe" | b"noembed" | b"noframes" if !closing => {
                 input = after_raw(input, name);
+            }
+            b"textarea" | b"xmp" if !closing => {
+                let (raw, rest) = split_raw(input, name);
+                if !hidden {
+                    if &*name == b"textarea" {
+                        text.append(raw);
+                    } else {
+                        raw.chars().for_each(|ch| text.push(ch));
+                    }
+                }
+                input = rest;
             }
             _ if hidden => {}
             b"td" | b"th" if !closing && text.separator != Some('\n') => {
@@ -138,19 +163,25 @@ fn after_tag(input: &str, declaration: bool) -> &str {
 
 // In raw text only the matching end tag can restore normal parsing. A comparison
 // such as "x < y" or a quoted "</template>" must not change the outer depth.
-fn after_raw<'a>(mut input: &'a str, name: &[u8]) -> &'a str {
-    while let Some((_, rest)) = input.split_once("</") {
+fn split_raw<'a>(input: &'a str, name: &[u8]) -> (&'a str, &'a str) {
+    let mut search = input;
+    while let Some((prefix, rest)) = search.split_once("</") {
         if rest
             .as_bytes()
             .get(..name.len())
             .is_some_and(|s| s.eq_ignore_ascii_case(name))
             && rest[name.len()..].starts_with(delimiter)
         {
-            return after_tag(&rest[name.len()..], false);
+            let offset = input.len() - search.len() + prefix.len();
+            return (&input[..offset], after_tag(&rest[name.len()..], false));
         }
-        input = rest;
+        search = rest;
     }
-    ""
+    (input, "")
+}
+
+fn after_raw<'a>(input: &'a str, name: &[u8]) -> &'a str {
+    split_raw(input, name).1
 }
 
 #[derive(Default)]
@@ -356,6 +387,18 @@ mod tests {
             "&#; &#x; &bogus; &π &&"
         );
         assert_eq!(html_text(format!("&#{}65;", "0".repeat(100_000))), "A");
+    }
+
+    #[test]
+    fn cf_html_start_offset_and_iframe_textarea_boundaries() {
+        let body = "<html><body>visible</body></html>";
+        let header = "Version:1.0\r\nStartHTML:00000074\r\nSourceURL:https://example.test/?q=<bad>\r\n";
+        assert_eq!(header.len(), 74);
+        assert_eq!(html_text(format!("{header}{body}")), "visible");
+        assert_eq!(
+            html_text("A<iframe>fallback</iframe>B<textarea><b>raw &amp; text</b></textarea>C"),
+            "AB<b>raw & text</b>C"
+        );
     }
 
     #[test]

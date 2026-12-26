@@ -174,9 +174,12 @@ impl Preparation {
 impl Store {
     // v0.5.0 keyed captioned images by pixels alone. Only load the caption of
     // a matching legacy row, never the image payload or the rest of history.
-    fn legacy_caption(&self, pixels: Hash) -> Result<Option<(i64, Hash)>> {
-        let id = self
-            .db
+    fn legacy_caption(
+        db: &Connection,
+        root: &std::path::Path,
+        pixels: Hash,
+    ) -> Result<Option<(i64, Hash)>> {
+        let id = db
             .query_row(
                 "SELECT clip_id FROM capture_keys k WHERE fingerprint=? AND EXISTS (
              SELECT 1 FROM clip_formats f WHERE f.clip_id=k.clip_id
@@ -187,7 +190,7 @@ impl Store {
             .optional()?;
         let Some(id) = id else { return Ok(None) };
         for name in formats::PLAIN_TEXT {
-            let key = image_key(pixels, &self.read_formats(id, &[name])?);
+            let key = image_key(pixels, &crate::replay::formats(db, root, id, &[name])?);
             if key != pixels {
                 return Ok(Some((id, key)));
             }
@@ -234,21 +237,26 @@ impl Store {
         if !current() || self.dir.join("blobs") != root {
             return Err(StoreError::HistoryChanged);
         }
-        let legacy = match (item.primary_kind, base) {
-            (FormatKind::Image, Some(pixels)) => self.legacy_caption(pixels)?,
-            _ => None,
-        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !current() {
             return Err(StoreError::HistoryChanged);
         }
-        if let (Some(pixels), Some((id, captioned))) = (base, legacy) {
-            tx.execute(
-                "UPDATE capture_keys SET fingerprint=? WHERE clip_id=? AND fingerprint=?",
+        if let (FormatKind::Image, Some(pixels)) = (item.primary_kind, base)
+            && let Some((id, captioned)) = Self::legacy_caption(&tx, &root, pixels)?
+        {
+            // Another row may already hold the upgraded captioned fingerprint.
+            let updated = tx.execute(
+                "UPDATE OR IGNORE capture_keys SET fingerprint=? WHERE clip_id=? AND fingerprint=?",
                 params![captioned.as_bytes(), id, pixels.as_bytes()],
             )?;
+            if updated == 0 {
+                tx.execute(
+                    "DELETE FROM capture_keys WHERE clip_id=? AND fingerprint=?",
+                    params![id, pixels.as_bytes()],
+                )?;
+            }
         }
         let existing = tx
             .query_row(
@@ -344,10 +352,11 @@ fn retain_supplements(
         "SELECT id,raw_size FROM clip_formats WHERE clip_id=? ORDER BY priority DESC,id DESC",
     )?;
     let supplements = old
-        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)))?
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (format_id, bytes) in supplements {
-        if let Some(rest) = remaining.checked_sub(bytes as usize) {
+    for (format_id, raw_bytes) in supplements {
+        let bytes = usize::try_from(raw_bytes).map_err(|_| StoreError::InvalidBlob)?;
+        if let Some(rest) = remaining.checked_sub(bytes) {
             remaining = rest;
         } else {
             db.execute("DELETE FROM clip_formats WHERE id=?", [format_id])?;

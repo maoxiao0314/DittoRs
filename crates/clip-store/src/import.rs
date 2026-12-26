@@ -31,6 +31,8 @@ pub struct ImportBatch<'a> {
     root: PathBuf,
     source: i64,
     max_id: std::cell::Cell<Option<i64>>,
+    prev_token: Vec<u8>,
+    wrote_clips: std::cell::Cell<bool>,
 }
 
 // Drive this lookup from groups. Starting at the source key scans every
@@ -68,7 +70,12 @@ impl Store {
         )?;
         // The row triggers normally rotate the cache key on every edit. All
         // changes in this transaction become visible together. Rotate only
-        // once at commit, with rollback restoring the original key.
+        // once at commit if clips actually changed; otherwise restore prev_token.
+        let prev_token: Vec<u8> = tx.query_row(
+            "SELECT token FROM short_terms WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
         tx.execute("DELETE FROM short_terms WHERE id=1", [])?;
         // BEGIN IMMEDIATE excludes a racing importer. Increasing source IDs
         // above this watermark are known new without another query per clip.
@@ -83,6 +90,8 @@ impl Store {
             tx,
             root: self.dir.join("blobs"),
             source,
+            prev_token,
+            wrote_clips: std::cell::Cell::new(false),
         })
     }
 }
@@ -204,6 +213,7 @@ impl ImportBatch<'_> {
             rusqlite::types::ValueRef::Text(hex.as_bytes())
         };
         let id = crate::insert_row(&self.tx, &clip.item, digest, clip.bytes, clip.index_text)?;
+        self.wrote_clips.set(true);
         let bytes = if inline {
             let stored = clip.item.preview_text.len() as u64;
             ImportBytes {
@@ -236,10 +246,17 @@ impl ImportBatch<'_> {
     }
 
     pub fn commit(self) -> Result<()> {
-        self.tx.execute(
-            "INSERT INTO short_terms(id,token) VALUES (1,randomblob(32))",
-            [],
-        )?;
+        if self.wrote_clips.get() {
+            self.tx.execute(
+                "INSERT INTO short_terms(id,token) VALUES (1,randomblob(32))",
+                [],
+            )?;
+        } else {
+            self.tx.execute(
+                "INSERT INTO short_terms(id,token) VALUES (1,?)",
+                [self.prev_token],
+            )?;
+        }
         self.packs.into_inner().sync()?;
         let dir = self.root.parent().ok_or(StoreError::InvalidBlob)?;
         crate::cjk_index::commit(self.tx, dir)

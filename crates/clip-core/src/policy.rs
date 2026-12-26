@@ -201,7 +201,7 @@ const RULES: &[(SensitiveKind, &str)] = &[
     ),
     (
         SensitiveKind::Bearer,
-        credential!(r"(?i)bearer[ \t]+[a-z0-9._~+/-]+=*"),
+        credential!(r"(?i)bearer[ \t]+[a-z0-9._~+/-]{8,}=*"),
     ),
     (
         SensitiveKind::ConnectionString,
@@ -219,6 +219,118 @@ pub fn detect_sensitive(text: &str) -> Option<SensitiveKind> {
     PrivacyRules::standard().detect(text)
 }
 
+fn has_bearer_token(text: &str) -> bool {
+    const PROSE_WORDS: &[&str] = &[
+        "authentication",
+        "authorization",
+        "certificate",
+        "certificates",
+        "debenture",
+        "debentures",
+        "document",
+        "documents",
+        "instrument",
+        "instruments",
+        "negotiable",
+        "obligation",
+        "obligations",
+        "security",
+        "securities",
+    ];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        if bytes[i..].len() >= 6 && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") {
+            let left_ok = i == 0 || {
+                let prev = bytes[i - 1];
+                if prev == b'-' {
+                    i == 1 || bytes[i - 2].is_ascii_whitespace()
+                } else {
+                    !prev.is_ascii_alphanumeric() && prev != b'_'
+                }
+            };
+            if left_ok {
+                let mut j = i + 6;
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                if j > i + 6 {
+                    let start = j;
+                    while j < bytes.len()
+                        && (bytes[j].is_ascii_alphanumeric()
+                            || matches!(bytes[j], b'.' | b'_' | b'~' | b'+' | b'/' | b'-'))
+                    {
+                        j += 1;
+                    }
+                    let token_core = &text[start..j];
+                    while j < bytes.len() && bytes[j] == b'=' {
+                        j += 1;
+                    }
+                    if token_core.len() >= 8
+                        && !PROSE_WORDS
+                            .iter()
+                            .any(|w| token_core.eq_ignore_ascii_case(w))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_code_placeholder(value: &str) -> bool {
+    let trimmed = value.trim_end_matches([',', ';', ')', ']', '}']);
+    if trimmed.is_empty()
+        || matches!(trimmed, "\"\"" | "''")
+        || trimmed.eq_ignore_ascii_case("null")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("nil")
+        || trimmed.eq_ignore_ascii_case("undefined")
+        || trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("false")
+    {
+        return true;
+    }
+    // Reject obvious function calls such as `input.text()` or `os.getcwd()`.
+    let stripped = value.trim_end_matches([';', ',']);
+    if let Some((callee, rest)) = stripped.split_once('(')
+        && rest.ends_with(')')
+        && callee.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && callee
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'))
+    {
+        return true;
+    }
+    false
+}
+
+fn has_connection_secret(text: &str) -> bool {
+    static STRICT_CONN: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+        RegexSet::new([
+            r"(?i)[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@",
+            r#"(?i)"(?:pwd|password|accountkey)"\s*:\s*"[^"]+"#,
+        ])
+        .ok()
+    });
+    if STRICT_CONN.as_ref().is_some_and(|set| set.is_match(text)) {
+        return true;
+    }
+    static ASSIGN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:^|\W|_)(?:pwd|password|pgpassword|accountkey)\s*=\s*([^;\s]+)")
+            .ok()
+    });
+    let Some(re) = ASSIGN.as_ref() else {
+        return true;
+    };
+    re.captures_iter(text)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str()))
+        .any(|val| !is_code_placeholder(val))
+}
+
 fn builtin(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
     if text.len() < MIN_SENSITIVE_UNITS {
         return None;
@@ -228,12 +340,18 @@ fn builtin(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
     let Ok(patterns) = &*PATTERNS else {
         return Some(SensitiveKind::DetectorUnavailable);
     };
-    if let Some(index) = patterns
-        .matches(text)
-        .iter()
-        .find(|&i| options.enabled(RULES[i].0))
-    {
-        return Some(RULES[index].0);
+    for index in patterns.matches(text) {
+        let kind = RULES[index].0;
+        if !options.enabled(kind) {
+            continue;
+        }
+        if kind == SensitiveKind::Bearer && !has_bearer_token(text) {
+            continue;
+        }
+        if kind == SensitiveKind::ConnectionString && !has_connection_secret(text) {
+            continue;
+        }
+        return Some(kind);
     }
     if !options.high_entropy {
         return None;
@@ -582,8 +700,17 @@ mod tests {
             "sk-short",
             "postgres://user@host/db",
             &"A".repeat(128),
+            "bearer of bad news",
+            "ring bearer at the wedding",
+            "standard bearer for Rust",
+            "bearer token authentication",
+            "Bearer authentication",
+            "let password = input.text();",
+            "password = \"\"",
+            "password = None",
+            "pwd = os.getcwd()",
         ] {
-            assert_eq!(detect_sensitive(text), None);
+            assert_eq!(detect_sensitive(text), None, "{text}");
         }
     }
 }
