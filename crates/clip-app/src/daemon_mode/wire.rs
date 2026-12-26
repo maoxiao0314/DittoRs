@@ -87,6 +87,16 @@ pub fn invalid() -> io::Error {
 pub fn frame(op: u8) -> Frame {
     Zeroizing::new(vec![op])
 }
+pub fn frame_u64(op: u8, v: u64) -> Frame {
+    let mut f = frame(op);
+    number(&mut f, v);
+    f
+}
+pub fn frame_bytes(op: u8, b: &[u8]) -> Frame {
+    let mut f = frame(op);
+    bytes(&mut f, b);
+    f
+}
 pub fn send(tx: &Tx, f: Frame) -> Result<()> {
     tx.try_send(f).map_err(|e| match e {
         mpsc::TrySendError::Full(_) => Error::Busy,

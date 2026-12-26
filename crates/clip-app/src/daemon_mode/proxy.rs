@@ -70,17 +70,14 @@ impl BackendDaemon {
     }
     pub fn activated(&self, serial: u64) -> Result<()> {
         if let Self::Remote(r) = self {
-            let mut f = frame(ACTIVATED);
-            number(&mut f, serial);
-            send(&r.peer.tx, f)?;
+            send(&r.peer.tx, frame_u64(ACTIVATED, serial))?;
         }
         Ok(())
     }
     pub fn exit(&self, restart: bool, activation: u64) -> Result<()> {
         if let Self::Remote(r) = self {
-            let mut f = frame(if restart { RESTART } else { RETIRE });
-            number(&mut f, activation);
-            send(&r.peer.tx, f)?;
+            let op = if restart { RESTART } else { RETIRE };
+            send(&r.peer.tx, frame_u64(op, activation))?;
         }
         Ok(())
     }
@@ -135,9 +132,7 @@ impl BackendDaemon {
         match self {
             Self::Local(d) => d.controls().notify(text),
             Self::Remote(r) => {
-                let mut f = frame(NOTIFY);
-                bytes(&mut f, text.as_bytes());
-                let _ = send(&r.peer.tx, f);
+                let _ = send(&r.peer.tx, frame_bytes(NOTIFY, text.as_bytes()));
             }
         }
     }

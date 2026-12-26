@@ -175,9 +175,7 @@ impl Worker {
             Event::PlainHotkey { target, sequence } => (PLAIN, target, sequence, None),
             Event::QueueHotkey { target, sequence } => (QUEUE, target, sequence, None),
             Event::ImportDitto => {
-                let mut f = frame(IMPORT);
-                number(&mut f, serial);
-                self.send(f)?;
+                self.send(frame_u64(IMPORT, serial))?;
                 self.serial = serial;
                 self.pending = None;
                 return Ok(());
@@ -218,14 +216,10 @@ impl Worker {
         flush_paste(&self.peer.tx, &mut self.paste_result)
     }
     fn paste_failed(&mut self, error: Error) -> Result<()> {
-        let mut f = frame(FAILED);
-        bytes(&mut f, error.to_string().as_bytes());
-        self.finish_paste(f)
+        self.finish_paste(frame_bytes(FAILED, error.to_string().as_bytes()))
     }
     fn warning(&self, op: u8, msg: &str) -> Result<()> {
-        let mut f = frame(op);
-        bytes(&mut f, msg.as_bytes());
-        self.send(f)
+        self.send(frame_bytes(op, msg.as_bytes()))
     }
     fn paste(&self, d: &Daemon, mut data: &[u8]) -> Result<()> {
         let key = take(&mut data)?;
@@ -439,16 +433,14 @@ struct CopyPermit {
 }
 impl CopyPermit {
     fn current(&self) -> bool {
-        let mut f = frame(AUTHORIZE);
-        number(&mut f, self.id);
-        self.peer.request(f, Duration::from_millis(400)).is_ok()
+        self.peer
+            .request(frame_u64(AUTHORIZE, self.id), Duration::from_millis(400))
+            .is_ok()
     }
 }
 impl Drop for CopyPermit {
     fn drop(&mut self) {
-        let mut f = frame(RELEASE);
-        number(&mut f, self.id);
-        let _ = send(&self.peer.tx, f);
+        let _ = send(&self.peer.tx, frame_u64(RELEASE, self.id));
     }
 }
 

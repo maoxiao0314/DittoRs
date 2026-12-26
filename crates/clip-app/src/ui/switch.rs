@@ -45,11 +45,7 @@ impl RenderOnce for Switch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
         let track = if self.checked { t.primary } else { t.switch };
-        let thumb = if self.checked {
-            t.primary_foreground
-        } else {
-            t.switch_thumb
-        };
+        let thumb = t.primary_foreground;
         let ring = t.ring;
         self.control
             .checked(self.checked)

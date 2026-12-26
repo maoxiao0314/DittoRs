@@ -458,7 +458,7 @@ impl QuickPasteWindow {
                     .px(px(4.))
                     .cursor_pointer()
                     .text_color(if Some(id) == self.group {
-                        theme.blue
+                        theme.primary
                     } else {
                         theme.muted_foreground
                     })
@@ -520,7 +520,7 @@ impl QuickPasteWindow {
                             list_entry(("choice", i), 36., i == menu.cursor, cx)
                                 .pl(px(12. + 12. * choice.depth.min(8) as f32))
                                 .pr(px(20.))
-                                .when(i == menu.cursor, |el| el.text_color(theme.blue))
+                                .when(i == menu.cursor, |el| el.text_color(theme.primary))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.submit(Some(i), window, cx)
                                 }))

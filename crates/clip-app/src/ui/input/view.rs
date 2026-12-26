@@ -27,7 +27,7 @@ impl Field {
         }
         let theme = cx.theme();
         let (hint_color, selection_color, caret_color) =
-            (theme.muted_foreground, theme.selection, theme.caret);
+            (theme.muted_foreground, theme.selection, theme.primary);
         let doc = &self.doc;
         let view = &mut self.view;
         view.bounds = bounds;
@@ -154,7 +154,7 @@ impl Render for Field {
                 .rounded(px(6.))
                 .px(px(8.))
                 .border_1()
-                .border_color(if focused { t.ring } else { t.input });
+                .border_color(if focused { t.ring } else { t.border });
         }
         if self.options.disabled {
             root = root.opacity(0.55);

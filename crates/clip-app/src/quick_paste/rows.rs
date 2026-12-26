@@ -10,18 +10,18 @@ use gpui_kit::base::{h_flex, v_flex};
 pub(crate) fn clip_icon_for_mark(kind: FormatKind, mark: TextMark, t: &AppTheme) -> (Icon, Hsla) {
     match kind {
         FormatKind::Text => match mark {
-            TextMark::Text => (AppIcon::Text.icon(), t.blue),
+            TextMark::Text => (AppIcon::Text.icon(), t.primary),
             TextMark::Url => (AppIcon::Link.icon(), t.cyan),
             TextMark::Json => (AppIcon::Braces.icon(), t.magenta),
             TextMark::Code => (AppIcon::Code.icon(), t.magenta),
             TextMark::Sql => (AppIcon::Database.icon(), t.cyan),
-            TextMark::Color => (Icon::new(IconName::Palette), t.blue),
-            TextMark::Console => (Icon::new(IconName::SquareTerminal), t.green),
+            TextMark::Color => (Icon::new(IconName::Palette), t.primary),
+            TextMark::Console => (Icon::new(IconName::SquareTerminal), t.success),
         },
         FormatKind::Html => (Icon::new(IconName::Globe), t.cyan),
         FormatKind::Rtf => (Icon::new(IconName::CaseSensitive), t.magenta),
         FormatKind::Files => (Icon::new(IconName::Folder), t.warning),
-        FormatKind::Image => (Icon::new(IconName::GalleryVerticalEnd), t.green),
+        FormatKind::Image => (Icon::new(IconName::GalleryVerticalEnd), t.success),
         FormatKind::Custom => (Icon::new(IconName::Frame), t.muted_foreground),
     }
 }
@@ -209,7 +209,7 @@ impl QuickPasteWindow {
                         .left(px(2.))
                         .w(px(3.))
                         .rounded_full()
-                        .bg(theme.list_active_border)
+                        .bg(theme.ring)
                         .with_animation("selection", design::transition(), |stripe, progress| {
                             let inset = px(8. + 6. * (1. - progress));
                             stripe.top(inset).bottom(inset)
@@ -420,7 +420,7 @@ impl QuickPasteWindow {
                                 el.child(
                                     div()
                                         .whitespace_nowrap()
-                                        .text_color(theme.green)
+                                        .text_color(theme.success)
                                         .child(t::keep()),
                                 )
                             }),

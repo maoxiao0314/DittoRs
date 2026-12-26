@@ -1,9 +1,82 @@
-pub(crate) mod about;
-pub(crate) mod editor;
 pub(crate) mod popup;
 pub(crate) mod privacy_rules;
-pub(crate) mod private;
 pub(crate) mod settings;
+
+pub(crate) mod about {
+    clip_core::messages! {
+        tab => "About", "关于";
+        title => "About and updates", "关于与更新";
+        build => "Build", "当前版本";
+        backend => "Platform", "平台与后端";
+        license => "License", "许可证";
+        updates => "Updates", "版本更新";
+        check => "Check for updates", "检查更新";
+        checking => "Checking for updates…", "正在检查更新…";
+        automatic => "Check once a day", "每天自动检查一次";
+        network => "Off by default. Checks contact GitHub for the latest release. No clipboard content, settings or device details are sent.", "默认关闭。检查时仅向 GitHub 查询最新版本，不发送剪贴板内容、设置或设备信息。";
+        available => "New version available", "发现新版本";
+        current => "You’re up to date", "已是最新版本";
+        failed => "Couldn’t check for updates. Check your connection and system curl.", "检查更新失败，请检查网络和系统 curl";
+        release => "View release", "查看发布页";
+        dismiss => "Dismiss", "关闭";
+        diagnostics => "Copy diagnostics", "复制诊断信息";
+        diagnosing => "Checking storage…", "正在检查存储…";
+        sanitized => "Includes version, OS, display scale, clipboard backend and storage status only.", "仅包含版本、系统、显示缩放、剪贴板后端及存储状态。";
+        command => "Copy an upgrade command", "复制升级命令";
+        welcome => "Your first clipboard entry", "开始使用 DittoRs";
+        guide => "Copy something, then open history with", "复制任意内容后，按以下快捷键查看历史";
+        skip => "Skip", "跳过";
+        manage_keys => "Edit shortcuts", "修改快捷键";
+        saved => "Settings saved", "设置已保存";
+        pasted_plain => "Pasted as plain text", "已粘贴为纯文本";
+        paused => "Clipboard monitoring paused", "已暂停剪贴板监听";
+        resumed => "Clipboard monitoring resumed", "已恢复剪贴板监听";
+    }
+}
+
+pub(crate) mod editor {
+    clip_core::messages! {
+        edit_text => "Edit text", "编辑文本";
+        select_text => "Select one text clip.", "请选择一条文本记录";
+        text_only => "Saving replaces all formats with plain text. Save as new to keep the original.", "保存会将原条目替换为纯文本。如需保留原有格式，请另存为新条目。";
+        discard => "Discard changes", "放弃修改";
+        confirm => "Discard your changes? Press Esc again to discard, or keep editing.", "放弃未保存的修改？再次按 Esc 放弃，或继续编辑。";
+        save_as => "Save as new", "另存为新条目";
+        unavailable => "Could not reach the history writer. Restart DittoRs.", "无法连接历史写入线程，请重启 DittoRs。";
+        saving => "Saving…", "正在保存…";
+        saved => "Text saved", "文本已保存";
+        save_image => "Save image as…", "图片另存为…";
+        image_saved => "Image saved", "图片已保存";
+        export_failed => "Could not save the image. Choose a writable PNG or WebP file.", "图片保存失败，请选择可写入的 PNG 或 WebP 文件。";
+    }
+}
+
+pub(crate) mod private {
+    clip_core::messages! {
+        password => "Master password", "主口令";
+        enter_password => "Enter your master password.", "请输入主口令";
+        unlock_first => "Unlock the vault with your master password first.", "请先输入主口令解锁";
+        temporary(id: u64) => "Temporary  #{id}", "临时  #{id}";
+        vault(id: i64) => "Vault  #{id}", "保险库  #{id}";
+        expired => "This clip expired.", "内容已过期";
+        empty => "No private clips", "暂无敏感内容";
+        memory => "This clip stays in memory until it expires.", "仅保留在内存中，到期后自动清除。";
+        prompt => "Enter your master password to view or copy vault clips.", "保险库已锁定。输入主口令后可查看和复制。";
+        select => "Select a clip and press Enter to view it.", "选择一条记录，按 Enter 查看。";
+        title => "Privacy and vault", "隐私与保险库";
+        unlocked => "Unlocked", "已解锁";
+        locked => "Locked", "已锁定";
+        lock => "Lock  Ctrl+L", "锁定  Ctrl+L";
+        close => "Close  Esc", "关闭  Esc";
+        unlock => "Unlock", "解锁";
+        create => "Create vault", "创建保险库";
+        hide => "Hide  Enter", "隐藏  Enter";
+        show => "Show  Enter", "查看  Enter";
+        copy => "Copy  Ctrl+Enter", "复制  Ctrl+Enter";
+        verifying => "Checking master password…", "正在验证主口令…";
+        warning => "Keep your master password safe. It cannot be recovered. Vault capture starts after setup.", "请牢记主口令。丢失后无法恢复，创建前不会保存保险库条目。";
+    }
+}
 
 use clip_core::model::{ClipLabel, FormatKind};
 use std::fmt::Display;

@@ -291,30 +291,21 @@ fn palette(colors: Colors, dark: bool) -> AppTheme {
     } else {
         tone(0xffffff, 0x2b2d31)
     };
-    c.popover_foreground = c.foreground;
     c.border = colors
         .border
         .map_or(c.foreground.opacity(0.09), |v| rgb(v.0).into());
     c.cyan = tone(0x087288, 0x71cee3);
     c.magenta = tone(0x854893, 0xd3a4eb);
-    c.green = tone(0x12734e, 0x70d6ac);
+    c.success = tone(0x12734e, 0x70d6ac);
     c.warning = tone(0x83530a, 0xf1c079);
-    c.red = tone(0xb83242, 0xff939e);
-    c.success = c.green;
-    c.info = accent;
-    c.danger = c.red;
+    c.danger = tone(0xb83242, 0xff939e);
     c.danger_foreground = tone(0xffffff, 0x211012);
-    c.blue = accent;
     c.primary = accent;
     c.primary_foreground = accent_label(accent);
     c.primary_hover = accent.blend(c.foreground.opacity(0.08));
     c.primary_active = accent.blend(c.foreground.opacity(0.16));
     c.ring = accent;
-    c.caret = accent;
-    c.input = c.border;
     c.switch = tone(0x7c8492, 0x7b879b);
-    c.switch_thumb = c.primary_foreground;
-    c.list = c.background;
     c.list_hover = c
         .background
         .blend(c.foreground.opacity(if dark { 0.064 } else { 0.044 }));
@@ -325,12 +316,6 @@ fn palette(colors: Colors, dark: bool) -> AppTheme {
         },
         |v| rgb(v.0).into(),
     );
-    c.accent = c.list_active;
-    c.accent_foreground = c.foreground;
-    c.secondary = c.muted;
-    c.secondary_foreground = c.foreground;
-    c.list_active_border = accent;
-    c.list_highlight_foreground = accent;
     c.selection = accent.opacity(0.27);
     c.scrollbar_thumb = c.muted_foreground.opacity(0.34);
     c.scrollbar_thumb_hover = c.muted_foreground.opacity(0.62);
@@ -365,8 +350,7 @@ fn check_palette(c: &AppTheme) {
         assert!(contrast(c.ring, surface) >= 3.);
     }
     assert!(contrast(c.primary_foreground, c.primary) >= 4.5);
-    assert_eq!(c.list_active_border, c.ring);
-    assert!(contrast(c.switch, c.switch_thumb) >= 3.);
+    assert!(contrast(c.switch, c.primary_foreground) >= 3.);
     assert!(contrast(c.switch, c.popover) >= 3.);
 }
 
