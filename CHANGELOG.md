@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.11.4 · Smaller Quick Paste window and faster Ditto imports
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/README_zh.md)
+
+- Press **F3** to close the preview, then drag an edge or corner. [Quick Paste](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/assets/screenshots/compact-en-light.png) now fits four full rows at 336 × 256 logical pixels. The shorter layout keeps search, filters and settings accessible. Use **…** for the queue, vault and paste options.
+- Large Ditto imports commit fewer batches and prepare the next batch while writing the previous one. Screenshots can use Zstd, lossless WebP or their original bytes. Existing history stays in place and resuming an import skips completed clips.
+- Updated the Linux tray for zbus 6 and upgraded x11rb to 0.14.
+
+In a single Windows 11 x64 comparison on NTFS, a 20.76 GB synthetic Ditto database with 36,864 clips and 4,608 bitmaps took 209 s to import before these changes and 100 s after. The new profile used 1.01 GB instead of 1.59 GB. Results depend on the source, especially the proportion of uncompressed screenshots.
+
+[Migration guide](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/docs/MIGRATION.md) · [Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.3 · X11 pin dragging and private group trees
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/README_zh.md)
