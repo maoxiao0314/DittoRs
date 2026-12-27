@@ -130,6 +130,19 @@ class PackageTest(unittest.TestCase):
         for key in product.findall(".//{*}RemoveRegistryKey"):
             self.assertEqual(key.get("Key"), r"Software\DittoRS\Installer")
 
+    def test_installed_copy_has_a_separate_upgrade_route(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        event = product.find(".//{*}Publish[@Value='UpdateDlg']")
+        self.assertEqual((event.get("Dialog"), event.get("Control")), ("WelcomeDlg", "Next"))
+        self.assertGreater(int(event.get("Order")), 2)
+        self.assertEqual(event.text.strip(), "NOT Installed AND WIX_UPGRADE_DETECTED AND PREVIOUSDIR")
+        update = product.find(".//{*}Dialog[@Id='UpdateDlg']")
+        self.assertIsNone(update.find(".//{*}Control[@Type='CheckBox']"))
+        self.assertIsNotNone(update.find(".//{*}Publish[@Event='EndDialog'][@Value='Return']"))
+        guard = product.find("{*}Condition[@Message='!(loc.UpdateRequiresInstall)']")
+        self.assertIn("NOT DITTORSUPDATE OR", guard.text)
+        self.assertIn("PREVIOUSDIR AND WIX_UPGRADE_DETECTED", guard.text)
+
     def test_installer_wizard_and_per_user_options(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
         props = {p.get("Id"): p.get("Value") for p in product.findall("{*}Property")}

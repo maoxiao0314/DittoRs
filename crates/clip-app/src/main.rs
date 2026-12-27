@@ -83,6 +83,10 @@ enum Message {
     Checked(updates::Check),
     UpdateStatus(updates::Status),
     Available(String),
+    #[cfg(windows)]
+    InstallUpdate,
+    #[cfg(windows)]
+    UpdatePrepared(Option<updates::msi::Prepared>),
     Diagnostics(u32),
     DiagnosticsReady(ClipboardCopy),
     HotkeyConflict(String),

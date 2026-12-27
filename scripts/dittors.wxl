@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <WixLocalization Culture="en-us" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
-  <String Id="WelcomeDlgTitle">{\DittoRsHeading}DittoRs Setup  安装向导</String>
-  <String Id="WelcomeDlgDescription">{\DittoRsBody}Install DittoRs for your Windows account. Click Next to continue.&#13;&#10;&#13;&#10;安装到当前 Windows 账户。点击 Next 继续。</String>
+  <String Id="WelcomeDlgTitle">{\DittoRsHeading}DittoRs  安装与更新</String>
+  <String Id="WelcomeDlgDescription">{\DittoRsBody}Install or update DittoRs for this Windows account. Click Next to continue.&#13;&#10;&#13;&#10;为当前 Windows 账户安装或更新。点击 Next 继续。</String>
+  <String Id="UpdateRequiresInstall">The installed copy could not be found.  未找到可更新的安装版本。</String>
+  <String Id="UpdateTitle">Update DittoRs to [ProductVersion]  更新 DittoRs</String>
+  <String Id="UpdateHint">Save your work first. DittoRs will close during the update. Your history, vault, settings and install folder will be kept.&#13;&#10;&#13;&#10;请先保存编辑内容。更新时会关闭 DittoRs，保留历史、保险库、设置和当前安装位置。</String>
+  <String Id="UpdateButton">&amp;Update  更新</String>
   <String Id="LicenseAgreementDlgTitle">{\DittoRsHeading}License  许可协议</String>
   <String Id="LicenseAgreementDlgDescription">{\DittoRsBody}Review the GNU GPL v3.  请阅读以下许可协议。</String>
   <String Id="LicenseAgreementDlgLicenseAcceptedCheckBox">I &amp;accept the terms of the license.  我接受许可协议。</String>

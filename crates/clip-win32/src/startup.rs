@@ -55,14 +55,18 @@ fn command(exe: &Path, dir: Option<&Path>) -> Result<Vec<u16>> {
 }
 
 fn registered() -> Result<Option<Vec<u16>>> {
+    registry_string(RUN, NAME)
+}
+
+fn registry_string(key: PCWSTR, name: PCWSTR) -> Result<Option<Vec<u16>>> {
     let mut data = vec![0_u16; MAX_COMMAND + 1];
     let mut bytes = size_of_val(data.as_slice()) as u32;
     // SAFETY: Both names are static UTF-16. The out-buffer's size is provided in bytes.
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN,
-            NAME,
+            key,
+            name,
             RRF_RT_REG_SZ,
             None,
             Some(data.as_mut_ptr().cast()),
@@ -80,6 +84,38 @@ fn registered() -> Result<Option<Vec<u16>>> {
     result.ok().map_err(crate::native)?;
     data.truncate(bytes as usize / size_of::<u16>());
     Ok(Some(data))
+}
+
+impl crate::Windows {
+    pub fn installed_by_msi(exe: &Path) -> bool {
+        use std::os::windows::ffi::OsStringExt;
+        let Ok(Some(dir)) = registry_string(w!("Software\\DittoRS"), w!("InstallDir")) else {
+            return false;
+        };
+        let Some(dir) = dir.strip_suffix(&[0]).filter(|path| !path.is_empty()) else {
+            return false;
+        };
+        let registered = std::path::PathBuf::from(std::ffi::OsString::from_wide(dir));
+        registered.is_absolute()
+            && registered
+                .join("dittors.exe")
+                .canonicalize()
+                .is_ok_and(|path| exe.canonicalize().is_ok_and(|exe| exe == path))
+    }
+
+    pub fn upgrade_command() -> Option<std::process::Command> {
+        use std::os::windows::process::CommandExt as _;
+        let root = std::path::PathBuf::from(env::var_os("SystemRoot")?);
+        let mut command =
+            std::process::Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        command.creation_flags(0x0800_0000).args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("upgrade.ps1"),
+        ]);
+        Some(command)
+    }
 }
 
 pub fn enabled(dir: Option<&Path>) -> Result<bool> {

@@ -19,6 +19,8 @@
     <!-- Let Restart Manager close only applications using this installation's files. -->
     <Property Id="MSIRMSHUTDOWN" Value="0"/>
     <Property Id="MSIDISABLERMRESTART" Value="1"/>
+    <Property Id="DITTORSUPDATE" Secure="yes"/>
+    <Condition Message="!(loc.UpdateRequiresInstall)">NOT DITTORSUPDATE OR (PREVIOUSDIR AND WIX_UPGRADE_DETECTED AND NOT Installed)</Condition>
     <Property Id="PREVIOUSDIR" Secure="yes">
       <RegistrySearch Id="PreviousDirectory" Root="HKCU" Key="Software\DittoRS" Name="InstallDir" Type="raw" Win64="yes"/>
     </Property>
@@ -60,6 +62,25 @@
       <UIRef Id="WixUI_InstallDir"/>
       <TextStyle Id="DittoRsHeading" FaceName="Microsoft YaHei UI" Size="11" Bold="yes"/>
       <TextStyle Id="DittoRsBody" FaceName="Microsoft YaHei UI" Size="9"/>
+      <!-- WixUI's first-install Next event also matches a major upgrade. The last
+           matching NewDialog event wins, so existing users skip the setup pages. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="UpdateDlg" Order="10">
+        NOT Installed AND WIX_UPGRADE_DETECTED AND PREVIOUSDIR
+      </Publish>
+      <Dialog Id="UpdateDlg" Width="370" Height="270" Title="DittoRs">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner"/>
+        <Control Id="Title" Type="Text" X="15" Y="12" Width="290" Height="19" Transparent="yes" NoPrefix="yes"
+                 Text="{\DittoRsHeading}!(loc.UpdateTitle)"/>
+        <Control Id="Description" Type="Text" X="20" Y="62" Width="330" Height="74" Text="{\DittoRsBody}!(loc.UpdateHint)"/>
+        <Control Id="Directory" Type="Text" X="20" Y="146" Width="330" Height="67" NoPrefix="yes" Text="[INSTALLDIR]"/>
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+        <Control Id="Update" Type="PushButton" X="221" Y="243" Width="72" Height="17" Default="yes" Text="!(loc.UpdateButton)">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
       <Dialog Id="InstallOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
         <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner"/>
         <Control Id="Title" Type="Text" X="15" Y="6" Width="290" Height="15" Transparent="yes" NoPrefix="yes"

@@ -276,6 +276,14 @@ impl Controller {
         self.picking || self.operation.busy()
     }
 
+    #[cfg(windows)]
+    fn restart_blocked(&self, cx: &AsyncApp) -> bool {
+        self.data_busy()
+            || self.busy()
+            || overlay::has_pin()
+            || !self.view.read_with(cx, |v, _| v.ready_to_restart())
+    }
+
     fn data_busy(&self) -> bool {
         self.picking || self.importing || self.archiving || self.recompress.is_some()
     }
@@ -375,7 +383,7 @@ impl Controller {
                     || self.data_busy()
                     || self.pending_open.is_some()
                     || overlay::has_pin()
-                    || view.read_with(cx, |v, _| v.retains_session());
+                    || view.read_with(cx, |v, _| v.retains_session() || v.updating);
                 if retained {
                     self.hidden_since = None;
                 } else {
@@ -410,6 +418,7 @@ impl Controller {
                 return Ok(false);
             }
             System(Event::SessionLocked) => {
+                view.update(cx, |v, _| v.session_locked());
                 self.invalidate(None, cx);
                 if self.secrets.send(secrets::Command::Lock).is_err() {
                     return Ok(false);
@@ -466,10 +475,46 @@ impl Controller {
             }
             Available(version) => {
                 view.update(cx, |v, cx| {
-                    v.update_status = None;
-                    v.update_available = Some(version);
-                    cx.notify();
+                    if !v.updating {
+                        v.offer_update(version, cx);
+                    }
                 });
+            }
+            #[cfg(windows)]
+            InstallUpdate => {
+                if self.restart_blocked(cx) {
+                    self.error(t::about::update_busy());
+                } else if let Some(version) = view.update(cx, |v, cx| {
+                    if v.updating || !v.msi {
+                        return None;
+                    }
+                    let version = v.update_available.clone()?;
+                    v.updating = true;
+                    v.update_changed(cx);
+                    Some(version)
+                }) {
+                    let paths = self.paths.clone();
+                    let ui = self.ui.clone();
+                    cx.background_spawn(async move {
+                        let ready = updates::msi::prepare(&version, &paths);
+                        let _ = ui.send(UpdatePrepared(ready)).await;
+                    })
+                    .detach();
+                }
+            }
+            #[cfg(windows)]
+            UpdatePrepared(ready) => {
+                view.update(cx, |v, cx| {
+                    v.updating = false;
+                    v.update_changed(cx);
+                });
+                if self.restart_blocked(cx) {
+                    self.error(t::about::update_busy());
+                } else if ready.is_some_and(updates::msi::Prepared::install) {
+                    return Ok(self.daemon.is_worker() && self.stop_owner());
+                } else {
+                    self.error(t::about::update_failed());
+                }
             }
             HotkeyConflict(text) => {
                 view.update(cx, |v, cx| {
@@ -812,8 +857,11 @@ impl Controller {
             }
             UpdateStatus(status) => {
                 view.update(cx, |v, cx| {
-                    v.update_status = Some(status);
-                    cx.notify();
+                    if !v.updating {
+                        v.update_available = None;
+                        v.update_status = Some(status);
+                        v.update_changed(cx);
+                    }
                 });
                 self.feedback(status.text().to_owned(), kind, cx).await;
             }

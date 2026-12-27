@@ -26,6 +26,32 @@ const UPGRADE: &[(&str, &str)] = &[(
 const UPGRADE: &[(&str, &str)] = &[];
 
 impl QuickPasteWindow {
+    pub fn update_changed(&self, cx: &mut Cx) {
+        self.regions.secondary(cx);
+        cx.notify();
+    }
+
+    pub fn offer_update(&mut self, version: String, cx: &mut Cx) {
+        #[cfg(windows)]
+        {
+            self.msi = !self.portable
+                && std::env::current_exe().is_ok_and(|p| crate::Host::installed_by_msi(&p));
+        }
+        self.update_available = Some(version);
+        self.update_status = None;
+        self.update_changed(cx);
+    }
+
+    #[cfg(windows)]
+    pub fn ready_to_restart(&self) -> bool {
+        self.text_edit.is_none()
+            && self.queue.entries().is_empty()
+            && self.panel.is_none()
+            && !self.private.open
+            && self.settings.saving.is_none()
+            && (self.settings.focus.is_none() || self.settings.tab == Tab::About)
+    }
+
     fn jump(&mut self, tab: Tab, window: &mut Window, cx: &mut Cx) {
         self.welcome = false;
         self.settings.tab = tab;
@@ -69,26 +95,45 @@ impl QuickPasteWindow {
                     ),
             );
         }
-        let version = self.update_available.as_ref()?;
+        self.update_available
+            .as_ref()
+            .map(|version| bar().child(self.update_actions(version, true, cx)))
+    }
+
+    fn update_actions(&self, version: &str, banner: bool, cx: &Cx) -> Div {
         let url = format!("https://github.com/maoxiao0314/DittoRs/releases/tag/v{version}");
-        Some(
-            bar().child(format!("{} {version}", a::available())).child(
-                choices()
-                    .child(button(a::release(), cx).on_click(move |_, _, cx| cx.open_url(&url)))
-                    .when(
-                        !self.layout.small
-                            && !UPGRADE.is_empty()
-                            && crate::capabilities().clipboard_monitoring,
-                        |d| d.children(self.commands(cx)),
-                    )
-                    .child(
-                        button(a::dismiss(), cx).on_click(cx.listener(|v, _, _, cx| {
-                            v.update_available = None;
-                            cx.notify();
+        let label = if banner && self.layout.small {
+            format!("v{version}")
+        } else {
+            format!("{} · {version}", a::available())
+        };
+        let actions = choices().child(label);
+        #[cfg(windows)]
+        let actions = if self.updating {
+            return actions.child(hint(a::downloading(), cx));
+        } else {
+            actions.when(self.msi, |d| {
+                d.child(
+                    button(a::install(), cx)
+                        .text_color(cx.theme().primary)
+                        .on_click(cx.listener(|v, _, _, _| {
+                            let _ = v.ui.try_send(Message::InstallUpdate);
                         })),
-                    ),
-            ),
-        )
+                )
+            })
+        };
+        actions
+            .when(!banner || !self.layout.small || !self.msi, |d| {
+                d.child(button(a::release(), cx).on_click(move |_, _, cx| cx.open_url(&url)))
+            })
+            .when(banner, |d| {
+                d.child(
+                    button(a::dismiss(), cx).on_click(cx.listener(|v, _, _, cx| {
+                        v.update_available = None;
+                        v.update_changed(cx);
+                    })),
+                )
+            })
     }
 
     pub(crate) fn copy_notice(tag: u8) -> String {
@@ -152,6 +197,9 @@ impl QuickPasteWindow {
             )
             .child(
                 group(IconName::Settings, a::updates(), cx)
+                    .when_some(self.update_available.as_deref(), |d, version| {
+                        d.child(self.update_actions(version, false, cx))
+                    })
                     .child(toggle(
                         cx,
                         a::automatic(),
@@ -159,24 +207,26 @@ impl QuickPasteWindow {
                         self.config.check_for_updates,
                     ))
                     .child(hint(a::network(), cx))
-                    .child(row().child(match self.update_status {
-                        Some(updates::Status::Checking) => {
-                            hint(a::checking(), cx).into_any_element()
-                        }
-                        status => {
-                            let label = if status == Some(updates::Status::Failed) {
-                                a::retry_check()
-                            } else {
-                                a::check()
-                            };
-                            button(label, cx)
-                                .on_click(cx.listener(|v, _, _, _| {
-                                    let _ = v.ui.try_send(Message::System(Event::CheckUpdates));
-                                }))
-                                .into_any_element()
-                        }
-                    }))
-                    .when(self.portable, |d| {
+                    .when(!self.updating, |d| {
+                        d.child(row().child(match self.update_status {
+                            Some(updates::Status::Checking) => {
+                                hint(a::checking(), cx).into_any_element()
+                            }
+                            status => {
+                                let label = if status == Some(updates::Status::Failed) {
+                                    a::retry_check()
+                                } else {
+                                    a::check()
+                                };
+                                button(label, cx)
+                                    .on_click(cx.listener(|v, _, _, _| {
+                                        let _ = v.ui.try_send(Message::System(Event::CheckUpdates));
+                                    }))
+                                    .into_any_element()
+                            }
+                        }))
+                    })
+                    .when(self.portable && self.update_available.is_none(), |d| {
                         d.child(hint(a::portable(), cx)).child(row().child(
                             button(a::release(), cx).on_click(|_, _, cx| {
                                 cx.open_url(

@@ -1,4 +1,7 @@
 //! Opt-in metadata lookup. Release bodies, URLs and install commands never come from the response.
+#[cfg(windows)]
+pub mod msi;
+
 use crate::{Message, i18n::about as t};
 use async_channel::Sender;
 use gpui_kit::{AppContext, AsyncApp, Task};
@@ -57,6 +60,10 @@ pub(super) fn version(text: &str) -> Option<[u32; 3]> {
 
 fn classify(body: &[u8], installed: &str) -> Option<Check> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
+    classify_release(&json, installed)
+}
+
+fn classify_release(json: &serde_json::Value, installed: &str) -> Option<Check> {
     if json["draft"] != false || json["prerelease"] != false {
         return None;
     }
@@ -86,7 +93,7 @@ fn curl() -> Option<Command> {
     }
 }
 
-fn fetch() -> Option<Check> {
+fn metadata() -> Option<Vec<u8>> {
     let response = curl()?
         .args([
             "-q",
@@ -109,7 +116,11 @@ fn fetch() -> Option<Check> {
     if !response.status.success() || response.stdout.len() > LIMIT {
         return None;
     }
-    classify(&response.stdout, CURRENT)
+    Some(response.stdout)
+}
+
+fn fetch() -> Option<Check> {
+    classify(&metadata()?, CURRENT)
 }
 
 fn automatic(dir: &Path, request: impl FnOnce() -> Option<Check>) -> Check {
