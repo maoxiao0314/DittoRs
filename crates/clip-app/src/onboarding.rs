@@ -29,19 +29,19 @@ impl Migration {
                 p.groups,
                 p.skipped + p.skipped_groups,
             );
-            if p.raw_bytes > 0 {
-                let saved = |before: u64, after: u64| {
-                    if before == 0 {
-                        0.
-                    } else {
-                        100. * (1. - after as f64 / before as f64)
-                    }
-                };
+            if p.raw_bytes > p.inline_utf16_bytes {
                 summary.push_str(&t::savings(
-                    bytes(p.raw_bytes),
-                    bytes(p.stored_bytes),
-                    saved(p.raw_bytes, p.unique_bytes),
-                    saved(p.unique_bytes, p.stored_bytes),
+                    bytes(p.raw_bytes.saturating_sub(p.inline_utf16_bytes)),
+                    bytes(p.stored_bytes.saturating_sub(p.inline_utf8_bytes)),
+                    p.dedup_saved(),
+                    p.compression_saved(),
+                ));
+            }
+            if p.inline_utf16_bytes > 0 {
+                summary.push_str(&format!(
+                    "\nUTF-16 {} · {}",
+                    bytes(p.inline_utf16_bytes),
+                    t::inline_summary(bytes(p.inline_utf8_bytes)),
                 ));
             }
             summary
@@ -49,7 +49,7 @@ impl Migration {
     }
 }
 
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     match n {
         0..1024 => format!("{n} B"),
         1024..1_048_576 => format!("{:.1} KiB", n as f64 / 1024.),
@@ -143,12 +143,32 @@ mod tests {
     }
 
     #[test]
+    fn inline_text_is_not_reported_as_negative_compression() {
+        let migration = Migration {
+            progress: Some(Progress {
+                raw_bytes: 14,
+                unique_bytes: 14,
+                stored_bytes: 18,
+                inline_utf16_bytes: 14,
+                inline_utf8_bytes: 18,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = migration.summary().unwrap();
+        assert!(text.contains("UTF-16 14 B") && text.contains("UTF-8") && text.contains("18 B"));
+        assert!(!text.contains('%'));
+    }
+
+    #[test]
     fn progress_separates_deduplication_and_compression() {
         let migration = Migration {
             progress: Some(Progress {
-                raw_bytes: 4000,
-                unique_bytes: 3000,
-                stored_bytes: 1500,
+                raw_bytes: 4014,
+                unique_bytes: 3014,
+                stored_bytes: 1518,
+                inline_utf16_bytes: 14,
+                inline_utf8_bytes: 18,
                 ..Default::default()
             }),
             ..Default::default()

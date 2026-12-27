@@ -380,6 +380,47 @@ fn unversioned_imports_migrate_once_with_source_identity_and_blob_references() -
 }
 
 #[test]
+fn short_and_incompressible_formats_never_expand_in_packs_or_backups() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("source");
+    let mut store = Store::open(&path)?;
+    let mut noise = vec![0; 1_200_000];
+    blake3::Hasher::new().finalize_xof().fill(&mut noise);
+    let mut item = ClipItem::text("中");
+    for (name, data) in [
+        ("CF_TEXT", b"x\0".to_vec()),
+        ("HTML Format", b"<b>abc</b>".to_vec()),
+        ("Office data", noise),
+        ("Rich Text Format", b"RTF ".repeat(250)),
+    ] {
+        item.formats.push(ClipFormat {
+            name: name.into(),
+            win_format_id: None,
+            priority: 0,
+            data,
+        });
+    }
+    let id = store.insert_batch(std::slice::from_ref(&item))?[0];
+    let details = store.reader()?.details(id)?;
+    assert_eq!(details.formats.len(), item.formats.len());
+    for f in details.formats {
+        if f.name == "Rich Text Format" {
+            assert_eq!(f.compression, "zstd");
+            assert!(f.stored_bytes < f.raw_bytes);
+        } else {
+            assert_eq!(f.compression, "raw");
+            assert_eq!(f.stored_bytes, f.raw_bytes);
+        }
+    }
+    let archive = dir.path().join("backup.tar");
+    let restored = dir.path().join("restored");
+    backup::export(&path, &archive)?;
+    backup::restore(&archive, &restored)?;
+    assert!(Store::open(restored)?.formats(id)? == item.formats);
+    Ok(())
+}
+
+#[test]
 fn incompressible_png_is_stored_verbatim_and_survives_backup_and_gc() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("source");
@@ -662,8 +703,14 @@ fn revoking_a_supplement_discards_only_new_files_without_gc() -> Result<()> {
 fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut db = Store::open(dir.path())?;
+    // A noisy first chunk triggers the PNG raw fast path, while the
+    // compressible tail makes Zstd smaller for the same data as text.
     let mut item = cas_text("shared");
-    let bytes = item.formats[0].data.clone();
+    let mut bytes = vec![0; 128 * 1024];
+    blake3::Hasher::new()
+        .finalize_xof()
+        .fill(&mut bytes[..64 * 1024]);
+    item.formats[0].data = bytes.clone();
     let id = db.insert_batch(std::slice::from_ref(&item))?[0];
     let root = dir.path().join("blobs");
     let hash = blake3::hash(&bytes);
@@ -674,7 +721,7 @@ fn revoked_repairs_keep_the_original_codec_and_discard_replacements() -> Result<
     let pack = root.join("pack-000001.dtp");
     for (name, path) in [("PNG", &pack), ("CF_UNICODETEXT", &original)] {
         item.formats[0].name = name.into();
-        let capture = PreparedCapture::new(dir.path(), Box::new(item.clone()), 1024)?;
+        let capture = PreparedCapture::new(dir.path(), Box::new(item.clone()), bytes.len())?;
         assert!(matches!(
             db.commit_capture(capture, || !path.exists()),
             Err(StoreError::HistoryChanged)

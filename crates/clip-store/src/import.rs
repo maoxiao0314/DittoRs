@@ -16,6 +16,8 @@ pub struct ImportBytes {
     pub stored_bytes: u64,
     pub webp_bytes: u64,
     pub plain_bytes: u64,
+    pub inline_utf16_bytes: u64,
+    pub inline_utf8_bytes: u64,
 }
 
 pub struct SourceRow {
@@ -249,6 +251,8 @@ impl ImportBatch<'_> {
                 unique_bytes: clip.bytes as u64,
                 stored_bytes: stored,
                 plain_bytes: stored,
+                inline_utf16_bytes: clip.bytes as u64,
+                inline_utf8_bytes: stored,
                 ..Default::default()
             }
         } else {

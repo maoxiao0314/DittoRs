@@ -86,6 +86,8 @@ enum Command {
     },
     /// Show history and blob statistics.
     Stats,
+    /// Recompress history losslessly while the app stays open.
+    Recompress,
     /// Reclaim unreferenced blobs.
     Gc,
 }
@@ -325,12 +327,38 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let s = Store::open(&dir)?.reader()?.stats()?;
             writeln!(
                 io::stdout(),
-                "clips={} blobs={} references={} raw_bytes={} stored_bytes={}",
+                "clips={} blobs={} references={} raw_bytes={} stored_bytes={} \
+                 inline_utf16_bytes={} inline_utf8_bytes={}",
                 s.clips,
                 s.blobs,
                 s.references,
                 s.raw_bytes,
-                s.stored_bytes
+                s.stored_bytes,
+                s.inline_utf16_bytes,
+                s.inline_utf8_bytes
+            )?;
+        }
+        Command::Recompress => {
+            let mut last = Instant::now();
+            let result = Store::open(&dir)?.recompress(&false.into(), |p| {
+                if last.elapsed() >= Duration::from_secs(2) {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "scanned={}/{} saved_bytes={}",
+                        p.scanned,
+                        p.total,
+                        p.saved_bytes
+                    );
+                    last = Instant::now();
+                }
+            })?;
+            writeln!(
+                io::stdout(),
+                "scanned={} improved={} saved_bytes={} deferred={}",
+                result.scanned,
+                result.improved,
+                result.saved_bytes,
+                result.deferred
             )?;
         }
         Command::Gc => writeln!(io::stdout(), "removed={}", Store::open(&dir)?.gc()?)?,
@@ -385,17 +413,11 @@ fn storage_health(dir: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn import_stats(p: &Progress, elapsed: Duration) -> String {
-    fn saved(before: u64, after: u64) -> f64 {
-        if before == 0 {
-            0.0
-        } else {
-            (1.0 - after as f64 / before as f64) * 100.0
-        }
-    }
     format!(
         "batches={} scanned={} imported={} skipped={} existing={} groups={} formats={} \
          skipped_groups={} missing_assets={} corrupt_assets={} privacy_skipped={} \
          raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} plain_bytes={} \
+         inline_utf16_bytes={} inline_utf8_bytes={} \
          dedup_saved={:.2}% compression_saved={:.2}% total_saved={:.2}% elapsed_ms={:.3}",
         p.batches,
         p.scanned,
@@ -416,9 +438,11 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
             .saturating_sub(p.plain_bytes),
         p.webp_bytes,
         p.plain_bytes,
-        saved(p.raw_bytes, p.unique_bytes),
-        saved(p.unique_bytes, p.stored_bytes),
-        saved(p.raw_bytes, p.stored_bytes),
+        p.inline_utf16_bytes,
+        p.inline_utf8_bytes,
+        p.dedup_saved(),
+        p.compression_saved(),
+        p.total_saved(),
         elapsed.as_secs_f64() * 1000.0,
     )
 }

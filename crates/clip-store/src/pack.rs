@@ -39,7 +39,7 @@ impl Location {
 }
 
 pub(crate) const HEADER: u64 = 53;
-const LIMIT: u64 = 64 << 20;
+pub(crate) const LIMIT: u64 = 64 << 20;
 const MAGIC: &[u8; 4] = b"DTP2";
 
 pub(crate) fn path(root: &Path, id: u64) -> PathBuf {
@@ -380,7 +380,7 @@ pub(crate) struct Record<'a> {
 }
 
 impl Record<'_> {
-    fn header(&self) -> Result<[u8; HEADER as usize]> {
+    pub(crate) fn header(&self) -> Result<[u8; HEADER as usize]> {
         let mut bytes = [0; HEADER as usize];
         bytes[..4].copy_from_slice(MAGIC);
         bytes[4..12].copy_from_slice(&(self.raw as u64).to_le_bytes());
@@ -656,6 +656,76 @@ mod tests {
         Ok(())
     }
 
+    // Build the former always-Zstd layout independently of current codec selection.
+    fn legacy_expanded_pack(store: &mut Store, dir: &Path) -> Result<(i64, Vec<u8>, u64)> {
+        let clip = cas_text("abc");
+        let id = store.insert_batch(&[clip.clone(), clip.clone()])?[0];
+        let raw = clip.formats[0].data.clone();
+        let encoded = zstd::encode_all(raw.as_slice(), 3)?;
+        let record = Record {
+            hash: &blake3::hash(&raw),
+            codec: "zstd",
+            raw: raw.len(),
+            stored: encoded.len() as u64,
+        };
+        let mut bytes = record.header()?.to_vec();
+        bytes.extend_from_slice(&encoded);
+        fs::write(path(&dir.join("blobs"), 1), bytes)?;
+        store.db.execute(
+            "UPDATE blobs SET compression='zstd',stored_size=?",
+            [encoded.len() as i64],
+        )?;
+        let extra = (encoded.len() - raw.len()) as u64;
+        Ok((id, raw, extra))
+    }
+
+    #[test]
+    fn online_recompression_repairs_legacy_expansion_and_preserves_references() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (id, raw, extra) = legacy_expanded_pack(&mut store, dir.path())?;
+        let dense = cas_text(&"repetitive".repeat(300));
+        let other = store.insert_batch(std::slice::from_ref(&dense))?[0];
+        let root = dir.path().join("blobs");
+        let before = fs::metadata(path(&root, 1))?.len();
+        assert_eq!(store.gc()?, 0);
+        let lease = blob::snapshot(&root)?;
+        assert!(store.recompress(&false.into(), |_| {})?.deferred > 0);
+        assert_eq!(fs::metadata(path(&root, 1))?.len(), before);
+        drop(lease);
+        let report = store.recompress(&false.into(), |_| {})?;
+        assert_eq!((report.improved, report.saved_bytes), (1, extra));
+        assert!(!path(&root, 1).exists());
+        assert_eq!(fs::metadata(path(&root, 2))?.len(), before - extra);
+        assert_eq!(store.formats(id)?[0].data, raw);
+        assert!(store.formats(other)? == dense.formats);
+        assert_eq!(store.reader()?.stats()?.references, 3);
+        assert_eq!(store.recompress(&false.into(), |_| {})?.improved, 0);
+        assert_eq!(backup::inspect(dir.path())?.orphans, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn recompression_rejects_a_corrupt_source_and_keeps_the_committed_map() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (id, raw, _) = legacy_expanded_pack(&mut store, dir.path())?;
+        let original = path(&dir.path().join("blobs"), 1);
+        let mut bytes = fs::read(&original)?;
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(&original, &bytes)?;
+        assert!(store.recompress(&false.into(), |_| {}).is_err());
+        assert_eq!(slabs(&store.db)?[0].id, 1);
+        assert_eq!(fs::read(&original)?, bytes);
+        bytes[last] ^= 1;
+        fs::write(&original, bytes)?;
+        assert_eq!(store.formats(id)?[0].data, raw);
+        assert_eq!(store.recompress(&false.into(), |_| {})?.improved, 1);
+        assert_eq!(backup::inspect(dir.path())?.orphans, 0);
+        Ok(())
+    }
+
     #[test]
     fn invalid_offset_does_not_partially_publish_a_compaction() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -663,11 +733,10 @@ mod tests {
         let legacy = cas_text("unreferenced loose object");
         let loose = store.insert_batch(std::slice::from_ref(&legacy))?[0];
         crate::tests::loose_fixture(&store)?;
-        let loose_path = blob::path(
-            &dir.path().join("blobs"),
-            &blake3::hash(&legacy.formats[0].data),
-            "zstd",
-        );
+        let hash = blake3::hash(&legacy.formats[0].data);
+        let codec = blob::metadata(&store.db, &hash)?.unwrap().codec;
+        let loose_path = blob::path(&dir.path().join("blobs"), &hash, &codec);
+        assert!(loose_path.is_file());
         store.delete(loose)?;
         let ids = store.insert_batch(&["one", "two", "three"].map(cas_text))?;
         store.delete(ids[0])?;

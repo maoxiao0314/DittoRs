@@ -67,6 +67,10 @@ fn bench_persists_searchable_history_across_commands() {
     let stats = success(dir, &["stats"]);
     assert!(stats.contains("clips=13 blobs=0 references=0 "));
     assert_eq!(success(dir, &["gc"]).trim(), "removed=0");
+    assert_eq!(
+        success(dir, &["recompress"]).trim(),
+        "scanned=0 improved=0 saved_bytes=0 deferred=0"
+    );
     assert_eq!(success(dir, &["stats"]), stats);
 }
 
@@ -180,7 +184,9 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
     assert!(progress.contains("progress "));
     let report = String::from_utf8(first.stdout).unwrap();
     assert!(report.contains("scanned=1 imported=1 skipped=0 existing=0 groups=1 formats=1"));
-    assert!(report.contains("raw_bytes=14 unique_bytes=14 "));
+    assert!(report.contains("raw_bytes=14 unique_bytes=14 stored_bytes=18 "));
+    assert!(report.contains("inline_utf16_bytes=14 inline_utf8_bytes=18 "));
+    assert!(report.contains("compression_saved=0.00% total_saved=-28.57%"));
     assert!(!report.contains("私有预览") && !progress.contains("私有预览"));
     assert!(!tmp.path().join(".dittors").exists());
     let count = success(&out, &["search", "中文", "--count-only"]);
@@ -197,7 +203,7 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
     assert!(retry.contains("total_saved=0.00%"));
     assert!(
         success(&out, &["stats"])
-            .contains("clips=1 blobs=0 references=0 raw_bytes=14 stored_bytes=18")
+            .contains("clips=1 blobs=0 references=0 raw_bytes=14 stored_bytes=18 inline_utf16_bytes=14 inline_utf8_bytes=18")
     );
     assert!(success(&out, &["search", "中文"]).contains("中文私有预览"));
     assert_eq!(std::fs::read(&source).unwrap(), before);

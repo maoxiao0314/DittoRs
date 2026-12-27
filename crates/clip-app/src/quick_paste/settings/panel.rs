@@ -522,10 +522,42 @@ impl QuickPasteWindow {
                 archive(t::restore(), Archive::Restore),
             ])),
         };
+        let mut compression =
+            group(IconName::HardDrive, t::compression(), cx).child(hint(t::compression_help(), cx));
+        if let Some(progress) = p.compression {
+            let state = match (p.compressing, p.stopping, progress.cancelled) {
+                (true, true, _) => t::stopping(),
+                (true, false, _) => t::compressing(),
+                (false, _, true) => t::stopped(),
+                _ => t::finished(),
+            };
+            compression = compression.child(hint(
+                t::compression_progress(
+                    state,
+                    progress.scanned,
+                    progress.total,
+                    progress.improved,
+                    progress.deferred,
+                    crate::onboarding::bytes(progress.saved_bytes),
+                ),
+                cx,
+            ));
+        }
+        if !p.stopping && p.busy.is_none() && !p.confirming && !self.migration.running {
+            let label = if p.compressing {
+                t::stop_compression()
+            } else {
+                t::start_compression()
+            };
+            compression = compression.child(choices().child(
+                button(label, cx).on_click(cx.listener(|v, _, _, cx| v.toggle_compression(cx))),
+            ));
+        }
         sections()
             .when_some(p.edit.as_ref(), |panel, edit| {
                 panel.child(self.preference_editor(edit, cx))
             })
+            .child(compression)
             .child(migration)
             .child(backups)
     }

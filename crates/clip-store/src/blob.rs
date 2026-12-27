@@ -232,7 +232,7 @@ impl StagedFormat {
                     && webp.len() < compressed.len().min(raw_size)
                 {
                     ("webp", webp)
-                } else if (image_raw || bitmap) && compressed.len() >= raw_size {
+                } else if compressed.len() >= raw_size {
                     ("raw", raw)
                 } else {
                     ("zstd", compressed)
@@ -309,7 +309,7 @@ impl StagedFormat {
             let mut encoder = zstd::stream::write::Encoder::new(&mut temp, 3)?;
             stream(&mut encoder)?;
             encoder.finish()?;
-            if image_raw && temp.as_file().metadata()?.len() >= raw_size as u64 {
+            if temp.as_file().metadata()?.len() >= raw_size as u64 {
                 // The source may be a streaming SQLite reader. Keep peak memory bounded.
                 let mut raw = NamedTempFile::new_in(root)?;
                 zstd::stream::copy_decode(temp.reopen()?, &mut raw)?;
@@ -498,21 +498,38 @@ pub(crate) fn verify_reader(
     Ok(())
 }
 
-struct HashingVec {
-    data: Vec<u8>,
+struct HashingWriter<W> {
+    data: W,
     hasher: blake3::Hasher,
 }
 
-impl Write for HashingVec {
+impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.data.extend_from_slice(buf);
-        self.hasher.update(buf);
-        Ok(buf.len())
+        let n = self.data.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.data.flush()
     }
+}
+
+pub(crate) fn decode_verified(
+    input: impl Read,
+    meta: &Metadata,
+    expected: &Hash,
+    output: &mut dyn Write,
+) -> Result<u64> {
+    let mut out = HashingWriter {
+        data: output,
+        hasher: blake3::Hasher::new(),
+    };
+    decode(input, &meta.codec, meta.raw, meta.stored, &mut out)?;
+    if out.hasher.finalize() != *expected {
+        return Err(StoreError::InvalidBlob);
+    }
+    Ok(meta.raw as u64)
 }
 
 pub(crate) fn read(
@@ -524,7 +541,7 @@ pub(crate) fn read(
 ) -> Result<Vec<u8>> {
     let hash = parse_hash(hex)?;
     let size = usize::try_from(size).map_err(|_| StoreError::InvalidBlob)?;
-    let mut out = HashingVec {
+    let mut out = HashingWriter {
         data: Vec::with_capacity(size.min(16 << 20)),
         hasher: blake3::Hasher::new(),
     };

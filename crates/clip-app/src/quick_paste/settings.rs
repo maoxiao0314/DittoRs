@@ -138,6 +138,9 @@ pub(super) struct Preferences {
     startup: Option<bool>,
     confirming: bool,
     busy: Option<Archive>,
+    compression: Option<clip_store::RecompressProgress>,
+    compressing: bool,
+    stopping: bool,
 }
 
 impl Preferences {
@@ -209,6 +212,31 @@ impl QuickPasteWindow {
         self.settings.confirming = false;
         self.clear_toast();
         cx.notify();
+    }
+
+    pub fn compression(
+        &mut self,
+        progress: Option<clip_store::RecompressProgress>,
+        running: bool,
+        cx: &mut Cx,
+    ) {
+        self.settings.compression = progress;
+        self.settings.compressing = running;
+        self.settings.stopping &= running;
+        if self.settings.focus.is_some() && self.settings.tab == Tab::Data {
+            self.regions.secondary(cx);
+        }
+    }
+
+    pub(in crate::quick_paste) fn toggle_compression(&mut self, cx: &mut Cx) {
+        let command = if self.settings.compressing {
+            self.settings.stopping = true;
+            self.regions.secondary(cx);
+            Message::StopRecompression
+        } else {
+            Message::StartRecompression
+        };
+        let _ = self.ui.try_send(command);
     }
 
     fn archive(&mut self, action: Archive, window: &mut Window, cx: &mut Cx) {

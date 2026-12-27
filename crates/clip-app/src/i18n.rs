@@ -158,8 +158,9 @@ clip_core::messages! {
         "{phase} · Scanned {scanned} · Added {added} · Existing {existing} · Groups {groups} · Skipped {skipped}",
         "{phase} · 已扫描 {scanned} · 新增 {added} · 已有 {existing} · {groups} 组 · 跳过 {skipped}";
     savings(raw: String, stored: String, dedup: f64, compressed: f64) =>
-        "\nRaw {raw} → Stored {stored} · Deduplication {dedup:.1}% · Compression {compressed:.1}%",
-        "\n原始 {raw} → 落盘 {stored} · 去重 {dedup:.1}% · 压缩节省 {compressed:.1}%";
+        "\nRaw {raw} · Stored {stored} · Deduplication {dedup:.1}% · Blob compression {compressed:.1}%",
+        "\n原始 {raw} · 存储 {stored} · 去重 {dedup:.1}% · 独立载荷压缩节省 {compressed:.1}%";
+    inline_summary(stored: String) => "Shared UTF-8 preview · {stored}", "复用 UTF-8 摘要 · {stored}";
 
     no_window => "GPUI window unavailable", "无法访问 GPUI 窗口";
     fatal(error: impl Display) => "DittoRs cannot continue.\n{error:#}", "DittoRs 无法继续运行\n{error:#}";

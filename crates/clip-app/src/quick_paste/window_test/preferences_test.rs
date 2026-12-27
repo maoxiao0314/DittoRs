@@ -197,6 +197,25 @@ pub(super) fn exercise(
         Message::Archive(crate::Archive::Restore)
     ));
     view.update(cx, |v, cx| v.archiving(None, cx));
+    handle.update(cx, |_, w, cx| {
+        view.update(cx, |v, cx| v.toggle_compression(cx));
+        assert!(matches!(events.try_recv(), Ok(Message::StartRecompression)));
+        let mut p = clip_store::RecompressProgress {
+            scanned: 300,
+            total: 750,
+            improved: 6,
+            saved_bytes: 2400,
+            ..Default::default()
+        };
+        view.update(cx, |v, cx| v.compression(Some(p), true, cx));
+        w.draw(cx).clear(cx);
+        view.update(cx, |v, cx| v.toggle_compression(cx));
+        assert!(matches!(events.try_recv(), Ok(Message::StopRecompression)));
+        p.cancelled = true;
+        view.update(cx, |v, cx| v.compression(Some(p), false, cx));
+        w.draw(cx).clear(cx);
+        assert!(view.read(cx).settings.focus.is_some());
+    })?;
     press("escape", cx)?;
     handle.update(cx, |_, window, cx| {
         let v = view.read(cx);

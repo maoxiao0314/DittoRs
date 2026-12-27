@@ -115,16 +115,17 @@ fn backup_skips_deleted_payloads_without_collecting_the_live_store() -> Result<(
     let hash = blake3::hash(&removed.formats[0].data);
     let ids = db.insert_batch(&[cas_text("shared"), removed, cas_text("shared")])?;
     crate::tests::loose_fixture(&db)?;
+    let codec = blob::metadata(&db.db, &hash)?.unwrap().codec;
     db.delete(ids[0])?;
     db.delete(ids[1])?;
     let archive = tmp.path().join("history.tar");
     assert_eq!(export(&dir, &archive)?.blobs, 1);
     assert_eq!(db.reader()?.stats()?.blobs, 2);
-    assert!(blob::path(&dir.join("blobs"), &hash, "zstd").is_file());
+    assert!(blob::path(&dir.join("blobs"), &hash, &codec).is_file());
     let restored = tmp.path().join("restored");
     restore(&archive, &restored)?;
     assert_eq!(inspect(&restored)?.blobs, 1);
-    assert!(!blob::path(&restored.join("blobs"), &hash, "zstd").exists());
+    assert!(!blob::path(&restored.join("blobs"), &hash, &codec).exists());
     assert_eq!(Store::open(restored)?.load(ids[2])?.preview_text, "shared");
     Ok(())
 }
@@ -153,7 +154,8 @@ fn missing_history_and_corrupt_cas_never_create_or_publish() -> Result<()> {
     assert!(!bad.exists());
     db.db.execute("UPDATE blobs SET ref_count=1", [])?;
     crate::tests::loose_fixture(&db)?;
-    let path = blob::path(&dir.join("blobs"), &hash, "zstd");
+    let codec = blob::metadata(&db.db, &hash)?.unwrap().codec;
+    let path = blob::path(&dir.join("blobs"), &hash, &codec);
     let mut bytes = fs::read(&path)?;
     bytes[0] ^= 1;
     fs::write(&path, bytes)?;

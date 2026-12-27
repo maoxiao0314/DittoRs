@@ -42,12 +42,41 @@ struct Controller {
     hud: overlay::Hud,
     importing: bool,
     archiving: bool,
+    recompress: Option<Recompression>,
     picking: bool,
     discovered: bool,
     pending_open: Option<(bool, clip_platform::Result<Target>)>,
     activation: u64,
     ack_pending: bool,
     stop_pending: bool,
+}
+
+struct Recompression {
+    cancel: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Recompression {
+    fn start(dir: PathBuf, ui: Sender<Message>) -> std::io::Result<Self> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        // Compress on a separate connection, outside the capture and paste workers.
+        let worker = thread::Builder::new()
+            .name("recompress".into())
+            .spawn(move || {
+                let result = clip_store::Store::open(&dir).and_then(|mut store| {
+                    let mut last = Instant::now();
+                    store.recompress(&stop, |p| {
+                        if last.elapsed() >= Duration::from_millis(240) {
+                            let _ = ui.try_send(Message::Recompressing(p));
+                            last = Instant::now();
+                        }
+                    })
+                });
+                let _ = ui.try_send(Message::Recompressed(result));
+            })?;
+        Ok(Self { cancel, worker })
+    }
 }
 
 pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Result<()> {
@@ -191,6 +220,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
         hud: overlay::Hud::default(),
         importing: false,
         archiving: false,
+        recompress: None,
         picking: false,
         discovered: false,
         pending_open: None,
@@ -210,6 +240,10 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     };
     drop(app.schedule);
     cx.background_spawn(async move {
+        if let Some(task) = app.recompress {
+            task.cancel.store(true, Ordering::Release);
+            let _ = task.worker.join();
+        }
         drop(app.watcher);
         stopping.store(true, Ordering::Release);
         drop(app.daemon);
@@ -243,7 +277,7 @@ impl Controller {
     }
 
     fn data_busy(&self) -> bool {
-        self.picking || self.importing || self.archiving
+        self.picking || self.importing || self.archiving || self.recompress.is_some()
     }
 
     async fn receive(
@@ -462,8 +496,45 @@ impl Controller {
                 .detach();
             }
             RevealConfig => cx.update(|cx| cx.reveal_path(&self.paths.current.join("config.toml"))),
-            Archive(_) | SaveImage(_) if self.data_busy() => {
+            Archive(_) | StartRecompression if self.data_busy() => {
                 view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx))
+            }
+            SaveImage(_) if self.picking || self.importing || self.archiving => {
+                view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx))
+            }
+            StartRecompression => {
+                match Recompression::start(self.paths.current.clone(), self.ui.clone()) {
+                    Ok(task) => {
+                        self.recompress = Some(task);
+                        view.update(cx, |v, cx| {
+                            v.compression(Some(Default::default()), true, cx)
+                        });
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
+            StopRecompression => {
+                if let Some(task) = &self.recompress {
+                    task.cancel.store(true, Ordering::Release);
+                }
+            }
+            Recompressing(p) => view.update(cx, |v, cx| v.compression(Some(p), true, cx)),
+            Recompressed(result) => {
+                self.recompress = None;
+                view.update(cx, |v, cx| {
+                    v.compression(result.as_ref().ok().copied(), false, cx)
+                });
+                match result {
+                    Ok(p) => self.post(Notice(t::settings::compression_complete(
+                        if p.cancelled {
+                            t::settings::stopped()
+                        } else {
+                            t::settings::finished()
+                        },
+                        onboarding::bytes(p.saved_bytes),
+                    ))),
+                    Err(e) => self.error(e),
+                }
             }
             Archive(action) => {
                 self.archiving = true;

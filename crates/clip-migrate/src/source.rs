@@ -578,17 +578,18 @@ mod preparation_tests {
         assert_eq!((first.existing, first.imported), (1, 1));
         let db = Connection::open(output.join("history.db"))?;
         let hashes = db
-            .prepare("SELECT hash FROM blobs")?
-            .query_map([], |r| r.get::<_, String>(0))?
+            .prepare("SELECT hash,compression FROM blobs")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(hashes.len(), 2);
         let mut files = vec![];
-        for hash in hashes {
+        for (hash, codec) in hashes {
+            let ext = if codec == "raw" { "raw" } else { "zst" };
             let path = output
                 .join("blobs")
                 .join(&hash[..2])
                 .join(&hash[2..4])
-                .join(format!("{hash}.zst"));
+                .join(format!("{hash}.{ext}"));
             // Reconstruct the loose layout produced by a v1 importer, including
             // the original encoded bytes. Exercise missing and truncated repairs.
             let (pack, offset, len): (i64, i64, i64) = db.query_row(

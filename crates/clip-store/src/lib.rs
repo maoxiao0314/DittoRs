@@ -12,6 +12,7 @@ mod i18n;
 pub mod import;
 mod index;
 mod pack;
+mod recompress;
 use index::index_text;
 mod maintenance;
 pub mod media;
@@ -20,6 +21,7 @@ pub mod profile;
 mod replay;
 mod search;
 pub use capture::PreparedCapture;
+pub use recompress::RecompressProgress;
 pub use replay::{ReplayKey, ReplayMode};
 pub mod vault;
 
@@ -110,6 +112,8 @@ pub struct Stats {
     pub references: i64,
     pub raw_bytes: i64,
     pub stored_bytes: i64,
+    pub inline_utf16_bytes: i64,
+    pub inline_utf8_bytes: i64,
 }
 
 fn kind(name: &str) -> FormatKind {
@@ -621,7 +625,9 @@ impl Reader {
     pub fn stats(&self) -> Result<Stats> {
         Ok(self.db.query_row(
             "SELECT (SELECT count(*) FROM clips), count(hash), coalesce(sum(ref_count),0),
-                    coalesce(sum(raw_size),0), coalesce(sum(stored_size),0) FROM (
+                    coalesce(sum(raw_size),0), coalesce(sum(stored_size),0),
+                    coalesce(sum(raw_size) FILTER (WHERE hash IS NULL),0),
+                    coalesce(sum(stored_size) FILTER (WHERE hash IS NULL),0) FROM (
                 SELECT hash,ref_count,raw_size,stored_size FROM blobs
                 UNION ALL
                 SELECT NULL,0,total_bytes,octet_length(preview_text) FROM clips WHERE typeof(content_hash)='blob'
@@ -634,6 +640,8 @@ impl Reader {
                     references: row.get(2)?,
                     raw_bytes: row.get(3)?,
                     stored_bytes: row.get(4)?,
+                    inline_utf16_bytes: row.get(5)?,
+                    inline_utf8_bytes: row.get(6)?,
                 })
             },
         )?)

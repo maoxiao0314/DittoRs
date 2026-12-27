@@ -99,6 +99,18 @@ clip_core::messages! {
     import => "Import read-only", "只读导入";
     import_help => "Close the source app. Imports enter unencrypted history. Ditto keeps all items. Other imports and JSONL export use your privacy rules.", "请先关闭来源应用。导入内容存入未加密的普通历史。Ditto 保留所有条目，其他导入和 JSONL 导出应用当前隐私规则。";
     backups => "Backup and restore", "备份与恢复";
+    compression => "Lossless recompression", "无损重压缩";
+    compression_help => "Keep copying and pasting while stored data is compressed in batches. Temporary space is required. Stopping keeps finished batches.", "后台分批压缩历史载荷，期间可继续复制和粘贴。需要临时磁盘空间，停止后保留已完成的批次。";
+    start_compression => "Recompress history", "开始重压缩";
+    stop_compression => "Stop", "停止重压缩";
+    compressing => "Recompressing", "重压缩中";
+    stopping => "Stopping…", "正在停止…";
+    stopped => "Stopped", "已停止";
+    finished => "Finished", "已完成";
+    compression_progress(state: &str, scanned: u64, total: u64, improved: u64, deferred: u64, saved: String) =>
+        "{state} · {scanned}/{total} checked · {improved} smaller · {saved} saved · {deferred} deferred",
+        "{state} · 已检查 {scanned}/{total} · 缩小 {improved} 项 · 节省 {saved} · 暂缓 {deferred} 项";
+    compression_complete(state: &str, saved: String) => "Recompression · {state} · {saved} saved", "重压缩{state} · 节省 {saved}";
     backup_help => "Includes settings, history, original data and the encrypted vault. Store backups securely because regular history is unencrypted.", "包含配置、历史、原始载荷和加密保险库。普通历史未加密，请妥善保管。";
     exporting => "Exporting and verifying…", "正在导出并校验…";
     restoring => "Verifying backup and preparing to restart…", "正在校验备份并准备重启…";

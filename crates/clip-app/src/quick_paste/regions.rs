@@ -117,6 +117,10 @@ impl Regions {
         }
     }
 
+    pub fn secondary(&self, cx: &mut App) {
+        cx.notify(self.secondary.entity_id());
+    }
+
     pub fn list(&self, cx: &mut App) {
         cx.notify(self.list.entity_id());
     }

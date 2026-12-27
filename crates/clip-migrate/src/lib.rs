@@ -50,6 +50,8 @@ pub struct Progress {
     pub stored_bytes: u64,
     pub webp_bytes: u64,
     pub plain_bytes: u64,
+    pub inline_utf16_bytes: u64,
+    pub inline_utf8_bytes: u64,
 }
 
 #[derive(Debug, Error)]
@@ -360,6 +362,26 @@ fn prepare_record(
 }
 
 impl Progress {
+    /// Codec savings on newly stored blobs. Inline Unicode reuses the UTF-8
+    /// preview and involves no compression, regardless of the script.
+    pub fn compression_saved(&self) -> f64 {
+        saved(
+            self.unique_bytes.saturating_sub(self.inline_utf16_bytes),
+            self.stored_bytes.saturating_sub(self.inline_utf8_bytes),
+        )
+    }
+
+    pub fn dedup_saved(&self) -> f64 {
+        saved(
+            self.raw_bytes.saturating_sub(self.inline_utf16_bytes),
+            self.unique_bytes.saturating_sub(self.inline_utf16_bytes),
+        )
+    }
+
+    pub fn total_saved(&self) -> f64 {
+        saved(self.raw_bytes, self.stored_bytes)
+    }
+
     fn record(&mut self, count: usize, bytes: clip_store::import::ImportBytes) {
         self.imported += 1;
         self.formats += count as u64;
@@ -368,5 +390,15 @@ impl Progress {
         self.stored_bytes += bytes.stored_bytes;
         self.webp_bytes += bytes.webp_bytes;
         self.plain_bytes += bytes.plain_bytes;
+        self.inline_utf16_bytes += bytes.inline_utf16_bytes;
+        self.inline_utf8_bytes += bytes.inline_utf8_bytes;
+    }
+}
+
+fn saved(before: u64, after: u64) -> f64 {
+    if before == 0 {
+        0.0
+    } else {
+        100.0 * (1.0 - after as f64 / before as f64)
     }
 }
