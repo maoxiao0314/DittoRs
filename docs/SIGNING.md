@@ -1,8 +1,8 @@
 # Verify a release
 
-Download the package and `SHA256SUMS.txt` from the same [v0.11.1 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.1). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
+Download the package and `SHA256SUMS.txt` from the same [v0.11.2 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.2). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
-Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.1^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
+Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.2^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
 ## Linux
 
@@ -11,10 +11,10 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.11.1_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.11.2_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.1
+            --source-ref refs/tags/v0.11.2
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
@@ -27,11 +27,11 @@ Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance
 ```sh
 (
     set -e
-    dmg=DittoRs-0.11.1-macos-arm64.dmg
+    dmg=DittoRs-0.11.2-macos-arm64.dmg
     for file in "$dmg" SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.1
+            --source-ref refs/tags/v0.11.2
     done
     shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
     hdiutil verify "$dmg"
@@ -45,10 +45,10 @@ After copying the app to Applications, run `codesign --verify --deep --strict --
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.11.1-windows-x64.msi'
+$package = 'DittoRs-0.11.2-windows-x64.msi'
 $ErrorActionPreference = 'Stop'
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.1
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.2
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
@@ -71,12 +71,16 @@ Both installers use the existing per-user upgrade family. Separate component IDs
 
 ## Offline Windows installation
 
-Windows Installer can appear idle while it checks local software restriction policy. Two pauses of about 120 seconds were observed in a disconnected Windows 11 Sandbox between policy checks and queries for the MSI digital signature table. The cause of the delay can vary by machine. The package has no custom online verification step. Wait for the current installation to finish before starting another.
+**Fast setup without MSI.** Verify the ZIP for your CPU. For a new portable profile, extract the whole archive to a writable folder and run `dittors.exe`. To keep the default MSI profile, back it up and exit DittoRs first. Extract a **fresh** ZIP into a separate folder, such as `%LOCALAPPDATA%\Programs\DittoRs-ZIP`. Before starting the app, rename `portable.flag` to `portable.flag.off` in that folder. From PowerShell in the extracted folder, run `.\dittors-cli.exe stats` and check the clip count. Launch `dittors.exe` and pin it to Start if desired. This route has no MSI repair or uninstall entry. To remove it, turn off login startup, exit and remove just that program folder.
+
+Keep the flag for a portable installation that already has a `data` folder. The flag selects a profile, it does not move data. Without it, both executables use `%LOCALAPPDATA%\DittoRS` unless you set `DITTORS_DATA_DIR` or pass `--data-dir`. Keep the ZIP separate from any MSI-managed folder. If you switch editions, check that shortcuts and login startup point to the intended copy.
+
+**If you need MSI.** Windows Installer [checks software restriction policy](https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-and-software-restriction-policy) before it runs the package. In an offline Windows 11 Sandbox this step took about 120 seconds, even for a minimal registry-only control MSI. Microsoft tracks [slow installations in Sandbox](https://github.com/microsoft/Windows-Sandbox/issues/68). A similar wait on a desktop needs its own log. DittoRs has no custom network verification action. Wait for one installation to finish before starting another.
 
 To capture a verbose log, start one installation from PowerShell.
 
 ```powershell
-msiexec.exe /i ".\DittoRs-0.11.1-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
+msiexec.exe /i ".\DittoRs-0.11.2-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
 ```
 
-Look at timestamps around `SAFER` checks and the first `Return value 3`. Redact names, file paths and identifiers before sharing a short excerpt. Keep Windows security policies enabled.
+Compare the timestamps on consecutive `SOFTWARE RESTRICTION POLICY` lines. A gap between `Verifying package` and the signature result is time spent in Windows policy checks. For a failure, look just above the first `Return value 3`. Redact names, file paths and identifiers before sharing a short excerpt. Keep Windows security policies enabled.

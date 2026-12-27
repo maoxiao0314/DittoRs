@@ -13,17 +13,17 @@
 
 DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
-**v0.11.1** 修复首次呼出、口令保护与迁移排序问题，并支持更正图片 OCR 文字。[更新记录](CHANGELOG.md) · [性能实测](docs/benchmarks/v0.11.0.md) · [五款工具对比](#剪贴板工具对比)
+**v0.11.2** 补齐复合密码字段识别，明确报告 JSONL 附件损坏，并修复贴图缩放后的位置偏移。[更新记录](CHANGELOG.md) · [性能实测](docs/benchmarks/v0.11.0.md) · [五款工具对比](#剪贴板工具对比)
 
 升级前请先[备份当前数据](docs/MIGRATION.md#upgrading-dittors)。第一次以可写方式打开时会更新索引，回退时请用旧版恢复原备份。
 
-**Windows** · [**x64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/DittoRs-0.11.1-windows-x64.msi) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/dittors-v0.11.1-x86_64-pc-windows-msvc.zip) · [**ARM64 MSI**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/DittoRs-0.11.1-windows-arm64.msi) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/dittors-v0.11.1-aarch64-pc-windows-msvc.zip) · [Scoop](#scoop)
+**Windows** · [**x64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-x86_64-pc-windows-msvc.zip) · [**ARM64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-windows-arm64.msi) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/dittors_0.11.1_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/dittors-v0.11.1-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors_0.11.2_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
 
-**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/DittoRs-0.11.1-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/DittoRs-0.11.1-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.1/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
 ![搜索 ditto、筛选代码、预览图片并将色值粘贴到空白输入框](assets/screenshots/demo-zh.gif)
 
@@ -61,9 +61,9 @@ DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Dit
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.1-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
+**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.2-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
 
-向导的主要步骤有中英文说明。离线环境中，Windows Installer 检查系统策略时可能停留数分钟。请勿重复启动，详见[离线安装日志](docs/SIGNING.md#offline-windows-installation)。
+**安装停在原地？** Windows Installer 的系统策略检查有时会耗时约两分钟。请勿重复启动安装。若希望沿用安装版历史又不经过 MSI，请先退出旧版，将**新下载**的 ZIP 解压到独立目录，在首次启动前把其中的 `portable.flag` 改名为 `portable.flag.off`，再运行 `dittors.exe`。已有 `data` 的便携版请保留原标记。[检查安装日志与数据路径](docs/SIGNING.md#offline-windows-installation)
 
 在“已安装的应用”或开始菜单的 **Uninstall DittoRs** 中卸载。程序文件、快捷方式和自启项会移除，历史、配置和保险库仍在上表的数据目录中。升级便携版时先退出程序，再替换可执行文件，保留 `data` 目录。
 
@@ -89,7 +89,7 @@ scoop install dittors/dittors
 **Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
 
 ```sh
-sudo apt install ./dittors_0.11.1_amd64.deb
+sudo apt install ./dittors_0.11.2_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -97,7 +97,7 @@ dittors --show
 **便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
 
 ```sh
-tar -xzf dittors-v0.11.1-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.2-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -237,7 +237,7 @@ CopyQ、EcoPaste、ClipboardX 和 JSONL 导入使用目标配置的隐私规则�
 
 在设置页可以导出快照，或从可信归档恢复到新目录。恢复后程序重启并保留原目录。备份包含配置、一致的数据库快照、引用的载荷以及已有保险库的密文。请妥善保存主口令，备份无法找回遗失的口令。
 
-命令行导出时需指定新文件名，恢复时仅接受新目录或空目录。运行 `doctor` 前先退出托盘程序，以便检查所有已配置的全局热键。
+命令行导出时需指定新文件名，恢复时仅接受新目录或空目录。DittoRs 运行期间也可使用 `doctor` 检查存储与桌面服务。检测到同一数据目录已有实例时，诊断会跳过热键注册。如需单独验证热键，请先退出 DittoRs。
 
 ```powershell
 .\dittors-cli.exe backup .\history.tar

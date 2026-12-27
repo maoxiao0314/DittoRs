@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.11.2 · Credential detection and reliable JSONL recovery
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/README_zh.md)
+
+### Privacy and migration
+
+- Capture, the saved-rule tester and privacy-filtered imports and exports recognize compound password labels such as `登录密码`, `Wi-Fi密码` and `login_password`. Both full-width and ASCII equals signs and colons work.
+- JSONL import counts missing assets, damaged assets and private clips separately. If assets fail validation and no clips import, the CLI exits with status 1. You can restore the assets and retry without leaving a duplicate group tree.
+- Text and asset records use the same defaults for missing timestamps and preserve explicit zeroes. Exports count filtered groups and their descendants separately and keep their ordinary clips ungrouped.
+
+### Desktop and diagnostics
+
+- On Windows, the [ZIP route](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/docs/SIGNING.md#offline-windows-installation) can reuse an installed profile without invoking Windows Installer. Setup now explains the possible policy delay, and the Sandbox test times each stage and checks the retained profile.
+- About confirms which upgrade command was copied in the footer, keeping adjacent buttons clickable. Zooming a pinned image back to its original size restores its position at the screen edge. Dragging it sets a new anchor.
+- `dittors-cli doctor` checks the profile lock before testing shortcuts. With the app running, it skips hotkey registration and continues the other checks. Configuration errors identify the selected `--config` file.
+
+[Migration guide](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/docs/MIGRATION.md) · [Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.1 · Safer capture, reliable first launch and import fixes
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.1/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.1/README_zh.md)
