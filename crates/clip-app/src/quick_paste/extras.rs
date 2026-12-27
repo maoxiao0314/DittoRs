@@ -210,7 +210,9 @@ impl QuickPasteWindow {
             |preview| preview.caption(),
         );
         let body = match &self.preview {
-            Some(preview) => preview.render(window, cx, self.active_ocr_language()),
+            Some(preview) => {
+                preview.render(window, cx, self.active_ocr_language(), self.layout.small)
+            }
             None if self.preview_failed => h_flex()
                 .gap(px(8.))
                 .p(px(16.))
@@ -252,9 +254,9 @@ impl QuickPasteWindow {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .h(px(48.))
+                    .h(px(if self.layout.small { 36. } else { 48. }))
                     .flex_none()
-                    .pl(px(16.))
+                    .pl(px(if self.layout.small { 12. } else { 16. }))
                     .pr(px(12.))
                     .gap(px(8.))
                     .text_size(px(12.))
@@ -292,7 +294,14 @@ impl QuickPasteWindow {
                         ),
                     ),
             )
-            .child(div().flex_1().min_h_0().w_full().pb(px(16.)).child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .pb(px(if self.layout.small { 8. } else { 16. }))
+                    .child(body),
+            )
             .into_any_element()
     }
 

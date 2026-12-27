@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::tooltip::Tooltip;
+use crate::ui::{scroll::ScrollableElement as _, tooltip::Tooltip};
 use crate::{
     design::AppIcon,
     history::{RowMeta, TextMark, classify_text},
@@ -147,20 +147,29 @@ impl QuickPasteWindow {
 
     fn row(&self, index: usize, now: i64, compact: bool, cx: &Cx) -> AnyElement {
         let theme = cx.theme();
+        let small = self.layout.small;
+        let pad = px(if small { 8. } else { 12. });
+        let size = if small {
+            24.
+        } else if self.config.density == Density::Compact {
+            28.
+        } else {
+            32.
+        };
         let base = div()
             .w_full()
             .h(px(self.row_height()))
-            .px(px(12.))
+            .px(pad)
             .py(px(2.))
             .on_scroll(cx.listener(Self::wheel_scroll));
         let Some(row) = self.display_row(index) else {
             let ghost = theme.muted_foreground.opacity(0.105);
             return base
                 .flex()
-                .gap(px(12.))
-                .pl(px(20.))
+                .gap(pad)
+                .pl(pad * 2.)
                 .items_center()
-                .child(div().size(px(32.)).rounded(px(design::CORNER)).bg(ghost))
+                .child(div().size(px(size)).rounded(px(design::CORNER)).bg(ghost))
                 .child(
                     v_flex()
                         .gap(px(8.))
@@ -172,7 +181,9 @@ impl QuickPasteWindow {
                                 .w(relative([0.62, 0.4, 0.51][index % 3]))
                                 .bg(ghost),
                         )
-                        .child(div().h(px(7.)).rounded(px(3.)).w(px(96.)).bg(ghost)),
+                        .when(!small, |d| {
+                            d.child(div().h(px(7.)).rounded(px(3.)).w(px(96.)).bg(ghost))
+                        }),
                 )
                 .into_any_element();
         };
@@ -215,11 +226,6 @@ impl QuickPasteWindow {
         };
         let hovered = self.hovered == Some(id) && !self.replacing();
         let thumbnail = self.thumbs.row(id);
-        let size = if self.config.density == Density::Compact {
-            28.
-        } else {
-            32.
-        };
         let line = div()
             .id(("clip", id as u64))
             .when(row.kind == FormatKind::Files, |line| {
@@ -250,9 +256,8 @@ impl QuickPasteWindow {
             .items_center()
             .relative()
             .rounded(px(design::CORNER))
-            .pl(px(12.))
-            .pr(px(12.))
-            .gap(px(12.))
+            .px(pad)
+            .gap(pad)
             .cursor_pointer()
             .when(selected, |el| {
                 el.bg(theme.list_active).child(
@@ -371,7 +376,9 @@ impl QuickPasteWindow {
                         )
                         .into_any_element()
                     } else {
-                        icon.with_size(px(18.)).text_color(color).into_any_element()
+                        icon.with_size(px(if small { 16. } else { 18. }))
+                            .text_color(color)
+                            .into_any_element()
                     }),
             )
             .child(
@@ -400,7 +407,7 @@ impl QuickPasteWindow {
                                 )
                             }),
                     )
-                    .child(
+                    .children((!small).then(|| {
                         h_flex()
                             .gap(px(7.))
                             .w_full()
@@ -484,9 +491,19 @@ impl QuickPasteWindow {
                                         .text_color(theme.success)
                                         .child(t::keep()),
                                 )
-                            }),
-                    ),
+                            })
+                    })),
             )
+            .when(small && !hovered, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .font(design::mono())
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(relative_time(now, row.last_used_at_ms)),
+                )
+            })
             .when(hovered, |el| el.child(self.row_tools(index, row, cx)))
             .when(!hovered && row.sticky, |el| {
                 el.child(
@@ -532,7 +549,17 @@ impl QuickPasteWindow {
                     .children((0..6).map(|index| self.row(index, 0, true, cx)))
                     .into_any_element();
             }
-            return self.empty(cx);
+            let empty = self.empty(cx);
+            return if self.layout.small {
+                div()
+                    .id("mini-empty")
+                    .size_full()
+                    .child(empty)
+                    .overflow_y_scrollbar()
+                    .into_any_element()
+            } else {
+                empty
+            };
         }
         let list = uniform_list(
             "history",
@@ -559,7 +586,8 @@ impl QuickPasteWindow {
                 }
                 let now = Timestamp::now().as_millisecond();
                 let width = window.viewport_size().width;
-                let compact = width < px(if this.preview_open { 848. } else { 528. });
+                let compact =
+                    this.layout.small || width < px(if this.preview_open { 848. } else { 528. });
                 if this.active && !this.replacing() {
                     let images: Vec<_> = range
                         .clone()

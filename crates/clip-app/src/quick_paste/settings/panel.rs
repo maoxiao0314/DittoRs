@@ -647,23 +647,27 @@ impl QuickPasteWindow {
     pub(in crate::quick_paste) fn settings_panel(&self, cx: &Cx) -> AnyElement {
         let t = cx.theme();
         let p = &self.settings;
+        let small = self.layout.small;
         let tabs = TABS.map(|(tab, label, _)| {
             let label = label();
             segment(label, p.tab == tab, cx)
-                .px(px(6.))
-                .text_size(px(12.))
+                .px(px(if small { 4. } else { 6. }))
+                .text_size(px(if small { 11. } else { 12. }))
                 .child(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.show_tab(tab, w, cx)))
         });
-        let back = button(t::back(), cx)
-            .occlude()
-            .on_click(cx.listener(|this, _, w, cx| {
-                if this.settings.confirming {
-                    this.cancel_restore(cx)
-                } else {
-                    this.close_settings(w, cx)
-                }
-            }));
+        let back = if small {
+            super::super::close_button("back-from-settings", t::back(), cx)
+        } else {
+            button(t::back(), cx).occlude()
+        }
+        .on_click(cx.listener(|this, _, w, cx| {
+            if this.settings.confirming {
+                this.cancel_restore(cx)
+            } else {
+                this.close_settings(w, cx)
+            }
+        }));
         let title = div()
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(15.))
@@ -671,19 +675,19 @@ impl QuickPasteWindow {
         let bar = || row().px(px(16.)).border_color(t.border);
         let header = bar()
             .window_control_area(WindowControlArea::Drag)
-            .min_h(px(design::HEADER))
+            .min_h(px(self.layout.header))
             .gap_x(px(4.))
-            .py(px(8.))
-            .px(px(12.))
+            .py(px(if small { 4. } else { 8. }))
+            .px(px(if small { 8. } else { 12. }))
             .border_b_1()
-            .child(title)
+            .when(!small, |d| d.child(title))
             .child(track(cx).occlude().children(tabs))
             .child(back);
         let body = div()
             .w_full()
             .max_w(px(800.))
-            .px(px(16.))
-            .py(px(12.))
+            .px(px(if small { 8. } else { 16. }))
+            .py(px(if small { 8. } else { 12. }))
             .child(TABS[p.tab as usize].2(self, cx))
             .with_animation("preferences-body", design::transition(), |d, progress| {
                 d.opacity(0.65 + 0.35 * progress)
@@ -713,17 +717,21 @@ impl QuickPasteWindow {
             .border_t_1()
             .pr(px(24.))
             .py(px(4.))
-            .min_h(px(design::FOOTER))
-            .when(limits.is_none(), |row| {
-                row.child(match self.about_notice() {
-                    Some(text) => hint(text.to_owned(), cx)
-                        .text_color(t.success)
-                        .min_w_0()
-                        .truncate(),
-                    None => hint(t::tabs(), cx),
-                })
-            })
-            .child(reveal)
+            .min_h(px(self.layout.footer))
+            .when(small, |d| d.px(px(12.)).gap_x(px(4.)))
+            .when(
+                limits.is_none() && (!small || self.about_notice().is_some()),
+                |row| {
+                    row.child(match self.about_notice() {
+                        Some(text) => hint(text.to_owned(), cx)
+                            .text_color(t.success)
+                            .min_w_0()
+                            .truncate(),
+                        None => hint(t::tabs(), cx),
+                    })
+                },
+            )
+            .when(!small || self.about_notice().is_none(), |d| d.child(reveal))
             .when_some(limits, |row, edit| {
                 row.child(self.preference_actions(edit, cx))
             });

@@ -71,6 +71,10 @@ pub(crate) mod private {
         title => "Privacy and vault", "隐私与保险库";
         unlocked => "Unlocked", "已解锁";
         locked => "Locked", "已锁定";
+        short_lock => "Lock", "锁定";
+        short_copy => "Copy", "复制";
+        short_hide => "Hide", "隐藏";
+        short_show => "Show", "查看";
         lock => "Lock  Ctrl+L", "锁定  Ctrl+L";
         close => "Close  Esc", "关闭  Esc";
         unlock => "Unlock", "解锁";
@@ -128,6 +132,7 @@ clip_core::messages! {
     dependency_failed => "Earlier history change failed. Paste cancelled.", "先前的历史操作失败，粘贴已取消";
     popup_title => "DittoRs QuickPaste", "DittoRs 快速粘贴";
     search => "Search clipboard history", "搜索剪贴板历史";
+    short_search => "Search", "搜索";
     keep => "Keep", "保留";
     now => "Just now", "刚刚";
     minutes(n: i64) => "{n}m ago", "{n} 分钟前";

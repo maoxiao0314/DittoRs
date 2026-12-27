@@ -22,6 +22,8 @@ The 56 px search row holds the input and global tools. The 40 px scope row shows
 
 Keep the list and inspector side by side. The inspector takes at most 360 px or 44% of the popup. Leave 16 px below its scrolling content. Show only actions that apply to the selected content. Settings, editing and the vault replace history within the same window. The 32 px footer drops the least important hints first.
 
+Below 520 px of base width or 360 px of height, use a 48 px search row, 32 px scope row, 28 px optional filter strip and 28 px footer. The minimum 336 × 256 popup fits four 36 px single-line results without an active filter strip. Keep the time visible until hover. Move secondary tools into the actions menu and surface a nonempty queue in the header. Leave 8 px below the inspector and put the image above its actions. Toggling the inspector preserves the base size.
+
 ## Design principles
 
 Give content the strongest contrast. Put related metadata together. Keep selection distinct from hover. Reserve motion for changes in state and keep the target under the pointer stationary.

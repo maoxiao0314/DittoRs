@@ -311,7 +311,7 @@ impl Config {
         }
     }
 
-    pub const MIN_SIZE: (u32, u32) = (520, 360);
+    pub const MIN_SIZE: (u32, u32) = (336, 256);
     pub const MAX_SIZE: (u32, u32) = (8192, 8192);
     pub fn parse(text: &str) -> Result<Self> {
         Self::parse_named(text, "config.toml")

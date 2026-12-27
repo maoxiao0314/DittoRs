@@ -1,5 +1,5 @@
 use super::{ButtonStyle, Command, Cx, Message, Panel, QuickPasteWindow, action_button};
-use crate::design::{self, AppIcon, CORNER, FOOTER, GRID, SMALL};
+use crate::design::{self, AppIcon, CORNER, GRID, SMALL};
 use crate::i18n::popup as tr;
 use crate::ui::{ActiveTheme, Icon, IconName, input::Input, tooltip::Tooltip};
 use clip_core::{
@@ -98,6 +98,8 @@ fn switch_type(value: &str, name: &str) -> Result<String, clip_core::query::Quer
 impl QuickPasteWindow {
     pub(super) fn header(&self, window: &Window, cx: &Cx) -> Div {
         let t = cx.theme();
+        let small = self.layout.small;
+        let button_size = px(if small { 28. } else { 32. });
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let tool = |action: Shortcut, icon: Icon, selected: bool| {
             let command = super::actions::command(action, self.config.plain_text);
@@ -106,7 +108,7 @@ impl QuickPasteWindow {
             h_flex()
                 .id(label)
                 .occlude()
-                .size(px(32.))
+                .size(button_size)
                 .flex_none()
                 .justify_center()
                 .rounded(px(CORNER))
@@ -123,24 +125,24 @@ impl QuickPasteWindow {
                         this.execute(command, window, cx);
                     }
                 }))
-                .child(icon.with_size(px(18.)))
+                .child(icon.with_size(px(if small { 16. } else { 18. })))
         };
         let queued = self.queue.entries().len();
         div()
             .flex()
             .flex_none()
             .w_full()
-            .h(px(design::HEADER))
+            .h(px(self.layout.header))
             .items_center()
             .gap(px(GRID))
-            .px(px(12.))
+            .px(px(if small { 8. } else { 12. }))
             .pt(px(4.))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .h(px(40.))
-                    .px(px(12.))
+                    .h(px(if small { 32. } else { 40. }))
+                    .px(px(if small { 8. } else { 12. }))
                     .rounded(px(CORNER))
                     .bg(t.popover)
                     .border_1()
@@ -149,10 +151,10 @@ impl QuickPasteWindow {
                     } else {
                         t.border
                     })
-                    .gap(px(8.))
+                    .gap(px(if small { 4. } else { 8. }))
                     .child(
                         Icon::new(IconName::Search)
-                            .with_size(px(20.))
+                            .with_size(px(if small { 16. } else { 20. }))
                             .text_color(if focused {
                                 t.primary
                             } else {
@@ -162,7 +164,7 @@ impl QuickPasteWindow {
                     .child(
                         div().flex_1().min_w_0().occlude().child(
                             Input::new(&self.input)
-                                .large()
+                                .when(!small, |input| input.large())
                                 .appearance(false)
                                 .cleanable(true),
                         ),
@@ -171,14 +173,14 @@ impl QuickPasteWindow {
             .child(
                 h_flex()
                     .flex_none()
-                    .px(px(8.))
+                    .px(px(if small { 4. } else { 8. }))
                     .h_full()
                     .child(div().w(px(1.)).h(px(22.)).bg(t.border))
                     .window_control_area(WindowControlArea::Drag),
             )
             .when(
                 self.filter.scope.alias.is_some() || self.search_error.is_some(),
-                |el| el.child(div().flex_none().size(px(32.))),
+                |el| el.child(div().flex_none().size(button_size)),
             )
             .when(
                 self.filter.scope.alias.is_none() && self.search_error.is_none(),
@@ -201,7 +203,8 @@ impl QuickPasteWindow {
                 self.group.is_some(),
             ))
             .when(
-                crate::capabilities().supports_shortcut(Shortcut::QueuePanel),
+                (!small || queued > 0)
+                    && crate::capabilities().supports_shortcut(Shortcut::QueuePanel),
                 |d| {
                     d.child(
                         tool(
@@ -224,11 +227,13 @@ impl QuickPasteWindow {
                     )
                 },
             )
-            .child(tool(
-                Shortcut::Vault,
-                AppIcon::Vault.icon(),
-                self.private.open,
-            ))
+            .when(!small, |d| {
+                d.child(tool(
+                    Shortcut::Vault,
+                    AppIcon::Vault.icon(),
+                    self.private.open,
+                ))
+            })
             .child(tool(
                 Shortcut::Settings,
                 Icon::new(IconName::Settings),
@@ -237,6 +242,7 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn type_filters(&self, cx: &Cx) -> Div {
+        let small = self.layout.small;
         let selected = active_type(&self.filter.query);
         let t = cx.theme();
         let types = [
@@ -250,7 +256,7 @@ impl QuickPasteWindow {
         h_flex()
             .flex_none()
             .text_size(px(12.))
-            .gap(px(GRID))
+            .gap(px(if small { 2. } else { GRID }))
             .children(types.into_iter().enumerate().map(|(index, (name, label))| {
                 let active = selected == Some(name);
                 h_flex()
@@ -258,7 +264,7 @@ impl QuickPasteWindow {
                     .justify_center()
                     .flex_none()
                     .rounded(px(12.))
-                    .px(px(10.))
+                    .px(px(if small { 4. } else { 10. }))
                     .h(px(24.))
                     .text_color(t.muted_foreground)
                     .cursor_pointer()
@@ -320,7 +326,7 @@ impl QuickPasteWindow {
                 .flex_none()
                 .gap(px(GRID))
                 .px(px(12.))
-                .h(px(36.))
+                .h(px(self.layout.filters))
                 .pt(px(4.))
                 .overflow_x_scroll()
                 .when(in_group, |d| d.child(self.type_filters(cx)))
@@ -501,7 +507,7 @@ impl QuickPasteWindow {
         drop(cache);
         h_flex()
             .flex_none()
-            .h(px(FOOTER))
+            .h(px(self.layout.footer))
             .px(px(12.))
             .gap(px(12.))
             .border_t_1()
@@ -574,7 +580,17 @@ impl QuickPasteWindow {
                     .with_size(px(16.))
                     .text_color(t.primary),
                 )
-                .child(div().flex_1().min_w_0().line_height(px(18.)).child(summary))
+                .child(
+                    div()
+                        .id("import-status")
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(18.))
+                        .when(self.layout.small, |d| {
+                            d.truncate().tooltip(Tooltip::text(summary.clone()))
+                        })
+                        .child(summary),
+                )
                 .when(!self.migration.running, |d| {
                     d.child(
                         div()
@@ -596,12 +612,13 @@ impl QuickPasteWindow {
 
     pub(super) fn empty(&self, cx: &Cx) -> AnyElement {
         let t = cx.theme();
+        let small = self.layout.small;
         let shell = v_flex()
             .flex_1()
             .min_h_0()
             .items_center()
             .justify_center()
-            .p(px(20.))
+            .p(px(if small { 8. } else { 20. }))
             .gap(px(12.))
             .text_size(px(13.))
             .text_color(t.muted_foreground);
@@ -647,25 +664,27 @@ impl QuickPasteWindow {
                     .items_center()
                     .w_full()
                     .max_w(px(448.))
-                    .gap(px(12.))
+                    .gap(px(if small { 8. } else { 12. }))
                     .when(candidate.is_some(), |d| {
-                        d.p(px(20.))
+                        d.p(px(if small { 8. } else { 20. }))
                             .border_1()
                             .border_color(t.border)
                             .rounded(px(12.))
                             .bg(t.popover)
                     })
-                    .child(
-                        h_flex()
-                            .size(px(56.))
-                            .justify_center()
-                            .rounded(px(16.))
-                            .bg(t.list_active)
-                            .child(Icon::new(icon).with_size(px(27.)).text_color(t.primary)),
-                    )
+                    .when(!small, |d| {
+                        d.child(
+                            h_flex()
+                                .size(px(56.))
+                                .justify_center()
+                                .rounded(px(16.))
+                                .bg(t.list_active)
+                                .child(Icon::new(icon).with_size(px(27.)).text_color(t.primary)),
+                        )
+                    })
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(px(if small { 15. } else { 18. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.foreground)
                             .child(title),

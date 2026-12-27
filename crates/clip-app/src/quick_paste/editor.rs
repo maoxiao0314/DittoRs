@@ -8,7 +8,7 @@ use crate::{
     i18n::{self as t, editor as tr},
 };
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::*;
+use gpui_kit::{prelude::FluentBuilder as _, *};
 use zeroize::Zeroizing;
 
 pub(super) struct TextEdit {
@@ -241,10 +241,13 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn text_edit_panel(&self, edit: &TextEdit, window: &Window, cx: &Cx) -> AnyElement {
+        let inset = if self.layout.small { 8. } else { 16. };
         let button = |label, style, action| {
-            action_button(label, style, cx).on_click(cx.listener(move |this, _, window, cx| {
-                this.finish_edit(action, window, cx);
-            }))
+            action_button(label, style, cx)
+                .when(self.layout.small, |d| d.px(px(8.)).text_size(px(12.)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.finish_edit(action, window, cx);
+                }))
         };
         let busy = edit.pending.is_some();
         let mut footer = h_flex().flex_none().justify_end().gap(px(8.)).flex_wrap();
@@ -274,14 +277,14 @@ impl QuickPasteWindow {
             .font(design::mono());
         v_flex()
             .size_full()
-            .px(px(16.))
-            .pb(px(16.))
-            .gap(px(12.))
+            .px(px(inset))
+            .pb(px(inset))
+            .gap(px(if self.layout.small { 8. } else { 12. }))
             .track_focus(&self.modal)
             .child(
                 div()
                     .flex_none()
-                    .pt(px(16.))
+                    .pt(px(inset))
                     .w_full()
                     .window_control_area(WindowControlArea::Drag)
                     .text_size(px(16.))

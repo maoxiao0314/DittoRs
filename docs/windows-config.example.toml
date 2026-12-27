@@ -33,8 +33,8 @@ separator = "\r\n"
 # 弹窗位置可选 caret（输入光标）、mouse（鼠标）、center（居中）、last（上次位置）。
 anchor = "caret"
 hide_on_blur = true
-# Logical pixels without the preview pane. Disable memory to always use the initial size.
-# 不含预览栏的逻辑像素。关闭记忆后始终使用初始尺寸。
+# Logical size without preview, minimum 336 × 256. Disable memory to use the initial size.
+# 不含预览栏的逻辑尺寸，最小 336 × 256。关闭记忆后始终使用初始尺寸。
 remember_size = true
 width = 660
 height = 540

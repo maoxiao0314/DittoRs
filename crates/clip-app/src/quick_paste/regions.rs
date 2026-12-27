@@ -1,6 +1,46 @@
 use super::*;
 use gpui_kit::base::v_flex;
 
+// The cache bounds, list measurement and visible controls share the same metrics.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Layout {
+    pub small: bool,
+    pub header: f32,
+    pub scope: f32,
+    pub filters: f32,
+    pub footer: f32,
+}
+
+impl Layout {
+    pub fn for_size(size: Size<Pixels>, preview: bool) -> Self {
+        let (width, height) = clip_platform::geometry::logical_size((520, 360), preview);
+        let small = size.width < px(width as f32) || size.height < px(height as f32);
+        Self {
+            small,
+            header: if small { 48. } else { design::HEADER },
+            scope: if small { 32. } else { 40. },
+            filters: if small { 28. } else { 36. },
+            footer: if small { 28. } else { design::FOOTER },
+        }
+    }
+
+    pub fn row_height(self, density: Density) -> f32 {
+        match (self.small, density) {
+            (true, _) => 36.,
+            (false, Density::Compact) => 40.,
+            (false, Density::Standard) => design::ROW,
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        if self.small {
+            t::short_search()
+        } else {
+            t::search()
+        }
+    }
+}
+
 // Each region owns its GPUI frame cache. Selection, focus and command dispatch
 // stay on the popup, so no child needs a synchronized copy of a history page.
 pub(super) struct Regions {
@@ -128,16 +168,21 @@ impl Regions {
                 .h(px(height))
                 .flex_none()
         };
-        let scope = if v.has_filters() { 76. } else { 40. };
+        let scope = v.layout.scope
+            + if v.has_filters() {
+                v.layout.filters
+            } else {
+                0.
+            };
         // GPUI reuses cached paint but clears native caption hitboxes each frame.
         // Register the drag band outside the cache. Inputs and buttons occlude it.
         root.child(
             div()
                 .w_full()
-                .h(px(design::HEADER))
+                .h(px(v.layout.header))
                 .flex_none()
                 .window_control_area(WindowControlArea::Drag)
-                .child(self.header.clone().cached(band(design::HEADER))),
+                .child(self.header.clone().cached(band(v.layout.header))),
         )
         .child(self.scope.clone().cached(band(scope)))
         .children(v.guidance(cx))
@@ -176,8 +221,38 @@ impl Regions {
                     )
                 }),
         )
-        .child(self.footer.clone().cached(band(design::FOOTER)))
+        .child(self.footer.clone().cached(band(v.layout.footer)))
         .when(v.queue_panel, |el| el.child(v.queue_view(cx)))
         .when_some(v.panel.as_ref(), |el, panel| el.child(v.overlay(panel, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Density, Layout, px, t};
+    use clip_platform::{Config, geometry::logical_size};
+
+    #[test]
+    fn compact_window_keeps_four_rows_and_preview_preserves_density() {
+        for preview in [false, true] {
+            let layout = |base| {
+                let (w, h) = logical_size(base, preview);
+                Layout::for_size(gpui_kit::size(px(w as f32), px(h as f32)), preview)
+            };
+            let mini = layout(Config::MIN_SIZE);
+            let full = layout((520, 360));
+            assert!(mini.small && !full.small);
+            assert!(layout((519, 480)).small);
+            assert!(layout((640, 359)).small);
+            assert_eq!(mini.placeholder(), t::short_search());
+            assert_eq!(full.placeholder(), t::search());
+            let room = Config::MIN_SIZE.1 as f32 - mini.header - mini.scope - mini.footer - 2.;
+            for density in [Density::Compact, Density::Standard] {
+                let row = mini.row_height(density);
+                assert!(room >= row * 4.);
+                assert!(room - mini.filters >= row * 3.);
+                assert!(row < full.row_height(density));
+            }
+        }
     }
 }

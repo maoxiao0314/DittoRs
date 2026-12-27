@@ -160,6 +160,7 @@ cargo build --locked -p clip-store --example screenshot
 pwsh -NoProfile -STA -File .\scripts\Test-BrowserCapture.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Test-SingleInstance.ps1 -WithClipboard
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -NarrowData
+pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -Compact -IncludePanels -CheckDrag
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -IncludePanels -CheckDrag -CheckCorners
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste -DemoLanguage en
 pwsh -NoProfile -STA -File .\scripts\Capture-QuickPaste.ps1 -RecordDemo -WithPaste -DemoLanguage zh-CN
@@ -304,7 +305,7 @@ cargo run --locked -p clip-store --example screenshot -- $demo
 
 Open history with Ctrl+Alt+F8. Keep the pinned JSON clip selected and the preview open. Press Ctrl+, and choose **General → Language** or **常规 → 语言**. Select English or 简体中文, switch themes, then press Esc to return. Wait for notifications to fade before capturing the window.
 
-For the 520 × 360 logical-pixel layout, add `-NarrowData` to the default capture command. Check the [English](../assets/screenshots/data-en-light.png) and [Chinese](../assets/screenshots/data-dark.png) action rows above the footer at 150% scale.
+Use `-Compact -IncludePanels -CheckDrag` for the 336 × 256 minimum (504 × 384 at 150%). Check four whole history rows, the gap beside search for dragging, all six settings tabs and the editor buttons. Toggle F3 twice and confirm the list keeps its original width. Use `-NarrowData` for the 520 × 360 transition. Check the [English](../assets/screenshots/data-en-light.png) and [Chinese](../assets/screenshots/data-dark.png) action rows above the footer at 150% scale.
 
 Check both densities with F3 at 100%, 125% and 150%. Try `type:link` and `type:code`, then switch to All and verify the remaining conditions. Type rapidly and press Down and Enter before the results arrive. Check that only the intended second result is pasted into an empty test field. Check the narrow layout, shortcut recording, long process names and F2 in each language. Search for `type:text app:Code pin:true`, remove one chip and add a long unmatched `group:` filter. Check that the clear action, settings shortcuts and tray labels stay readable. Return to Auto, then verify that editing `language` in the test profile updates an open view without deleting search text or changing selection.
 

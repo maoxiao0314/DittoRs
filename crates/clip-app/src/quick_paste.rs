@@ -135,6 +135,7 @@ pub struct QuickPasteWindow {
     pub config: clip_platform::Config,
     ocr_languages: Vec<String>,
     regions: regions::Regions,
+    layout: regions::Layout,
     debounce: search::Debounce,
     thumbs: crate::media::Thumbnails,
     hovered: Option<i64>,
@@ -217,7 +218,8 @@ impl QuickPasteWindow {
         window: &mut Window,
         cx: &mut Cx,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
+        let layout = regions::Layout::for_size(window.viewport_size(), config.preview);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(layout.placeholder()));
         let editor = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = Self::observe(&input, &ui, window, cx);
         if crate::capabilities().offline_ocr {
@@ -241,6 +243,7 @@ impl QuickPasteWindow {
             ocr_languages: Vec::new(),
             preview_open: config.preview,
             regions: regions::Regions::new(cx),
+            layout,
             debounce: Default::default(),
             thumbs: Default::default(),
             hovered: None,
@@ -397,7 +400,8 @@ impl QuickPasteWindow {
 
     #[cfg(target_os = "linux")]
     pub fn remount(&mut self, window: &mut Window, cx: &mut Cx) {
-        self.input = cx.new(|cx| InputState::new(window, cx).placeholder(t::search()));
+        self.input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(self.layout.placeholder()));
         self.editor = cx.new(|cx| InputState::new(window, cx));
         self.remount_text_edit(window, cx);
         self._subscriptions = Self::observe(&self.input, &self.ui, window, cx);
@@ -472,7 +476,7 @@ impl QuickPasteWindow {
         clip_core::i18n::set_language(language);
         window.set_window_title(t::popup_title());
         self.input.update(cx, |field, cx| {
-            field.set_placeholder(t::search(), window, cx)
+            field.set_placeholder(self.layout.placeholder(), window, cx)
         });
         if let Some(field) = &self.private.password {
             field.update(cx, |field, cx| {
@@ -658,10 +662,7 @@ impl QuickPasteWindow {
     }
 
     fn row_height(&self) -> f32 {
-        match self.config.density {
-            Density::Compact => 40.,
-            Density::Standard => design::ROW,
-        }
+        self.layout.row_height(self.config.density)
     }
 
     fn key_label(&self, action: Shortcut) -> String {
@@ -952,6 +953,17 @@ impl QuickPasteWindow {
 
 impl Render for QuickPasteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let layout = regions::Layout::for_size(window.viewport_size(), self.preview_open);
+        if self.layout != layout {
+            self.layout = layout;
+            self.wheel = None;
+            self.input.update(cx, |field, cx| {
+                field.set_placeholder(layout.placeholder(), window, cx)
+            });
+            self.scroll
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            self.regions.all(cx);
+        }
         if self.refresh_pending && self.retry.is_none() && !self.interacting() && !self.replacing()
         {
             self.refresh(cx);

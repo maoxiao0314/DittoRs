@@ -447,9 +447,9 @@ impl QuickPasteWindow {
         let theme = cx.theme();
         h_flex()
             .w_full()
-            .h(px(40.))
+            .h(px(self.layout.scope))
             .flex_none()
-            .px(px(12.))
+            .px(px(if self.layout.small { 8. } else { 12. }))
             .gap(px(4.))
             .text_size(px(12.))
             .text_color(theme.muted_foreground)
@@ -485,12 +485,14 @@ impl QuickPasteWindow {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .when(self.total > 0 || self.pending.contains(&0), |el| {
-                el.child(self.button(tr::special(), Command::Special, cx))
-            })
-            .when(self.total == 0 && !self.pending.contains(&0), |el| {
-                el.child(self.button(tr::new_group(), Command::New, cx))
-            })
+            .when(
+                !self.layout.small && (self.total > 0 || self.pending.contains(&0)),
+                |el| el.child(self.button(tr::special(), Command::Special, cx)),
+            )
+            .when(
+                !self.layout.small && self.total == 0 && !self.pending.contains(&0),
+                |el| el.child(self.button(tr::new_group(), Command::New, cx)),
+            )
             .child(self.button(
                 if self.preview_open {
                     tr::hide_preview()
@@ -566,7 +568,11 @@ impl QuickPasteWindow {
         )
         .track_scroll(&menu.scroll)
         .w_full()
-        .h(px((menu.choices.len().min(9) * 36) as f32));
+        .h(px((menu
+            .choices
+            .len()
+            .min(if self.layout.small { 5 } else { 9 })
+            * 36) as f32));
         v_flex()
             .gap(px(4.))
             .child(

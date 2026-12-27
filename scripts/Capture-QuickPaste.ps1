@@ -8,6 +8,7 @@ Run on an unlocked Windows desktop. Still captures never write the clipboard.
 param(
     [switch]$IncludePanels,
     [switch]$NarrowData,
+    [switch]$Compact,
     [switch]$RecordDemo,
     [ValidateSet('en','zh-CN')]
     [string]$DemoLanguage = 'en',
@@ -21,6 +22,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run on an unlocked Windows desktop.' }
+if ($Compact -and ($RecordDemo -or $NarrowData)) { throw 'Choose one capture size.' }
 if ($RecordDemo) {
     if (!$WithPaste -or $CheckCorners -or $CheckDrag -or $IncludePanels -or $NarrowData) { throw 'Record with -RecordDemo -WithPaste only.' }
     if (Get-Process -Name dittors -ErrorAction SilentlyContinue) { throw 'Exit DittoRs before recording.' }
@@ -193,6 +195,15 @@ function Test-Drag([string]$Name, [double]$X, [double]$Y, [bool]$Expected) {
     if ($hit -ne $desired) { throw "Unexpected hit area for $Name" }
 }
 
+function Assert-TestSize([int]$Width, [int]$Height) {
+    $rect = [int[]]::new(4)
+    if (![DittoRsCapture]::GetWindowRect($popup, $rect) -or
+        $rect[2] - $rect[0] -ne [Math]::Round($Width * $scale) -or
+        $rect[3] - $rect[1] -ne [Math]::Round($Height * $scale)) {
+        throw "Expected a $Width x $Height popup at scale $scale."
+    }
+}
+
 function Test-ResizeEdges([string]$Name) {
     $r = [int[]]::new(4)
     if (![DittoRsCapture]::GetClientRect($popup, $r)) { throw 'No test popup.' }
@@ -334,8 +345,9 @@ max_total_bytes = 0
 [keymap]
 settings = "F8"
 "@
-    if ($NarrowData) {
-        $config = $config.Replace('preview = true', "preview = false`nwidth = 520`nheight = 360")
+    if ($NarrowData -or $Compact) {
+        $width, $height = if ($Compact) { 336, 256 } else { 520, 360 }
+        $config = $config.Replace('preview = true', "preview = false`nwidth = $width`nheight = $height")
     }
     [IO.File]::WriteAllText("$data\config.toml", $config)
     $title = if ($Language -eq 'en') { 'DittoRs QuickPaste' } else { 'DittoRs 快速粘贴' }
@@ -376,12 +388,11 @@ settings = "F8"
             Start-Sleep -Milliseconds 80
         }
         Start-Sleep -Milliseconds 1100
-        if ($NarrowData) {
-            $rect = [int[]]::new(4)
+        if ($NarrowData -or $Compact) {
             $scale = [DittoRsCapture]::GetDpiForWindow($popup) / 96.0
-            if (![DittoRsCapture]::GetWindowRect($popup, $rect) -or
-                $rect[2] - $rect[0] -ne [Math]::Round(520 * $scale) -or
-                $rect[3] - $rect[1] -ne [Math]::Round(360 * $scale)) { throw 'Unexpected minimum window size.' }
+            Assert-TestSize $width $height
+        }
+        if ($NarrowData) {
             Send-TestKey 0x77 0x42 # F8 opens General
             Start-Sleep -Milliseconds 350
             Send-TestKey 0x25 0x14B # General -> About -> Data
@@ -417,12 +428,27 @@ settings = "F8"
         if ($CheckCorners) { Save-CompositedCorners "$suffix-$Theme" }
         if ($CheckDrag) {
             Test-ResizeEdges history
-            Test-Drag title 16 24 $true
+            # At minimum width the gap between search and tools is the drag area.
+            $dragX = if ($Compact) { 195 } else { 16 }
+            Test-Drag title $dragX 24 $true
             Test-Drag search 112 24 $false
             $rect = [int[]]::new(4)
             [void][DittoRsCapture]::GetClientRect($popup, $rect)
             $width = $rect[2] * 96.0 / [DittoRsCapture]::GetDpiForWindow($popup)
             Test-Drag settings-button ($width - 26) 24 $false
+        }
+        if ($Compact) {
+            Send-TestKey 0x72 0x3D # F3 adds the inspector without changing the base width.
+            Start-Sleep -Milliseconds 500
+            Assert-TestSize ($width + 360) $height
+            Save-TestWindow $popup $app.Id "preview$suffix-$Theme.png"
+            Send-TestKey 0x28 0x150
+            Send-TestKey 0x28 0x150
+            Start-Sleep -Milliseconds 600
+            Save-TestWindow $popup $app.Id "image$suffix-$Theme.png"
+            Send-TestKey 0x72 0x3D
+            Start-Sleep -Milliseconds 500
+            Assert-TestSize $width $height
         }
         if ($IncludePanels) {
             # A hover during PrintWindow may have selected a non-editable image.
@@ -440,7 +466,8 @@ settings = "F8"
                 Save-TestWindow $popup $app.Id "$tab$suffix-$Theme.png"
                 if ($CheckDrag) {
                     Test-ResizeEdges $tab
-                    Test-Drag $tab 80 24 $true
+                    $dragX = if ($Compact) { $width - 42 } else { 80 }
+                    Test-Drag $tab $dragX 24 $true
                     Test-Drag tabs ($width/2) 24 $false
                 }
             }

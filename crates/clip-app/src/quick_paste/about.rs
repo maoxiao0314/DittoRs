@@ -44,7 +44,17 @@ impl QuickPasteWindow {
         if let Some(conflict) = &self.hotkey_conflict {
             return Some(
                 bar()
-                    .child(div().flex_1().min_w_0().child(conflict.clone()))
+                    .child(
+                        div()
+                            .id("hotkey-warning")
+                            .flex_1()
+                            .min_w_0()
+                            .when(self.layout.small, |d| {
+                                d.truncate()
+                                    .tooltip(crate::ui::tooltip::Tooltip::text(conflict.clone()))
+                            })
+                            .child(conflict.clone()),
+                    )
                     .child(
                         button(a::manage_keys(), cx).on_click(cx.listener(|v, _, w, cx| {
                             v.hotkey_conflict = None;
@@ -66,7 +76,9 @@ impl QuickPasteWindow {
                 choices()
                     .child(button(a::release(), cx).on_click(move |_, _, cx| cx.open_url(&url)))
                     .when(
-                        !UPGRADE.is_empty() && crate::capabilities().clipboard_monitoring,
+                        !self.layout.small
+                            && !UPGRADE.is_empty()
+                            && crate::capabilities().clipboard_monitoring,
                         |d| d.children(self.commands(cx)),
                     )
                     .child(
@@ -128,7 +140,7 @@ impl QuickPasteWindow {
                     .child(info(a::backend(), platform))
                     .child(info(a::license(), env!("CARGO_PKG_LICENSE").into()))
                     .when(copy, |d| {
-                        d.child(row().child(hint(a::sanitized(), cx)).child(
+                        d.child(hint(a::sanitized(), cx)).child(row().child(
                             button(a::diagnostics(), cx).on_click(cx.listener(|v, _, w, cx| {
                                 v.status(a::diagnosing().into(), cx);
                                 let _ = v.ui.try_send(Message::Diagnostics(

@@ -407,31 +407,17 @@ impl Preview {
         window: &mut Window,
         cx: &Context<QuickPasteWindow>,
         ocr_language: Option<&str>,
+        small: bool,
     ) -> AnyElement {
         let theme = cx.theme();
         let id = self.id;
-        let narrow = window.viewport_size().width < px(812.);
-        let height = (f32::from(window.viewport_size().height) * 0.4).clamp(128., 240.);
-        let card = || {
-            div()
-                .flex_none()
-                .rounded(px(design::CORNER))
-                .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
-                .overflow_hidden()
-        };
-        v_flex()
-            .size_full()
-            .gap(px(12.))
-            .px(px(16.))
-            .pb(px(16.))
-            .text_size(px(12.))
-            .text_color(theme.foreground)
-            .when_some(self.image_error.as_ref(), |d, error| {
-                d.child(div().text_color(theme.danger).child(t::image_failed(error)))
-            })
-            .when(self.color.is_none(), |d| {
+        let narrow = small || window.viewport_size().width < px(812.);
+        let (fraction, min) = if small { (0.32, 80.) } else { (0.4, 128.) };
+        let height = (f32::from(window.viewport_size().height) * fraction).clamp(min, 240.);
+        // Wrapped image actions can otherwise occupy the entire short inspector.
+        let image_first = small && self.image.is_some();
+        let actions = |d: Div| {
+            d.when(self.color.is_none(), |d| {
                 d.child(QuickPasteWindow::preview_bar(
                     id,
                     self.kind,
@@ -449,6 +435,27 @@ impl Preview {
                     ),
                 ))
             })
+        };
+        let card = || {
+            div()
+                .flex_none()
+                .rounded(px(design::CORNER))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+        };
+        v_flex()
+            .size_full()
+            .gap(px(if small { 4. } else { 12. }))
+            .px(px(if small { 12. } else { 16. }))
+            .pb(px(16.))
+            .text_size(px(12.))
+            .text_color(theme.foreground)
+            .when_some(self.image_error.as_ref(), |d, error| {
+                d.child(div().text_color(theme.danger).child(t::image_failed(error)))
+            })
+            .when(!image_first, actions)
             .when_some(self.color, |d, value| {
                 d.child(
                     card()
@@ -456,7 +463,7 @@ impl Preview {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(swatch(value, 112., cx).w_full())
+                        .child(swatch(value, if small { 56. } else { 112. }, cx).w_full())
                         .child(QuickPasteWindow::color_actions(id, value, cx)),
                 )
             })
@@ -509,6 +516,7 @@ impl Preview {
                         })
                 },
             )
+            .when(image_first, actions)
             .when(self.color.is_none() && !self.body.text.is_empty(), |d| {
                 d.when(self.image.is_some(), |d| {
                     d.child(

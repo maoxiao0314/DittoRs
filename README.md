@@ -146,6 +146,8 @@ A fresh, empty profile shows the history shortcut and offers imports from Ditto,
 
 One desktop instance handles capture for each data directory. Starting DittoRs again opens the existing window and leaves paused capture paused.
 
+For a smaller popup, close the preview with **F3** and drag an edge or corner. The list fits down to **336 × 256** logical pixels and remembers its size by default. The **…** menu keeps the queue, vault and paste actions within reach.
+
 Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. New Ditto imports also match a distinct short title and body. Search also accepts one or two Chinese characters. It uses a field-aware short-term index when possible and falls back to a database query when needed.
 
 Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **All** clears the type while keeping other filters. Hover over a result to pin, copy, edit, float an image or delete the clip. Select a color to copy its HEX, RGB or HSL value from the preview.

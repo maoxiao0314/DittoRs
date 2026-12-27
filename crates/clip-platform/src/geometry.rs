@@ -279,7 +279,7 @@ impl ResizeFrame {
                     .unwrap_or(u32::MAX)
                     .saturating_sub(extra)
                     .clamp(min, max);
-                if !changed {
+                if physical == initial {
                     return (physical, preferred.unwrap_or(logical));
                 }
                 // Snap once on release, so reopening at fractional scale reproduces
@@ -564,6 +564,33 @@ mod tests {
             constrained.drag(Edge::BottomRight, 250, 230, false).logical,
             (660, 600)
         );
+    }
+
+    #[test]
+    fn mini_popup_round_trips_across_dpi_and_preview_toggles() -> Result<()> {
+        let config = Config::parse("width=336\nheight=256")?;
+        assert_eq!(config.popup_size(), Config::MIN_SIZE);
+        assert!(Config::parse("width=335").is_err());
+        assert!(Config::parse("height=255").is_err());
+        let work = Rect {
+            right: 1920,
+            bottom: 1080,
+            ..Rect::default()
+        };
+        for dpi in [96, 120, 144] {
+            for preview in [false, true] {
+                let size = logical_size(config.popup_size(), preview);
+                let initial = placement(work, dpi, Some(Point::default()), (980, 600))?;
+                let frame = ResizeFrame::new(initial.rect(), work, dpi, preview, None);
+                let saved = frame.drag(Edge::BottomRight, -2000, -2000, true);
+                assert_eq!(saved.logical, config.popup_size());
+                assert_eq!(
+                    saved.outer,
+                    placement(work, dpi, Some(Point::default()), size)?
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

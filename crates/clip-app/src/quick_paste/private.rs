@@ -351,7 +351,13 @@ impl QuickPasteWindow {
         let theme = cx.theme();
         let private = &self.private;
         let state = &private.state;
-        let button = |label| action_button(label, ButtonStyle::Normal, cx);
+        let small = self.layout.small;
+        let inset = if small { 8. } else { 16. };
+        let gap = if small { 8. } else { 12. };
+        let button = |label| {
+            action_button(label, ButtonStyle::Normal, cx)
+                .when(small, |d| d.px(px(8.)).text_size(px(12.)))
+        };
         let list = uniform_list(
             "secrets",
             state.ids.len(),
@@ -368,7 +374,7 @@ impl QuickPasteWindow {
                         Some(
                             super::panel::list_entry(
                                 ("secret", i),
-                                design::ROW,
+                                if this.layout.small { 36. } else { design::ROW },
                                 i == this.private.cursor,
                                 cx,
                             )
@@ -378,12 +384,14 @@ impl QuickPasteWindow {
                             .on_click(cx.listener(move |this, _, _, cx| this.select_private(i, cx)))
                             .active(|s| s.bg(theme.list_active))
                             .child(super::truncated_label().child(label))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted_foreground)
-                                    .child("••••••"),
-                            ),
+                            .when(!this.layout.small, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted_foreground)
+                                        .child("••••••"),
+                                )
+                            }),
                         )
                     })
                     .collect()
@@ -406,15 +414,15 @@ impl QuickPasteWindow {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .min_h(px(56.))
-            .px(px(16.))
+            .min_h(px(if small { 44. } else { 56. }))
+            .px(px(inset))
             .py(px(8.))
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(17.))
+                    .text_size(px(if small { 14. } else { 17. }))
                     .child(t::title()),
             )
             .child(
@@ -442,15 +450,19 @@ impl QuickPasteWindow {
             .child(div().flex_1())
             .when(state.unlocked, |el| {
                 el.child(
-                    button(t::lock())
+                    button(if small { t::short_lock() } else { t::lock() })
                         .occlude()
                         .on_click(cx.listener(|this, _, w, cx| this.lock_private(w, cx))),
                 )
             })
             .child(
-                button(t::close())
-                    .occlude()
-                    .on_click(cx.listener(|this, _, w, cx| this.dismiss_private(w, cx))),
+                (if small {
+                    super::close_button("vault-close", t::close(), cx)
+                } else {
+                    button(t::close())
+                })
+                .occlude()
+                .on_click(cx.listener(|this, _, w, cx| this.dismiss_private(w, cx))),
             );
         let unlock = if state.initialized {
             t::unlock()
@@ -495,20 +507,20 @@ impl QuickPasteWindow {
                         .flex_1()
                         .bg(theme.muted)
                         .justify_center()
-                        .p(px(16.))
+                        .p(px(inset))
                         .child(
                             v_flex()
                                 .w_full()
                                 .max_w(px(416.))
-                                .gap(px(12.))
-                                .p(px(24.))
+                                .gap(px(gap))
+                                .p(px(if small { 12. } else { 24. }))
                                 .rounded(px(design::CORNER))
                                 .bg(theme.popover)
                                 .border_1()
                                 .border_color(theme.border)
                                 .child(
                                     h_flex()
-                                        .gap(px(12.))
+                                        .gap(px(gap))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(16.))
                                         .child(emblem())
@@ -573,10 +585,11 @@ impl QuickPasteWindow {
                 })
                 .into_any_element(),
         };
-        let show = if state.revealed.is_some() {
-            t::hide()
-        } else {
-            t::show()
+        let show = match (state.revealed.is_some(), small) {
+            (true, true) => t::short_hide(),
+            (true, false) => t::hide(),
+            (false, true) => t::short_show(),
+            (false, false) => t::show(),
         };
         let actions = div()
             .flex()
@@ -589,7 +602,7 @@ impl QuickPasteWindow {
             )
             .when(crate::capabilities().clipboard_monitoring, |el| {
                 el.child(
-                    button(t::copy())
+                    button(if small { t::short_copy() } else { t::copy() })
                         .on_click(cx.listener(|this, _, _, cx| this.access_private(true, cx))),
                 )
             });
@@ -602,7 +615,7 @@ impl QuickPasteWindow {
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
-            .p(px(16.))
+            .p(px(inset))
             .map(|el| {
                 if state.revealed.is_some() {
                     el.child(detail)
@@ -611,9 +624,9 @@ impl QuickPasteWindow {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(px(12.))
+                        .gap(px(gap))
                         .text_color(theme.muted_foreground)
-                        .child(emblem())
+                        .when(!small, |d| d.child(emblem()))
                         .child(detail)
                 }
             });
@@ -621,13 +634,13 @@ impl QuickPasteWindow {
             .flex()
             .flex_1()
             .min_h_0()
-            .gap(px(12.))
+            .gap(px(gap))
             .child(v_flex().w(px(200.)).max_w(relative(0.38)).child(list))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(12.))
+                    .gap(px(gap))
                     .child(preview)
                     .when(state.unlocked || temporary, |el| el.child(actions)),
             );
@@ -636,8 +649,8 @@ impl QuickPasteWindow {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p(px(16.))
-                    .gap(px(12.))
+                    .p(px(inset))
+                    .gap(px(gap))
                     .when(!state.unlocked, |el| el.child(prompt))
                     .child(body),
             )
