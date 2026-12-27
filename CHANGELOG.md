@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.11.3 · X11 pin dragging and private group trees
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/README_zh.md)
+
+- On X11, drag a pinned image with the left mouse button. The image follows the pointer even when it moves outside the original window bounds and stops when you release the button.
+- JSONL import now skips the same private groups and descendants as export, even when a child appears before its parent. Each excluded group counts once in `skipped_groups`. Ordinary clips from those groups stay ungrouped, including new clips added on a resumed import.
+
+[Migration guide](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/docs/MIGRATION.md) · [Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.3/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.2 · Credential detection and reliable JSONL recovery
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.2/README_zh.md)

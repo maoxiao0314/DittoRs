@@ -13,17 +13,17 @@
 
 DittoRs is a native clipboard manager built with Rust and GPUI Kit. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
-**v0.11.2** recognizes more password labels, reports damaged JSONL assets and keeps pinned images in place when you zoom back out. [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
+**v0.11.3** restores left-button dragging for pinned images on X11. JSONL import and export now apply privacy rules to the same group subtrees. [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
 
 [Back up your profile](docs/MIGRATION.md#upgrading-dittors) before upgrading. The first writable open updates the indexes. Keep the original backup for rollback.
 
-**Windows** · [**x64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-x86_64-pc-windows-msvc.zip) · [**ARM64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-windows-arm64.msi) · [Scoop](#scoop)
+**Windows** · [**x64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/dittors-v0.11.3-x86_64-pc-windows-msvc.zip) · [**ARM64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/dittors-v0.11.3-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/DittoRs-0.11.3-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/DittoRs-0.11.3-windows-arm64.msi) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors_0.11.2_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/dittors-v0.11.2-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/dittors_0.11.3_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/dittors-v0.11.3-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/DittoRs-0.11.2-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/DittoRs-0.11.3-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/DittoRs-0.11.3-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.2/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.3/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search for ditto, filter code, preview an image and paste a color into a blank field](assets/screenshots/demo.gif)
 
@@ -61,7 +61,7 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.2-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.3-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
 **Setup looks stuck?** Windows Installer can spend about two minutes checking system policy. Let it finish before starting another install. To use your installed profile without MSI, quit DittoRs, extract a **fresh ZIP** into its own folder and rename `portable.flag` to `portable.flag.off` before launching `dittors.exe`. Keep the flag for existing portable profiles with a `data` folder. [Check the install log and profile path](docs/SIGNING.md#offline-windows-installation)
 
@@ -89,7 +89,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.11.2_amd64.deb
+sudo apt install ./dittors_0.11.3_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -97,7 +97,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.11.2-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.3-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
