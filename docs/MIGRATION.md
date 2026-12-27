@@ -43,6 +43,8 @@ The importer rejects a source that aliases a destination database, its journals,
 
 ## Source formats
 
+On a large Ditto import, compare `raw_bytes` with `stored_bytes` for payload savings. The profile also contains the database, indexes and pack headers. Screenshots with repeated colors often compress well. Photos and compressed attachments may save little. Resuming an import reuses existing objects and leaves history in place. It does not repack previously imported clips.
+
 - [Ditto](../README.md#import-from-ditto) keeps its dedicated streaming path, including historical columns, group notes, long titles and original representations. A list preview stops at 2,000 characters. That limit does not truncate the source title kept for migration. The other importers map public data to ordinary clips. They do not copy an application's configuration or run its scripts.
 - [CopyQ](IMPORT_COPYQ.md) accepts unencrypted v1–v4 exports, exported tab directories and common text or JSON archives. Export encrypted tabs as unencrypted data in a controlled location first.
 - [EcoPaste](https://github.com/EcoPasteHub/EcoPaste/blob/ee2ab3d1c99c43f84fb6eae6873c2c1f8f65b0f3/internal/database/schema.sql) expects the 1.1/2.x `clipboard_items` layout. Select the SQLite file and keep [original PNGs](https://github.com/EcoPasteHub/EcoPaste/blob/ee2ab3d1c99c43f84fb6eae6873c2c1f8f65b0f3/internal/storage/images.go) under `resources/clipboard-images/origin/xx/<digest>.png` beside the database or its `db` directory. Favorites map to protection from cleanup. Pins retain their pinned state.

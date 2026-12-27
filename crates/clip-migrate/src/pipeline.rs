@@ -265,13 +265,13 @@ fn scan(
     let key: Arc<str> = source.key().into();
     let stage = prep.stager();
     thread::scope(|scope| {
-        // Cap codec working sets even on high-core hosts. Per-worker rendezvous plus
-        // one reply slot makes it impossible to build up a queue of raw payloads.
+        // The writer acknowledgement limits read-ahead to one ordinary page.
+        // Let idle workers start that page even if a previous image is still encoding.
         let count = thread::available_parallelism().map_or(1, |n| n.get().min(4));
         let mut workers = Vec::with_capacity(count);
         let mut handles = Vec::with_capacity(count);
         for index in 0..count {
-            let (jobs, work) = sync_channel::<Job>(0);
+            let (jobs, work) = sync_channel::<Job>(1);
             let handle = thread::Builder::new()
                 .name(format!("import-prepare-{index}"))
                 .spawn_scoped(scope, move || {
@@ -304,6 +304,8 @@ fn scan(
             let mut page = page;
             if let Some(p) = &mut page {
                 p.skip_existing(prep)?;
+                // Consecutive single-bitmap pages must not queue on the same worker.
+                workers.rotate_left(1);
             }
             let ready = match &mut page {
                 Some(p) if p.bytes <= PAGE_BYTES => Some(p.dispatch(&workers)?),

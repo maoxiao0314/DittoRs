@@ -356,6 +356,30 @@ fn committed_pages_resume_after_destination_failure() -> Result<(), Box<dyn Erro
 }
 
 #[test]
+fn multi_megabyte_records_share_bounded_pages_and_resume() -> Result<(), Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("Ditto.db");
+    let output = dir.path().join("out");
+    fixture(&source)?.execute_batch(
+        "INSERT INTO Main(lID,lDate) VALUES (1,1),(2,2),(3,3),(4,4),(5,5),(6,6);
+         INSERT INTO Data SELECT lID,lID,'Private',zeroblob(2200000+lID) FROM Main;",
+    )?;
+    let p = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((p.imported, p.skipped, p.batches), (6, 0, 2));
+    assert!(p.peak_batch_bytes <= 8 * 1024 * 1024);
+    let store = Store::open(&output)?;
+    for id in 1..=6 {
+        assert_eq!(
+            store.formats(id)?[0].data.len(),
+            2_200_000 + (7 - id) as usize
+        );
+    }
+    let retry = import_ditto(&source, &output, None, |_| {})?;
+    assert_eq!((retry.imported, retry.existing), (0, 6));
+    Ok(())
+}
+
+#[test]
 fn streaming_and_webp_round_trip_through_shared_cas_and_gc() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("Ditto.db");
@@ -367,6 +391,11 @@ fn streaming_and_webp_round_trip_through_shared_cas_and_gc() -> Result<(), Box<d
     dib[8] = 64;
     dib[12] = 1;
     dib[14] = 24;
+    // A two-axis gradient benefits from lossless WebP prediction over byte runs.
+    for (index, pixel) in dib[40..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (x, y) = ((index % 64) as u8, (index / 64) as u8);
+        *pixel = [x, y, x + y];
+    }
     let data: Vec<u8> = (0..=255).cycle().take(131077).collect();
     db.execute_batch("INSERT INTO Main(lID) VALUES(1), (2);")?;
     db.execute(

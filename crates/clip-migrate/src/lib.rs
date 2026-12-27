@@ -233,9 +233,8 @@ impl HistorySource for Ditto<'_> {
                     reserve(size.saturating_sub(reserved.get()))?;
                     batch.records.push(record);
                     batch.bytes = batch.bytes.saturating_add(size);
-                    // Feed the encoders before filling the hard page limit.
-                    // This overlaps scanning with writes for image-heavy sources.
-                    if batch.bytes >= PAGE_BYTES / 4 {
+                    // Fill the bounded page before paying for a pack sync and index publication.
+                    if batch.bytes >= PAGE_BYTES {
                         let oversized = batch.bytes > PAGE_BYTES;
                         send(Some(batch.take()))?;
                         if oversized {

@@ -192,7 +192,9 @@ impl StagedFormat {
             priority,
             data,
         } = f;
-        if Self::buffered(&name, win_format_id, data.len()) {
+        // Owned import formats already fit the scanner's page budget. Avoid a
+        // staging file for ordinary HTML, RTF and private Office formats.
+        if data.len() <= IN_MEMORY || Self::buffered(&name, win_format_id, data.len()) {
             Self::from_bytes(root, name, win_format_id, priority, data)
         } else {
             Self::stage(root, name, win_format_id, priority, data.len(), &data[..])
@@ -216,24 +218,33 @@ impl StagedFormat {
         let hash = blake3::hash(&raw);
         let image_raw = precompressed_image(&name);
         let text_prefix = is_plain(&name).then(|| raw[..raw_size.min(TEXT_PREFIX_BYTES)].to_vec());
-        let (codec, encoded) = if matches!(win_format_id, Some(8 | 17))
-            && let Some(webp) = dib::encode(&raw)
-        {
-            ("webp", webp)
-        } else if image_raw && raw_size > CHUNK && incompressible(&raw[..CHUNK])? {
-            ("raw", raw)
-        } else {
-            let compressed = zstd_compress(&raw)?;
-            if image_raw && compressed.len() >= raw_size {
+        let bitmap = matches!(win_format_id, Some(8 | 17));
+        let (codec, mut encoded) =
+            if image_raw && raw_size > CHUNK && incompressible(&raw[..CHUNK])? {
                 ("raw", raw)
             } else {
-                ("zstd", compressed)
-            }
-        };
+                let compressed = zstd_compress(&raw)?;
+                // Repeated UI regions compress well as byte runs. Skip pixel conversion
+                // when Zstd already saves 98%, otherwise compare both lossless codecs.
+                if bitmap
+                    && compressed.len() > raw_size / 50
+                    && let Some(webp) = dib::encode(&raw)
+                    && webp.len() < compressed.len().min(raw_size)
+                {
+                    ("webp", webp)
+                } else if (image_raw || bitmap) && compressed.len() >= raw_size {
+                    ("raw", raw)
+                } else {
+                    ("zstd", compressed)
+                }
+            };
         // Large bitmaps can exceed the import batch budget even when encoded.
         let payload = if encoded.len() > IN_MEMORY {
             Payload::spill(root, &encoded)?
         } else {
+            if encoded.capacity() > CHUNK {
+                encoded.shrink_to_fit();
+            }
             Payload::Memory(encoded)
         };
         Ok(Self {
@@ -634,6 +645,47 @@ pub(crate) fn try_collect(root: &Path) -> io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_bitmaps_keep_repeated_pixels_and_never_expand_small_payloads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut dib = vec![0; 40 + 512 * 512 * 4];
+        dib[..4].copy_from_slice(&40_u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&512_u32.to_le_bytes());
+        dib[8..12].copy_from_slice(&512_u32.to_le_bytes());
+        dib[12] = 1;
+        dib[14] = 32;
+        dib[40..].as_chunks_mut::<4>().0.fill([23, 34, 45, 0]);
+        for (bytes, codec) in [(&dib[..], "zstd"), (&dib[..7], "raw")] {
+            let staged =
+                StagedFormat::stage(dir.path(), "CF_DIB".into(), Some(8), 0, bytes.len(), bytes)?;
+            assert_eq!(staged.codec, codec);
+            let (input, stored) = staged.payload.open()?;
+            assert!(stored <= bytes.len() as u64);
+            verify_reader(input, codec, bytes.len(), &blake3::hash(bytes), stored)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owned_office_formats_stay_within_the_page_without_a_staging_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = b"<tr><td>sample</td></tr>".repeat(10000);
+        let hash = blake3::hash(&data);
+        let size = data.len();
+        let staged = StagedFormat::owned(
+            dir.path(),
+            clip_core::model::ClipFormat {
+                name: "HTML Format".into(),
+                win_format_id: None,
+                priority: 0,
+                data,
+            },
+        )?;
+        assert!(matches!(staged.payload, Payload::Memory(_)));
+        let (input, stored) = staged.payload.open()?;
+        verify_reader(input, staged.codec, size, &hash, stored)
+    }
 
     #[test]
     fn streaming_keeps_the_prefix_and_digest_without_consuming_the_next_record() -> Result<()> {
