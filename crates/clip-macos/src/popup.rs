@@ -217,6 +217,14 @@ impl PopupWindow for Popup {
         self.set_frame_theme(dark);
         self.position(Action::Hud, geometry::hud_bounds(work, 96, width, height)?)
     }
+    fn show_preview(&self, owner: Self, dark: bool) -> Result<()> {
+        let g = owner.geometry(false)?;
+        self.set_frame_theme(dark);
+        self.position(
+            Action::Hud,
+            geometry::preview_bounds(g.frame.rect(1.), g.work.rect(1.), 96)?,
+        )
+    }
     fn save_image_path(&self) -> Result<Option<PathBuf>> {
         let mut path = [0; 4096];
         // SAFETY: The main queue fills at most path.len() bytes before returning to the dialog worker.

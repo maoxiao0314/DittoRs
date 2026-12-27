@@ -99,6 +99,11 @@ async fn exercise(
     let (handle, view) = opening.await?;
     let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
     popup.prepare((640, 480))?;
+    crate::preview::scroll_test::nested_ocr_wheel(cx).await?;
+    // A late item load after button-up cannot enter a modal drag or block the next one.
+    for _ in 0..2 {
+        assert!(!popup.drag_out(Box::new(ClipItem::text("synthetic")))?);
+    }
     let check_grip = |enabled: bool, cx: &mut AsyncApp| -> Result<()> {
         use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
         handle.update(cx, |_, window, cx| {
@@ -196,6 +201,26 @@ async fn exercise(
                 assert!(v.get(history::PAGE).is_none());
                 v.receive_total(version.wrapping_sub(1), Ok(1), cx);
                 assert!(!v.exact);
+            });
+            view.update(cx, |v, cx| {
+                let fixed = v.preview_open;
+                v.set_preview(false, cx);
+                assert!(
+                    !v.floating_requested(),
+                    "initial selection must not open an inspector"
+                );
+                let first = v.get(0).unwrap().id;
+                v.click(0, first, Default::default(), 1, cx);
+                assert!(v.floating_requested());
+                v.queue_panel = true;
+                assert!(!v.floating_requested());
+                v.queue_panel = false;
+                v.floating.dismiss(cx);
+                v.config.floating_preview = false;
+                v.request_floating();
+                assert!(!v.floating_requested());
+                v.config.floating_preview = true;
+                v.set_preview(fixed, cx);
             });
             // Until the destination is known the old row cannot be queued or edited.
             press("ctrl-end", cx)?;
@@ -327,19 +352,33 @@ async fn exercise(
                 );
                 assert!(view.read(cx).resizing.is_some());
                 let outside = grip + point(px(42.), px(22.));
-                for _ in 0..2 {
+                for dx in 1..=42 {
                     window.dispatch_event(
                         PlatformInput::MouseMove(MouseMoveEvent {
                             pressed_button: Some(MouseButton::Left),
-                            position: outside,
+                            position: grip + point(px(dx as f32), px(22.)),
                             ..Default::default()
                         }),
                         cx,
                     );
                 }
+                assert!(
+                    events.is_empty(),
+                    "mouse packets must coalesce before the frame"
+                );
+                view.update(cx, |v, _| v.flush_resize());
                 let Ok(Message::Resize(size, false)) = events.try_recv() else {
                     panic!("a drag outside the old viewport must still resize");
                 };
+                // Release wins even if another motion is waiting for the next frame.
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        pressed_button: Some(MouseButton::Left),
+                        position: grip + point(px(1.), px(2.)),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
@@ -351,18 +390,19 @@ async fn exercise(
                 assert!(
                     matches!(events.try_recv(), Ok(Message::Resize(saved, true)) if saved == size)
                 );
+                view.update(cx, |v, _| v.flush_resize());
                 assert!(view.read(cx).resizing.is_none());
                 assert!(events.is_empty());
                 let list = view.read(cx).scroll.0.borrow().base_handle.clone();
                 let position = list.bounds().center();
                 let key = clip_store::ReplayKey::default().with_id(ids[0]);
-                for release in [true, false] {
+                for (release, end) in [(true, position), (true, outside), (false, outside)] {
                     view.update(cx, |v, _| {
                         v.drag_source = Some((key, position - point(px(12.), px(0.))));
                     });
                     window.dispatch_event(
                         PlatformInput::MouseMove(MouseMoveEvent {
-                            position,
+                            position: end,
                             pressed_button: Some(MouseButton::Left),
                             ..Default::default()
                         }),
@@ -373,7 +413,7 @@ async fn exercise(
                         window.dispatch_event(
                             PlatformInput::MouseUp(MouseUpEvent {
                                 button: MouseButton::Left,
-                                position,
+                                position: end,
                                 ..Default::default()
                             }),
                             cx,
@@ -662,6 +702,7 @@ async fn exercise(
             let distant = || history::Page {
                 offset: history::PAGE,
                 first: false,
+                restored: None,
                 extent: history::Extent::Exact(history::PAGE),
                 rows: vec![],
                 highlights: vec![],
@@ -1068,6 +1109,47 @@ async fn exercise(
     })?;
     press("ctrl-z", cx)?;
     assert!(view.read_with(cx, |v, cx| v.input.read(cx).value().is_empty()));
+    // Hide and reopen with an off-screen selection and a partly visible top row.
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.config.remember_history_position = true;
+            v.group = None;
+            v.set_query("Item".into(), window, cx);
+        });
+    })?;
+    for reopening in [false, true] {
+        let version = view.read_with(cx, |v, _| v.version);
+        loop {
+            if let Message::Page(generation, result) = events.recv().await?
+                && generation == version
+            {
+                view.update(cx, |v, cx| v.receive(version, result, cx));
+                break;
+            }
+        }
+        handle.update(cx, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.input.read(cx).value(), "Item");
+                assert!(v.get(40).is_some());
+                if reopening {
+                    assert_eq!(v.selected, 40);
+                    let y = f32::from(v.scroll.0.borrow().base_handle.offset().y);
+                    assert!((y + 8.25 * v.row_height()).abs() < 1.);
+                    v.session_locked();
+                    v.reset(window, cx);
+                    assert!(v.bookmark.is_none() && v.last_query.is_none());
+                } else {
+                    v.selected = 40;
+                    v.align_viewport(8, 0.25);
+                    v.reset(window, cx);
+                    assert!(v.retains_session() && v.input.read(cx).value().is_empty());
+                    v.focus(window, cx);
+                    assert!(v.restoring.is_some());
+                }
+            });
+        })?;
+    }
     crate::Host::check_frame_and_close(popup)?;
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())

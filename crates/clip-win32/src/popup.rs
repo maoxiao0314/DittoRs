@@ -54,6 +54,26 @@ pub struct Popup {
 }
 
 impl Popup {
+    fn show_passive(&self, bounds: Placement, dark: bool) -> Result<()> {
+        let hwnd = self.hwnd()?;
+        frame_style(dark, |attr, value| set_attribute(hwnd, attr, value));
+        // SAFETY: Prevent activation even if the user clicks through the transient popup.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                style | (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize,
+            );
+        }
+        apply(hwnd, bounds)?;
+        // SAFETY: The caller retains the GPUI window. Showing the passive window never activates it.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(())
+    }
+
     fn new(handle: isize) -> Result<Self> {
         let (thread, pid) =
             identity(HWND(handle as _)).ok_or(Error::Invalid(i18n::popup_invalid()))?;
@@ -121,6 +141,22 @@ impl clip_platform::DesktopTest for crate::Windows {
             // SAFETY: Scalar hit tests target only this process's hidden, borrowed GPUI window.
             let result = unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(point)) };
             assert_eq!(result.0 as u32, expected);
+        }
+        // Exercise the actual HWND and swap chain without touching the desktop cursor.
+        use clip_platform::{PopupWindow as _, geometry::Edge};
+        let (work, dpi) = work_dpi(center(r))?;
+        let start = Rect {
+            left: work.right - scaled(Config::MIN_SIZE.0, dpi),
+            top: work.top,
+            right: work.right,
+            bottom: work.top + scaled(Config::MIN_SIZE.1, dpi),
+        };
+        let frame = ResizeFrame::new(start, work, dpi, false, None);
+        for dx in [0, -1, -3, -24, -96, -195, -320] {
+            let next = frame.drag(Edge::Left, dx, 0, false);
+            popup.apply_drag(next)?;
+            let actual = bounds(hwnd)?;
+            assert_eq!((actual.left, actual.right), (next.outer.x, start.right));
         }
         // SAFETY: The test owns this popup. GPUI must defer destruction to its normal exit path.
         unsafe {
@@ -262,7 +298,30 @@ impl clip_platform::PopupWindow for Popup {
     }
 
     fn apply_drag(&self, resize: NativeResize) -> Result<()> {
-        apply(self.hwnd()?, resize.outer)
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOCOPYBITS, SWP_NOZORDER};
+
+        let hwnd = self.hwnd()?;
+        let p = resize.outer;
+        let rect = bounds(hwnd)?;
+        if (rect.left, rect.top, rect.right, rect.bottom)
+            == (p.x, p.y, p.x + p.width, p.y + p.height)
+        {
+            return Ok(());
+        }
+        // SAFETY: The drag is clamped to the original monitor. Preserve the popup's Z order
+        // and discard stale client pixels instead of shifting them with the left/top edge.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                p.x,
+                p.y,
+                p.width,
+                p.height,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS,
+            )
+            .map_err(crate::native)
+        }
     }
 
     fn resize(&self, size: (u32, u32)) -> Result<()> {
@@ -322,24 +381,15 @@ impl clip_platform::PopupWindow for Popup {
 
     /// Place an input-transparent progress indicator near the bottom of the active work area.
     fn show_hud(&self, width: u32, height: u32, dark: bool) -> Result<()> {
-        let hwnd = self.hwnd()?;
         let (work, dpi) = work_dpi(pointer()?)?;
-        frame_style(dark, |attr, value| set_attribute(hwnd, attr, value));
-        // SAFETY: Prevent activation even if the user clicks through the transient popup.
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                style | (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize,
-            );
-        }
-        apply(hwnd, hud_bounds(work, dpi, width, height)?)?;
-        // SAFETY: The caller retains the GPUI window. Showing the HUD never activates it.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        Ok(())
+        self.show_passive(hud_bounds(work, dpi, width, height)?, dark)
+    }
+
+    fn show_preview(&self, owner: Self, dark: bool) -> Result<()> {
+        let rect = bounds(owner.hwnd()?)?;
+        let (work, dpi) = work_dpi(center(rect))?;
+        let frame = clip_platform::geometry::preview_bounds(screen_rect(rect), work, dpi)?;
+        self.show_passive(frame, dark)
     }
 
     fn hide(&self) -> Result<()> {

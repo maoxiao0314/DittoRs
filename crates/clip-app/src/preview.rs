@@ -52,19 +52,22 @@ impl Metadata {
     fn new(details: Details) -> Self {
         let mut raw = 0;
         let mut stored = 0;
+        let inline = matches!(details.formats.as_slice(), [f] if f.compression == "utf8");
         let formats = details
             .formats
             .into_iter()
             .map(|f| {
                 raw += u128::from(f.raw_bytes);
                 stored += u128::from(f.stored_bytes);
-                (
-                    SharedString::from(f.name),
-                    SharedString::from(format!(
+                let sizes = match f.compression.as_str() {
+                    "utf8" => t::inline_summary(format!("{} B", f.stored_bytes)),
+                    "raw" => format!("{} B · raw", f.raw_bytes),
+                    _ => format!(
                         "{} B → {} B · {}",
                         f.raw_bytes, f.stored_bytes, f.compression
-                    )),
-                )
+                    ),
+                };
+                (SharedString::from(f.name), SharedString::from(sizes))
             })
             .collect();
         Self {
@@ -72,7 +75,14 @@ impl Metadata {
             title: details.source_title.map(SharedString::from),
             created: time(details.created_at_ms),
             last_used: time(details.last_used_at_ms),
-            sizes: format!("{raw} B → {stored} B").into(),
+            sizes: if inline {
+                format!("UTF-16 · {raw} B")
+            } else if raw == stored {
+                format!("{raw} B")
+            } else {
+                format!("{raw} B → {stored} B")
+            }
+            .into(),
             formats,
         }
     }
@@ -328,7 +338,7 @@ impl Body {
         StyledText::new(line.to_owned()).with_highlights(spans)
     }
 
-    fn render(self: &Arc<Self>, id: i64, paths: bool, narrow: bool) -> impl IntoElement + use<> {
+    fn render(self: &Arc<Self>, id: i64, paths: bool, narrow: bool) -> UniformList {
         let body = Arc::clone(self);
         let lines = self.layout(narrow);
         uniform_list(
@@ -357,6 +367,11 @@ impl Body {
         .text_size(px(13.))
         .when(self.language.is_some() || paths, |d| d.font(design::mono()))
     }
+}
+
+// Let the virtual list handle the wheel, then stop it before it reaches metadata.
+fn contain_wheel(card: Div) -> Div {
+    card.on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 fn zoom_step(scale: f32, delta: f32) -> f32 {
@@ -400,6 +415,43 @@ impl Preview {
 
     pub fn zoom_by(&mut self, delta: f32) {
         self.zoom = zoom_step(self.zoom, delta);
+    }
+
+    pub(super) fn floating(&self, window: &Window, cx: &App) -> AnyElement {
+        let size = window.viewport_size();
+        let narrow = size.width < px(328.);
+        let mut body = v_flex().size_full().gap(px(8.)).child(
+            div()
+                .flex_none()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.caption()),
+        );
+        if let Some(image) = &self.image {
+            let reserve = if self.has_ocr() { 0.56 } else { 1.0 };
+            body = body.child(
+                div()
+                    .w_full()
+                    .h((size.height - px(56.)) * reserve)
+                    .flex_none()
+                    .rounded(px(design::SMALL))
+                    .overflow_hidden()
+                    .child(crate::ui::picture(
+                        image.clone(),
+                        ObjectFit::Contain,
+                        px(0.),
+                    )),
+            );
+        }
+        if let Some(value) = self.color {
+            body = body.child(swatch(value, 64., cx).w_full());
+        }
+        if !self.body.text.is_empty() {
+            body = body.child(
+                self.body
+                    .render(self.id, self.kind == FormatKind::Files, narrow),
+            );
+        }
+        body.into_any_element()
     }
 
     pub fn render(
@@ -528,6 +580,7 @@ impl Preview {
                 .child(
                     card()
                         .p(px(if narrow { 8. } else { 16. }))
+                        .when(self.has_ocr(), contain_wheel)
                         .child(self.body.render(id, self.kind == FormatKind::Files, narrow)),
                 )
             })
@@ -598,6 +651,9 @@ impl Preview {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(crate) mod scroll_test;
+
 #[cfg(test)]
 mod tests {
     use super::{Body, SyntaxPalette, build, render_image};
@@ -632,6 +688,18 @@ mod tests {
         let pixel = RgbaImage::from_pixel(1, 1, Rgba([211, 73, 37, 190]));
         let image = render_image(pixel);
         assert_eq!(image.as_bytes(0), Some([37, 73, 211, 190].as_slice()));
+    }
+
+    #[test]
+    fn inline_preview_distinguishes_shared_text_from_compression() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[ClipItem::text("中文私有预览")])?[0];
+        let meta = super::Metadata::new(db.reader()?.details(id)?);
+        assert_eq!(meta.sizes.as_ref(), "UTF-16 · 14 B");
+        let size = &meta.formats[0].1;
+        assert!(size.contains("UTF-8") && size.contains("18 B") && !size.contains('→'));
+        Ok(())
     }
 
     #[test]

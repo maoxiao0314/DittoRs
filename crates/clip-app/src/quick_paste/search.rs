@@ -88,6 +88,8 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn typed(&mut self, cx: &mut Cx) {
+        self.restoring = None;
+        self.floating.dismiss(cx);
         self.cancel_selection();
         self.invalidations = 0;
         let value = self.input.read(cx).value();
@@ -116,12 +118,14 @@ impl QuickPasteWindow {
     }
 
     pub fn reload(&mut self, cx: &mut Cx) {
+        self.restoring = None;
         self.cancel_selection();
         self.invalidations = 0;
         self.reload_background(cx);
     }
 
     pub(super) fn reload_background(&mut self, cx: &mut Cx) {
+        self.floating.dismiss(cx);
         self.debounce.cancel();
         self.cancel_reads();
         self.submit_search(cx);
@@ -147,7 +151,11 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn request(&mut self, offset: usize) {
-        let read = if offset == 0 && self.invalidations >= 2 {
+        let read = if offset == 0
+            && let Some(bookmark) = self.restoring
+        {
+            Read::Resume(bookmark)
+        } else if offset == 0 && self.invalidations >= 2 {
             Read::ConsistentFirst
         } else {
             Read::Page(offset)
@@ -269,7 +277,21 @@ impl QuickPasteWindow {
                 }
                 let first = page.first;
                 let selected_page = page.offset / PAGE == self.selected / PAGE;
+                let mut viewport = None;
                 if first {
+                    if let Some(bookmark) = self.restoring.take()
+                        && let Some([selected, top]) = page.restored
+                        && self
+                            .next_cursor
+                            .is_none_or(|cursor| cursor == (Cursor::Index(0), false))
+                    {
+                        if selected.is_none() && bookmark.selected.is_some() {
+                            self.pending_choice = None;
+                        }
+                        self.next_cursor =
+                            Some((Cursor::Index(selected.or(top).unwrap_or(0)), false));
+                        viewport = top.map(|row| (row, bookmark.fraction));
+                    }
                     let cursor = self.next_cursor.take().unwrap_or_else(|| {
                         let previous = (self.selected > 0)
                             .then(|| self.display_row(self.selected))
@@ -298,6 +320,9 @@ impl QuickPasteWindow {
                 }
                 cache_page(&mut self.pages, self.selected, page);
                 self.resume_navigation(cx);
+                if let Some((top, fraction)) = viewport {
+                    self.align_viewport(top, fraction);
+                }
                 if first && self.total == 0 {
                     self.regions.scope(cx);
                 }

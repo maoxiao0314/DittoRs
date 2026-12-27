@@ -30,6 +30,15 @@ use crate::{
 
 pub const PAGE: usize = 96;
 
+/// Only integer IDs and the fractional first row can cross the worker boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bookmark {
+    pub group: Option<i64>,
+    pub selected: Option<i64>,
+    pub top: Option<i64>,
+    pub fraction: f32,
+}
+
 #[derive(Default)]
 pub struct Filter {
     pub query: Query,

@@ -1,4 +1,4 @@
-use super::{Filter, Message, PAGE, highlights, recv_idle};
+use super::{Bookmark, Filter, Message, PAGE, highlights, recv_idle};
 use async_channel::Sender;
 use clip_core::model::{ClipLabel, FormatKind};
 pub use clip_store::HistoryExtent as Extent;
@@ -76,6 +76,7 @@ fn meta_for_page(rows: &[HistoryRow]) -> Vec<RowMeta> {
 
 pub struct Page {
     pub first: bool,
+    pub restored: Option<[Option<usize>; 2]>,
     pub offset: usize,
     pub extent: Extent,
     pub rows: Vec<HistoryRow>,
@@ -87,6 +88,7 @@ pub struct Page {
 pub enum Read {
     Page(usize),
     ConsistentFirst,
+    Resume(Bookmark),
     Range { ticket: u64, from: usize, to: usize },
 }
 
@@ -100,7 +102,7 @@ impl Request {
     fn run(&self, db: &Reader, revision: &mut Option<i64>) -> Message {
         let Filter { query, scope } = self.filter.as_ref();
         match self.read {
-            Read::Page(_) | Read::ConsistentFirst => {
+            Read::Page(_) | Read::ConsistentFirst | Read::Resume(_) => {
                 let offset = match self.read {
                     Read::Page(n) => n,
                     _ => 0,
@@ -113,15 +115,32 @@ impl Request {
                         scope,
                         offset,
                         PAGE,
-                        matches!(self.read, Read::ConsistentFirst),
+                        matches!(self.read, Read::ConsistentFirst | Read::Resume(_)),
                     )
-                    .map(|(extent, rows)| Page {
-                        first,
-                        offset,
-                        extent,
-                        highlights: highlights::for_page(&rows, query),
-                        meta: meta_for_page(&rows),
-                        rows,
+                    .and_then(|(extent, rows)| {
+                        let restored = if let Read::Resume(b) = self.read {
+                            let ids = [b.selected, b.top];
+                            let local =
+                                ids.map(|id| rows.iter().position(|row| Some(row.id) == id));
+                            if extent != Extent::Exact(rows.len())
+                                && (0..2).any(|i| ids[i].is_some() && local[i].is_none())
+                            {
+                                Some(db.history_positions(revision, query, scope, ids)?)
+                            } else {
+                                Some(local)
+                            }
+                        } else {
+                            None
+                        };
+                        Ok(Page {
+                            first,
+                            restored,
+                            offset,
+                            extent,
+                            highlights: highlights::for_page(&rows, query),
+                            meta: meta_for_page(&rows),
+                            rows,
+                        })
                     });
                 Message::Page(self.version, page)
             }
@@ -278,6 +297,56 @@ mod tests {
     use clip_core::model::ClipItem;
     use clip_store::Store;
     use gpui_kit::Result;
+
+    #[test]
+    fn restore_tracks_both_anchors_across_new_copies_and_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let group = store.add_group(&clip_core::model::GroupNode {
+            name: "synthetic group".into(),
+            ..Default::default()
+        })?;
+        let item = |n: usize| {
+            let mut item = ClipItem::text(&format!("中文 sample {n}"));
+            item.last_used_at_ms = n as i64;
+            item.group_id = Some(group);
+            item
+        };
+        let ids = store.insert_batch(&(0..250).map(item).collect::<Vec<_>>())?;
+        let reader = store.reader()?;
+        let mut revision = None;
+        let scope = Some(group);
+        let filter = Arc::new(Filter::parse("中文 sample", scope)?);
+        let bookmark = Bookmark {
+            group: scope,
+            selected: Some(ids[4]),
+            top: Some(ids[122]),
+            fraction: 0.25,
+        };
+        let request = Request {
+            version: 3,
+            filter: filter.clone(),
+            read: Read::Resume(bookmark),
+        };
+        let read = |revision: &mut Option<i64>| {
+            let Message::Page(_, result) = request.run(&reader, revision) else {
+                panic!()
+            };
+            result
+        };
+        assert_eq!(read(&mut revision)?.restored, Some([Some(245), Some(127)]));
+        store.insert_batch(&[item(250), ClipItem::text("中文 sample other group")])?;
+        assert!(matches!(
+            read(&mut revision),
+            Err(clip_store::StoreError::HistoryChanged)
+        ));
+        assert_eq!(read(&mut None)?.restored, Some([Some(246), Some(128)]));
+        store.delete(ids[4])?;
+        assert_eq!(read(&mut None)?.restored, Some([None, Some(128)]));
+        store.delete(ids[122])?;
+        assert_eq!(read(&mut None)?.restored, Some([None, None]));
+        Ok(())
+    }
 
     #[test]
     fn enqueue_interrupts_only_the_registered_background_count() {

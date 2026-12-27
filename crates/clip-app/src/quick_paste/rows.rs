@@ -672,6 +672,7 @@ mod tests {
                 Page {
                     offset: i * PAGE,
                     first: i == 0,
+                    restored: None,
                     extent: Extent::Exact(12 * PAGE),
                     rows: vec![],
                     highlights: vec![],

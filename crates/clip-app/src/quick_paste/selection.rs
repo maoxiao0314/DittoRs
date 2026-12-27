@@ -19,6 +19,20 @@ impl QuickPasteWindow {
         }
     }
 
+    pub(super) fn track_drag(&mut self, event: &MouseMoveEvent) {
+        if !event.dragging() {
+            self.cancel_drag();
+            self.drag_source = None;
+        } else if let Some((id, from)) = self.drag_source
+            && crate::capabilities().drag_out
+            && ((event.position.x - from.x).abs() > px(6.)
+                || (event.position.y - from.y).abs() > px(6.))
+        {
+            self.drag_source = None;
+            self.drag_dispatched = self.ui.try_send(Message::Drag(id)).is_ok();
+        }
+    }
+
     pub(super) fn cancel_drag(&mut self) {
         if std::mem::take(&mut self.drag_dispatched) {
             let _ = self.ui.try_send(Message::CancelDrag);
@@ -132,6 +146,7 @@ impl QuickPasteWindow {
         };
         self.cancel_selection();
         self.cancel_actions();
+        self.request_floating();
         if m.shift {
             return self.extend(index, cx);
         }

@@ -140,6 +140,36 @@ pub fn scaled(pixels: u32, dpi: u32) -> i32 {
     ((u64::from(pixels) * u64::from(dpi) + base / 2) / base).min(i32::MAX as u64) as i32
 }
 
+/// Never cover history rows or shift the history window to make space.
+pub fn preview_bounds(owner: Rect, work: Rect, dpi: u32) -> Result<Placement> {
+    let gap = scaled(8, dpi);
+    let left = owner.left.saturating_sub(work.left).saturating_sub(gap);
+    let right = work.right.saturating_sub(owner.right).saturating_sub(gap);
+    let width = scaled(PREVIEW_WIDTH, dpi);
+    let height = scaled(380, dpi);
+    if left.max(right) >= scaled(224, dpi) {
+        let width = width.min(left.max(right));
+        let x = if right >= width {
+            owner.right + gap
+        } else {
+            owner.left - gap - width
+        };
+        return clamp(Point { x, y: owner.top }, work, width, height);
+    }
+    let above = owner.top.saturating_sub(work.top).saturating_sub(gap);
+    let below = work.bottom.saturating_sub(owner.bottom).saturating_sub(gap);
+    if above.max(below) < scaled(160, dpi) {
+        return Err(Error::Unsupported);
+    }
+    let height = height.min(above.max(below));
+    let y = if below >= height {
+        owner.bottom + gap
+    } else {
+        owner.top - gap - height
+    };
+    clamp(Point { x: owner.left, y }, work, width, height)
+}
+
 pub fn hud_bounds(work: Rect, dpi: u32, width: u32, height: u32) -> Result<Placement> {
     let (width, height) = (scaled(width, dpi), scaled(height, dpi));
     let margin = scaled(20, dpi);
@@ -341,6 +371,36 @@ impl ResizeFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_preview_avoids_history_on_either_side_and_in_portrait() -> Result<()> {
+        let work = Rect {
+            left: -1400,
+            top: 0,
+            right: 0,
+            bottom: 1100,
+        };
+        for dpi in [96, 144] {
+            for (left, right) in [(-1400, -840), (-560, 0), (-1330, -70)] {
+                let owner = Rect {
+                    left,
+                    top: 50,
+                    right,
+                    bottom: 520,
+                };
+                let p = preview_bounds(owner, work, dpi)?;
+                assert!(
+                    p.x >= work.left
+                        && p.x + p.width <= work.right
+                        && p.y >= work.top
+                        && p.y + p.height <= work.bottom
+                );
+                assert!(p.x + p.width <= left || p.x >= right || p.y >= owner.bottom);
+            }
+        }
+        assert!(preview_bounds(work, work, 144).is_err());
+        Ok(())
+    }
 
     #[test]
     fn hud_stays_centered_away_from_the_tray_at_high_dpi() -> Result<()> {

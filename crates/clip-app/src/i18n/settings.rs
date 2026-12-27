@@ -33,6 +33,8 @@ clip_core::messages! {
     middle_plain => "Plain text", "纯文本粘贴";
     middle_pin => "Toggle pin", "切换置顶";
     remember => "Remember window size", "记忆弹窗大小";
+    remember_history => "Resume browsing history", "记住上次浏览位置";
+    floating_preview => "Floating preview on selection", "选中时浮动预览";
     density => "Row density", "列表密度";
     standard => "Standard", "标准";
     compact => "Compact", "紧凑";

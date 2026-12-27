@@ -53,6 +53,7 @@ impl State {
 type Shared = Arc<Mutex<State>>;
 
 pub(crate) struct Remote {
+    bookmark: Option<history::Bookmark>,
     peer: Peer,
     state: Shared,
 }
@@ -97,10 +98,23 @@ impl BackendDaemon {
         }
         Ok(())
     }
-    pub fn exit(&self, restart: bool, activation: u64) -> Result<()> {
+    pub fn take_bookmark(&mut self) -> Option<history::Bookmark> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(r) => r.bookmark.take(),
+        }
+    }
+    pub fn exit(
+        &self,
+        restart: bool,
+        activation: u64,
+        position: Option<history::Bookmark>,
+    ) -> Result<()> {
         if let Self::Remote(r) = self {
             let op = if restart { RESTART } else { RETIRE };
-            send(&r.peer.tx, frame_u64(op, activation))?;
+            let mut f = frame_u64(op, activation);
+            bookmark(&mut f, position);
+            send(&r.peer.tx, f)?;
         }
         Ok(())
     }
@@ -481,7 +495,7 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
     }
     let source = string(&mut body)?;
     let fresh = byte(&mut body)? != 0;
-    end(body)?;
+    let bookmark = read_bookmark(body)?;
     let config = clip_platform::Config::parse(&source)?;
     let watcher = config::SettingsWatcher::remote(source, tx.clone());
     set_language(Host::resolve_language(config.language));
@@ -528,7 +542,11 @@ pub(crate) fn backend(paths: Paths, link: Link) -> gpui_kit::Result<Backend> {
         }),
     )?;
     let secrets = private::commands(tx)?;
-    let daemon = BackendDaemon::Remote(Remote { peer, state });
+    let daemon = BackendDaemon::Remote(Remote {
+        peer,
+        state,
+        bookmark,
+    });
     Ok(Backend {
         fresh,
         vault_thread: None,

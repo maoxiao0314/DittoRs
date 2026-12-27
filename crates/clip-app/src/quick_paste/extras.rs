@@ -50,6 +50,7 @@ impl QuickPasteWindow {
 
     pub fn set_preview(&mut self, enabled: bool, cx: &mut Cx) {
         self.hover_task = None;
+        self.floating.dismiss(cx);
         self.preview_open = enabled;
         self.regions.all(cx);
         self.preview_failed = false;
@@ -73,11 +74,13 @@ impl QuickPasteWindow {
     }
 
     pub(crate) fn clear_images(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.floating.dismiss(cx);
         self.clear_preview(window, cx);
         self.thumbs.clear(window, cx);
     }
 
     pub(super) fn clear_preview(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.floating.refresh(cx);
         self.thumbs.cancel_preview();
         self.preview_ticket += 1;
         self.preview_failed = false;
@@ -91,7 +94,7 @@ impl QuickPasteWindow {
 
     fn preview_visible(&self) -> bool {
         self.active
-            && self.preview_open
+            && (self.preview_open || self.floating_requested())
             && self.text_edit.is_none()
             && !self.private.open
             && self.settings.focus.is_none()
@@ -104,6 +107,7 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn sync_preview(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.sync_floating(window, cx);
         if !self.can_hover() {
             self.hover_task = None;
         }
@@ -138,6 +142,9 @@ impl QuickPasteWindow {
                 cx.theme().highlight_theme.clone(),
                 &self.ui,
             );
+            if self.preview_failed {
+                self.floating.dismiss(cx);
+            }
         }
     }
 
@@ -170,6 +177,12 @@ impl QuickPasteWindow {
             }
         }
         self.regions.preview(cx);
+        if self.preview_failed {
+            self.floating.dismiss(cx);
+        } else if self.floating_requested() {
+            self.floating.refresh(cx);
+            cx.notify();
+        }
     }
 
     pub fn invalidate_clip(&mut self, id: i64, cx: &mut Cx) {

@@ -164,6 +164,9 @@ impl QuickPasteWindow {
             }),
             Some(setting!(cx, c, hide, hide_on_blur)),
             Some(setting!(cx, c, preview, preview)),
+            super::super::resize::can_position()
+                .then(|| setting!(cx, c, floating_preview, floating_preview)),
+            Some(setting!(cx, c, remember_history, remember_history_position)),
             Some(setting!(cx, c, remember, remember_size)),
             Some(setting!(cx, c, density, density, Density;
                 Standard => ("standard", standard), Compact => ("compact", compact))),

@@ -152,8 +152,6 @@ impl Popup {
     }
 }
 
-// Use the default release_drag. The pointer grab belongs to GPUI's X client
-// and ends on ButtonRelease.
 impl PopupWindow for Popup {
     type Target = Target;
 
@@ -301,6 +299,10 @@ impl PopupWindow for Popup {
         let d = self.x11()?;
         let work = d.work(d.pointer().map_err(native)?).map_err(native)?;
         self.apply(geometry::hud_bounds(work, self.dpi, width, height)?, true)
+    }
+    fn show_preview(&self, owner: Self, _dark: bool) -> Result<()> {
+        let (rect, work) = owner.frame()?;
+        self.apply(geometry::preview_bounds(rect, work, owner.dpi)?, true)
     }
     fn save_image_path(&self) -> Result<Option<PathBuf>> {
         crate::save_image_path()

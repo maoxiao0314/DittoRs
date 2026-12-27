@@ -109,6 +109,38 @@ pub fn send(tx: &Tx, f: Frame) -> Result<()> {
 pub fn number(f: &mut Frame, v: u64) {
     f.extend_from_slice(&v.to_le_bytes());
 }
+/// Optional tail of RETIRE and the first CONFIG frame. Never send a search string.
+pub fn bookmark(f: &mut Frame, position: Option<crate::history::Bookmark>) {
+    if let Some(p) = position {
+        for id in [p.group, p.selected, p.top] {
+            number(f, id.unwrap_or_default() as u64);
+        }
+        number(f, u64::from(p.fraction.to_bits()));
+    }
+}
+
+pub fn read_bookmark(mut data: &[u8]) -> io::Result<Option<crate::history::Bookmark>> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let mut id = || -> io::Result<Option<i64>> {
+        let value = i64::try_from(take(&mut data)?).map_err(|_| invalid())?;
+        Ok((value != 0).then_some(value))
+    };
+    let [group, selected, top] = [id()?, id()?, id()?];
+    let fraction = f32::from_bits(u32::try_from(take(&mut data)?).map_err(|_| invalid())?);
+    end(data)?;
+    if !(0.0..1.0).contains(&fraction) {
+        return Err(invalid());
+    }
+    Ok(Some(crate::history::Bookmark {
+        group,
+        selected,
+        top,
+        fraction,
+    }))
+}
+
 pub fn bytes(f: &mut Frame, b: &[u8]) {
     number(f, b.len() as u64);
     f.extend_from_slice(b);
@@ -304,4 +336,27 @@ pub fn reply(tx: &Tx, id: u64, result: Result<()>) -> Result<()> {
         bytes(&mut f, e.to_string().as_bytes());
     }
     send(tx, f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retirement_transfers_only_numeric_anchors_and_rejects_invalid_frames() {
+        let position = crate::history::Bookmark {
+            group: Some(42),
+            selected: None,
+            top: Some(71),
+            fraction: 0.375,
+        };
+        let mut data = frame_u64(RETIRE, 2);
+        bookmark(&mut data, Some(position));
+        assert_eq!(data.len(), 9 + 32);
+        assert_eq!(read_bookmark(&data[9..]).unwrap(), Some(position));
+        assert!(read_bookmark(&data[10..]).is_err());
+        data[33..].copy_from_slice(&u64::from(f32::NAN.to_bits()).to_le_bytes());
+        assert!(read_bookmark(&data[9..]).is_err());
+        assert_eq!(read_bookmark(&[]).unwrap(), None);
+    }
 }

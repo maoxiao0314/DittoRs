@@ -175,6 +175,8 @@ schema! {
         single_click: bool = false,
         middle_click: MiddleClick = MiddleClick::Off,
         remember_size: bool = true,
+        remember_history_position: bool = false,
+        floating_preview: bool = true,
         width: u32 = Self::DEFAULT_SIZE.0,
         height: u32 = Self::DEFAULT_SIZE.1,
         density: Density = Density::Standard,
@@ -554,6 +556,10 @@ mod tests {
         let example = include_str!("../../../docs/windows-config.example.toml");
         assert_eq!(Config::parse(example)?, Config::default());
         assert_eq!(Config::parse("")?, Config::default());
+        let old = Config::parse("remember_size=false")?;
+        assert!(!old.remember_history_position && old.floating_preview);
+        let new = Config::parse("remember_history_position=true\nfloating_preview=false")?;
+        assert!(new.remember_history_position && !new.floating_preview);
         Ok(())
     }
 

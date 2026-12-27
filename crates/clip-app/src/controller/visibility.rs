@@ -67,6 +67,9 @@ impl Controller {
         }
         self.config = next;
         let apply = |v: &mut QuickPasteWindow, cx: &mut Context<QuickPasteWindow>| {
+            if !self.config.remember_history_position || privacy_changed {
+                v.forget_position();
+            }
             v.config = self.config.clone();
             v.preferences_changed(cx);
         };

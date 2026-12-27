@@ -114,6 +114,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     let options = overlay::history_options(base_size, preview);
     let actions = ui.clone();
     let initial = config.clone();
+    let bookmark = daemon.take_bookmark();
     let (handle, view) = cx
         .update(|cx| {
             // Kit places the content entity under its base::Root.
@@ -131,6 +132,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
                     let mut view =
                         QuickPasteWindow::new(search, groups, actions, initial, window, cx);
                     view.welcome = fresh;
+                    view.bookmark = bookmark;
                     view
                 })
             })
@@ -376,8 +378,8 @@ impl Controller {
                 if self.ack_pending {
                     self.ack_pending = self.daemon.activated(self.activation).is_err();
                 }
-                // Live pins, editor drafts and queued pastes belong to the session.
-                // Never tear them down just because the history window is hidden.
+                // Drafts, pins, queued pastes and searches stay in the worker.
+                // Only numeric browsing anchors can transfer on retirement.
                 let retained = self.target.is_some()
                     || self.busy()
                     || self.data_busy()
@@ -396,7 +398,8 @@ impl Controller {
                     {
                         // Only the owner can retire a worker. A concurrent wake
                         // invalidates this request before it can close the UI.
-                        let _ = self.daemon.exit(false, self.activation);
+                        let position = view.read_with(cx, |v, _| v.bookmark);
+                        let _ = self.daemon.exit(false, self.activation, position);
                         self.hidden_since = None;
                     }
                 }
@@ -885,7 +888,7 @@ impl Controller {
     // Owner replies with STOP. If its queue is full keep the worker alive
     // until the next idle poll rather than mistaking a close for a crash.
     fn stop_owner(&mut self) -> bool {
-        let result = self.daemon.exit(true, self.activation);
+        let result = self.daemon.exit(true, self.activation, None);
         self.stop_pending = matches!(result, Err(Error::Busy));
         self.stop_pending || result.is_ok()
     }

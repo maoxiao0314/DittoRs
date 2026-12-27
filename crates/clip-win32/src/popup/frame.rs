@@ -66,6 +66,8 @@ unsafe extern "system" fn frame_proc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE => return LRESULT(0),
+        // GPUI repaints the entire swap chain. Its Win32 class background is black.
+        WM_ERASEBKGND => return LRESULT(1),
         WM_NCHITTEST => {
             // SAFETY: The subclass receives a live HWND. Coordinates are physical signed screen pixels.
             let dpi = unsafe { GetDpiForWindow(hwnd) };

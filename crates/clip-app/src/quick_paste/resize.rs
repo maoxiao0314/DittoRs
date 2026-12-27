@@ -31,16 +31,16 @@ pub(super) struct Drag {
     size: Size<Pixels>,
     scale: f32,
     frame: ResizeFrame,
-    last: Option<NativeResize>,
+    last: NativeResize,
+    pending: Option<NativeResize>,
 }
 
 impl Drag {
-    fn at(&self, position: Point<Pixels>, window: &Window, released: bool) -> NativeResize {
+    fn at(&self, position: Point<Pixels>, size: Size<Pixels>, released: bool) -> NativeResize {
         let mut delta = position - self.start;
         // GPUI reports local positions. For a moving origin, reconstruct the
         // pointer displacement from the fixed opposite edge of the viewport.
         let (x, y) = self.edge.axes();
-        let size = window.viewport_size();
         if x < 0 {
             delta.x += self.size.width - size.width;
         }
@@ -75,25 +75,45 @@ fn band(edge: Edge) -> Div {
 }
 
 impl QuickPasteWindow {
+    pub(super) fn flush_resize(&mut self) {
+        if let Some(drag) = &mut self.resizing
+            && let Some(next) = drag.pending.take()
+            && next != drag.last
+            && self.ui.try_send(Message::Resize(next, false)).is_ok()
+        {
+            drag.last = next;
+        }
+    }
+
     pub(super) fn resize_edges(&self, root: Div, cx: &Cx) -> Div {
-        let motion = cx.listener(|this, event: &MouseMoveEvent, window, _| {
-            if let Some(drag) = &mut this.resizing
-                && event.dragging()
-            {
-                let next = drag.at(event.position, window, false);
-                if drag.last != Some(next) && this.ui.try_send(Message::Resize(next, false)).is_ok()
-                {
-                    drag.last = Some(next);
-                }
+        let motion = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            let Some(drag) = &mut this.resizing else {
+                // A captured pointer can leave the popup before crossing the row drag threshold.
+                return this.track_drag(event);
+            };
+            if !event.dragging() {
+                return;
+            }
+            // Compute against the viewport that received the event. Only resize the
+            // swap chain once per frame, even if the pointer crosses many pixels.
+            let next = drag.at(event.position, window.viewport_size(), false);
+            if drag.pending.is_none() && next == drag.last {
+                return;
+            }
+            if drag.pending.replace(next).is_none() {
+                cx.on_next_frame(window, |this, _, _| this.flush_resize());
             }
         });
         let finish = cx.listener(|this, event: &MouseUpEvent, window, _| {
-            if event.button == MouseButton::Left
-                && let Some(drag) = this.resizing.take()
-            {
-                let _ = this
-                    .ui
-                    .try_send(Message::Resize(drag.at(event.position, window, true), true));
+            if event.button != MouseButton::Left {
+                return;
+            }
+            this.cancel_drag();
+            if let Some(drag) = this.resizing.take() {
+                let _ = this.ui.try_send(Message::Resize(
+                    drag.at(event.position, window.viewport_size(), true),
+                    true,
+                ));
             }
         });
         root.children(Edge::ALL.map(|edge| {
@@ -118,8 +138,9 @@ impl QuickPasteWindow {
                         start: event.position,
                         size: window.viewport_size(),
                         scale: window.scale_factor(),
+                        last: frame.drag(edge, 0, 0, false),
                         frame,
-                        last: None,
+                        pending: None,
                     });
                 }),
             )
@@ -129,7 +150,7 @@ impl QuickPasteWindow {
                 |_, _, _| (),
                 move |_, _, window, _| {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase.capture() && event.dragging() {
+                        if phase.capture() {
                             motion(event, window, cx);
                         }
                     });
@@ -188,6 +209,62 @@ impl QuickPasteWindow {
     pub(crate) fn remember_size(&mut self, (width, height): (u32, u32)) {
         if self.config.remember_size && (width, height) != self.config.popup_size() {
             self.change_preference(Change::Size(width, height));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drag, Edge, ResizeFrame};
+    use clip_platform::{
+        Config,
+        geometry::{Rect, scaled},
+    };
+    use gpui_kit::{point, px, size};
+
+    #[test]
+    fn rapid_left_resize_from_minimum_keeps_the_opposite_edge_fixed() {
+        for dpi in [96, 120, 144] {
+            let scale = dpi as f32 / 96.;
+            let width = scaled(Config::MIN_SIZE.0, dpi);
+            let rect = Rect {
+                left: -1200,
+                top: 0,
+                right: -1200 + width,
+                bottom: 480,
+            };
+            let work = Rect {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1080,
+            };
+            let frame = ResizeFrame::new(rect, work, dpi, false, None);
+            let mut viewport = size(px(width as f32 / scale), px(480. / scale));
+            let drag = Drag {
+                edge: Edge::Left,
+                start: point(px(3.), px(100.)),
+                size: viewport,
+                scale,
+                last: frame.drag(Edge::Left, 0, 0, false),
+                frame,
+                pending: None,
+            };
+            // Many pointer packets can arrive between two presented frames.
+            let mut displayed = 0;
+            for distance in 1..=580 {
+                let local = drag.start - point(px((distance - displayed) as f32 / scale), px(0.));
+                let next = drag.at(local, viewport, false).outer;
+                assert_eq!(
+                    (next.x, next.width),
+                    (rect.left - distance, width + distance)
+                );
+                assert_eq!(next.x + next.width, rect.right);
+                if distance % 29 == 0 {
+                    displayed = distance;
+                    viewport.width = px(next.width as f32 / scale);
+                }
+            }
         }
     }
 }

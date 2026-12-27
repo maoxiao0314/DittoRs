@@ -4,7 +4,9 @@ mod actions;
 mod chrome;
 mod editor;
 mod extras;
+mod floating;
 mod panel;
+mod position;
 mod preview_bar;
 mod private;
 mod regions;
@@ -159,6 +161,9 @@ pub struct QuickPasteWindow {
     tree: Tree,
     group: Option<i64>,
     previous: Option<i64>,
+    pub(crate) bookmark: Option<crate::history::Bookmark>,
+    last_query: Option<zeroize::Zeroizing<String>>,
+    restoring: Option<crate::history::Bookmark>,
     selection: Selection,
     panel: Option<Panel>,
     text_edit: Option<editor::TextEdit>,
@@ -174,6 +179,7 @@ pub struct QuickPasteWindow {
     active: bool,
     pub keep_open: bool,
     preview_open: bool,
+    floating: floating::Floating,
     hover_task: Option<(i64, Task<()>)>,
     pointer: Option<Point<Pixels>>,
     preview_ticket: u64,
@@ -224,6 +230,7 @@ impl QuickPasteWindow {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(layout.placeholder()));
         let editor = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = Self::observe(&input, &ui, window, cx);
+        cx.on_release(|this, cx| this.floating.dismiss(cx)).detach();
         if crate::capabilities().offline_ocr {
             cx.spawn(async move |view, cx| {
                 let languages = cx
@@ -244,6 +251,7 @@ impl QuickPasteWindow {
         let mut this = Self {
             ocr_languages: Vec::new(),
             preview_open: config.preview,
+            floating: floating::Floating::default(),
             regions: regions::Regions::new(cx),
             layout,
             debounce: Default::default(),
@@ -270,6 +278,9 @@ impl QuickPasteWindow {
             tree: Tree::new(groups),
             group: None,
             previous: None,
+            bookmark: None,
+            last_query: None,
+            restoring: None,
             selection: Selection::default(),
             panel: None,
             text_edit: None,
@@ -353,6 +364,7 @@ impl QuickPasteWindow {
                 return;
             }
             if !window.is_window_active() {
+                this.floating.dismiss(cx);
                 this.cancel_selection();
                 this.cancel_actions();
                 if this.next_cursor.is_some() {
@@ -394,7 +406,8 @@ impl QuickPasteWindow {
                 listener(event, window, cx);
             }
         });
-        vec![change, activation, appearance, keys]
+        let bounds = cx.observe_window_bounds(window, |this, _, cx| this.floating.dismiss(cx));
+        vec![change, activation, appearance, keys, bounds]
     }
 
     #[cfg(target_os = "linux")]
@@ -414,6 +427,7 @@ impl QuickPasteWindow {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Cx) {
         self.active = true;
+        self.resume_position(window, cx);
         self.regions.all(cx);
         if self.settings.focus.is_none() && self.text_edit.is_some() {
             return self.focus_text_edit(window, cx);
@@ -435,6 +449,8 @@ impl QuickPasteWindow {
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Cx) {
+        let interrupted = self.restoring.is_some();
+        self.remember_position(cx);
         self.active = false;
         self.selection_dispatched = false;
         self.drag_dispatched = false;
@@ -459,7 +475,10 @@ impl QuickPasteWindow {
         self.selection.clear(0);
         self.panel = None;
         // Even a cleared query can still be recovered from the field's undo stack.
-        let reload = !self.input.read(cx).value().is_empty() || self.refresh_pending;
+        let reload = interrupted
+            || self.filter.scope.group != self.group
+            || !self.input.read(cx).value().is_empty()
+            || self.refresh_pending;
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         if reload {
@@ -498,9 +517,9 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    /// Drafts and queued pastes survive hiding. They have no disk copy.
+    /// Drafts, queued pastes and remembered searches have no disk copy.
     pub fn retains_session(&self) -> bool {
-        self.text_edit.is_some() || !self.queue.entries().is_empty()
+        self.text_edit.is_some() || !self.queue.entries().is_empty() || self.last_query.is_some()
     }
 
     pub fn empty_history(&self) -> bool {
@@ -617,6 +636,9 @@ impl QuickPasteWindow {
             self.regions.list(cx);
         }
         if let Some(id) = private_id {
+            if self.get(self.selected).is_some_and(|row| row.id == id) {
+                self.floating.dismiss(cx);
+            }
             if self.preview.as_ref().is_some_and(|p| p.id == id) {
                 if let Some(old) = self.preview.take()
                     && let Some(image) = old.image
@@ -761,10 +783,14 @@ impl QuickPasteWindow {
                 return;
             }
         }
+        if matches!(command, Move(..) | PageBy(..) | Select) {
+            self.request_floating();
+        }
         let row = self.get(self.selected);
         let id = row.map(|r| r.id);
         let edit = match command {
             Escape => {
+                self.floating.dismiss(cx);
                 let _ = self.ui.try_send(Message::Escape);
                 return;
             }
@@ -986,27 +1012,9 @@ impl Render for QuickPasteWindow {
                 this.cancel_drag();
                 this.drag_source = None;
             }))
-            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    this.cancel_drag();
-                }
-            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
                 if !this.panel_open() {
                     let _ = this.ui.try_send(Message::DropFiles(paths.paths().to_vec()));
-                }
-            }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if !event.dragging() {
-                    this.cancel_drag();
-                    this.drag_source = None;
-                } else if crate::capabilities().drag_out
-                    && let Some((id, from)) = this.drag_source
-                    && ((event.position.x - from.x).abs() > px(6.)
-                        || (event.position.y - from.y).abs() > px(6.))
-                {
-                    this.drag_source = None;
-                    this.drag_dispatched = this.ui.try_send(Message::Drag(id)).is_ok();
                 }
             }));
         let page = self.regions.compose(self, root, cx);

@@ -44,7 +44,7 @@ pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
     }
 }
 
-fn show(
+pub(super) fn show(
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,
     display: impl FnOnce(crate::Popup) -> clip_platform::Result<()>,

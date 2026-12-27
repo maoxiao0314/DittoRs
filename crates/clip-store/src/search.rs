@@ -277,6 +277,35 @@ impl Reader {
         })
     }
 
+    /// Find the selection and viewport anchor in the same ranked result as
+    /// the first page. Stream IDs only and stop once both have been found.
+    pub fn history_positions(
+        &self,
+        revision: &mut Option<i64>,
+        query: &Query,
+        scope: &Scope,
+        ids: [Option<i64>; 2],
+    ) -> Result<[Option<usize>; 2]> {
+        self.read_at(revision, || {
+            let (sql, values, _) = self.select(query, scope, "c.id", Some((0, usize::MAX)))?;
+            let mut stmt = self.db.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values), |row| row.get::<_, i64>(0))?;
+            let mut positions = [None; 2];
+            for (index, row) in rows.enumerate() {
+                let id = row?;
+                for i in 0..2 {
+                    if ids[i] == Some(id) {
+                        positions[i] = Some(index);
+                    }
+                }
+                if (0..2).all(|i| ids[i].is_none() || positions[i].is_some()) {
+                    break;
+                }
+            }
+            Ok(positions)
+        })
+    }
+
     pub fn history_count(
         &self,
         revision: &mut Option<i64>,

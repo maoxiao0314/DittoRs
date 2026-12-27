@@ -87,6 +87,7 @@ impl Worker {
         id: u64,
         backend: &Backend,
         paused: bool,
+        position: Option<crate::history::Bookmark>,
         events: mpsc::SyncSender<OwnerEvent>,
     ) -> Result<Self> {
         let (process, super::transport::Streams { reader, writer }) =
@@ -116,6 +117,7 @@ impl Worker {
         worker.send(status())?;
         let mut initial = configuration(backend, None);
         initial.push(backend.fresh.into());
+        bookmark(&mut initial, position);
         worker.send(initial)?;
         if paused {
             worker.send(Frame::new(vec![PAUSED, 1]))?;
@@ -300,7 +302,7 @@ impl Worker {
             }
             RETIRE => {
                 if self.starting.is_none() && take(&mut body)? == self.serial {
-                    return Ok(Flow::Retire);
+                    return Ok(Flow::Retire(read_bookmark(body)?));
                 }
             }
             RESTART => return Ok(Flow::Stop),
@@ -446,12 +448,13 @@ impl Drop for CopyPermit {
 
 enum Flow {
     Continue,
-    Retire,
+    Retire(Option<crate::history::Bookmark>),
     Stop,
 }
 
 #[derive(Default)]
 struct Session {
+    bookmark: Option<crate::history::Bookmark>,
     protected: BTreeSet<i64>,
     rebind: BTreeSet<i64>,
     worker: Option<Worker>,
@@ -497,7 +500,14 @@ impl Session {
         let reused = self.worker.is_some();
         if !reused {
             self.worker_serial = self.worker_serial.wrapping_add(1);
-            let worker = Worker::start(self.worker_serial, backend, self.paused, events.clone())?;
+            let worker = Worker::start(
+                self.worker_serial,
+                backend,
+                self.paused,
+                self.bookmark,
+                events.clone(),
+            )?;
+            self.bookmark = None;
             if !self.protected.is_empty() {
                 let mut f = frame(PROTECTED);
                 for id in &self.protected {
@@ -580,6 +590,7 @@ impl Session {
             }
             Message::System(Event::Stopped) => return Ok(false),
             Message::System(Event::SessionLocked) => {
+                self.bookmark = None;
                 if let Some(w) = &mut self.worker {
                     w.pending = None;
                     w.private.revoke();
@@ -678,6 +689,11 @@ impl Session {
                     self.next_check = cfg
                         .check_for_updates
                         .then(|| Instant::now() + updates::FIRST_CHECK);
+                }
+                if !cfg.remember_history_position
+                    || cfg.policy.privacy != backend.config.policy.privacy
+                {
+                    self.bookmark = None;
                 }
                 backend.config = *cfg;
                 self.forward(configuration(backend, revision))?;
@@ -874,8 +890,10 @@ pub(crate) fn run(mut backend: Backend) -> gpui_kit::Result<()> {
                 {
                     match w.handle(&mut backend, frame) {
                         Ok(Flow::Stop) => break,
-                        Ok(Flow::Retire) if session.checks.manual_pending() => {}
-                        Ok(Flow::Retire) => {
+                        Ok(Flow::Retire(_)) if session.checks.manual_pending() => {}
+                        Ok(Flow::Retire(position)) => {
+                            session.bookmark =
+                                position.filter(|_| backend.config.remember_history_position);
                             w.close();
                             session.disconnect(&backend);
                         }
