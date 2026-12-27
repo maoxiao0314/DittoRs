@@ -142,11 +142,15 @@ A fresh, empty profile shows the history shortcut and offers imports from Ditto,
 
 **Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
+On Windows, an MSI installation offers **Update and restart** when a newer stable version is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For portable and package-managed copies, use the release page or the original package manager.
+
 ## Find and paste
 
 One desktop instance handles capture for each data directory. Starting DittoRs again opens the existing window and leaves paused capture paused.
 
 For a smaller popup, close the preview with **F3** and drag an edge or corner. The list fits down to **336 × 256** logical pixels and remembers its size by default. The **…** menu keeps the queue, vault and paste actions within reach.
+
+With the preview pane closed, click a row or move the selection with the keyboard for a floating preview on Windows, X11 and macOS. Turn off **Floating preview on selection** in **Settings → General** to keep just the list. **Resume browsing history** restores the group, selection, scroll offset and ordinary search when you reopen Quick Paste. It defaults to off and keeps the position in memory until you lock the session or exit.
 
 Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. New Ditto imports also match a distinct short title and body. Search also accepts one or two Chinese characters. It uses a field-aware short-term index when possible and falls back to a database query when needed.
 
@@ -188,6 +192,8 @@ Drag the title or empty space in the header to move the window. Settings, the ed
 
 Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag any edge or corner to resize history, settings, the editor or the vault. Enable size memory in General to keep the dimensions. Plain-text mode leaves images and files intact.
 
+On Windows, drag a row into an app that accepts drops. Press Esc to cancel. Dragging hands the formats directly to the target and leaves the clipboard intact.
+
 Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or Command (macOS only), or you can turn it off. [Example configuration](docs/windows-config.example.toml)
 
 Hiding the window keeps your text draft in memory until you exit DittoRs. Press Esc twice to discard changes. In the editor, Ctrl+S replaces the clip with plain text and Ctrl+Shift+S saves a new clip. On macOS, ⌘S and ⇧⌘S also work. Use **Save image as…** in the menu or preview for full-resolution PNG or WebP.
@@ -195,6 +201,8 @@ Hiding the window keeps your text draft in memory until you exit DittoRs. Press 
 Windows supports 38 configurable in-window actions and four global actions. Global shortcuts use `RegisterHotKey` without a low-level keyboard hook.
 
 On Windows, choose the system preference or an installed OCR language under **Settings → Privacy**. In image preview, rerun OCR or edit the indexed text without changing the image.
+
+Auto mode can combine installed Chinese and English recognizers by line. Small screenshots are enlarged before recognition. Scroll over the OCR text to read it without moving the surrounding preview.
 
 ### Unload the popup while idle
 
@@ -228,6 +236,8 @@ For the portable build, start DittoRs once to initialize `data`, then run `.\dit
 CopyQ, EcoPaste, ClipboardX and JSONL imports use the destination privacy rules. JSONL export uses the source rules. Ditto import preserves all history. Rapid writes can overwrite the clipboard before a reader sees it. Use [file import](docs/MIGRATION.md) for batches.
 
 ## Privacy and recovery
+
+Use **Settings → Data → Recompress history** or `dittors-cli recompress` to try a stronger lossless encoding on existing stored objects. Keep using history during the scan. The UI can stop after any finished batch. See [space requirements and results](docs/MIGRATION.md#recompressing-history).
 
 [Privacy policy](PRIVACY.md)
 

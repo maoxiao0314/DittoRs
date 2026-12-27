@@ -54,4 +54,8 @@ Use **Settings → About → Check for updates** to request the [latest release 
 
 The request uses system curl over HTTPS with the fixed user agent `DittoRs`. GitHub receives ordinary connection metadata such as your IP address. DittoRs sends no device identifiers, clipboard history, settings or diagnostic reports. Version comparison happens locally. Checking never installs an update.
 
+Choosing **Update and restart** in a Windows MSI installation requests the release metadata again and downloads the matching installer from GitHub over HTTPS. DittoRs checks its size and SHA-256 against the release metadata before closing and handing off to Windows Installer. GitHub and its download service can see the request and the requested architecture.
+
+**Resume browsing history** is off by default. It keeps ordinary search text, the group and row identities in memory across hides. Searches flagged by the active privacy policy are excluded. Session lock, exit or turning off the option clears the bookmark. Online recompression reads local history objects and writes temporary files in the profile. It sends no data to a server.
+
 [Data directory and recovery options](README.md#privacy-and-recovery) · [Report a security issue](SECURITY.md)

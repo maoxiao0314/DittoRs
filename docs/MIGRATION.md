@@ -41,6 +41,16 @@ When testing an upgrade from v0.10.0, compare the restored history with the sour
 
 The importer rejects a source that aliases a destination database, its journals, the short index or an existing pack. Keep a CopyQ directory and its files separate from the target profile, including when using hard links.
 
+## Recompressing history
+
+Import reports calculate deduplication and compression over standalone payloads. Short Unicode clips share the preview text. Their UTF-16 source and UTF-8 database sizes appear separately. The overall byte change (`total_saved`) includes both and can be negative for short CJK text even if every compressed payload shrank.
+
+Use **Settings → Data → Recompress history** or run `dittors-cli --data-dir <profile> recompress` against an existing profile. Keep a backup before a large maintenance run. You can search, copy and paste during the scan. Run imports, restores and backups separately. Leave room for one replacement pack (normally up to 64 MiB), scratch space for large objects and the SQLite journal. A single object can exceed the pack target.
+
+Each batch tries a stronger Zstd encoding and, for eligible bitmaps, reversible WebP. It keeps the smaller representation only after checking the original content hash. Shared objects count once. Inline text, the encrypted vault and the original Ditto database are outside the scan. A deferred batch can be retried after concurrent activity ends. **Stop** discards the in-flight batch and retains the completed ones. Running again rechecks the profile.
+
+The report counts objects examined, objects improved, payload bytes saved and objects deferred. File headers, temporary space and free database pages affect disk usage separately. Use `gc` separately to collect unreferenced objects.
+
 ## Source formats
 
 On a large Ditto import, compare `raw_bytes` with `stored_bytes` for payload savings. The profile also contains the database, indexes and pack headers. Screenshots with repeated colors often compress well. Photos and compressed attachments may save little. Resuming an import reuses existing objects and leaves history in place. It does not repack previously imported clips.
