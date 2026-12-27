@@ -115,6 +115,21 @@ impl Popup {
         Ok((bounds, d.work(bounds.center()).map_err(native)?))
     }
 
+    // Override-redirect pins are not managed by the WM. Use root coordinates
+    // so queued motion events never accumulate offsets from a moving window.
+    pub fn drag_pin(&self, offset: Point) -> Result<()> {
+        let d = self.x11()?;
+        let pointer = d.pointer().map_err(native)?;
+        let position = ConfigureWindowAux::new()
+            .x(pointer.x - offset.x)
+            .y(pointer.y - offset.y);
+        d.conn
+            .configure_window(self.window, &position)
+            .map_err(native)?
+            .check()
+            .map_err(native)
+    }
+
     fn apply(&self, bounds: Placement, show: bool) -> Result<()> {
         let conn = &display()?.conn;
         let config = ConfigureWindowAux::new()

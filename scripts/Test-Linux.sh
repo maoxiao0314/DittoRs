@@ -66,8 +66,11 @@ profile="$HOME/TestProfile"
 "$bin/dittors" --data-dir "$profile" --show >app.log 2>&1 &
 app=$!
 cleanup() {
-    if (( $? )); then tail -40 app.log >&2; fi
-    for pid in "$app" "${owner:-}" "${destination:-}"; do
+    if (( $? )); then
+        tail -40 app.log >&2
+        if [[ -f openbox.log ]]; then tail -20 openbox.log >&2; fi
+    fi
+    for pid in "$app" "${owner:-}" "${destination:-}" "${wm:-}"; do
         if [[ -n $pid ]]; then
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -122,4 +125,48 @@ wait_for grep -m1 'state 0x4, keycode .*keysym 0x76, v' keys.log
 test "$(xdotool getwindowfocus)" = "$target"
 test "$(timeout 5 xclip -selection clipboard -out)" = 'Synthetic clipboard 你好'
 echo "X11 hotkey, paste, target focus and clipboard replay passed"
+
+# Start a real WM after the bare X11 checks. A pin is an unmanaged X11 popup.
+openbox --sm-disable >openbox.log 2>&1 &
+wm=$!
+wm_ready() { kill -0 "$wm" && xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id # 0x'; }
+wait_for wm_ready
+python3 - <<'PY'
+import struct, zlib
+
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+header = struct.pack('>IIBBBBB', 160, 96, 8, 2, 0, 0, 0)
+pixels = (b'\0' + b'\x32\x77\xad' * 160) * 96
+with open('pin.png', 'wb') as image:
+    image.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
+                + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
+PY
+xclip -selection clipboard -t image/png -in -silent pin.png >png.log 2>&1 &
+owner=$!
+captured_png() { "$bin/dittors-cli" --data-dir "$profile" search type:img --count-only | grep 'returned=1 '; }
+wait_for captured_png
+before=$(grep -c ',selectable,' interaction)
+pin_ready() { (( $(grep -c ',selectable,' interaction) > before )); }
+xdotool mousemove 480 360 key ctrl+grave
+wait_for mapped IsViewable
+wait_for pin_ready
+xdotool key ctrl+i
+pin=$(timeout 12 xdotool search --sync --onlyvisible --name '^DittoRs pinned image$')
+position() { xwininfo -id "$pin" | awk '/Absolute upper-left [XY]:/ {print $NF}' | xargs; }
+read -r x y <<<"$(position)"
+echo "X11 pin before drag: $x $y"
+at() { [[ $(position) == "$1 $2" ]]; }
+# Cross the original window bounds in one event, then reverse without releasing.
+xdotool mousemove --window "$pin" 28 20 mousedown 1 sleep 0.1 mousemove_relative -- 190 120
+wait_for at "$((x+190))" "$((y+120))"
+echo "X11 pin while dragging: $(position)"
+xdotool mousemove_relative -- -80 -45
+wait_for at "$((x+110))" "$((y+75))"
+xdotool mouseup 1 mousemove_relative -- 24 13
+sleep .15
+at "$((x+110))" "$((y+75))"
+kill -0 "$wm"
+echo "X11 pin after drag and release: $(position)"
 X11

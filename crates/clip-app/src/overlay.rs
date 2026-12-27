@@ -119,6 +119,8 @@ pub async fn pin(
                         alpha: 255,
                         zoom_level: 0,
                         anchor: PinAnchor::default(),
+                        #[cfg(target_os = "linux")]
+                        drag_offset: None,
                         title: t::pin_title(),
                     }
                 })
@@ -139,6 +141,8 @@ struct PinOverlayWindow {
     alpha: u8,
     zoom_level: i32,
     anchor: PinAnchor,
+    #[cfg(target_os = "linux")]
+    drag_offset: Option<clip_platform::geometry::Point>,
     title: &'static str,
 }
 
@@ -162,6 +166,37 @@ fn zoom(source: (u32, u32), limit: f64, level: &mut i32, grow: bool) -> (u32, u3
 }
 
 impl PinOverlayWindow {
+    #[cfg(target_os = "linux")]
+    fn drag_events(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let motion = cx.listener(|this, _: &MouseMoveEvent, window, _| {
+            if let Some(offset) = this.drag_offset
+                && let Err(error) = native_popup(window).and_then(|p| Ok(p.drag_pin(offset)?))
+            {
+                this.drag_offset = None;
+                let _ = this.ui.try_send(Message::Error(error.to_string()));
+            }
+        });
+        let release = cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_offset = None);
+        // X11 keeps the pointer grab through release, even outside the image.
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() && event.dragging() {
+                        motion(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        release(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         // Release against the current atlas before GPUI detaches this window.
         cx.drop_image(self.image.clone(), Some(window));
@@ -269,20 +304,31 @@ impl Render for PinOverlayWindow {
                 Tooltip::text(pin_hint(viewport, available).unwrap_or_default())(window, cx)
             });
         }
+        #[cfg(target_os = "linux")]
+        let panel = panel.child(self.drag_events(cx));
+        #[cfg(not(target_os = "linux"))]
+        let panel = panel.window_control_area(WindowControlArea::Drag);
         panel
             .size_full()
             .bg(cx.theme().background)
             .track_focus(&self.focus)
-            .window_control_area(WindowControlArea::Drag)
             .on_key_down(cx.listener(Self::key_down))
             .on_scroll(cx.listener(Self::scroll))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    // Leave a single press to the native caption drag loop.
                     if event.click_count == 2 {
                         cx.stop_propagation();
                         this.close(window, cx);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if event.click_count == 1 {
+                        let physical =
+                            |p: Pixels| (f32::from(p) * window.scale_factor()).round() as i32;
+                        this.drag_offset = Some(clip_platform::geometry::Point {
+                            x: physical(event.position.x),
+                            y: physical(event.position.y),
+                        });
                     }
                 }),
             )
