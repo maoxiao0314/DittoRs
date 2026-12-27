@@ -1,9 +1,9 @@
 cask "dittors" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.11.3"
-  sha256 arm:   "2950341114eb39be65468b3a9990a94cd4cad40e3b2d909b7ce13ad296aa2f23",
-         intel: "b70ed0f32e173fb9b699803663e22945c3f4f490a5934d4c9859ce7bb03c99da"
+  version "0.11.5"
+  sha256 arm:   "c1d14444442d95094ed7d0644cf25df632cc8b34a5012144b357975fbfdcf75b",
+         intel: "7d65ef0e859787c4c0e79c23bfff3b4cbeefcf1d735e34b3ef048421a356cb0e"
 
   url "https://github.com/maoxiao0314/DittoRs/releases/download/v#{version}/DittoRs-#{version}-macos-#{arch}.dmg"
   name "DittoRs"
