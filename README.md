@@ -13,17 +13,17 @@
 
 DittoRs is a native clipboard manager built with Rust and GPUI Kit. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
-**v0.11.4** fits four clips in a [336 × 256 popup](assets/screenshots/compact-en-light.png). Large Ditto imports write fewer batches and choose a lossless encoding for each bitmap. [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
+**v0.11.5** lets you hide pinned clips in the [compact popup](assets/screenshots/compact-en-light.png) and recompress history while you work. On Windows, drag a clip into another app without changing the clipboard. [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
 
 [Back up your profile](docs/MIGRATION.md#upgrading-dittors) before upgrading. The first writable open updates the indexes. Keep the original backup for rollback.
 
-**Windows** · [**x64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/dittors-v0.11.4-x86_64-pc-windows-msvc.zip) · [**ARM64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/dittors-v0.11.4-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/DittoRs-0.11.4-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/DittoRs-0.11.4-windows-arm64.msi) · [Scoop](#scoop)
+**Windows** · [**x64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/dittors-v0.11.5-x86_64-pc-windows-msvc.zip) · [**ARM64 ZIP**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/dittors-v0.11.5-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/DittoRs-0.11.5-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/DittoRs-0.11.5-windows-arm64.msi) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/dittors_0.11.4_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/dittors-v0.11.4-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/dittors_0.11.5_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/dittors-v0.11.5-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/DittoRs-0.11.4-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/DittoRs-0.11.4-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/DittoRs-0.11.5-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/DittoRs-0.11.5-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.4/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.5/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search for ditto, filter code, preview an image and paste a color into a blank field](assets/screenshots/demo.gif)
 
@@ -61,7 +61,7 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.4-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.5-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
 **Setup looks stuck?** Windows Installer can spend about two minutes checking system policy. Let it finish before starting another install. To use your installed profile without MSI, quit DittoRs, extract a **fresh ZIP** into its own folder and rename `portable.flag` to `portable.flag.off` before launching `dittors.exe`. Keep the flag for existing portable profiles with a `data` folder. [Check the install log and profile path](docs/SIGNING.md#offline-windows-installation)
 
@@ -89,7 +89,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.11.4_amd64.deb
+sudo apt install ./dittors_0.11.5_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -97,7 +97,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.11.4-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.5-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -142,7 +142,7 @@ A fresh, empty profile shows the history shortcut and offers imports from Ditto,
 
 **Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
-On Windows, an MSI installation offers **Update and restart** when a newer stable version is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For portable and package-managed copies, use the release page or the original package manager.
+Upgrading from an older Windows MSI? Install the v0.11.5 MSI once. Starting with this version, **Update and restart** appears when the next stable release is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For portable and package-managed copies, use the release page or the original package manager.
 
 ## Find and paste
 
@@ -155,6 +155,8 @@ With the preview pane closed, click a row or move the selection with the keyboar
 Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. New Ditto imports also match a distinct short title and body. Search also accepts one or two Chinese characters. It uses a field-aware short-term index when possible and falls back to a database query when needed.
 
 Choose **Links** or **Code** to add `type:link` or `type:code` to your query. **All** clears the type while keeping other filters. Hover over a result to pin, copy, edit, float an image or delete the clip. Select a color to copy its HEX, RGB or HSL value from the preview.
+
+Click the pin next to the search field and choose **Hide pinned**. The button changes to a crossed-out eye. Numbered shortcuts now start with the most recent unpinned clip. This setting (`hide_pinned = true`) persists across restarts and is also in **Settings → General**. Choose **Show all clips** to restore the original pin order, or use `pin:true` or `pin:false` for a single search.
 
 Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 

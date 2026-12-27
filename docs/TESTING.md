@@ -2,7 +2,7 @@
 
 Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. Use a separate profile on an unlocked desktop for interactive checks. Close other instances that might hold the same shortcut.
 
-For changes to public documentation, run the repository link and package checks from the project root. To check an extracted release, add `--tag v0.11.4 --package DIR` to the first command. Point each `--package` at the directory containing both READMEs.
+For changes to public documentation, run the repository link and package checks from the project root. To check an extracted release, add `--tag v0.11.5 --package DIR` to the first command. Point each `--package` at the directory containing both READMEs.
 
 ```sh
 python3 scripts/check_docs.py
@@ -86,15 +86,15 @@ Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `de
 
 ```sh
 python3 -m unittest discover -s scripts
-python3 scripts/package_linux.py --tag v0.11.4 --bin-dir target/release --out target/dist
+python3 scripts/package_linux.py --tag v0.11.5 --bin-dir target/release --out target/dist
 desktop-file-validate assets/dittors.desktop
 for file in target/release/dittors target/release/dittors-cli; do
     ldd "$file"
     readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 done
-dpkg-deb --info target/dist/dittors_0.11.4_amd64.deb
-dpkg-deb --contents target/dist/dittors_0.11.4_amd64.deb
-tar -tzvf target/dist/dittors-v0.11.4-x86_64-unknown-linux-gnu.tar.gz
+dpkg-deb --info target/dist/dittors_0.11.5_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.11.5_amd64.deb
+tar -tzvf target/dist/dittors-v0.11.5-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
@@ -109,7 +109,7 @@ rustup target add x86_64-apple-darwin
 cargo test --locked --workspace
 cargo build --locked --release --workspace
 cargo build --locked --release --workspace --target x86_64-apple-darwin
-python3 scripts/package_macos.py --tag v0.11.4 --dist target/mac-dist
+python3 scripts/package_macos.py --tag v0.11.5 --dist target/mac-dist
 python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
 ruby -c target/tap/Casks/dittors.rb
 brew style target/tap/Casks/dittors.rb
@@ -132,7 +132,7 @@ The test MSI uses the workspace version. Packaging checks that version against t
 For the interactive wizard, use PowerShell 7 on a Windows host with the Windows Sandbox CLI. Use the previous release as the upgrade source and the current build as the candidate and run the [isolated test](../scripts/Test-MsiSandbox.ps1) with a fresh report path.
 
 ```powershell
-pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.11.3-windows-x64.msi -Candidate .\target\dist\DittoRs-0.11.4-windows-x64.msi -Portable .\target\dist\dittors-v0.11.4-x86_64-pc-windows-msvc.zip -Report .\target\msi-report
+pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.11.4-windows-x64.msi -Candidate .\target\dist\DittoRs-0.11.5-windows-x64.msi -Portable .\target\dist\dittors-v0.11.5-x86_64-pc-windows-msvc.zip -Report .\target\msi-report
 ```
 
 Check the log for a live upgrade, a custom path containing spaces, repair while running, desktop and Start menu shortcuts, login startup and a clean uninstall. Compare the synthetic profile after each removal. The optional `-Portable` check extracts a clean ZIP, renames the portable marker and checks that the CLI sees all 12 clips after uninstall. Compare the wizard and silent installation timers with [the policy check in the MSI log](SIGNING.md#offline-windows-installation). Never use your everyday account for installer tests.
@@ -256,6 +256,7 @@ Save the first run's aggregate counts and timings. For a complete, unchanged inp
 | --- | --- |
 | First launch | In a disposable Windows account with no installed Ditto profile, put the synthetic database beside the portable executable. Start with an empty profile. Check the hidden startup, then open history and confirm the detected path. Import and verify the two batch counts, byte totals and unchanged source hash. |
 | Search and display | Try `合成 type:text group:Child pin:false`. Remove one chip at a time. Check the empty result and clear action with an unknown keyword. Repeat in both themes at 125% and 200% scaling. |
+| Pin visibility | Pin two clips, copy a third and hide pinned clips. Reopen Quick Paste and verify that the first numbered shortcut targets the new clip. Check `pin:true` and `pin:false` inside a group, clear the search, restart and verify that pins remain hidden. Show all clips and check the original pin order. |
 | Filters | Try `note:待复核 alias:bench` in synthetic history. Toggle **Show pinned only** with Ctrl+Shift+P and verify the other terms survive. Protect one clip with Ctrl+D and search `keep:true`. Check that Alt+Q still searches for an exact alias. |
 | Settings and focus | Press Ctrl+, and switch tabs with the arrow keys. Change the Windows theme while following system appearance. Try a busy shortcut and check that the draft and previous binding survive. Cancel each file picker and close the vault with Esc. Typing should return to the intended field. |
 | Panel changes | Hover over each toolbar icon until its tip appears. Click to open Settings, the queue and the vault in turn. Check that the old tip disappears, then press Esc. Right-click a result and check that its menu highlight spans the row and shortcuts line up on the right. |

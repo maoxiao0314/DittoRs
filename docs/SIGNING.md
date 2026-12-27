@@ -1,8 +1,8 @@
 # Verify a release
 
-Download the package and `SHA256SUMS.txt` from the same [v0.11.4 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.4). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
+Download the package and `SHA256SUMS.txt` from the same [v0.11.5 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.5). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
-Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.4^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
+Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.5^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
 ## Linux
 
@@ -11,10 +11,10 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.11.4_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.11.5_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.4
+            --source-ref refs/tags/v0.11.5
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
@@ -27,11 +27,11 @@ Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance
 ```sh
 (
     set -e
-    dmg=DittoRs-0.11.4-macos-arm64.dmg
+    dmg=DittoRs-0.11.5-macos-arm64.dmg
     for file in "$dmg" SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.4
+            --source-ref refs/tags/v0.11.5
     done
     shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
     hdiutil verify "$dmg"
@@ -45,10 +45,10 @@ After copying the app to Applications, run `codesign --verify --deep --strict --
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.11.4-windows-x64.msi'
+$package = 'DittoRs-0.11.5-windows-x64.msi'
 $ErrorActionPreference = 'Stop'
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.4
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.5
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
@@ -80,7 +80,7 @@ Keep the flag for a portable installation that already has a `data` folder. The 
 To capture a verbose log, start one installation from PowerShell.
 
 ```powershell
-msiexec.exe /i ".\DittoRs-0.11.4-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
+msiexec.exe /i ".\DittoRs-0.11.5-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
 ```
 
 Compare the timestamps on consecutive `SOFTWARE RESTRICTION POLICY` lines. A gap between `Verifying package` and the signature result is time spent in Windows policy checks. For a failure, look just above the first `Return value 3`. Redact names, file paths and identifiers before sharing a short excerpt. Keep Windows security policies enabled.

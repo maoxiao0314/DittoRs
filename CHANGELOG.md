@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.11.5 · Recent clips, live recompression and Windows updates
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/README_zh.md)
+
+- Hide pinned clips to put recent copies first without changing pin order. Quick Paste remembers this preference. Use `pin:true` or `pin:false` to override it for one search.
+- Turn on **Resume browsing history** to return to the last group, search and selection in this session. With the fixed pane closed, Windows, X11 and macOS can show a floating preview. Scrolling over OCR text stays inside that field.
+- Choose **Settings → Data → Recompress history** or run `dittors-cli recompress` while using history. Each batch verifies the original content and keeps only smaller encodings. New payloads stay uncompressed when that saves space.
+- On Windows, drag clips into other apps without replacing the clipboard. OCR handles small and transparent screenshots and can combine Chinese and English results. Fast left-edge resizing keeps the opposite edge in place.
+- On Linux, D-Bus messages with unknown header fields no longer interrupt the tray or desktop integration. The tray uses zbus 6.9 and the GPUI dependency includes the corresponding fix for zbus 5.
+- Install the Windows MSI once to move from an older release to v0.11.5. For subsequent releases, **Update and restart** checks the MSI size and SHA-256 before updating in place. Portable and package-managed copies keep their existing update paths.
+
+[Migration guide](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/docs/MIGRATION.md) · [Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.4 · Smaller Quick Paste window and faster Ditto imports
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.4/README_zh.md)
