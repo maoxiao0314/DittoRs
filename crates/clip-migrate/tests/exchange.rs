@@ -757,6 +757,104 @@ fn filtered_jsonl_export_detaches_clips_from_private_groups_and_descendants() ->
 }
 
 #[test]
+fn jsonl_import_filters_the_same_subtrees_as_export_across_batches_and_retries() -> Test {
+    use clip_core::policy::{PrivacyRules, PrivacySettings};
+    use clip_migrate::{export_jsonl_with_rules, import_with_rules};
+
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("tree.jsonl");
+    let rules = PrivacyRules::compile(PrivacySettings {
+        keywords: vec!["hidden branch".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut rows = vec![
+        json!({"id":4,"group":{"name":"leaf","parent_id":3}}),
+        json!({"id":3,"group":{"name":"child","parent_id":2}}),
+        json!({"id":5,"group":{"name":"sibling","parent_id":1}}),
+    ];
+    rows.extend((10..510).map(|id| json!({"id":id,"group":{"name":format!("public {id}")}})));
+    rows.extend([
+        json!({"id":2,"group":{"name":"hidden branch","parent_id":1}}),
+        json!({"id":1,"group":{"name":"root"}}),
+        json!({"id":6,"group":{"name":"another child","parent_id":2}}),
+    ]);
+    for id in [2, 3, 4, 6, 5] {
+        rows.push(json!({"text":format!("sample {id}"),"item":{"group_id":id}}));
+    }
+    let original = rows
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&input, &original)?;
+    let source = tmp.path().join("source");
+    import(ImportKind::Jsonl, &input, &source, None, |_| {})?;
+    let exported = export_jsonl_with_rules(&source, &tmp.path().join("filtered.jsonl"), &rules)?;
+    let dest = tmp.path().join("filtered");
+    let run = || import_with_rules(ImportKind::Jsonl, &input, &dest, None, &rules, |_| {});
+    let p = run()?;
+    assert_eq!(
+        (p.groups, p.skipped_groups, p.imported, p.skipped),
+        (502, 4, 5, 0)
+    );
+    assert_eq!(
+        (p.groups, p.skipped_groups),
+        (exported.groups, exported.skipped_groups)
+    );
+    let db = Store::open(&dest)?;
+    let groups = db.groups()?;
+    assert_eq!(groups.len(), 502);
+    let root = groups.iter().find(|g| g.name == "root").unwrap();
+    let sibling = groups.iter().find(|g| g.name == "sibling").unwrap();
+    assert_eq!(sibling.parent_id, Some(root.id));
+    for id in 1..=4 {
+        assert_eq!(db.load(id)?.group_id, None);
+    }
+    assert_eq!(db.load(5)?.group_id, Some(sibling.id));
+    let retry = run()?;
+    assert_eq!(
+        (retry.existing, retry.skipped_groups, retry.imported),
+        (5, 4, 0)
+    );
+    assert_eq!(fs::read_to_string(&input)?, original);
+    Ok(())
+}
+
+#[test]
+fn jsonl_resume_detaches_new_clips_even_if_old_group_mappings_exist() -> Test {
+    use clip_core::policy::{PrivacyRules, PrivacySettings};
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("partial.jsonl");
+    fs::write(
+        &input,
+        r#"{"id":1,"group":{"name":"hidden branch"}}
+{"id":2,"group":{"name":"child","parent_id":1}}
+{"text":"before","item":{"group_id":2}}
+{"text":"direct","item":{"group_id":1}}
+{"text":"nested","item":{"group_id":2}}"#,
+    )?;
+    let out = tmp.path().join("out");
+    import(ImportKind::Jsonl, &input, &out, Some(1), |_| {})?;
+    let mut db = Store::open(&out)?;
+    let original = db.load(1)?.group_id;
+    assert!(original.is_some());
+    db.set_privacy_rules(
+        PrivacyRules::compile(PrivacySettings {
+            keywords: vec!["hidden branch".into()],
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let p = import_into(ImportKind::Jsonl, &input, &mut db, None, |_, _| true)?;
+    assert_eq!((p.existing, p.imported, p.skipped_groups), (1, 2, 2));
+    assert_eq!(db.load(1)?.group_id, original);
+    assert_eq!(db.load(2)?.group_id, None);
+    assert_eq!(db.load(3)?.group_id, None);
+    Ok(())
+}
+
+#[test]
 fn jsonl_group_only_manifest_preserves_forward_links_and_retry_identity() -> Test {
     let tmp = tempfile::tempdir()?;
     let input = tmp.path().join("groups.jsonl");
@@ -764,11 +862,12 @@ fn jsonl_group_only_manifest_preserves_forward_links_and_retry_identity() -> Tes
         &input,
         r#"{"id":1,"group":{"name":"child","parent_id":2}}
 {"id":2,"group":{"name":"parent"}}
+{"id":4,"group":{"name":"hidden child","parent_id":3}}
 {"id":3,"group":{"name":"password=Synthetic-Blocked921"}}"#,
     )?;
     let out = tmp.path().join("out");
     let p = import(ImportKind::Jsonl, &input, &out, Some(1), |_| {})?;
-    assert_eq!((p.groups, p.skipped_groups, p.scanned), (2, 1, 0));
+    assert_eq!((p.groups, p.skipped_groups, p.scanned), (2, 2, 0));
     import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
     let groups = Store::open(out)?.groups()?;
     assert_eq!(groups.len(), 2);

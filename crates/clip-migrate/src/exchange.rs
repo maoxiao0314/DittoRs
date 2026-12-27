@@ -1,7 +1,7 @@
 //! JSONL v1. One group or clip per line. A format references a raw BLAKE3-named file
 //! in the adjacent .assets directory. The manifest is published last.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -178,7 +178,6 @@ impl Line {
         self,
         line: i64,
         assets_root: Option<&Path>,
-        rules: &PrivacyRules,
         times: Times,
     ) -> std::result::Result<Record, Skip> {
         if self.formats.len() > MAX_FORMATS {
@@ -187,7 +186,6 @@ impl Line {
         if let Some(group) = self.group {
             let id = self.id.unwrap_or(line);
             return (id > 0
-                && !private_group(&group, rules)
                 && self.item.is_none()
                 && self.text.is_none()
                 && self.formats.is_empty())
@@ -327,6 +325,45 @@ struct Times {
     used: Option<i64>,
 }
 
+// A child may precede its parent in the manifest. Keep only IDs in memory,
+// propagating exclusions in either order without recursing down deep trees.
+#[derive(Default)]
+struct GroupFilter {
+    children: HashMap<i64, Vec<i64>>,
+    hidden: HashSet<i64>,
+}
+
+impl GroupFilter {
+    fn accept(
+        &mut self,
+        id: i64,
+        group: &GroupNode,
+        rules: &PrivacyRules,
+        emit: &mut dyn FnMut(Record) -> Result<bool>,
+    ) -> Result<bool> {
+        if !private_group(group, rules)
+            && !group
+                .parent_id
+                .is_some_and(|parent| self.hidden.contains(&parent))
+        {
+            if let Some(parent) = group.parent_id {
+                self.children.entry(parent).or_default().push(id);
+            }
+            return Ok(true);
+        }
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            if self.hidden.insert(id) {
+                emit(Record::Skipped(Skip::Group))?;
+                if let Some(children) = self.children.remove(&id) {
+                    pending.extend(children);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 pub(super) fn read(
     path: &Path,
     rules: &PrivacyRules,
@@ -339,8 +376,8 @@ pub(super) fn read(
     let mut index = 0;
     let mut clips = false;
     let mut group_only = true;
-    // Stage only validated group metadata. Reuse the JSONL codec so even large
-    // trees need neither an in-memory collection nor a long writer transaction.
+    let mut filter = GroupFilter::default();
+    // Spool metadata until the first usable clip and all parent decisions are known.
     let mut groups = None;
 
     while let Some(fits) = crate::intake::read_bounded_line(&mut reader, &mut buf, MAX_LINE)? {
@@ -365,14 +402,24 @@ pub(super) fn read(
             };
             if let Ok(line) = serde_json::from_value::<Line>(serde_json::Value::Object(fields)) {
                 record = line
-                    .record(index, assets_root.as_deref(), rules, times)
+                    .record(index, assets_root.as_deref(), times)
                     .unwrap_or_else(Record::Skipped);
             }
         }
-        clips |= matches!(record, Record::Clip(..));
+        if let Record::Clip(_, item) = &mut record {
+            if !clips {
+                clips = true;
+                filter.children = HashMap::new();
+            }
+            // A previous partial import may still have mappings for now-hidden groups.
+            item.group_id = item.group_id.filter(|id| !filter.hidden.contains(id));
+        }
         group_only &= matches!(record, Record::Group(..) | Record::Skipped(Skip::Group));
         let record = match record {
             Record::Group(id, group, created) => {
+                if !filter.accept(id, &group, rules, emit)? {
+                    continue;
+                }
                 let line = Line {
                     id: Some(id),
                     group: Some(group),
@@ -391,7 +438,7 @@ pub(super) fn read(
             }
             Record::Clip(id, item) if groups.is_some() && !stage.mapped(id)? => {
                 if let Some(item) = ordinary(item, rules) {
-                    publish_groups(groups.take(), emit)?;
+                    publish_groups(groups.take(), &filter.hidden, emit)?;
                     Record::Clip(id, item)
                 } else {
                     Record::Skipped(Skip::Private)
@@ -405,13 +452,14 @@ pub(super) fn read(
     }
     if group_only {
         // Group-only archives are valid.
-        publish_groups(groups, emit)?;
+        publish_groups(groups, &filter.hidden, emit)?;
     }
     Ok(())
 }
 
 fn publish_groups(
     groups: Option<BufWriter<File>>,
+    hidden: &HashSet<i64>,
     emit: &mut dyn FnMut(Record) -> Result<bool>,
 ) -> Result<()> {
     let Some(groups) = groups else { return Ok(()) };
@@ -434,7 +482,9 @@ fn publish_groups(
         else {
             return Err(ImportError::InvalidPayload);
         };
-        emit(Record::Group(id, group, created))?;
+        if !hidden.contains(&id) {
+            emit(Record::Group(id, group, created))?;
+        }
     }
     Ok(())
 }
