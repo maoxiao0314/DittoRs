@@ -133,6 +133,22 @@ impl ImportPreparation {
             .spill(self.dir.path())
     }
 
+    /// Temporary, profile-local spool. Removed with the import workspace.
+    pub fn group_file(&self) -> Result<File> {
+        Ok(File::create_new(self.dir.path().join("groups.jsonl"))?)
+    }
+
+    /// Mapped rows, including repairs, cannot be the first new clip of a retry.
+    pub fn mapped(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM import_map WHERE source=(SELECT id FROM import_sources WHERE name=?)
+              AND original_id=?",
+            )?
+            .exists(params![self.source, id])?)
+    }
+
     /// Check a page of identities before touching source formats. Missing or
     /// truncated files put a mapped record back on the preparation path.
     pub fn existing(&self, ids: &[i64]) -> Result<(HashSet<i64>, HashSet<i64>)> {

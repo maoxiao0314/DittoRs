@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     fs::File,
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ImportError, Progress, Result,
-    intake::{Record, ordinary},
+    intake::{Record, Skip, ordinary, valid_format_name},
 };
 
 const MAX_FORMATS: usize = 1024;
@@ -89,6 +89,7 @@ pub fn export_jsonl_with_rules(dir: &Path, path: &Path, rules: &PrivacyRules) ->
         .prefix(".dittors-assets-")
         .tempdir_in(parent)?;
     let mut p = Progress::default();
+    let mut written_groups = HashSet::new();
     let mut written_assets: HashSet<blake3::Hash> = HashSet::new();
     let mut json_buf = Vec::with_capacity(4096);
     visit_history(dir, MAX_ASSETS, |row| {
@@ -98,10 +99,15 @@ pub fn export_jsonl_with_rules(dir: &Path, path: &Path, rules: &PrivacyRules) ->
         };
         match row {
             HistoryEntry::Group(id, group, created) => {
-                if private_group(&group, rules) {
+                if private_group(&group, rules)
+                    || group
+                        .parent_id
+                        .is_some_and(|parent| !written_groups.contains(&parent))
+                {
                     p.skipped_groups += 1;
                     return Ok(());
                 }
+                written_groups.insert(id);
                 line.id = Some(id);
                 line.group = Some(group);
                 line.created_at_ms = Some(created);
@@ -113,6 +119,7 @@ pub fn export_jsonl_with_rules(dir: &Path, path: &Path, rules: &PrivacyRules) ->
                     p.skipped += 1;
                     return Ok(());
                 };
+                item.group_id = item.group_id.filter(|id| written_groups.contains(id));
                 line.id = Some(id);
                 line.text = transform::plain_text(&item)
                     .ok()
@@ -173,9 +180,9 @@ impl Line {
         assets_root: Option<&Path>,
         rules: &PrivacyRules,
         times: Times,
-    ) -> Option<Record> {
+    ) -> std::result::Result<Record, Skip> {
         if self.formats.len() > MAX_FORMATS {
-            return None;
+            return Err(Skip::Invalid);
         }
         if let Some(group) = self.group {
             let id = self.id.unwrap_or(line);
@@ -184,7 +191,8 @@ impl Line {
                 && self.item.is_none()
                 && self.text.is_none()
                 && self.formats.is_empty())
-            .then(|| Record::Group(id, group, self.created_at_ms.unwrap_or_default()));
+            .then(|| Record::Group(id, group, self.created_at_ms.unwrap_or_default()))
+            .ok_or(Skip::Group);
         }
         let explicit_item = self.item.is_some();
         let mut item = self.item.unwrap_or_else(|| {
@@ -194,21 +202,17 @@ impl Line {
             })
         });
         if item.group_id.is_some_and(|g| g <= 0) {
-            return None;
+            return Err(Skip::Invalid);
         }
         if self.formats.is_empty() {
-            let text = self.text?;
+            let text = self.text.ok_or(Skip::Invalid)?;
             if text.is_empty() || text.contains('\0') {
-                return None;
+                return Err(Skip::Invalid);
             }
-            let clip = ClipItem::text(&text);
             item.primary_kind = FormatKind::Text;
-            item.formats = clip.formats;
-            item.preview_text = clip.preview_text;
-            item.created_at_ms = times.created.unwrap_or(clip.created_at_ms);
-            item.last_used_at_ms = times.used.unwrap_or(item.created_at_ms);
+            item.formats.push(ClipFormat::unicode(&text));
+            item.preview_text = truncate_preview(&text).to_owned();
         } else {
-            let root = assets_root?;
             let mut remaining = MAX_ASSETS;
             for f in self.formats {
                 let expected_id = formats::standard_id(&f.name);
@@ -216,23 +220,28 @@ impl Line {
                     && expected_id
                         .map_or(!(0xc000..=0xffff).contains(&id), |expected| id != expected)
                 {
-                    return None;
+                    return Err(Skip::Invalid);
                 }
-                let hash = blake3::Hash::from_hex(&f.asset).ok()?;
-                let path = root.join(hash.to_hex().as_str());
-                let meta = path.symlink_metadata().ok()?;
+                if !valid_format_name(&f.name) {
+                    return Err(Skip::Invalid);
+                }
+                let hash = blake3::Hash::from_hex(&f.asset).map_err(|_| Skip::CorruptAsset)?;
+                let path = assets_root
+                    .ok_or(Skip::MissingAsset)?
+                    .join(hash.to_hex().as_str());
+                let meta = path.symlink_metadata().map_err(asset_error)?;
                 if !meta.is_file() || meta.len() > remaining {
-                    return None;
+                    return Err(Skip::CorruptAsset);
                 }
                 let mut data = Vec::with_capacity(meta.len() as usize);
                 File::open(&path)
-                    .ok()?
-                    .take(remaining + 1)
-                    .read_to_end(&mut data)
-                    .ok()?;
-                remaining = remaining.checked_sub(data.len() as u64)?;
+                    .and_then(|file| file.take(remaining + 1).read_to_end(&mut data))
+                    .map_err(asset_error)?;
+                remaining = remaining
+                    .checked_sub(data.len() as u64)
+                    .ok_or(Skip::CorruptAsset)?;
                 if blake3::hash(&data) != hash {
-                    return None;
+                    return Err(Skip::CorruptAsset);
                 }
                 let described_id = if explicit_item {
                     None
@@ -251,14 +260,21 @@ impl Line {
             {
                 item.preview_text = truncate_preview(&text).to_owned();
             }
-            if !explicit_item {
-                let now = jiff::Timestamp::now().as_millisecond();
-                item.created_at_ms = now;
-                item.last_used_at_ms = now;
-            }
         }
+        item.created_at_ms = times
+            .created
+            .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond());
+        item.last_used_at_ms = times.used.unwrap_or(item.created_at_ms);
         // Groups are referenced by ID. Clip IDs are informational and may be absent.
-        Some(Record::Clip(line, item))
+        Ok(Record::Clip(line, item))
+    }
+}
+
+fn asset_error(error: io::Error) -> Skip {
+    if error.kind() == io::ErrorKind::NotFound {
+        Skip::MissingAsset
+    } else {
+        Skip::CorruptAsset
     }
 }
 
@@ -314,17 +330,22 @@ struct Times {
 pub(super) fn read(
     path: &Path,
     rules: &PrivacyRules,
+    stage: &clip_store::import::ImportPreparation,
     emit: &mut dyn FnMut(Record) -> Result<bool>,
-) -> Result<bool> {
+) -> Result<()> {
     let assets_root = validated_assets_root(&assets(&std::path::absolute(path)?));
     let mut reader = BufReader::new(File::open(path)?);
     let mut buf = Vec::new();
     let mut index = 0;
     let mut clips = false;
-    let mut references_assets = false;
+    let mut group_only = true;
+    // Stage only validated group metadata. Reuse the JSONL codec so even large
+    // trees need neither an in-memory collection nor a long writer transaction.
+    let mut groups = None;
+
     while let Some(fits) = crate::intake::read_bounded_line(&mut reader, &mut buf, MAX_LINE)? {
         index += 1;
-        let mut record = Record::Skipped;
+        let mut record = Record::Skipped(Skip::Invalid);
         let bounded = fits && crate::intake::bounded_json(&buf);
         if bounded {
             check_version(&buf, index)?;
@@ -343,19 +364,77 @@ pub(super) fn read(
                 used: time("last_used_at_ms"),
             };
             if let Ok(line) = serde_json::from_value::<Line>(serde_json::Value::Object(fields)) {
-                references_assets |= !line.formats.is_empty();
                 record = line
                     .record(index, assets_root.as_deref(), rules, times)
-                    .unwrap_or(Record::Skipped);
+                    .unwrap_or_else(Record::Skipped);
             }
         }
         clips |= matches!(record, Record::Clip(..));
+        group_only &= matches!(record, Record::Group(..) | Record::Skipped(Skip::Group));
+        let record = match record {
+            Record::Group(id, group, created) => {
+                let line = Line {
+                    id: Some(id),
+                    group: Some(group),
+                    created_at_ms: Some(created),
+                    ..Default::default()
+                };
+                buf.clear();
+                serde_json::to_writer(&mut buf, &line).map_err(io::Error::other)?;
+                buf.push(b'\n');
+                let spool = match &mut groups {
+                    Some(file) => file,
+                    None => groups.insert(BufWriter::new(stage.group_file()?)),
+                };
+                spool.write_all(&buf)?;
+                continue;
+            }
+            Record::Clip(id, item) if groups.is_some() && !stage.mapped(id)? => {
+                if let Some(item) = ordinary(item, rules) {
+                    publish_groups(groups.take(), emit)?;
+                    Record::Clip(id, item)
+                } else {
+                    Record::Skipped(Skip::Private)
+                }
+            }
+            other => other,
+        };
         if !emit(record)? {
             break;
         }
     }
-    Ok(references_assets
-        && !assets_root.is_some_and(|root| {
-            std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_some())
-        }))
+    if group_only {
+        // Group-only archives are valid.
+        publish_groups(groups, emit)?;
+    }
+    Ok(())
+}
+
+fn publish_groups(
+    groups: Option<BufWriter<File>>,
+    emit: &mut dyn FnMut(Record) -> Result<bool>,
+) -> Result<()> {
+    let Some(groups) = groups else { return Ok(()) };
+    let mut file = groups.into_inner().map_err(|e| e.into_error())?;
+    file.rewind()?;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    // Re-encoding a full source line may add default fields and a generated ID.
+    while let Some(fits) = crate::intake::read_bounded_line(&mut reader, &mut buf, 2 * MAX_LINE)? {
+        if !fits {
+            return Err(ImportError::InvalidPayload);
+        }
+        let value = serde_json::from_slice(&buf).map_err(io::Error::other)?;
+        let Line {
+            id: Some(id),
+            group: Some(group),
+            created_at_ms: Some(created),
+            ..
+        } = serde_json::from_value(value).map_err(io::Error::other)?
+        else {
+            return Err(ImportError::InvalidPayload);
+        };
+        emit(Record::Group(id, group, created))?;
+    }
+    Ok(())
 }

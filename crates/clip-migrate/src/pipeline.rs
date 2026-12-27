@@ -101,6 +101,10 @@ enum Record {
 pub(super) struct Page {
     pub existing: u64,
     pub skipped: u64,
+    pub skipped_groups: u64,
+    pub missing_assets: u64,
+    pub corrupt_assets: u64,
+    pub privacy_skipped: u64,
     pub bytes: usize,
     pub records: Vec<Pending>,
     pub groups: bool,
@@ -109,7 +113,10 @@ pub(super) struct Page {
 
 impl Page {
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.existing == 0 && self.skipped == 0
+        self.records.is_empty()
+            && self.existing == 0
+            && self.skipped == 0
+            && self.skipped_groups == 0
     }
 
     pub fn take(&mut self) -> Self {
@@ -188,6 +195,10 @@ impl Page {
             report.scanned += self.existing + self.skipped;
             report.existing += self.existing;
             report.skipped += self.skipped;
+            report.skipped_groups += self.skipped_groups;
+            report.missing_assets += self.missing_assets;
+            report.corrupt_assets += self.corrupt_assets;
+            report.privacy_skipped += self.privacy_skipped;
             report.batches += 1;
         }
         // A healthy retry does not need to compete with an active writer.
@@ -213,6 +224,7 @@ impl Page {
                 Record::Skipped => {
                     report.scanned += 1;
                     report.skipped += 1;
+                    report.privacy_skipped += 1;
                 }
             }
         }
@@ -393,10 +405,11 @@ pub(super) fn stream(
                 }
                 let (key, rules) = match &input {
                     Opened::Ditto(source) => (source.key.as_str(), PrivacyRules::default()),
-                    Opened::Other(other) => (other.key(), other.rules.clone()),
+                    Opened::Other(other) => (other.key.as_str(), other.rules.clone()),
                 };
                 let stage = ImportPreparation::open(&dir, key)?;
                 let mut ditto;
+                let mut reader;
                 let source: &mut dyn HistorySource<Batch = Option<Page>> = match &mut input {
                     Opened::Ditto(source) => {
                         ditto = Ditto {
@@ -406,10 +419,15 @@ pub(super) fn stream(
                         };
                         &mut ditto
                     }
-                    Opened::Other(other) => other,
+                    Opened::Other(input) => {
+                        reader = intake::Reader {
+                            input,
+                            stage: &stage,
+                        };
+                        &mut reader
+                    }
                 };
-                scan(source, &stage, &rules, limit, cancelled, tx, ack)?;
-                Ok::<_, ImportError>(matches!(input, Opened::Other(other) if other.missing_assets))
+                scan(source, &stage, &rules, limit, cancelled, tx, ack)
             })?;
         // Arm a drop guard so even a panic inside `checkpoint` interrupts `import-scan`
         // before `thread::scope` joins it.
@@ -440,11 +458,15 @@ pub(super) fn stream(
         drop(resume);
         let prepared = task.join().map_err(|_| failure())?;
         result?;
-        let missing_assets = prepared?;
+        prepared?;
         store.release_memory()?;
         // Only the writer knows how many rows survived privacy filtering and deduplication.
-        if missing_assets && report.imported == 0 && report.existing == 0 {
-            return Err(ImportError::MissingAssets);
+        if report.imported == 0 && (report.missing_assets > 0 || report.corrupt_assets > 0) {
+            return Err(ImportError::InvalidAssets {
+                missing: report.missing_assets,
+                corrupt: report.corrupt_assets,
+                private: report.privacy_skipped,
+            });
         }
         Ok(report)
     })

@@ -39,6 +39,9 @@ pub struct Progress {
     pub imported: u64,
     pub existing: u64,
     pub skipped: u64,
+    pub missing_assets: u64,
+    pub corrupt_assets: u64,
+    pub privacy_skipped: u64,
     pub groups: u64,
     pub skipped_groups: u64,
     pub formats: u64,
@@ -69,8 +72,15 @@ pub enum ImportError {
     InvalidPayload,
     #[error("{} {}", i18n::jsonl_version(), .0)]
     JsonlVersion(i64),
-    #[error("{}", i18n::missing_assets())]
-    MissingAssets,
+    #[error(
+        "{} missing_assets={missing} corrupt_assets={corrupt} privacy_skipped={private}",
+        i18n::invalid_assets()
+    )]
+    InvalidAssets {
+        missing: u64,
+        corrupt: u64,
+        private: u64,
+    },
     #[error("{}: {}", i18n::file(), .0)]
     File(#[from] io::Error),
     #[error("{}: {}", i18n::sqlite(), .0)]

@@ -390,8 +390,15 @@ pub fn visit_history(
         cjk_cache: Default::default(),
     };
     crate::backup::check_payloads(&store.db)?;
+    // Export parents before children, even after a group moves under a newer parent.
     let mut groups = store.db.prepare(
-        "SELECT id, parent_id, name, sort_order, color, hotkey, created_at_ms FROM groups ORDER BY id",
+        "WITH RECURSIVE tree(id, depth) AS (
+            SELECT id, 0 FROM groups WHERE parent_id IS NULL
+            UNION ALL
+            SELECT g.id, t.depth + 1 FROM groups g JOIN tree t ON g.parent_id=t.id
+         )
+         SELECT g.id, g.parent_id, g.name, g.sort_order, g.color, g.hotkey, g.created_at_ms
+         FROM tree t JOIN groups g ON g.id=t.id ORDER BY t.depth, g.id",
     )?;
     let mut rows = groups.query([])?;
     while let Some(r) = rows.next()? {

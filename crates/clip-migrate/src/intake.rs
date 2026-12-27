@@ -171,7 +171,15 @@ impl Opened {
 pub(super) enum Record {
     Group(i64, GroupNode, i64),
     Clip(i64, Box<ClipItem>),
-    Skipped,
+    Skipped(Skip),
+}
+
+pub(super) enum Skip {
+    Invalid,
+    MissingAsset,
+    CorruptAsset,
+    Private,
+    Group,
 }
 
 enum SourceData {
@@ -184,9 +192,8 @@ pub(super) struct Input {
     path: std::path::PathBuf,
     kind: ImportKind,
     data: SourceData,
-    key: String,
+    pub(super) key: String,
     pub(super) rules: PrivacyRules,
-    pub(super) missing_assets: bool,
 }
 
 impl Input {
@@ -224,16 +231,20 @@ impl Input {
             data,
             key: format!("{kind:?}:{key}"),
             rules: rules.clone(),
-            missing_assets: false,
         })
     }
 }
 
-impl HistorySource for Input {
+pub(super) struct Reader<'a> {
+    pub input: &'a Input,
+    pub stage: &'a clip_store::import::ImportPreparation,
+}
+
+impl HistorySource for Reader<'_> {
     type Batch = Option<Page>;
 
     fn key(&self) -> &str {
-        &self.key
+        &self.input.key
     }
 
     fn scan(
@@ -260,8 +271,18 @@ impl HistorySource for Input {
                         repair: false,
                     })
                 }
-                Record::Skipped => {
+                Record::Skipped(Skip::Group) => {
+                    page.skipped_groups += 1;
+                    return Ok(true);
+                }
+                Record::Skipped(reason) => {
                     scanned += 1;
+                    match reason {
+                        Skip::MissingAsset => page.missing_assets += 1,
+                        Skip::CorruptAsset => page.corrupt_assets += 1,
+                        Skip::Private => page.privacy_skipped += 1,
+                        _ => {}
+                    }
                     None
                 }
             };
@@ -293,13 +314,14 @@ impl HistorySource for Input {
         let mut id = 0;
         let mut push = |item: Option<ClipItem>| {
             id += 1;
-            emit(item.map_or(Record::Skipped, |v| Record::Clip(id, Box::new(v))))
+            emit(item.map_or(Record::Skipped(Skip::Invalid), |v| {
+                Record::Clip(id, Box::new(v))
+            }))
         };
-        match &self.data {
-            SourceData::Jsonl => {
-                self.missing_assets = exchange::read(&self.path, &self.rules, &mut emit)?
-            }
-            SourceData::Sqlite(db) => foreign::read(db, &self.path, self.kind, &mut push)?,
+        let input = self.input;
+        match &input.data {
+            SourceData::Jsonl => exchange::read(&input.path, &input.rules, self.stage, &mut emit)?,
+            SourceData::Sqlite(db) => foreign::read(db, &input.path, input.kind, &mut push)?,
             SourceData::CopyQ(files, latest_ms) => copyq::read(files, *latest_ms, &mut push)?,
         }
         page.link |= groups_pending;

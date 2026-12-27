@@ -553,3 +553,227 @@ fn app_import_filters_custom_rules_and_indexes_explicitly_allowed_text() -> Test
     assert_eq!(hits[0].preview_text, allowed);
     Ok(())
 }
+
+#[test]
+fn damaged_jsonl_assets_cannot_publish_groups_even_across_pages() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("damaged.jsonl");
+    let assets = tmp.path().join("damaged.jsonl.assets");
+    fs::create_dir(&assets)?;
+    let data = ClipFormat::unicode("synthetic sample").data;
+    let digest = blake3::hash(&data).to_hex().to_string();
+    let mut rows = (1..=501)
+        .map(|id| json!({"id": id, "group":{"name":format!("group {id}")}}).to_string())
+        .collect::<Vec<_>>();
+    rows.push(json!({"text":"password=Synthetic-Blocked921"}).to_string());
+    rows.push(
+        json!({"formats":[{"name":"CF_UNICODETEXT","asset":digest}],"item":{"group_id":501}})
+            .to_string(),
+    );
+    fs::write(&input, rows.join("\n"))?;
+    let out = tmp.path().join("out");
+    let mut store = Store::open(&out)?;
+    let original = store.add_group(&GroupNode {
+        name: "original".into(),
+        ..Default::default()
+    })?;
+    let mut flipped = data.clone();
+    flipped[0] ^= 1;
+    for contents in [None, Some(&[][..]), Some(&flipped[..])] {
+        if let Some(bytes) = contents {
+            fs::write(assets.join(&digest), bytes)?;
+        }
+        let result = import_into(ImportKind::Jsonl, &input, &mut store, None, |_, db| {
+            assert_eq!(db.groups().unwrap().len(), 1);
+            true
+        });
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains(if contents.is_none() {
+                "missing_assets=1"
+            } else {
+                "corrupt_assets=1"
+            }),
+            "{err}"
+        );
+        assert!(err.contains("privacy_skipped=1"), "{err}");
+        let groups = store.groups()?;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, original);
+    }
+    fs::write(assets.join(&digest), data)?;
+    let renamed = tmp.path().join("repaired.jsonl");
+    fs::rename(input, &renamed)?;
+    fs::rename(assets, tmp.path().join("repaired.jsonl.assets"))?;
+    let p = import(ImportKind::Jsonl, &renamed, &out, None, |_| {})?;
+    assert_eq!((p.imported, p.groups, p.skipped), (1, 501, 1));
+    let groups = store.groups()?;
+    assert_eq!(groups.len(), 502);
+    assert_eq!(
+        store.load(1)?.group_id,
+        groups.iter().find(|g| g.name == "group 501").map(|g| g.id)
+    );
+    Ok(())
+}
+
+#[test]
+fn retry_after_rule_change_does_not_publish_groups_for_existing_clips() -> Test {
+    use clip_core::policy::{PrivacyRules, PrivacySettings};
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("history.jsonl");
+    let out = tmp.path().join("profile");
+    let manifest = format!(
+        r#"{{"id":1,"group":{{"name":"Hidden"}}}}
+{{"text":"already imported"}}
+{{"formats":[{{"name":"PNG","asset":"{}"}}]}}"#,
+        "0".repeat(64)
+    );
+    fs::write(&input, manifest)?;
+    let blocked = PrivacyRules::compile(PrivacySettings {
+        keywords: vec!["Hidden".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let p = clip_migrate::import_with_rules(
+        ImportKind::Jsonl,
+        &input,
+        &out,
+        Some(1),
+        &blocked,
+        |_| {},
+    )?;
+    assert_eq!((p.imported, p.groups, p.skipped_groups), (1, 0, 1));
+    assert!(matches!(
+        import(ImportKind::Jsonl, &input, &out, None, |_| {}),
+        Err(ImportError::InvalidAssets { missing: 1, .. })
+    ));
+    assert!(Store::open(&out)?.groups()?.is_empty());
+
+    fs::write(
+        &input,
+        "{\"id\":1,\"group\":{\"name\":\"Public\"}}\n{\"text\":\"登录密码＝Synthetic-432\"}",
+    )?;
+    let p = import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
+    assert_eq!((p.imported, p.groups, p.privacy_skipped), (0, 0, 1));
+    assert!(Store::open(out)?.groups()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn jsonl_missing_time_defaults_are_identical_for_text_and_asset_records() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("times.jsonl");
+    let assets = tmp.path().join("times.jsonl.assets");
+    fs::create_dir(&assets)?;
+    let data = ClipFormat::unicode("synthetic").data;
+    let hash = blake3::hash(&data).to_hex().to_string();
+    fs::write(assets.join(&hash), data)?;
+    let mut rows = Vec::new();
+    let cases = [
+        (None, None),
+        (None, Some(0)),
+        (None, Some(5678)),
+        (Some(1234), None),
+        (Some(0), None),
+        (Some(0), Some(5678)),
+        (Some(1234), Some(0)),
+    ];
+    for (created, used) in cases {
+        let mut item = json!({"note":"timestamps"});
+        if let Some(c) = created {
+            item["created_at_ms"] = json!(c);
+        }
+        if let Some(u) = used {
+            item["last_used_at_ms"] = json!(u);
+        }
+        rows.push(json!({"text":"synthetic","item":item}).to_string());
+        rows.push(
+            json!({"formats":[{"name":"CF_UNICODETEXT","asset":hash}],"item":item}).to_string(),
+        );
+    }
+    fs::write(&input, rows.join("\n"))?;
+    let out = tmp.path().join("profile");
+    let start = jiff::Timestamp::now().as_millisecond();
+    let p = import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
+    let end = jiff::Timestamp::now().as_millisecond();
+    let store = Store::open(&out)?;
+    assert_eq!(p.imported as usize, rows.len());
+    for (i, (created, used)) in cases.into_iter().enumerate() {
+        for id in [1, 2] {
+            let item = store.load(2 * i as i64 + id)?;
+            if let Some(t) = created {
+                assert_eq!(item.created_at_ms, t);
+            } else {
+                assert!((start..=end).contains(&item.created_at_ms));
+            }
+            assert_eq!(item.last_used_at_ms, used.unwrap_or(item.created_at_ms));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn filtered_jsonl_export_detaches_clips_from_private_groups_and_descendants() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("source");
+    let mut store = Store::open(&input)?;
+    let add = |name: &str, parent_id| {
+        store.add_group(&GroupNode {
+            name: name.into(),
+            parent_id,
+            ..Default::default()
+        })
+    };
+    let child = add("child", None)?;
+    let leaf = add("leaf", Some(child))?;
+    let private = add("password=Synthetic-Blocked921", None)?;
+    let public = add("public", None)?;
+    store.move_group(child, Some(private))?;
+    for group_id in [private, child, leaf, public] {
+        let mut item = ClipItem::text("ordinary text");
+        item.group_id = Some(group_id);
+        store.insert_batch(&[item])?;
+    }
+    let output = tmp.path().join("history.jsonl");
+    let p = export_jsonl(&input, &output)?;
+    assert_eq!(
+        (p.groups, p.skipped_groups, p.imported, p.skipped),
+        (1, 3, 4, 0)
+    );
+    let manifest = fs::read_to_string(&output)?;
+    assert!(!manifest.contains("Synthetic-Blocked921"));
+    let lines = manifest
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["id"], public);
+    for row in &lines[1..4] {
+        assert!(row["item"]["group_id"].is_null());
+    }
+    assert_eq!(lines[4]["item"]["group_id"], public);
+    assert_eq!(store.load(1)?.group_id, Some(private));
+    Ok(())
+}
+
+#[test]
+fn jsonl_group_only_manifest_preserves_forward_links_and_retry_identity() -> Test {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("groups.jsonl");
+    fs::write(
+        &input,
+        r#"{"id":1,"group":{"name":"child","parent_id":2}}
+{"id":2,"group":{"name":"parent"}}
+{"id":3,"group":{"name":"password=Synthetic-Blocked921"}}"#,
+    )?;
+    let out = tmp.path().join("out");
+    let p = import(ImportKind::Jsonl, &input, &out, Some(1), |_| {})?;
+    assert_eq!((p.groups, p.skipped_groups, p.scanned), (2, 1, 0));
+    import(ImportKind::Jsonl, &input, &out, None, |_| {})?;
+    let groups = Store::open(out)?.groups()?;
+    assert_eq!(groups.len(), 2);
+    let child = groups.iter().find(|g| g.name == "child").unwrap();
+    let parent = groups.iter().find(|g| g.name == "parent").unwrap();
+    assert_eq!(child.parent_id, Some(parent.id));
+    Ok(())
+}

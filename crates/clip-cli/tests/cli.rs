@@ -620,3 +620,52 @@ allow_keywords = ["allowed"]
         .success()
     );
 }
+
+#[test]
+fn jsonl_corrupt_assets_fail_with_reason_counts_and_no_empty_groups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input.jsonl");
+    let assets = tmp.path().join("input.jsonl.assets");
+    let dir = tmp.path().join("out");
+    std::fs::create_dir(&assets).unwrap();
+    let hash = "1".repeat(64);
+    std::fs::write(assets.join(&hash), []).unwrap();
+    std::fs::write(
+        &input,
+        format!(
+            r#"{{"id":1,"group":{{"name":"ordinary"}}}}
+{{"formats":[{{"name":"PNG","asset":"{hash}"}}]}}
+{{"formats":[{{"name":"PNG","asset":"{}"}}]}}
+{{"text":"password=Synthetic-Blocked921"}}"#,
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    let result = run(&dir, &["import-jsonl", input.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("complete"));
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    for token in ["missing_assets=1", "corrupt_assets=1", "privacy_skipped=1"] {
+        assert!(stderr.contains(token), "{stderr}");
+    }
+    assert!(!stderr.contains("Synthetic-Blocked921"));
+    let store = clip_store::Store::open(&dir).unwrap();
+    assert!(store.groups().unwrap().is_empty());
+    let mixed = std::fs::read_to_string(&input).unwrap() + "\n{\"text\":\"ordinary\"}";
+    std::fs::write(&input, mixed).unwrap();
+    let result = success(&dir, &["import-jsonl", input.to_str().unwrap()]);
+    for token in [
+        "imported=1",
+        "skipped=3",
+        "missing_assets=1",
+        "corrupt_assets=1",
+        "privacy_skipped=1",
+    ] {
+        assert!(result.contains(token), "{result}");
+    }
+    let config = dir.join("config.toml");
+    std::fs::write(config, "[privacy]\nkeywords = ['ordinary']\n").unwrap();
+    let out = tmp.path().join("out.jsonl");
+    let result = success(&dir, &["export-jsonl", out.to_str().unwrap()]);
+    assert!(result.contains("skipped=1 skipped_groups=1"), "{result}");
+}

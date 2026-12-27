@@ -284,11 +284,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let p = clip_migrate::export_jsonl_with_rules(&dir, &path, &rules)?;
             writeln!(
                 io::stdout(),
-                "exported={} groups={} formats={} skipped={}",
+                "exported={} groups={} formats={} skipped={} skipped_groups={}",
                 p.imported,
                 p.groups,
                 p.formats,
-                p.skipped + p.skipped_groups
+                p.skipped,
+                p.skipped_groups
             )?;
         }
         Command::Bench { count } => bench(&mut Store::open(&dir)?, count.get())?,
@@ -392,7 +393,8 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
     }
     format!(
         "batches={} scanned={} imported={} skipped={} existing={} groups={} formats={} \
-         skipped_groups={} raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} plain_bytes={} \
+         skipped_groups={} missing_assets={} corrupt_assets={} privacy_skipped={} \
+         raw_bytes={} unique_bytes={} stored_bytes={} zstd_bytes={} webp_bytes={} plain_bytes={} \
          dedup_saved={:.2}% compression_saved={:.2}% total_saved={:.2}% elapsed_ms={:.3}",
         p.batches,
         p.scanned,
@@ -402,6 +404,9 @@ fn import_stats(p: &Progress, elapsed: Duration) -> String {
         p.groups,
         p.formats,
         p.skipped_groups,
+        p.missing_assets,
+        p.corrupt_assets,
+        p.privacy_skipped,
         p.raw_bytes,
         p.unique_bytes,
         p.stored_bytes,
