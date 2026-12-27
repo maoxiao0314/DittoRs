@@ -10,10 +10,7 @@ use std::{
 };
 
 use clip_platform::{Event, Foreground, engine::CaptureGate, i18n::tray};
-use zbus::{
-    blocking::{Connection, connection::Builder, fdo::DBusProxy},
-    zvariant::{ObjectPath, Value},
-};
+use zbus::{Connection, ObjectPath, Variant, block_on, connection::Builder, fdo::DBusProxy};
 
 use crate::{Linux, x11::Target};
 
@@ -74,19 +71,19 @@ struct Menu {
     revision: Arc<AtomicU32>,
 }
 
-type Props = HashMap<String, Value<'static>>;
-type Node = (i32, Props, Vec<Value<'static>>);
+type Props = HashMap<String, Variant<'static>>;
+type Node = (i32, Props, Vec<Variant<'static>>);
 
 impl Menu {
     fn props(&self, id: i32) -> Props {
         if id == 0 {
-            return Props::from([("children-display".into(), Value::from("submenu"))]);
+            return Props::from([("children-display".into(), Variant::from("submenu"))]);
         }
         let labels = tray::menu_labels(self.gate.paused());
         let Some(&label) = usize::try_from(id).ok().and_then(|i| labels.get(i - 1)) else {
             return Props::new();
         };
-        Props::from([("label".into(), Value::from(label))])
+        Props::from([("label".into(), Variant::from(label))])
     }
 }
 
@@ -115,7 +112,7 @@ impl Menu {
         if id == 0 && depth != 0 {
             for n in 1..=7 {
                 let node: Node = (n, self.props(n), Vec::new());
-                children.push(Value::new(node));
+                children.push(Variant::new(node));
             }
         }
         (
@@ -133,7 +130,7 @@ impl Menu {
         ids.into_iter().map(|id| (id, self.props(id))).collect()
     }
 
-    fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<Value<'static>> {
+    fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<Variant<'static>> {
         self.props(id)
             .remove(name)
             .ok_or_else(|| zbus::fdo::Error::UnknownProperty(name.to_owned()))
@@ -143,7 +140,7 @@ impl Menu {
         (Vec::new(), Vec::new())
     }
 
-    fn event_group(&self, events: Vec<(i32, String, Value<'_>, u32)>) -> Vec<i32> {
+    fn event_group(&self, events: Vec<(i32, String, Variant<'_>, u32)>) -> Vec<i32> {
         let mut invalid = Vec::new();
         for (id, action, data, time) in events {
             if (0..=7).contains(&id) {
@@ -159,7 +156,7 @@ impl Menu {
         false
     }
 
-    fn event(&self, id: i32, action: &str, _data: Value<'_>, _time: u32) {
+    fn event(&self, id: i32, action: &str, _data: Variant<'_>, _time: u32) {
         if action != "clicked" {
             return;
         }
@@ -177,18 +174,15 @@ impl Menu {
     }
 }
 
-fn session() -> zbus::Result<Builder<'static>> {
-    Ok(Builder::session()?.method_timeout(Duration::from_secs(2)))
+fn session() -> Builder<'static> {
+    Builder::session().method_timeout(Duration::from_secs(2))
 }
 
-fn has_watcher(bus: &Connection) -> bool {
-    let Ok(proxy) = DBusProxy::new(bus) else {
-        return false;
-    };
-    let Ok(name) = WATCHER.try_into() else {
-        return false;
-    };
-    proxy.name_has_owner(name).unwrap_or(false)
+async fn watched_bus(builder: Builder<'_>) -> Option<Connection> {
+    let bus = builder.build().await.ok()?;
+    let proxy = DBusProxy::new(&bus).await.ok()?;
+    let name = WATCHER.try_into().ok()?;
+    proxy.name_has_owner(name).await.ok()?.then_some(bus)
 }
 
 pub(crate) struct Tray {
@@ -198,9 +192,7 @@ pub(crate) struct Tray {
 
 impl Tray {
     pub(crate) fn available() -> bool {
-        session()
-            .and_then(Builder::build)
-            .is_ok_and(|bus| has_watcher(&bus))
+        block_on(watched_bus(session())).is_some()
     }
 
     pub(crate) fn start(events: Events, gate: CaptureGate) -> Option<Self> {
@@ -210,82 +202,90 @@ impl Tray {
             gate: gate.clone(),
             revision: revision.clone(),
         };
-        let bus = session()
-            .ok()?
+        let builder = session()
             .serve_at(ITEM, Item(events.clone(), gate))
-            .ok()?
-            .serve_at(MENU, menu)
-            .ok()?
-            .build()
-            .ok()?;
-        if !has_watcher(&bus) {
-            return None;
-        }
-        if let Err(e) = bus.call_method(
-            Some(WATCHER),
-            "/StatusNotifierWatcher",
-            Some(WATCHER),
-            "RegisterStatusNotifierItem",
-            &(ITEM,),
-        ) {
-            let _ = events.send(Event::Warning(crate::native(format!(
-                "RegisterStatusNotifierItem: {e}"
-            ))));
-            return None;
-        }
-        Some(Self { bus, revision })
+            .serve_at(MENU, menu);
+        block_on(async {
+            let bus = watched_bus(builder).await?;
+            if let Err(e) = bus
+                .call_method(
+                    Some(WATCHER),
+                    "/StatusNotifierWatcher",
+                    Some(WATCHER),
+                    "RegisterStatusNotifierItem",
+                    &(ITEM,),
+                )
+                .await
+            {
+                let _ = events.send(Event::Warning(crate::native(format!(
+                    "RegisterStatusNotifierItem: {e}"
+                ))));
+                return None;
+            }
+            Some(Self { bus, revision })
+        })
     }
 
     pub(crate) fn refresh(&self) {
-        let _ = self.bus.emit_signal(
-            None::<&str>,
-            ITEM,
-            "org.kde.StatusNotifierItem",
-            "NewIcon",
-            &(),
-        );
-        let rev = self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let _ = self
-            .bus
-            .emit_signal(None::<&str>, MENU, BUS_MENU, "LayoutUpdated", &(rev, 0_i32));
+        block_on(async {
+            let _ = self
+                .bus
+                .emit_signal(
+                    None::<&str>,
+                    ITEM,
+                    "org.kde.StatusNotifierItem",
+                    "NewIcon",
+                    &(),
+                )
+                .await;
+            let rev = self.revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            let _ = self
+                .bus
+                .emit_signal(None::<&str>, MENU, BUS_MENU, "LayoutUpdated", &(rev, 0_i32))
+                .await;
+        });
     }
 
     pub(crate) fn notify(&self, text: &str) {
-        send_notification(&self.bus, text);
+        block_on(send_notification(&self.bus, text));
     }
 }
 
-fn send_notification(bus: &Connection, text: &str) {
+async fn send_notification(bus: &Connection, text: &str) {
     const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
-    let _ = bus.call_method(
-        Some(NOTIFICATIONS),
-        "/org/freedesktop/Notifications",
-        Some(NOTIFICATIONS),
-        "Notify",
-        &(
-            "DittoRs",
-            0u32,
-            "edit-paste",
-            text,
-            "",
-            Vec::<String>::new(),
-            Props::new(),
-            2500i32,
-        ),
-    );
+    let _ = bus
+        .call_method(
+            Some(NOTIFICATIONS),
+            "/org/freedesktop/Notifications",
+            Some(NOTIFICATIONS),
+            "Notify",
+            &(
+                "DittoRs",
+                0u32,
+                "edit-paste",
+                text,
+                "",
+                Vec::<String>::new(),
+                Props::new(),
+                2500i32,
+            ),
+        )
+        .await;
 }
 
 pub(crate) fn notify(text: &str) {
-    if let Ok(bus) = session().and_then(Builder::build) {
-        send_notification(&bus, text);
-    }
+    block_on(async {
+        if let Ok(bus) = session().build().await {
+            send_notification(&bus, text).await;
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use zbus::{blocking::Proxy, zvariant::OwnedValue};
+    use zbus::{OwnedVariant, Proxy};
 
     #[test]
     fn menu_ignores_out_of_range_ids() {
@@ -319,38 +319,50 @@ mod tests {
         assert!(!Tray::available());
         assert!(Tray::start(tx.clone(), gate.clone()).is_none());
         assert!(rx.try_recv().is_err());
-        let broken = session()?.name(WATCHER)?.build()?;
+        let broken = block_on(session().name(WATCHER).build())?;
         assert!(Tray::start(tx.clone(), gate.clone()).is_none());
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(1))?,
             Event::Warning(_)
         ));
-        broken.release_name(WATCHER)?;
+        block_on(broken.release_name(WATCHER))?;
         let (registered, path) = mpsc::channel();
-        let watcher = session()?
-            .name(WATCHER)?
-            .serve_at("/StatusNotifierWatcher", Watcher(registered))?
-            .build()?;
+        let watcher = block_on(
+            session()
+                .name(WATCHER)
+                .serve_at("/StatusNotifierWatcher", Watcher(registered))
+                .build(),
+        )?;
         assert!(Tray::available());
-        let tray = Tray::start(tx, gate.clone()).ok_or("tray registration failed")?;
+        // The daemon hands the live connection to a different thread after startup.
+        let capture = gate.clone();
+        let tray = std::thread::spawn(move || Tray::start(tx, capture))
+            .join()
+            .map_err(|_| "tray startup panicked")?
+            .ok_or("tray registration failed")?;
         assert_eq!(path.recv_timeout(Duration::from_secs(1))?, ITEM);
         let name = tray.bus.unique_name().ok_or("no bus name")?.as_str();
-        let item = Proxy::new(&watcher, name, ITEM, "org.kde.StatusNotifierItem")?;
-        assert_eq!(item.get_property::<String>("Status")?, "Active");
-        item.call::<_, _, ()>("Activate", &(0i32, 0i32))?;
+        let item = block_on(Proxy::new(
+            &watcher,
+            name,
+            ITEM,
+            "org.kde.StatusNotifierItem",
+        ))?;
+        assert_eq!(block_on(item.get_property::<String>("Status"))?, "Active");
+        block_on(item.call::<_, _, ()>("Activate", &(0i32, 0i32)))?;
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(1))?,
             Event::TrayToggle { .. }
         ));
-        let menu = Proxy::new(&watcher, name, MENU, BUS_MENU)?;
-        type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));
+        let menu = block_on(Proxy::new(&watcher, name, MENU, BUS_MENU))?;
+        type Layout = (u32, (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>));
         let layout = || -> zbus::Result<Layout> {
-            menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
+            block_on(menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())))
         };
         let (rev, (_, _, items)) = layout()?;
         assert_eq!(items.len(), 7);
         for id in 1..=7 {
-            menu.call::<_, _, ()>("Event", &(id, "clicked", Value::from(0i32), 1u32))?;
+            block_on(menu.call::<_, _, ()>("Event", &(id, "clicked", Variant::from(0i32), 1u32)))?;
             let event = rx.recv_timeout(Duration::from_secs(1))?;
             assert!(matches!(
                 (id, event),
@@ -366,13 +378,18 @@ mod tests {
         assert!(gate.toggle());
         tray.refresh();
         assert!(layout()?.0 > rev);
-        let item = Proxy::new(&watcher, name, ITEM, "org.kde.StatusNotifierItem")?;
+        let item = block_on(Proxy::new(
+            &watcher,
+            name,
+            ITEM,
+            "org.kde.StatusNotifierItem",
+        ))?;
         assert_eq!(
-            item.get_property::<String>("IconName")?,
+            block_on(item.get_property::<String>("IconName"))?,
             "media-playback-pause"
         );
-        let properties: Vec<(i32, HashMap<String, OwnedValue>)> =
-            menu.call("GetGroupProperties", &(vec![2i32], Vec::<String>::new()))?;
+        let properties: Vec<(i32, HashMap<String, OwnedVariant>)> =
+            block_on(menu.call("GetGroupProperties", &(vec![2i32], Vec::<String>::new())))?;
         assert_eq!(
             <&str>::try_from(&properties[0].1["label"])?,
             tray::resume_label()
