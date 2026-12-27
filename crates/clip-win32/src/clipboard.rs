@@ -139,7 +139,11 @@ impl Clipboard {
     }
 }
 
-unsafe fn copy_global(mem: HGLOBAL, limit: usize, over_limit: &mut bool) -> Option<Vec<u8>> {
+pub(crate) unsafe fn copy_global(
+    mem: HGLOBAL,
+    limit: usize,
+    over_limit: &mut bool,
+) -> Option<Vec<u8>> {
     // SAFETY: The caller holds the allocation alive. Only read its locked, size-checked extent.
     unsafe {
         let size = GlobalSize(mem);

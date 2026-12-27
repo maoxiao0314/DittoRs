@@ -123,12 +123,6 @@ pub trait Desktop: Platform<Daemon: Clipboard<Self>> {
     fn installed_languages() -> Result<Vec<String>> {
         Err(Error::Unsupported)
     }
-    fn start_drag(
-        _item: Box<ClipItem>,
-        _on_error: impl FnOnce(Error) + Send + 'static,
-    ) -> Result<()> {
-        Err(Error::Unsupported)
-    }
     fn open_logs(path: &Path) -> std::io::Result<()>;
     fn startup_enabled(dir: Option<&Path>) -> Result<bool>;
     fn set_startup(value: bool, dir: Option<&Path>) -> Result<()>;
@@ -173,8 +167,9 @@ pub trait PopupWindow: Copy + Send + 'static {
     fn is_visible(&self) -> bool;
     fn is_foreground(&self) -> bool;
     fn trim_if_hidden(&self) {}
-    fn release_drag(&self) -> Result<()> {
-        Ok(())
+    /// Run on the popup's input thread. True only if a target accepted the drop.
+    fn drag_out(&self, _item: Box<ClipItem>) -> Result<bool> {
+        Err(Error::Unsupported)
     }
     fn resize_frame(&self, preview: bool, preferred: Option<(u32, u32)>) -> Result<ResizeFrame>;
     fn apply_drag(&self, resize: NativeResize) -> Result<()>;

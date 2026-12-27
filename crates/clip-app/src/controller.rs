@@ -701,7 +701,7 @@ impl Controller {
                     self.error(t::busy());
                 } else if matches!(message, CopySelected(_)) {
                     self.load_selection(key, Action::Copy(Host::clipboard_sequence()));
-                } else if self.popup.is_visible() && self.report(self.popup.release_drag()) {
+                } else if self.popup.is_visible() && self.popup.is_foreground() {
                     self.load_selection(key, Action::Drag);
                 }
             }

@@ -27,7 +27,7 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::{
                 Ime::{CPS_CANCEL, HIMC, ImmAssociateContext, ImmNotifyIME, NI_COMPOSITIONSTR},
-                KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture},
+                KeyboardAndMouse::GetFocus,
             },
             WindowsAndMessaging::{
                 GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
@@ -244,16 +244,8 @@ impl clip_platform::PopupWindow for Popup {
         Ok(())
     }
 
-    /// Hand the pointer from GPUI to the OLE drag loop before loading the payload.
-    fn release_drag(&self) -> Result<()> {
-        let hwnd = self.hwnd()?;
-        // SAFETY: GetCapture only returns a window on this thread. Never release another drag.
-        unsafe {
-            if GetCapture() == hwnd {
-                ReleaseCapture().map_err(crate::native)?;
-            }
-        }
-        Ok(())
+    fn drag_out(&self, item: Box<clip_core::model::ClipItem>) -> Result<bool> {
+        crate::drag::run(self.hwnd()?, item)
     }
 
     /// Sample the physical outer frame and work area once at the start of the gesture.

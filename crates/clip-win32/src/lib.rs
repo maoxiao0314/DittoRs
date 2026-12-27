@@ -172,13 +172,6 @@ impl Desktop for Windows {
     fn installed_languages() -> Result<Vec<String>> {
         ocr::installed_languages()
     }
-    fn start_drag(
-        item: Box<ClipItem>,
-        on_error: impl FnOnce(Error) + Send + 'static,
-    ) -> Result<()> {
-        drag::start(item, on_error)
-    }
-
     fn open_logs(path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(path)?;
         let windows = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;

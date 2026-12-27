@@ -1,12 +1,8 @@
-//! OLE drag-out owns its own STA and never opens the clipboard.
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-};
-
+//! OLE drag-out runs on the popup STA and never opens the clipboard.
 use clip_core::model::ClipItem;
 use windows::{
     Win32::{
+        Foundation::HWND,
         System::{
             Com::{
                 DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -14,15 +10,15 @@ use windows::{
             Ole::{DROPEFFECT_COPY, OleInitialize, OleUninitialize},
         },
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, GetCapture, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+            },
             Shell::{SHCreateDataObject, SHDoDragDrop},
             WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
         },
     },
     core::Owned,
 };
-
-static DRAGGING: AtomicBool = AtomicBool::new(false);
 
 use crate::{Error, Result, clipboard, i18n};
 
@@ -38,7 +34,7 @@ impl Apartment {
 
 impl Drop for Apartment {
     fn drop(&mut self) {
-        // SAFETY: Local to the drag thread and dropped after its IDataObject.
+        // SAFETY: Local to the popup thread and dropped after its IDataObject.
         unsafe { OleUninitialize() };
     }
 }
@@ -78,7 +74,7 @@ fn data_object(item: &ClipItem) -> Result<IDataObject> {
     Ok(object)
 }
 
-fn run(item: Box<ClipItem>) -> Result<()> {
+pub fn run(hwnd: HWND, item: Box<ClipItem>) -> Result<bool> {
     let _apartment = Apartment::enter()?;
     let data = data_object(&item)?;
     drop(item);
@@ -89,40 +85,18 @@ fn run(item: Box<ClipItem>) -> Result<()> {
     } else {
         VK_LBUTTON
     };
-    if unsafe { GetAsyncKeyState(primary.0.into()) } < 0 {
-        // SAFETY: Shell supplies the drop source. IDataObject stays in this STA for the modal loop.
-        unsafe { SHDoDragDrop(None, &data, None, DROPEFFECT_COPY).map_err(crate::native)? };
+    // SAFETY: Only hand off our own thread's capture, after loading the item. The
+    // mouse may already have been released while the background read was pending.
+    unsafe {
+        if GetCapture() != hwnd || GetAsyncKeyState(primary.0.into()) >= 0 {
+            return Ok(false);
+        }
+        ReleaseCapture().map_err(crate::native)?;
+        // Keep the source and its message queue active until OLE sees button-up or Esc.
+        let effect =
+            SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY).map_err(crate::native)?;
+        Ok(effect.0 & DROPEFFECT_COPY.0 != 0)
     }
-    Ok(())
-}
-
-struct DragGuard;
-impl Drop for DragGuard {
-    fn drop(&mut self) {
-        DRAGGING.store(false, Ordering::Release);
-    }
-}
-
-pub fn start(item: Box<ClipItem>, on_error: impl FnOnce(Error) + Send + 'static) -> Result<()> {
-    if DRAGGING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(Error::Busy);
-    }
-    let spawned = thread::Builder::new()
-        .name("ole-drag".into())
-        .spawn(move || {
-            let _guard = DragGuard;
-            if let Err(error) = run(item) {
-                on_error(error);
-            }
-        });
-    if let Err(err) = spawned {
-        DRAGGING.store(false, Ordering::Release);
-        return Err(err.into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -134,20 +108,45 @@ mod tests {
     fn shell_object_advertises_each_saved_representation() -> Result<()> {
         let _apartment = Apartment::enter()?;
         let mut item = ClipItem::text("拖出");
-        item.formats.push(ClipFormat {
-            name: "HTML Format".into(),
-            win_format_id: None,
-            data: b"<p>example</p>\0".to_vec(),
-            priority: 1,
-        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 1)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        for (name, bytes) in [
+            ("HTML Format", b"<p>example</p>\0".to_vec()),
+            ("PNG", png.into_inner()),
+            (
+                "CF_HDROP",
+                clip_core::formats::encode_dropfiles(&[r"C:\文件.txt", r"C:\b.png"]),
+            ),
+        ] {
+            item.formats.push(ClipFormat {
+                name: name.into(),
+                win_format_id: None,
+                data: bytes,
+                priority: 1,
+            });
+        }
         let data = data_object(&item)?;
-        for (id, _) in clipboard::prepare(&item.formats)? {
-            // SAFETY: Both the COM object and local descriptor remain live on this STA.
-            unsafe {
-                data.QueryGetData(&descriptor(id as u16))
-                    .ok()
-                    .map_err(crate::native)?
+        for ((id, _), saved) in clipboard::prepare(&item.formats)?
+            .into_iter()
+            .zip(&item.formats)
+        {
+            let format = descriptor(id as u16);
+            // SAFETY: Read only the requested TYMED_HGLOBAL on its owning STA, then release
+            // the returned medium, including its optional pUnkForRelease.
+            let bytes = unsafe {
+                data.QueryGetData(&format).ok().map_err(crate::native)?;
+                let mut medium = data.GetData(&format).map_err(crate::native)?;
+                let bytes = clipboard::copy_global(medium.u.hGlobal, usize::MAX, &mut false);
+                windows::Win32::System::Ole::ReleaseStgMedium(&mut medium);
+                bytes
             };
+            assert!(
+                bytes.is_some_and(|b| b.starts_with(&saved.data)),
+                "{}",
+                saved.name
+            );
         }
         Ok(())
     }

@@ -180,13 +180,13 @@ impl Controller {
             }
             Action::Drag => {
                 if self.popup.is_visible() && self.popup.is_foreground() {
-                    let ui = self.ui.clone();
-                    let report = move |error| {
-                        let _ = ui.try_send(Message::Error(t::drag_failed(error)));
-                    };
-                    match Host::start_drag(item, report.clone()) {
-                        Err(error) => report(error),
-                        Ok(()) => self.post(Message::Escape),
+                    // OLE pumps native messages. Keep the source visible and GPUI unborrowed.
+                    match self.popup.drag_out(item) {
+                        Ok(true) if !self.view.read_with(cx, |v, _| v.keep_open) => {
+                            self.post(Message::Blur)
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.post(Message::Error(t::drag_failed(error))),
                     }
                 }
                 return;
