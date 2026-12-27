@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clip_platform::{
     Anchor, Error, NativeResize, Placement, PopupWindow, ResizeFrame, Result,
-    geometry::{self, Point, Rect},
+    geometry::{self, PinAnchor, Point, Rect},
 };
 use raw_window_handle::RawWindowHandle;
 use x11rb::{
@@ -264,12 +264,9 @@ impl PopupWindow for Popup {
     fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64> {
         geometry::pin_scale_limit(self.frame()?.1, width, height)
     }
-    fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
+    fn resize_pin(&self, anchor: &mut PinAnchor, width: u32, height: u32) -> Result<()> {
         let (r, work) = self.frame()?;
-        self.apply(
-            geometry::pin_bounds(r.center(), work, width, height)?,
-            false,
-        )
+        self.apply(anchor.resize(r, work, width, height)?, false)
     }
     fn set_opacity(&self, alpha: u8) -> Result<()> {
         let d = self.x11()?;

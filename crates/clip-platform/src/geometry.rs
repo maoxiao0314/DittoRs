@@ -47,6 +47,17 @@ pub struct Placement {
     pub height: i32,
 }
 
+impl Placement {
+    fn rect(self) -> Rect {
+        Rect {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.width,
+            bottom: self.y + self.height,
+        }
+    }
+}
+
 pub const PREVIEW_WIDTH: u32 = 360;
 
 pub fn logical_size((width, height): (u32, u32), preview: bool) -> (u32, u32) {
@@ -94,6 +105,34 @@ pub fn pin_bounds(point: Point, work: Rect, width: u32, height: u32) -> Result<P
         width,
         height,
     )
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PinAnchor {
+    center: Point,
+    applied: Rect,
+}
+
+impl PinAnchor {
+    pub fn resize(
+        &mut self,
+        frame: Rect,
+        work: Rect,
+        width: u32,
+        height: u32,
+    ) -> Result<Placement> {
+        // A native drag changes the frame outside the zoom loop. Only then
+        // re-anchor, matching pin_bounds' half-size rounding on negative screens.
+        if frame != self.applied {
+            self.center = Point {
+                x: frame.left + frame.right.saturating_sub(frame.left) / 2,
+                y: frame.top + frame.bottom.saturating_sub(frame.top) / 2,
+            };
+        }
+        let next = pin_bounds(self.center, work, width, height)?;
+        self.applied = next.rect();
+        Ok(next)
+    }
 }
 
 pub fn scaled(pixels: u32, dpi: u32) -> i32 {
@@ -575,6 +614,55 @@ mod tests {
                 height: 810
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pin_zoom_restores_position_and_size_at_every_corner() -> Result<()> {
+        let work = Rect {
+            left: -1920,
+            top: -1000,
+            right: 0,
+            bottom: 40,
+        };
+        for x in [work.left, work.right] {
+            for y in [work.top, work.bottom] {
+                let original = pin_bounds(Point { x, y }, work, 301, 201)?;
+                let mut anchor = PinAnchor::default();
+                let mut current = original;
+                for _ in 0..5 {
+                    current = anchor.resize(current.rect(), work, 331, 221)?;
+                    current = anchor.resize(current.rect(), work, 301, 201)?;
+                    assert_eq!(current, original);
+                    for (width, height) in [(331, 221), (364, 243), (331, 221), (301, 201)] {
+                        current = anchor.resize(current.rect(), work, width, height)?;
+                    }
+                    assert_eq!(current, original);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dragging_a_clamped_pin_reanchors_the_next_zoom() -> Result<()> {
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 1600,
+            bottom: 900,
+        };
+        let original = pin_bounds(Point::default(), work, 400, 300)?;
+        let mut anchor = PinAnchor::default();
+        let large = anchor.resize(original.rect(), work, 440, 330)?;
+        let dragged = Placement {
+            x: 610,
+            y: 380,
+            ..large
+        };
+        let smaller = anchor.resize(dragged.rect(), work, 400, 300)?;
+        assert_eq!((smaller.x, smaller.y), (630, 395));
+        assert_eq!(anchor.resize(smaller.rect(), work, 440, 330)?, dragged);
         Ok(())
     }
 

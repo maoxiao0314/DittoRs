@@ -1,5 +1,5 @@
 use crate::i18n as t;
-use clip_platform::PopupWindow as _;
+use clip_platform::{PopupWindow as _, geometry::PinAnchor};
 use gpui_kit::base::h_flex;
 use std::{sync::Arc, time::Duration};
 
@@ -118,6 +118,7 @@ pub async fn pin(
                         focus,
                         alpha: 255,
                         zoom_level: 0,
+                        anchor: PinAnchor::default(),
                         title: t::pin_title(),
                     }
                 })
@@ -137,6 +138,7 @@ struct PinOverlayWindow {
     focus: FocusHandle,
     alpha: u8,
     zoom_level: i32,
+    anchor: PinAnchor,
     title: &'static str,
 }
 
@@ -215,15 +217,17 @@ impl PinOverlayWindow {
             Ok((popup, size))
         });
         let ui = self.ui.clone();
-        cx.spawn(async move |pin, _| {
-            let Some(_pin) = pin.upgrade() else {
+        cx.spawn(async move |pin, cx| {
+            let Some(pin) = pin.upgrade() else {
                 return;
             };
             let result = popup.and_then(|(popup, size)| {
                 if let Some(alpha) = alpha {
                     popup.set_opacity(alpha)?;
                 } else if let Some((width, height)) = size {
-                    popup.resize_pin(width, height)?;
+                    let mut anchor = pin.read_with(cx, |pin, _| pin.anchor);
+                    popup.resize_pin(&mut anchor, width, height)?;
+                    pin.update(cx, |pin, _| pin.anchor = anchor);
                 }
                 Ok(())
             });

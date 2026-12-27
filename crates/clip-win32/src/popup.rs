@@ -1,6 +1,8 @@
 mod frame;
 
-use clip_platform::geometry::{Rect, hud_bounds, pin_bounds, pin_scale_limit, placement};
+use clip_platform::geometry::{
+    PinAnchor, Rect, hud_bounds, pin_bounds, pin_scale_limit, placement,
+};
 #[cfg(feature = "test-support")]
 use clip_platform::{
     Config,
@@ -305,13 +307,11 @@ impl clip_platform::PopupWindow for Popup {
         pin_scale_limit(monitor_at(point)?.1, width, height)
     }
 
-    fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
+    fn resize_pin(&self, anchor: &mut PinAnchor, width: u32, height: u32) -> Result<()> {
         let hwnd = self.hwnd()?;
-        let point = center(bounds(hwnd)?);
-        apply(
-            hwnd,
-            pin_bounds(screen_point(point), monitor_at(point)?.1, width, height)?,
-        )
+        let rect = bounds(hwnd)?;
+        let work = monitor_at(center(rect))?.1;
+        apply(hwnd, anchor.resize(screen_rect(rect), work, width, height)?)
     }
 
     fn set_opacity(&self, alpha: u8) -> Result<()> {

@@ -6,7 +6,7 @@ use std::{
 
 use clip_platform::{
     Anchor, Error, NativeResize, Placement, PopupWindow, ResizeFrame, Result,
-    geometry::{self, Point, Rect},
+    geometry::{self, PinAnchor, Point, Rect},
 };
 use raw_window_handle::RawWindowHandle;
 
@@ -203,11 +203,10 @@ impl PopupWindow for Popup {
         let scale = g.scale.max(1.);
         geometry::pin_scale_limit(g.work.rect(scale), width, height)
     }
-    fn resize_pin(&self, width: u32, height: u32) -> Result<()> {
+    fn resize_pin(&self, anchor: &mut PinAnchor, width: u32, height: u32) -> Result<()> {
         let g = self.geometry(false)?;
         let scale = g.scale.max(1.);
-        let center = g.frame.rect(scale).center();
-        let bounds = geometry::pin_bounds(center, g.work.rect(scale), width, height)?;
+        let bounds = anchor.resize(g.frame.rect(scale), g.work.rect(scale), width, height)?;
         self.apply(Action::Resize, Frame::from_pixels(bounds, scale), 0)
     }
     fn set_opacity(&self, alpha: u8) -> Result<()> {

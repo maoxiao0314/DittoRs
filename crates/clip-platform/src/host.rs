@@ -13,7 +13,7 @@ use raw_window_handle::RawWindowHandle;
 
 use crate::{
     Anchor, Clipboard, Config, Error, NativeResize, PasteMode, Permit, Placement, ResizeFrame,
-    Result, Shortcut,
+    Result, Shortcut, geometry::PinAnchor,
 };
 
 /// Backend support, independent of transient failures or installed OCR languages.
@@ -181,7 +181,7 @@ pub trait PopupWindow: Copy + Send + 'static {
     fn resize(&self, size: (u32, u32)) -> Result<()>;
     fn show_pin(&self, width: u32, height: u32) -> Result<()>;
     fn pin_scale_limit(&self, width: u32, height: u32) -> Result<f64>;
-    fn resize_pin(&self, width: u32, height: u32) -> Result<()>;
+    fn resize_pin(&self, anchor: &mut PinAnchor, width: u32, height: u32) -> Result<()>;
     fn set_opacity(&self, alpha: u8) -> Result<()>;
     fn show_hud(&self, width: u32, height: u32, dark: bool) -> Result<()>;
     fn save_image_path(&self) -> Result<Option<PathBuf>>;
