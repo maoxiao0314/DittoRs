@@ -92,11 +92,13 @@ Packaging writes the ZIP, per-user MSI and checksums to `target\dist`. Use `--bi
 
 ## Publishing
 
-Maintainers should wait for all platform checks to pass on the release commit. Push an annotated `vX.Y.Z` tag on that commit matching the workspace version and the heading in [CHANGELOG.md](CHANGELOG.md). The [release workflow](.github/workflows/release.yml) checks Windows and Linux installation and removal and verifies both macOS disk images. It publishes one checksum list and GitHub provenance for all three platforms.
+Wait for all platform checks to pass on the release commit. Push an annotated `vX.Y.Z` tag on that commit matching the workspace version. The [release workflow](.github/workflows/release.yml) uses the matching `## vX.Y.Z` section in [CHANGELOG.md](CHANGELOG.md) as the release notes, with a short verification notice as the fallback. It checks Windows and Linux installation and removal, verifies both macOS disk images and publishes one checksum list and GitHub provenance for all three platforms.
 
 ### Scoop and Homebrew
 
-Keep the bucket and tap on the last published release until the new assets are available. [Verify their provenance](docs/SIGNING.md) before updating either manifest. From the matching checkout, download the published artifacts with GitHub CLI. Use a fresh output directory for each release.
+After publication, `sync-distribution` checks the public checksum list against the attested packages and opens a PR from `chore/sync-distribution-vX.Y.Z`. Review both architectures, URLs and hashes before merging. Reruns update the same branch. If Actions cannot create PRs, follow the comparison link in the job summary to open the PR manually.
+
+To reproduce the changes locally, [verify the published artifacts](docs/SIGNING.md) and run the following commands from the matching checkout. Use a fresh output directory for each release.
 
 ```powershell
 $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
@@ -107,9 +109,9 @@ python scripts/update_homebrew.py --dist $dist --write
 git diff -- bucket/dittors.json Casks/dittors.rb
 ```
 
-Review both architectures, URLs and hashes. Commit both manifests to `main` together. The bucket also supports Scoop's [checkver and autoupdate](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifest-Autoupdate) using the ZIP's `.sha256` file.
+The bucket also supports Scoop's [checkver and autoupdate](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifest-Autoupdate) using the ZIP's `.sha256` file.
 
-When the build inputs still match the release tag, documentation and channel updates on `main` reuse the verified packages. CI checks the attested checksum list, downloads and verifies each package, regenerates both manifests and tests Scoop installation. Pull requests, new tags and changes to code or packaging still run the full platform checks.
+When the build inputs still match the release tag, documentation, channel and CI metadata updates on `main` reuse the verified packages. CI checks the attested checksum list, downloads and verifies each package, regenerates both manifests and tests Scoop installation. Pull requests, new tags and changes to code or packaging still run the full platform checks. The weekly audit only runs `cargo deny`, documentation checks and Python tests.
 
 ### WinGet
 

@@ -5,6 +5,14 @@ on:
     branches-ignore: ['dependabot/**']
   pull_request:
   workflow_call:
+  schedule:
+    - cron: '17 4 * * 3'
+
+# A tag calls this workflow from Release. Keep each tag and main run independent,
+# including pending runs, while superseding older checks on a PR or topic branch.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
 
 permissions:
   contents: read
@@ -14,12 +22,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       published: ${{ steps.scope.outputs.published }}
+      build: ${{ github.event_name != 'schedule' && steps.scope.outputs.published == '' && 'true' || 'false' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Identify published builds with only documentation or channel updates
+          fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '0' || '1' }}
+      - name: Check whether the published build inputs are unchanged
         id: scope
         env:
           BEFORE: ${{ github.event.before }}
@@ -27,29 +36,34 @@ jobs:
         shell: bash
         run: |
           tag=v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          git merge-base --is-ancestor "refs/tags/$tag" HEAD 2>/dev/null || exit 0
-          git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null || exit 0
-          # Only metadata pushes can reuse the release. Check all build inputs back to the tag.
-          git diff --quiet "$BEFORE" HEAD -- ':(top,glob)*.md' 'docs/*.md' bucket/dittors.json Casks/dittors.rb && exit 0
-          if git diff --quiet "$tag" HEAD -- . ':(exclude,top,glob)*.md' ':(exclude)docs/*.md' ':(exclude)bucket/dittors.json' \
-              ':(exclude)Casks/dittors.rb' ':(exclude).github/workflows/ci.yml'; then
+          if bash scripts/ci-metadata.sh "$BEFORE" "refs/tags/$tag"; then
+            echo "Reusing verified packages from $tag" >> "$GITHUB_STEP_SUMMARY"
             echo "published=$tag" >> "$GITHUB_OUTPUT"
           fi
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check
+      - name: Weekly documentation and packaging checks
+        if: github.event_name == 'schedule'
+        run: |
+          python3 scripts/check_docs.py
+          python3 -m unittest discover -s scripts
+      - name: Lint workflows and distribution scripts
+        if: github.event_name != 'schedule'
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          shellcheck scripts/ci-metadata.sh scripts/sync-distribution.sh
 
   channels:
     needs: dependencies
     if: needs.dependencies.outputs.published != ''
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Verify published packages and reproduce Scoop and Homebrew manifests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,12 +82,13 @@ jobs:
       - run: python3 -m unittest discover -s scripts
 
   scoop:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ScoopInstaller/Scoop
           ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f
@@ -105,14 +120,14 @@ jobs:
 
   linux:
     needs: dependencies
-    if: needs.dependencies.outputs.published == ''
+    if: needs.dependencies.outputs.build == 'true'
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install desktop build and isolated display dependencies
@@ -142,18 +157,18 @@ jobs:
 
   macos:
     needs: dependencies
-    if: github.ref_type != 'tag' && needs.dependencies.outputs.published == ''
+    if: github.ref_type != 'tag' && needs.dependencies.outputs.build == 'true'
     uses: ./.github/workflows/macos-package.yml
 
   linux-package:
     # The tag workflow builds this once alongside its Windows packages.
     needs: dependencies
-    if: github.ref_type != 'tag' && needs.dependencies.outputs.published == ''
+    if: github.ref_type != 'tag' && needs.dependencies.outputs.build == 'true'
     uses: ./.github/workflows/linux-package.yml
 
   msrv:
     needs: dependencies
-    if: needs.dependencies.outputs.published == ''
+    if: needs.dependencies.outputs.build == 'true'
     strategy:
       matrix:
         include:
@@ -166,7 +181,7 @@ jobs:
       RUSTUP_TOOLCHAIN: '1.100.0'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal
@@ -174,7 +189,7 @@ jobs:
 
   release-size:
     needs: dependencies
-    if: needs.dependencies.outputs.published == ''
+    if: needs.dependencies.outputs.build == 'true'
     runs-on: windows-latest
     strategy:
       matrix:
@@ -189,7 +204,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target "$env:TARGET"
@@ -221,7 +236,7 @@ jobs:
           $meta = cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json
           $cli = $meta.packages | Where-Object name -eq 'clip-cli'
           if ("v$($cli.version)" -cne $env:GITHUB_REF_NAME) { throw 'Wrong CLI version' }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
           name: binaries-${{ matrix.arch }}
@@ -233,13 +248,13 @@ jobs:
 
   windows:
     needs: dependencies
-    if: needs.dependencies.outputs.published == ''
+    if: needs.dependencies.outputs.build == 'true'
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust with Clippy and rustfmt
