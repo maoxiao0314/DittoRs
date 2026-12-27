@@ -51,6 +51,7 @@ commands! {
     PageBy(isize, bool),
     Choose(Option<usize>, Paste),
     Open(Option<i64>),
+    PinFilter(Option<bool>),
     Jump(usize),
     EditText,
     SaveImage,

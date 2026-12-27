@@ -132,7 +132,11 @@ impl QuickPasteWindow {
     }
 
     fn submit_search(&mut self, cx: &mut Cx) {
-        match Filter::parse(self.input.read(cx).value(), self.group) {
+        match Filter::parse(
+            self.input.read(cx).value(),
+            self.group,
+            self.config.hide_pinned,
+        ) {
             Ok(filter) => {
                 self.filter = Arc::new(filter);
                 self.request(0);

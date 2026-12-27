@@ -10,6 +10,7 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
+    Pins,
     Browse,
     MoveItems,
     MoveGroup,
@@ -57,7 +58,9 @@ fn command_icon(command: Command) -> Icon {
         Special => return AppIcon::Special.icon(),
         QueuePanel | QueueAdd => return AppIcon::Queue.icon(),
         Vault => return AppIcon::Vault.icon(),
-        Pin | PinImage => return AppIcon::Pin.icon(),
+        Pin | PinImage | PinFilter(Some(true)) => return AppIcon::Pin.icon(),
+        PinFilter(Some(false)) => IconName::EyeOff,
+        PinFilter(None) => return AppIcon::History.icon(),
         KeepOpen | Preview => IconName::PanelRight,
         Menu => IconName::Ellipsis,
         Groups | Open(Some(_)) | MoveItems | MoveGroup => IconName::Folder,
@@ -160,6 +163,19 @@ impl QuickPasteWindow {
         let entry = Choice::new;
         let mut rows = vec![];
         match kind {
+            M::Pins => {
+                rows.push(entry(tr::show_all_pins, "", PinFilter(None)));
+                rows.push(entry(
+                    crate::i18n::settings::hide_pinned,
+                    "",
+                    PinFilter(Some(false)),
+                ));
+                rows.push(entry(
+                    tr::filter_pinned_only,
+                    &self.key_label(clip_platform::Shortcut::PinnedOnly),
+                    PinFilter(Some(true)),
+                ));
+            }
             M::Browse | M::MoveItems | M::MoveGroup => {
                 let root: fn() -> &'static str = if kind == M::Browse {
                     tr::all_history
@@ -268,14 +284,14 @@ impl QuickPasteWindow {
 
     pub(super) fn menu(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Cx) {
         let choices = self.choices(kind);
-        let cursor = if kind == MenuKind::Browse {
-            choices
-                .iter()
-                .position(|e| e.command == Command::Open(self.group))
-                .unwrap_or(0)
-        } else {
-            0
+        let current = match kind {
+            MenuKind::Browse => Some(Command::Open(self.group)),
+            MenuKind::Pins => Some(Command::PinFilter(self.filter.pin_filter())),
+            _ => None,
         };
+        let cursor = current
+            .and_then(|c| choices.iter().position(|e| e.command == c))
+            .unwrap_or(0);
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(cursor, ScrollStrategy::Nearest);
         self.cancel_actions();
@@ -507,6 +523,7 @@ impl QuickPasteWindow {
 
     fn menu_content(&self, menu: &Menu, cx: &Cx) -> AnyElement {
         let title = match menu.kind {
+            MenuKind::Pins => tr::pin_filter(),
             MenuKind::Browse => tr::switch_group(),
             MenuKind::MoveItems => tr::move_selection(),
             MenuKind::MoveGroup => tr::choose_parent(),

@@ -34,6 +34,7 @@ clip_core::messages! {
     middle_pin => "Toggle pin", "切换置顶";
     remember => "Remember window size", "记忆弹窗大小";
     remember_history => "Resume browsing history", "记住上次浏览位置";
+    hide_pinned => "Hide pinned", "隐藏置顶";
     floating_preview => "Floating preview on selection", "选中时浮动预览";
     density => "Row density", "列表密度";
     standard => "Standard", "标准";

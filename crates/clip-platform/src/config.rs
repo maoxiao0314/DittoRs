@@ -176,6 +176,7 @@ schema! {
         middle_click: MiddleClick = MiddleClick::Off,
         remember_size: bool = true,
         remember_history_position: bool = false,
+        hide_pinned: bool = false,
         floating_preview: bool = true,
         width: u32 = Self::DEFAULT_SIZE.0,
         height: u32 = Self::DEFAULT_SIZE.1,
@@ -557,9 +558,11 @@ mod tests {
         assert_eq!(Config::parse(example)?, Config::default());
         assert_eq!(Config::parse("")?, Config::default());
         let old = Config::parse("remember_size=false")?;
-        assert!(!old.remember_history_position && old.floating_preview);
-        let new = Config::parse("remember_history_position=true\nfloating_preview=false")?;
-        assert!(new.remember_history_position && !new.floating_preview);
+        assert!(!old.remember_history_position && !old.hide_pinned && old.floating_preview);
+        let new = Config::parse(
+            "remember_history_position=true\nhide_pinned=true\nfloating_preview=false",
+        )?;
+        assert!(new.remember_history_position && new.hide_pinned && !new.floating_preview);
         Ok(())
     }
 

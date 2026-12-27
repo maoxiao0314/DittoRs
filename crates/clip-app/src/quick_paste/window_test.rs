@@ -1003,14 +1003,36 @@ async fn exercise(
         ));
         assert!(events.is_empty(), "an invisible row must never be pasted");
     });
+    handle.update(cx, |_, window, cx| {
+        view.update(cx, |v, cx| v.menu(super::MenuKind::Pins, window, cx));
+        window.draw(cx).clear(cx);
+    })?;
+    press("down", cx)?;
+    press("enter", cx)?;
+    assert!(matches!(
+        events.try_recv()?,
+        Message::Change(_, crate::preferences::Change::Toggle("hide_pinned", true))
+    ));
+    view.update(cx, |v, cx| {
+        v.config.hide_pinned = true;
+        v.reload(cx);
+        assert!(v.filter.implicit_pin);
+        assert_eq!(v.has_filters(), v.group.is_some());
+        assert!(v.input.read(cx).value().is_empty());
+    });
     for expected in ["pin:true", ""] {
         press("ctrl-shift-p", cx)?;
         assert!(view.read_with(cx, |v, _| !v.refresh_pending && v.pending.contains(&0)));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.filter.pin_filter()),
+            Some(!expected.is_empty())
+        );
         assert_eq!(
             view.read_with(cx, |v, cx| v.input.read(cx).value().to_string()),
             expected
         );
     }
+    view.update(cx, |v, _| v.config.hide_pinned = false);
     press("alt-q", cx)?;
     press("ctrl-shift-p", cx)?;
     if !view.read_with(cx, |v, _| v.filter.scope.alias.as_deref() == Some("")) {

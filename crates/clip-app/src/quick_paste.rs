@@ -852,6 +852,33 @@ impl QuickPasteWindow {
                 return;
             }
             AliasSearch => return self.set_query("/q ".into(), window, cx),
+            PinFilter(mode) => {
+                let input = self.input.read(cx);
+                if self.filter.scope.alias.is_some() || input.is_composing() {
+                    return;
+                }
+                let Ok(mut query) = Query::without_pins(input.value()) else {
+                    return;
+                };
+                if mode == Some(true) {
+                    if !query.is_empty() {
+                        query.push(' ');
+                    }
+                    query.push_str("pin:true");
+                } else {
+                    let hide = mode == Some(false);
+                    if hide != self.config.hide_pinned {
+                        self.change_preference(crate::preferences::Change::Toggle(
+                            clip_platform::config_fields::hide_pinned(),
+                            hide,
+                        ));
+                    }
+                }
+                if self.input.read(cx).value() != query {
+                    self.set_query(query, window, cx);
+                }
+                return;
+            }
             PinnedOnly => {
                 let input = self.input.read(cx);
                 if self.filter.scope.alias.is_none()

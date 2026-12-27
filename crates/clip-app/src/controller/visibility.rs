@@ -25,6 +25,7 @@ impl Controller {
     ) -> Result<()> {
         let old = &self.config;
         let privacy_changed = old.policy.privacy != next.policy.privacy;
+        let pins_changed = old.hide_pinned != next.hide_pinned;
         let policy_changed = old.policy != next.policy
             || old.sensitive_policy != next.sensitive_policy
             || old.plain_text != next.plain_text
@@ -67,10 +68,13 @@ impl Controller {
         }
         self.config = next;
         let apply = |v: &mut QuickPasteWindow, cx: &mut Context<QuickPasteWindow>| {
-            if !self.config.remember_history_position || privacy_changed {
+            if !self.config.remember_history_position || privacy_changed || pins_changed {
                 v.forget_position();
             }
             v.config = self.config.clone();
+            if pins_changed {
+                v.reload(cx);
+            }
             v.preferences_changed(cx);
         };
         #[cfg(target_os = "linux")]

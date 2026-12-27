@@ -16,7 +16,7 @@ use std::{
 use async_channel::{Receiver, Sender};
 use clip_core::{
     model::{GroupNode, PasteTransform},
-    query::{Query, QueryError},
+    query::{Query, QueryError, Term},
 };
 use clip_migrate::ImportKind;
 use clip_platform::{Hotkey, PasteMode, Permit as _, PopupWindow as _};
@@ -43,20 +43,41 @@ pub struct Bookmark {
 pub struct Filter {
     pub query: Query,
     pub scope: Scope,
+    pub implicit_pin: bool,
 }
 
 impl Filter {
-    pub fn parse(text: &str, group: Option<i64>) -> Result<Self, QueryError> {
+    pub fn parse(text: &str, group: Option<i64>, hide_pinned: bool) -> Result<Self, QueryError> {
         let text = text.trim_start();
         let alias = text
             .strip_prefix("/q ")
             .or_else(|| text.strip_prefix("\\q "));
+        let mut query = Query::parse(if alias.is_some() { "" } else { text })?;
+        let implicit_pin = hide_pinned
+            && alias.is_none()
+            && !query.terms.iter().any(|t| matches!(t, Term::Pin(_)));
+        if implicit_pin {
+            query.terms.push(Term::Pin(false));
+        }
         Ok(Self {
-            query: Query::parse(if alias.is_some() { "" } else { text })?,
+            query,
+            implicit_pin,
             scope: Scope {
                 group,
                 alias: alias.map(|s| s.trim().to_owned()),
             },
+        })
+    }
+
+    // Chip indices must still correspond to tokens in the search field.
+    pub fn typed_terms(&self) -> &[Term] {
+        &self.query.terms[..self.query.terms.len() - usize::from(self.implicit_pin)]
+    }
+
+    pub fn pin_filter(&self) -> Option<bool> {
+        self.query.terms.iter().find_map(|term| match term {
+            Term::Pin(value) => Some(*value),
+            _ => None,
         })
     }
 }

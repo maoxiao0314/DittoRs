@@ -11,6 +11,9 @@ idle_unload_ui_secs = 0
 # Search text stays in UI memory and delays idle unloading until cleared.
 # 在本次会话中恢复分组、选中项、滚动位置与普通搜索。搜索词仅保留在界面内存中，清空后可空闲卸载。
 remember_history_position = false
+# Hide pins in history. Explicit pin:true and pin:false take precedence.
+# 隐藏历史中的置顶记录。手动输入 pin:true 或 pin:false 时以搜索条件为准。
+hide_pinned = false
 # Show a floating preview on selection when the preview pane is closed (except Wayland).
 # 关闭固定预览栏时，选中条目显示浮动预览。Wayland 不支持独立定位。
 floating_preview = true

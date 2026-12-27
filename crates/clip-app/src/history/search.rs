@@ -100,7 +100,7 @@ struct Request {
 
 impl Request {
     fn run(&self, db: &Reader, revision: &mut Option<i64>) -> Message {
-        let Filter { query, scope } = self.filter.as_ref();
+        let Filter { query, scope, .. } = self.filter.as_ref();
         match self.read {
             Read::Page(_) | Read::ConsistentFirst | Read::Resume(_) => {
                 let offset = match self.read {
@@ -299,6 +299,55 @@ mod tests {
     use gpui_kit::Result;
 
     #[test]
+    fn hidden_pins_filter_before_paging_and_leave_explicit_searches_and_pin_order_intact()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let group = store.add_group(&clip_core::model::GroupNode {
+            name: "sample".into(),
+            ..Default::default()
+        })?;
+        let rows = (0..PAGE + 5)
+            .map(|i| ClipItem {
+                group_id: Some(group),
+                is_sticky: i >= 3,
+                sticky_order: i as f64,
+                last_used_at_ms: i as i64,
+                ..ClipItem::text(&format!("sample {i}"))
+            })
+            .collect::<Vec<_>>();
+        let ids = store.insert_batch(&rows)?;
+        let reader = store.reader()?;
+        let list = |text, scope, hide| -> Result<Vec<i64>> {
+            let filter = Filter::parse(text, scope, hide)?;
+            let Message::Page(_, page) = (Request {
+                version: 1,
+                filter: Arc::new(filter),
+                read: Read::ConsistentFirst,
+            })
+            .run(&reader, &mut None) else {
+                panic!()
+            };
+            Ok(page?.rows.into_iter().map(|row| row.id).collect())
+        };
+        let all = list("", None, false)?;
+        assert_eq!(all.len(), PAGE);
+        assert!(all.iter().all(|id| ids[3..].contains(id)));
+        assert_eq!(list("", None, true)?, [ids[2], ids[1], ids[0]]);
+        assert_eq!(list("sample", Some(group), true)?, [ids[2], ids[1], ids[0]]);
+        assert_eq!(list("pin:false", None, false)?, list("", None, true)?);
+        assert_eq!(list("pin:true", None, true)?, all);
+        assert_eq!(list("", None, false)?, all);
+        assert!(
+            Filter::parse("/q sample", None, true)?
+                .query
+                .terms
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn restore_tracks_both_anchors_across_new_copies_and_deletion() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -316,7 +365,7 @@ mod tests {
         let reader = store.reader()?;
         let mut revision = None;
         let scope = Some(group);
-        let filter = Arc::new(Filter::parse("中文 sample", scope)?);
+        let filter = Arc::new(Filter::parse("中文 sample", scope, false)?);
         let bookmark = Bookmark {
             group: scope,
             selected: Some(ids[4]),
@@ -412,7 +461,7 @@ mod tests {
             "9999",
             "xyz_missing",
         ] {
-            let filter = Arc::new(Filter::parse(query, None)?);
+            let filter = Arc::new(Filter::parse(query, None, false)?);
             let mut samples = [Vec::new(), Vec::new()];
             let mut expected = None;
             for round in 0..=100 {
@@ -492,7 +541,7 @@ mod tests {
             ("rare_marker", 1),
             ("xyz_missing", 0),
         ] {
-            let filter = Arc::new(Filter::parse(query, None)?);
+            let filter = Arc::new(Filter::parse(query, None, false)?);
             let read = |read, revision: &mut Option<i64>| -> Result<Page> {
                 let Message::Page(_, page) = (Request {
                     version: 1,
@@ -535,7 +584,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
         let reader = db.reader()?;
-        let filter = Arc::new(Filter::parse("row", None)?);
+        let filter = Arc::new(Filter::parse("row", None, false)?);
         let read = |revision: &mut Option<i64>, offset| {
             Request {
                 version: 1,

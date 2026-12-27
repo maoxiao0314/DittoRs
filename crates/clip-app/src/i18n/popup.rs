@@ -8,6 +8,11 @@ clip_core::messages! {
     filter_ocr => "OCR", "识别文字";
     filter_pinned => "Pinned", "已置顶";
     filter_unpinned => "Unpinned", "未置顶";
+    pin_filter => "Pinned clips", "置顶筛选";
+    filter_pinned_only => "Pinned only", "只看置顶";
+    show_all_pins => "Show all clips", "显示全部记录";
+    pins_hidden => "Pinned clips are hidden", "已隐藏置顶记录";
+    pins_hidden_hint => "Copy something new or show pinned clips again.", "可复制新内容，或切回显示全部记录。";
     type_all => "All", "全部";
     type_link => "Links", "链接";
     type_code => "Code", "代码";

@@ -691,6 +691,7 @@ impl Session {
                         .then(|| Instant::now() + updates::FIRST_CHECK);
                 }
                 if !cfg.remember_history_position
+                    || cfg.hide_pinned != backend.config.hide_pinned
                     || cfg.policy.privacy != backend.config.policy.privacy
                 {
                     self.bookmark = None;

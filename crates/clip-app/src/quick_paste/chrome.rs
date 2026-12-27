@@ -103,8 +103,22 @@ impl QuickPasteWindow {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let tool = |action: Shortcut, icon: Icon, selected: bool| {
             let command = super::actions::command(action, self.config.plain_text);
-            let key = self.key_label(action);
-            let label = action.label();
+            let pins = action == Shortcut::PinnedOnly;
+            let label = if pins {
+                tr::pin_filter()
+            } else {
+                action.label()
+            };
+            let tooltip = if pins {
+                let state = match self.filter.pin_filter() {
+                    Some(true) => tr::filter_pinned_only(),
+                    Some(false) => crate::i18n::settings::hide_pinned(),
+                    None => tr::show_all_pins(),
+                };
+                format!("{label} · {state}")
+            } else {
+                format!("{label}   {}", self.key_label(action))
+            };
             h_flex()
                 .id(label)
                 .occlude()
@@ -118,10 +132,12 @@ impl QuickPasteWindow {
                 .hover(|s| s.bg(t.list_hover).text_color(t.primary))
                 .active(|s| s.bg(t.list_active))
                 .when(self.panel.is_none() && !self.queue_panel, |d| {
-                    d.tooltip(Tooltip::lazy(move || format!("{label}   {key}")))
+                    d.tooltip(Tooltip::text(tooltip))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(command) = command {
+                    if pins {
+                        this.menu(super::MenuKind::Pins, window, cx);
+                    } else if let Some(command) = command {
                         this.execute(command, window, cx);
                     }
                 }))
@@ -185,10 +201,15 @@ impl QuickPasteWindow {
             .when(
                 self.filter.scope.alias.is_none() && self.search_error.is_none(),
                 |header| {
+                    let pins = self.filter.pin_filter();
                     header.child(tool(
                         Shortcut::PinnedOnly,
-                        AppIcon::Pin.icon(),
-                        self.filter.query.terms.contains(&Term::Pin(true)),
+                        if pins == Some(false) {
+                            Icon::new(IconName::EyeOff)
+                        } else {
+                            AppIcon::Pin.icon()
+                        },
+                        pins.is_some(),
                     ))
                 },
             )
@@ -296,7 +317,7 @@ impl QuickPasteWindow {
         let query = &self.filter.query;
         let quick_type = show_types && active_type(query).is_some();
         (show_types && self.group.is_some())
-            || query.terms.iter().any(|term| {
+            || self.filter.typed_terms().iter().any(|term| {
                 !matches!(term, Term::Text(_)) && (!quick_type || term.type_name().is_none())
             })
     }
@@ -307,8 +328,7 @@ impl QuickPasteWindow {
         let quick_type = show_types && active_type(&self.filter.query).is_some();
         let mut terms = self
             .filter
-            .query
-            .terms
+            .typed_terms()
             .iter()
             .enumerate()
             .filter(|(_, term)| !quick_type || term.type_name().is_none())
@@ -640,8 +660,11 @@ impl QuickPasteWindow {
                 .into_any_element();
         }
         let error = self.search_error.as_ref().map(super::SearchError::message);
+        let hidden = self.filter.implicit_pin && self.filter.typed_terms().is_empty();
         let (icon, title, detail) = if let Some(error) = error.as_deref() {
             (IconName::CircleAlert, tr::check_search(), error)
+        } else if hidden {
+            (IconName::EyeOff, tr::pins_hidden(), tr::pins_hidden_hint())
         } else if self.migration.running && fresh {
             (IconName::HardDrive, tr::importing(), tr::importing_hint())
         } else if candidate.is_some() {
@@ -742,6 +765,12 @@ impl QuickPasteWindow {
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
                                             this.execute(Command::Import, window, cx)
+                                        },
+                                    ))
+                                } else if hidden && error.is_none() {
+                                    button(tr::show_all_pins()).on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.execute(Command::PinFilter(None), window, cx)
                                         },
                                     ))
                                 } else {

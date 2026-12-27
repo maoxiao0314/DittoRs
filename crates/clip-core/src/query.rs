@@ -131,6 +131,10 @@ impl Query {
         Self::without(input, |_, term| term.type_name().is_some())
     }
 
+    pub fn without_pins(input: &str) -> Result<String, QueryError> {
+        Self::without(input, |_, term| matches!(term, Term::Pin(_)))
+    }
+
     pub fn toggle_pinned(input: &str) -> Result<String, QueryError> {
         let mut pinned = false;
         let mut result = Self::without(input, |_, term| {
@@ -334,6 +338,10 @@ mod tests {
     fn pinned_toggle_keeps_quoted_literals_and_replaces_contradictory_pins() {
         let base = r#""pin:true" group:"Dev Ops" note:草稿"#;
         let pinned = format!("{base} pin:true");
+        assert_eq!(
+            Query::without_pins(&format!("{pinned} pin:false")).unwrap(),
+            base
+        );
         assert_eq!(Query::toggle_pinned(base).unwrap(), pinned);
         assert_eq!(Query::toggle_pinned(&pinned).unwrap(), base);
         assert_eq!(

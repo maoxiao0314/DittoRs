@@ -411,7 +411,7 @@ fn paged_results_ignore_superseded_searches_and_load_full_formats() -> Result<()
     )?;
     let stale = search.reset();
     let version = search.reset();
-    let filter = Arc::new(Filter::parse("中文 type:text pin:false", None)?);
+    let filter = Arc::new(Filter::parse("中文 type:text pin:false", None, false)?);
     assert!(search.request(stale, &filter, Read::Page(0)));
     assert!(search.request(version, &filter, Read::Page(0)));
 
@@ -510,7 +510,7 @@ fn copyq_folder_reaches_the_history_writer_and_refreshes_search() -> Result<()> 
             .is_ok()
     );
     assert!(imported_one(&rx)?.is_empty());
-    let filter = Arc::new(Filter::parse("Synthetic", None)?);
+    let filter = Arc::new(Filter::parse("Synthetic", None, false)?);
     assert!(search.request(search.reset(), &filter, Read::Page(0)));
     let Message::Page(_, page) = rx.recv_blocking()? else {
         panic!("expected refreshed search result")
@@ -551,7 +551,7 @@ fn background_import_reports_groups_aliases_and_lossless_originals() -> Result<(
     );
     let groups = imported_one(&rx)?;
     assert_eq!(groups[0].name, "收件箱");
-    let filter = Arc::new(Filter::parse("/q 签名", Some(groups[0].id))?);
+    let filter = Arc::new(Filter::parse("/q 签名", Some(groups[0].id), false)?);
     assert!(search.request(search.reset(), &filter, Read::Page(0)));
     let Message::Page(_, page) = rx.recv_blocking()? else {
         panic!()
@@ -601,7 +601,7 @@ fn alias_search_merge_and_binding_rollback_use_the_same_records() -> Result<()> 
     };
     writer.edit(&mut db, Edit::Alias(ids[1], Some("地址".into())))?;
     for term in ["/q 地址", "\\q 地址"] {
-        let f = Filter::parse(term, None)?;
+        let f = Filter::parse(term, None, false)?;
         assert_eq!(db.reader()?.ids_in(&f.query, &f.scope, 0, 3)?, [ids[1]]);
     }
     writer.bind_item(&db, ids[0], Some("Ctrl+F5".into()))?;
