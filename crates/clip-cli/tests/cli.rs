@@ -222,6 +222,58 @@ fn full_backup_round_trip_refuses_overwrite_and_follows_active_profile() {
     assert_eq!(success(root, &["stats"]), stats);
 }
 
+#[test]
+fn compound_credentials_use_the_same_filter_on_jsonl_import_and_export() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let dest = tmp.path().join("dest");
+    let input = tmp.path().join("input.jsonl");
+    let output = tmp.path().join("output.jsonl");
+    let rules = tmp.path().join("disable.toml");
+    std::fs::write(&rules, "[privacy]\npasswords = false").unwrap();
+    let mut lines = String::new();
+    for field in [
+        "登录密码：",
+        "WiFi密码：",
+        "支付密码：",
+        "账号密码：",
+        "新密码：",
+        "临时密码：",
+        "当前密码=",
+        "密码＝",
+    ] {
+        lines.push_str(&format!("{{\"text\":\"{field}Synthetic-Zoo432\"}}\n"));
+    }
+    for description in [
+        "登录密码：请在这里填写",
+        "请勿将密码发送给他人。",
+        "忘记密码：点击找回",
+        "密码长度至少 8 位",
+    ] {
+        lines.push_str(&format!("{{\"text\":\"{description}\"}}\n"));
+    }
+    std::fs::write(&input, lines).unwrap();
+    let path = input.to_str().unwrap();
+    let filtered = success(&dest, &["import-jsonl", path]);
+    assert!(filtered.contains("imported=4 skipped=8"), "{filtered}");
+    assert!(success(&dest, &["search", "Synthetic"]).contains("returned=0"));
+    let all = success(
+        &source,
+        &["import-jsonl", path, "--config", rules.to_str().unwrap()],
+    );
+    assert!(all.contains("imported=12"), "{all}");
+    let export = success(&source, &["export-jsonl", output.to_str().unwrap()]);
+    assert!(
+        export.contains("exported=4") && export.contains("skipped=8"),
+        "{export}"
+    );
+    assert!(
+        !std::fs::read_to_string(output)
+            .unwrap()
+            .contains("Synthetic")
+    );
+}
+
 #[cfg(not(windows))]
 #[test]
 fn doctor_does_not_create_history_or_ignore_corruption() {

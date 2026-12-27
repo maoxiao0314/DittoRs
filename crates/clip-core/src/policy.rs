@@ -189,9 +189,12 @@ macro_rules! credential {
 }
 
 const BEARER: &str = credential!(r"((?i:bearer))[ \t]+([A-Za-z0-9._~+/-]+=*)");
+// Chinese labels can end in a credential noun without a word break (Wi-Fi密码).
+// Keep English fields delimited so unrelated identifiers do not match by suffix.
 const ASSIGNMENT: &str = concat!(
-    r"(?i)(?:^|\W|_)(pwd|password|passwd|pgpassword|accountkey|secret|token|api[_-]?key|密码|口令|密钥)",
-    r#"["']?\s*([=:：])"#,
+    r"(?i)(?:(?:^|\W|_)(?:(?:login|wi-?fi|new|old|current|initial|temporary|admin|account)?",
+    r"(?:pwd|password|passwd)|pgpassword|accountkey|secret|(?<token>token)|api[_-]?key)",
+    r#"|密码|口令|密钥|秘钥)["']?\s*(?<op>[=＝:：])"#,
 );
 
 const RULES: &[(SensitiveKind, &str)] = &[
@@ -302,11 +305,11 @@ fn assignment(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
     };
     // Match only the field and operator. An empty field must not consume the next assignment.
     for m in re.captures_iter(text) {
-        let (whole, [key, op]) = m.extract();
-        let tail = &text[m.get(0)?.end()..];
+        let whole = m.get(0)?;
+        let tail = &text[whole.end()..];
         let value = tail.trim_start();
         if value.is_empty()
-            || value.starts_with([';', ',', '}', ']', '=', '>'])
+            || value.starts_with([';', ',', '}', ']', '=', '＝', '>'])
             || value.starts_with("# ")
             || value.starts_with("// ")
         {
@@ -322,13 +325,24 @@ fn assignment(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
         let word = value
             .split([' ', '\t', '\r', '\n', ';', ',', '}', ']'])
             .next()?;
-        let colon = op != "=";
+        let op = m.name("op")?;
+        let colon = matches!(op.as_str(), ":" | "：");
+        if ["请在", "请输入", "请填写", "点击"]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+            && word
+                .trim_end_matches(['。', '！', '？'])
+                .chars()
+                .all(char::is_alphabetic)
+        {
+            continue;
+        }
         if colon && looks_like_declaration_or_prose(word, &value[word.len()..]) {
             continue;
         }
-        let spaced = whole.ends_with(" =") || value.len() != tail.len();
+        let spaced = text[..op.start()].ends_with(char::is_whitespace) || value.len() != tail.len();
         if (colon || spaced)
-            && !whole.starts_with('_')
+            && !whole.as_str().starts_with('_')
             && (matches!(word, "None" | "null" | "nil" | "undefined")
                 || word.strip_suffix("()").is_some_and(|name| {
                     !name.is_empty()
@@ -340,7 +354,7 @@ fn assignment(text: &str, options: &PrivacySettings) -> Option<SensitiveKind> {
             continue;
         }
         if options.high_entropy
-            && key.eq_ignore_ascii_case("token")
+            && m.name("token").is_some()
             && word.is_ascii()
             && high_entropy(word)
         {
@@ -751,6 +765,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compound_assignments_agree_between_rule_tester_and_all_capture_policies() {
+        use crate::privacy::{SensitivePolicy::*, classify_with};
+        let rules = PrivacyRules::standard();
+        for field in [
+            "登录密码",
+            "WiFi密码",
+            "Wi-Fi密码",
+            "支付密码",
+            "账号密码",
+            "账户密码",
+            "当前密码",
+            "新密码",
+            "旧密码",
+            "原密码",
+            "初始密码",
+            "临时密码",
+            "开机密码",
+            "管理员密码",
+            "邮箱密码",
+            "服务器密码",
+            "密码",
+            "动态口令",
+            "访问密钥",
+            "服务秘钥",
+            "login_password",
+            "wifi password",
+            "new_password",
+            "loginPassword",
+            "wifiPassword",
+            "newPassword",
+        ] {
+            for separator in ["=", "＝", ":", "：", " \t＝\r\n  ", "\n :\n"] {
+                let text = format!("{field}{separator}Synthetic-Zoo432");
+                assert_eq!(
+                    rules.test(&text),
+                    RuleResult::Protected(SensitiveKind::ConnectionString),
+                    "{field}{separator:?}"
+                );
+                for policy in [Skip, Ephemeral, Vault] {
+                    let item = Box::new(ClipItem::text(&text));
+                    let Err((SensitiveKind::ConnectionString, secret)) =
+                        classify_with(item, policy, rules)
+                    else {
+                        panic!("missed {field}{separator:?} with {policy:?}");
+                    };
+                    assert_eq!(secret.map(|s| s.policy), (policy != Skip).then_some(policy));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compound_password_instructions_stay_public_without_masking_other_assignments() {
+        use crate::privacy::{SensitivePolicy::*, classify_with};
+        let rules = PrivacyRules::standard();
+        for text in [
+            "登录密码：请在这里填写",
+            "请勿将密码发送给他人。",
+            "忘记密码：点击找回",
+            "重置密码：点击恢复。",
+            "密码长度至少 8 位",
+            "新密码＝请输入新密码",
+            "WiFi密码 = 点击查看",
+            "当前密码＝\n ",
+            "login_password：string",
+            "let newPassword = input.text();",
+            "newPassword == oldPassword",
+        ] {
+            assert_eq!(rules.test(text), RuleResult::Clear, "{text}");
+            for policy in [Skip, Ephemeral, Vault] {
+                assert!(classify_with(Box::new(ClipItem::text(text)), policy, rules).is_ok());
+            }
+        }
+        assert_eq!(
+            rules.detect("忘记密码：点击找回\n新密码＝Synthetic-Xzy679"),
+            Some(SensitiveKind::ConnectionString)
+        );
+        assert_eq!(
+            rules.detect("管理员密码：点击42"),
+            Some(SensitiveKind::ConnectionString)
+        );
     }
 
     #[test]

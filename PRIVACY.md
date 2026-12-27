@@ -16,7 +16,7 @@ In **Settings → Privacy**, choose how to handle new copies. By default, DittoR
 
 You can exclude recognized source apps. On Wayland the source app is unknown, so setting `ignore_unknown_source = true` can stop normal capture. Text exceptions never override an ignored source or an enabled system marker.
 
-The built-in text rules recognize private keys and certificates, known API key prefixes, password assignments and connection strings, Bearer tokens and JWTs, and high-entropy strings. The rules inspect multiple representations, including supported Windows UTF-16 URL and filename formats. A short Bearer token in an authorization header can trigger protection.
+The built-in text rules recognize private keys and certificates, known API key prefixes, password assignments and connection strings, Bearer tokens and JWTs, and high-entropy strings. Password fields include compound labels such as `Wi-Fi密码` and `login_password`, followed by `=`, `＝`, `:` or `：`. The rules inspect multiple representations, including supported Windows UTF-16 URL and filename formats. A short Bearer token in an authorization header can trigger protection.
 
 | When a text rule matches | What happens |
 | --- | --- |

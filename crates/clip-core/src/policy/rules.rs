@@ -206,6 +206,7 @@ mod tests {
             ("-----BEGIN CERTIFICATE-----", "private_keys"),
             (&api, "api_keys"),
             ("password=example", "passwords"),
+            ("登录密码＝Synthetic-234", "passwords"),
             ("Bearer synthetic", "tokens"),
             (&token, "high_entropy"),
         ];
@@ -251,6 +252,10 @@ mod tests {
         assert_eq!(rules.test("project-0"), RuleResult::Allowed(Regex(1)));
         assert_eq!(
             rules.test("password=example sample only"),
+            RuleResult::Allowed(Keyword(1))
+        );
+        assert_eq!(
+            rules.test("Wi-Fi密码＝Synthetic-234 sample only"),
             RuleResult::Allowed(Keyword(1))
         );
         assert_eq!(rules.skip_reason(Keyword(2), "sensitive"), "keywords");
