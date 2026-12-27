@@ -31,3 +31,5 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile.workspace = true
+# Exercise GPUI's legacy D-Bus decoder alongside the tray's 6.x implementation.
+zbus5 = { package = "zbus", version = "5.19" }
