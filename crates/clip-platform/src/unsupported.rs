@@ -17,7 +17,7 @@ impl Platform for Unsupported {
         Err(Error::Unsupported)
     }
 
-    fn probe(_: &Config) -> Result<Diagnostics> {
+    fn probe(_: Option<&Config>) -> Result<Diagnostics> {
         Err(Error::Unsupported)
     }
 }
@@ -35,7 +35,7 @@ mod tests {
             Err(Error::Unsupported)
         ));
         assert!(matches!(
-            Unsupported::probe(&config),
+            Unsupported::probe(Some(&config)),
             Err(Error::Unsupported)
         ));
         assert!(matches!(

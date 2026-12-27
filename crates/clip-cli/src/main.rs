@@ -134,17 +134,20 @@ fn load_config(dir: &Path, config: Option<&Path>) -> Result<clip_platform::Confi
     let path = config
         .map(Path::to_path_buf)
         .unwrap_or_else(|| dir.join("config.toml"));
+    let source = sanitize(&path.to_string_lossy()).into_owned();
     let config = match fs::File::open(&path) {
         Ok(file) => {
             let mut text = String::new();
-            file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+            file.take(MAX_CONFIG_BYTES + 1)
+                .read_to_string(&mut text)
+                .map_err(|e| format!("{source}: {e}"))?;
             if text.len() as u64 > MAX_CONFIG_BYTES {
-                return Err(format!("{}: config exceeds 4 MiB", path.display()).into());
+                return Err(format!("{source}: config exceeds 4 MiB").into());
             }
-            Config::parse(&text)?
+            Config::parse_named(&text, &source)?
         }
         Err(e) if optional && e.kind() == ErrorKind::NotFound => Config::default(),
-        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+        Err(e) => return Err(format!("{source}: {e}").into()),
     };
     Ok(config)
 }
@@ -248,11 +251,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             )?;
             let health = storage_health(&dir);
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            let host = settings.load(&dir).and_then(|config| {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                host::profile(&dir)?;
-                host::doctor(config)
-            });
+            let host = settings
+                .load(&dir)
+                .and_then(|config| host::doctor(&dir, config));
             #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             let host: Result<(), Box<dyn Error>> = {
                 if !Host::CAPABILITIES.clipboard_monitoring {

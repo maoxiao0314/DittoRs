@@ -6,8 +6,13 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError},
-        System::Threading::{CreateEventW, CreateMutexW, SetEvent},
+        Foundation::{
+            ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
+            SetLastError,
+        },
+        System::Threading::{
+            CreateEventW, CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
+        },
     },
     core::HSTRING,
 };
@@ -21,13 +26,40 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// A second launcher only signals the primary, even during its initialization.
-    pub fn acquire(directory: &Path) -> Result<Option<Self>> {
-        fs::create_dir_all(directory)?;
+    fn name(directory: &Path) -> std::io::Result<String> {
         let path = fs::canonicalize(directory)?
             .to_string_lossy()
             .to_lowercase();
-        let name = format!(r"Local\DittoRs_Instance_{}", blake3::hash(path.as_bytes()));
+        Ok(format!(
+            r"Local\DittoRs_Instance_{}",
+            blake3::hash(path.as_bytes())
+        ))
+    }
+
+    pub fn running(directory: &Path) -> Result<bool> {
+        let name = match Self::name(directory) {
+            Ok(name) => HSTRING::from(name),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        // SAFETY: The name lives through the call. Close only our new handle,
+        // without acquiring the mutex or touching the owner's wake event.
+        unsafe {
+            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) {
+                Ok(handle) => {
+                    drop(OwnedHandle::from_raw_handle(handle.0));
+                    Ok(true)
+                }
+                Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
+                Err(err) => Err(crate::native(err)),
+            }
+        }
+    }
+
+    /// A second launcher only signals the primary, even during its initialization.
+    pub fn acquire(directory: &Path) -> Result<Option<Self>> {
+        fs::create_dir_all(directory)?;
+        let name = Self::name(directory)?;
         let event_name = HSTRING::from(format!("{name}_Wake"));
         let mutex_name = HSTRING::from(name);
         // Create the event first so no secondary can observe a lock without its wake channel.
@@ -64,6 +96,25 @@ mod tests {
         Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::WaitForSingleObject,
     };
+
+    #[test]
+    fn checking_instance_neither_creates_a_profile_nor_wakes_or_retains_its_owner() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Profile");
+        assert!(!Instance::running(&path)?);
+        assert!(!path.exists());
+        let owner = Instance::acquire(&path)?.unwrap();
+        assert!(Instance::running(&root.path().join("profile"))?);
+        assert!(!Instance::running(root.path())?);
+        // SAFETY: This test owns the wake event, and the wait is nonblocking.
+        assert_eq!(
+            unsafe { WaitForSingleObject(owner.wake_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        drop(owner);
+        assert!(!Instance::running(&path)?);
+        Ok(())
+    }
 
     #[test]
     fn aliases_wake_the_owner_once_before_the_pump_starts() -> Result<()> {

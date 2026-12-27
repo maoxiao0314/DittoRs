@@ -45,7 +45,7 @@ body:
       label: Redacted diagnostics
       description: |
         Use **Settings → About → Copy diagnostics** for a short summary.
-        For a full report, exit DittoRs to free its hotkeys. In the program folder run
+        For a full report, run the command below. Quit DittoRs first only if you need to test hotkey registration.
         `.\dittors-cli.exe doctor` in PowerShell or `./dittors-cli doctor` on Linux.
         For Debian or Homebrew, use `dittors-cli doctor` in your desktop session.
         For a Mac installed from a DMG, run `/Applications/DittoRs.app/Contents/MacOS/dittors-cli doctor`.

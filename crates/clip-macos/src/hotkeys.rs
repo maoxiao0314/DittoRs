@@ -91,11 +91,11 @@ fn binding(key: Hotkey, action: i64) -> Result<Binding> {
     })
 }
 
-pub(crate) fn probe(config: &Config) -> Result<Diagnostics> {
+pub(crate) fn probe(config: Option<&Config>) -> Result<Diagnostics> {
     let mut conflicts = BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     for (shortcut, id) in GLOBALS {
-        if let Some(key) = config.shortcut(shortcut) {
+        if let Some(key) = config.and_then(|c| c.shortcut(shortcut)) {
             if !seen.insert(key) {
                 conflicts.insert(shortcut, conflict(key, -9878));
                 continue;

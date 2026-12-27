@@ -93,7 +93,8 @@ pub trait Platform: Sized {
 
     fn acquire(directory: &Path) -> Result<InstanceResult<Self::Instance>>;
     fn watch(config: Config) -> Result<Self::Daemon>;
-    fn probe(config: &Config) -> Result<Diagnostics>;
+    /// Pass None to check desktop services without competing for the owner's shortcuts.
+    fn probe(hotkeys: Option<&Config>) -> Result<Diagnostics>;
 }
 
 /// Live desktop services. No GUI, window handles or recognizers are created by a probe.

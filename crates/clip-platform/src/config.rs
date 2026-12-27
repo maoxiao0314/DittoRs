@@ -314,20 +314,33 @@ impl Config {
     pub const MIN_SIZE: (u32, u32) = (520, 360);
     pub const MAX_SIZE: (u32, u32) = (8192, 8192);
     pub fn parse(text: &str) -> Result<Self> {
-        let mut s: Settings = toml_edit::de::from_str(text).map_err(|e| {
-            // Parser diagnostics can echo an entire line of private configuration into a toast.
-            let message = match e.span() {
-                Some(span) => {
-                    let line = 1 + text.as_bytes()[..span.start]
-                        .iter()
-                        .filter(|&&b| b == b'\n')
-                        .count();
-                    i18n::config_line(line)
-                }
-                None => i18n::invalid_config().into(),
-            };
-            Error::Config(message)
-        })?;
+        Self::parse_named(text, "config.toml")
+    }
+
+    pub fn parse_named(text: &str, source: &str) -> Result<Self> {
+        toml_edit::de::from_str(text)
+            .map_err(|e| {
+                // Parser diagnostics can echo an entire line of private configuration into a toast.
+                let message = match e.span() {
+                    Some(span) => {
+                        let line = 1 + text.as_bytes()[..span.start]
+                            .iter()
+                            .filter(|&&b| b == b'\n')
+                            .count();
+                        i18n::config_line(line)
+                    }
+                    None => i18n::invalid_config().into(),
+                };
+                Error::Config(message)
+            })
+            .and_then(Self::from_settings)
+            .map_err(|err| match err {
+                Error::Config(reason) => Error::Config(format!("{source}: {reason}")),
+                other => Error::Config(format!("{source}: {other}")),
+            })
+    }
+
+    fn from_settings(mut s: Settings) -> Result<Self> {
         let mut config = Self::default();
         s.apply_fields(&mut config);
         if config.ocr_language.eq_ignore_ascii_case("auto") {

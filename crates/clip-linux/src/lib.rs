@@ -170,15 +170,15 @@ impl Platform for Linux {
         daemon::Daemon::launch(config, None, None)
     }
 
-    fn probe(config: &Config) -> Result<Diagnostics> {
+    fn probe(hotkeys: Option<&Config>) -> Result<Diagnostics> {
         let session = Self::protocol().is_ok();
         let tray = tray::Tray::available();
         TRAY.store(tray, Ordering::Release);
         MONITOR.store(session, Ordering::Release);
-        let mut conflicts = if is_wayland() || !session {
-            BTreeMap::new()
-        } else {
+        let mut conflicts = if let Some(config) = hotkeys.filter(|_| !is_wayland() && session) {
             x11::Hotkeys::probe(config)?
+        } else {
+            BTreeMap::new()
         };
         Ok(Diagnostics {
             status: Status {

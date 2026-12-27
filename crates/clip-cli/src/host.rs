@@ -45,7 +45,7 @@ impl Options {
     }
 }
 
-fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
+fn registrations(hotkey: Option<Hotkey>, status: &Status) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let session = if Host::wayland() { "wayland" } else { "x11" };
@@ -75,50 +75,50 @@ fn registrations(hotkey: Hotkey, status: &Status) -> io::Result<()> {
                 io::stdout(),
                 "shortcut_hint=Bind dittors --toggle in the compositor settings."
             )?;
-        } else if status.session {
-            writeln!(
-                io::stdout(),
-                "hotkey={hotkey} registered={}",
-                status.hotkey_error.is_none()
-            )?;
         }
     }
     #[cfg(target_os = "macos")]
     writeln!(
         io::stdout(),
-        "host=macos clipboard_protocol=NSPasteboard accessibility_trusted={} hotkey={hotkey} registered={} tray={}",
+        "host=macos clipboard_protocol=NSPasteboard accessibility_trusted={} tray={}",
         Host::accessibility_trusted(),
-        status.hotkey_error.is_none(),
         status.tray
     )?;
     #[cfg(windows)]
     writeln!(
         io::stdout(),
-        "host=windows dpi=PerMonitorV2 listener=true tray={} wts={} hotkey={hotkey} registered={}",
+        "host=windows dpi=PerMonitorV2 listener=true tray={} wts={}",
         status.tray,
-        status.session,
-        status.hotkey_error.is_none()
+        status.session
     )?;
+    if Host::capabilities().global_hotkeys && (cfg!(windows) || status.session) {
+        if let Some(key) = hotkey {
+            writeln!(
+                io::stdout(),
+                "hotkey={key} registered={}",
+                status.hotkey_error.is_none()
+            )?;
+        } else {
+            writeln!(
+                io::stdout(),
+                "hotkey_probe=skipped owner=DittoRs (running instance manages hotkeys; quit DittoRs to retest independently)"
+            )?;
+        }
+    }
     if let Some(reason) = &status.hotkey_error {
         writeln!(io::stdout(), "hotkey_conflict={reason}")?;
     }
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn profile(dir: &Path) -> io::Result<()> {
-    match Host::instance_running(dir) {
-        Ok(running) => writeln!(io::stdout(), "instance_running={running}")?,
-        Err(error) => writeln!(io::stdout(), "instance_running=unknown reason={error}")?,
-    }
+pub fn doctor(dir: &Path, config: Config) -> Result<(), Box<dyn Error>> {
+    let running = Host::instance_running(dir)?;
+    writeln!(io::stdout(), "instance_running={running}")?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     match Host::startup_installed() {
         Ok(enabled) => writeln!(io::stdout(), "login_startup={enabled}")?,
         Err(error) => writeln!(io::stdout(), "login_startup=unknown reason={error}")?,
     }
-    Ok(())
-}
-
-pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
     {
         let (elevated, integrity) = Host::process_permissions()?;
@@ -147,11 +147,11 @@ pub fn doctor(config: Config) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    let Diagnostics { status, conflicts } = Host::probe(&config)?;
-    registrations(config.hotkey, &status)?;
+    let Diagnostics { status, conflicts } = Host::probe((!running).then_some(&config))?;
+    registrations((!running).then_some(config.hotkey), &status)?;
     let caps = Host::capabilities();
     let available = cfg!(windows) || status.session;
-    if caps.global_hotkeys && available {
+    if !running && caps.global_hotkeys && available {
         for action in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause] {
             let Some(key) = config.shortcut(action) else {
                 continue;
@@ -230,7 +230,7 @@ pub fn watch(
     let hotkey = config.hotkey;
     let mut daemon = Host::watch(config)?;
     daemon.stop_on_ctrl_c()?;
-    registrations(hotkey, daemon.status())?;
+    registrations(Some(hotkey), daemon.status())?;
     #[cfg(target_os = "linux")]
     if !daemon.status().session {
         return Err("Clipboard monitoring is unavailable in this session.".into());

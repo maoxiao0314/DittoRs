@@ -48,6 +48,10 @@ use worker::Work;
 pub struct Windows;
 
 impl Windows {
+    pub fn instance_running(directory: &Path) -> Result<bool> {
+        Instance::running(directory)
+    }
+
     pub fn attach_parent_console(error: bool) {
         use windows::Win32::System::Console::{
             ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
@@ -108,18 +112,22 @@ impl Platform for Windows {
     }
 
     /// Check registration and release everything without opening the clipboard.
-    fn probe(config: &Config) -> Result<Diagnostics> {
+    fn probe(hotkeys: Option<&Config>) -> Result<Diagnostics> {
         enable_dpi()?;
         let (events, _) = mpsc::channel();
         let (commands, _) = mpsc::channel();
-        let (probe, status) =
-            pump::Thread::start(config.hotkey, pump::Mode::Probe, commands, events)?;
+        let (probe, status) = pump::Thread::start(
+            hotkeys.map(|c| c.hotkey),
+            pump::Mode::Probe,
+            commands,
+            events,
+        )?;
         let mut conflicts = BTreeMap::new();
         for (id, action) in [Shortcut::Queue, Shortcut::PlainLatest, Shortcut::Pause]
             .into_iter()
             .enumerate()
         {
-            if let Some(key) = config.shortcut(action)
+            if let Some(key) = hotkeys.and_then(|c| c.shortcut(action))
                 && let Err(error) = probe.controls.bind(id as i64, Some(key))
             {
                 conflicts.insert(action, error.to_string());
@@ -213,8 +221,12 @@ impl Daemon {
         };
         let (events_tx, events) = mpsc::channel();
         let (commands, rx) = mpsc::channel();
-        let (pump, status) =
-            pump::Thread::start(config.hotkey, mode, commands.clone(), events_tx.clone())?;
+        let (pump, status) = pump::Thread::start(
+            Some(config.hotkey),
+            mode,
+            commands.clone(),
+            events_tx.clone(),
+        )?;
         let owner = pump.owner;
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopping);

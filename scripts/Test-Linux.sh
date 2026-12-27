@@ -92,6 +92,8 @@ id=$(head -1 window.id)
 xprop -id "$id" WM_CLASS | grep -Fx 'WM_CLASS(STRING) = "dittors", "dittors"'
 "$bin/dittors-cli" --data-dir "$profile" doctor | tee doctor.log
 grep -qx 'instance_running=true' doctor.log
+grep -q '^hotkey_probe=skipped owner=DittoRs ' doctor.log
+if grep -qE 'hotkey_conflict=| registered=' doctor.log; then exit 1; fi
 grep -qx 'clipboard_protocol=XFixes' doctor.log
 ln -s "$profile" alias
 timeout 5 "$bin/dittors" --data-dir alias/. --show

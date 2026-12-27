@@ -58,14 +58,14 @@ fn hotkey_conflicts_preserve_old_bindings_and_rules() -> Result<()> {
     let main = "Ctrl+Alt+Shift+F19".parse()?;
     let item = "Ctrl+Alt+Shift+F20".parse()?;
     let other = "Ctrl+Alt+Shift+F21".parse()?;
-    let (pump, status) = Thread::start(main, Mode::Probe, commands.clone(), events.clone())?;
+    let (pump, status) = Thread::start(Some(main), Mode::Probe, commands.clone(), events.clone())?;
     assert!(status.hotkey_error.is_none());
     let controls = pump.controls.clone();
     controls.bind(42, Some(item))?;
     controls.bind(42, Some(item))?;
     assert!(controls.bind(42, Some(main)).is_err());
 
-    let (blocker, status) = Thread::start(other, Mode::Probe, commands, events)?;
+    let (blocker, status) = Thread::start(Some(other), Mode::Probe, commands, events)?;
     assert!(status.hotkey_error.is_none());
     assert!(controls.bind(42, Some(other)).is_err());
     assert!(blocker.controls.bind(1, Some(item)).is_err());
@@ -99,7 +99,7 @@ fn queue_and_main_swap_or_roll_back_as_one_registration() -> Result<()> {
     let queue: Hotkey = "Ctrl+Alt+Shift+F16".parse()?;
     let spare = "Ctrl+Alt+Shift+F17".parse()?;
     let occupied = "Ctrl+Alt+Shift+F18".parse()?;
-    let mut windows = Windows::create(main, &Mode::Probe)?;
+    let mut windows = Windows::create(Some(main), &Mode::Probe)?;
     let hwnd = windows.listener;
     let keys = &mut windows.bindings;
     let mut config = Config::default();
@@ -111,7 +111,7 @@ fn queue_and_main_swap_or_roll_back_as_one_registration() -> Result<()> {
     assert!(keys.replace(hwnd, Binding::Item(4), Some(queue)).is_err());
     let (commands, _) = mpsc::channel();
     let (events, _) = mpsc::channel();
-    let (blocker, status) = Thread::start(occupied, Mode::Probe, commands, events)?;
+    let (blocker, status) = Thread::start(Some(occupied), Mode::Probe, commands, events)?;
     assert!(status.hotkey_error.is_none());
     config.hotkey = main;
     config.plain_hotkey = Some(spare);
@@ -174,7 +174,7 @@ fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<(
     use std::time::Duration;
     let (commands, _) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
-    let (pump, _) = Thread::start("Ctrl+Alt+F24".parse()?, Mode::Probe, commands, tx)?;
+    let (pump, _) = Thread::start(Some("Ctrl+Alt+F24".parse()?), Mode::Probe, commands, tx)?;
     // SAFETY: Registration uses the same static Shell notification name as the pump.
     let taskbar = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     for (msg, reason, expected) in [
@@ -208,7 +208,7 @@ fn only_confirmed_session_end_requests_graceful_exit() -> Result<()> {
     use std::time::Duration;
     let (commands, _) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
-    let (pump, _) = Thread::start("Ctrl+Shift+F23".parse()?, Mode::Probe, commands, tx)?;
+    let (pump, _) = Thread::start(Some("Ctrl+Shift+F23".parse()?), Mode::Probe, commands, tx)?;
     let send = |msg, flag| {
         let mut response = 0;
         // SAFETY: Only our own hidden probe receives the scalar message. The

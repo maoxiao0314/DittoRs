@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     controls.toggle_pause();
     assert!(matches!(events.try_recv(), Ok(Event::Paused(false))));
     drop(monitor);
-    let diagnostics = MacOS::probe(&original)?;
+    let diagnostics = MacOS::probe(Some(&original))?;
     assert!(diagnostics.status.hotkey_error.is_none() && diagnostics.conflicts.is_empty());
     println!("Carbon hotkey registration, failed reload rollback and teardown passed");
     Ok(())

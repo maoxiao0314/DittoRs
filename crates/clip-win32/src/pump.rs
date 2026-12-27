@@ -178,7 +178,7 @@ pub(crate) struct Thread {
 
 impl Thread {
     pub fn start(
-        hotkey: Hotkey,
+        hotkey: Option<Hotkey>,
         mode: Mode,
         commands: Sender<Work>,
         events: Sender<Event>,
@@ -537,7 +537,7 @@ struct Windows {
 }
 
 impl Windows {
-    fn create(hotkey: Hotkey, mode: &Mode) -> Result<Self> {
+    fn create(hotkey: Option<Hotkey>, mode: &Mode) -> Result<Self> {
         // SAFETY: The module is borrowed for this process's lifetime. Class name lives until Drop.
         let (instance, class, taskbar) = unsafe {
             let module = GetModuleHandleW(None).map_err(crate::native)?;
@@ -601,11 +601,9 @@ impl Windows {
         // SAFETY: Both windows are live and owned by the current thread.
         unsafe { AddClipboardFormatListener(this.listener).map_err(crate::native)? };
         this.listening = true;
-        let registration = this.bindings.replace(
-            this.listener,
-            Binding::Global(Shortcut::History),
-            Some(hotkey),
-        );
+        let registration =
+            this.bindings
+                .replace(this.listener, Binding::Global(Shortcut::History), hotkey);
         this.repair(false, mode)?;
         if let Err(error) = registration {
             let message = error.to_string();

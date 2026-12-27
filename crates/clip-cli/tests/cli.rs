@@ -223,6 +223,38 @@ fn full_backup_round_trip_refuses_overwrite_and_follows_active_profile() {
 }
 
 #[test]
+fn explicit_config_errors_identify_the_actual_file_without_echoing_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = dir.join("qa rules.toml");
+    let config = path.to_str().unwrap();
+    for contents in [
+        None,
+        Some(b"\xff".as_slice()),
+        Some(b"# synthetic\nprivate-sample = ["),
+        Some(b"[privacy]\nregex=['(private-sample']"),
+    ] {
+        if let Some(bytes) = contents {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        for args in [
+            &["import-jsonl", "source.jsonl", "--config", config][..],
+            &["export-jsonl", "out.jsonl", "--config", config],
+            &["doctor", "--config", config],
+        ] {
+            let result = run(dir, args);
+            assert_eq!(result.status.code(), Some(1));
+            let err = String::from_utf8(result.stderr).unwrap();
+            assert!(err.contains(config), "{err}");
+            assert!(
+                !err.contains("config.toml") && !err.contains("private-sample"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
 fn compound_credentials_use_the_same_filter_on_jsonl_import_and_export() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("source");
@@ -272,6 +304,25 @@ fn compound_credentials_use_the_same_filter_on_jsonl_import_and_export() {
             .unwrap()
             .contains("Synthetic")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn doctor_skips_registration_for_a_running_profile_but_still_checks_storage() {
+    use clip_platform::{InstanceResult, Platform};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let InstanceResult::Primary(_owner) = clip_win32::Windows::acquire(dir).unwrap() else {
+        panic!("expected unique synthetic profile")
+    };
+    success(dir, &["bench", "--count", "4"]);
+    let report = success(dir, &["doctor"]);
+    assert!(report.contains("instance_running=true"), "{report}");
+    assert!(report.contains("hotkey_probe=skipped"), "{report}");
+    assert!(!report.contains("hotkey_conflict=") && !report.contains(" registered="));
+    assert!(report.contains("sqlite=ok") && report.contains("ocr_available="));
+    std::fs::write(dir.join("history.db"), b"bad").unwrap();
+    assert_eq!(run(dir, &["doctor"]).status.code(), Some(1));
 }
 
 #[cfg(not(windows))]

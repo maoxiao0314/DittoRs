@@ -1,7 +1,7 @@
 clip_core::messages! {
     configuration => "Settings", "配置";
     privacy_rules => "Invalid privacy rule. Use up to 32 non-empty rules per list, at most 256 bytes each. Check regex syntax and complexity.", "隐私规则无效。每组最多 32 条非空规则，每条最多 256 字节。请检查正则语法及复杂度。";
-    invalid_config => "Check the syntax and values in config.toml.", "请检查 config.toml 的语法和配置值";
+    invalid_config => "Check the configuration syntax and values.", "请检查配置语法和取值";
     invalid_process => "Enter an executable name without a path." , "请输入进程文件名，不要包含路径。";
     duplicate_block => "This process is already blocked.", "该进程已在忽略列表中。";
     navigation => "navigation, editing or numbered shortcuts", "导航、编辑或编号快捷键";
@@ -10,7 +10,7 @@ clip_core::messages! {
     duplicate_hotkey(name:&str) => "Remove the legacy setting before defining hotkeys.{name}.", "设置 hotkeys.{name} 前请移除旧版配置项。";
     conflict(key:crate::Hotkey,first:&str,second:&str) => "{key} conflicts between {first} and {second}.", "{key} 在“{first}”和“{second}”之间冲突。";
     duplicate_app => "Merge duplicate app_rules entries. Process names are case-insensitive.", "请合并 app_rules 中重复的进程配置，进程名不区分大小写。";
-    config_line(line: usize) => "Check the syntax or value on line {line} of config.toml.", "请检查 config.toml 第 {line} 行的语法或配置值";
+    config_line(line: usize) => "Check the syntax or value on line {line}.", "请检查第 {line} 行的语法或配置值";
     busy => "Clipboard still busy after 10 attempts", "尝试 10 次后剪贴板仍被占用";
     no_worker => "Cannot start background worker", "无法启动后台线程";
     stopped => "Clipboard service stopped", "剪贴板服务已停止";

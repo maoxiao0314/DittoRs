@@ -64,7 +64,7 @@ impl Platform for MacOS {
         daemon::Daemon::launch(config, None, None)
     }
 
-    fn probe(config: &Config) -> Result<Diagnostics> {
+    fn probe(config: Option<&Config>) -> Result<Diagnostics> {
         hotkeys::probe(config)
     }
 }
