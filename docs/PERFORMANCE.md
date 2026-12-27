@@ -20,6 +20,8 @@ A page defaults to 20 matches. `--count-only` honors the limit and offset. For a
 
 In separate checkouts build both binaries with identical release settings. Run from the newer checkout. On Windows, use PowerShell and Python 3.11 or later.
 
+For Windows x64 size comparisons, match the [CI build](../.github/workflows/ci.yml). It compiles bundled C code with `clang-cl /clang:-Oz`, remaps the checkout and profile paths, and keeps the MSVC target and static CRT. A default local build with `cl.exe` can produce different sizes.
+
 ```powershell
 python scripts/compare-storage.py .\before\dittors-cli.exe .\after\dittors-cli.exe --count 100000
 python scripts/compare-search.py .\before\dittors-cli.exe .\after\dittors-cli.exe --count 100000

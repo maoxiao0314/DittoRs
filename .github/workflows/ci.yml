@@ -220,6 +220,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --target "$env:TARGET" -- -D warnings
       - name: Build the Windows app and CLI
         run: |
+          # Match the size-optimized native C libraries in the x64 cross build.
+          if ($env:TARGET -eq 'x86_64-pc-windows-msvc') {
+            $env:CC_x86_64_pc_windows_msvc = (Get-Command clang-cl.exe -ErrorAction Stop).Source
+            $env:CFLAGS_x86_64_pc_windows_msvc = '/clang:-Oz'
+            & $env:CC_x86_64_pc_windows_msvc --version
+          }
           # Append to the repository's stack and static CRT flags.
           $maps = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.") | ConvertTo-Json -Compress
           cargo --config "target.$env:TARGET.rustflags=$maps" build --locked --release --workspace --target "$env:TARGET"
