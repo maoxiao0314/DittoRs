@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Previous,
     [Parameter(Mandatory)][string]$Candidate,
-    [Parameter(Mandatory)][string]$Report
+    [Parameter(Mandatory)][string]$Report,
+    [string]$Portable
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or !(Get-Command wsb.exe -ErrorAction Ignore)) { throw 'Windows Sandbox CLI required.' }
@@ -15,6 +16,7 @@ try {
     $out = New-Item -ItemType Directory -Path "$work\out"
     Copy-Item -LiteralPath $Previous -Destination "$kit\old.msi"
     Copy-Item -LiteralPath $Candidate -Destination "$kit\new.msi"
+    if ($Portable) { Copy-Item -LiteralPath $Portable -Destination "$kit\portable.zip" }
     Copy-Item -LiteralPath "$PSScriptRoot\MsiSandboxGuest.ps1" -Destination "$kit\test.ps1"
     $config = @"
 <Configuration>

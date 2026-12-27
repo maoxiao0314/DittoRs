@@ -3,13 +3,14 @@ $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'WDAGUtilityAccount' -or $PSScriptRoot -ne 'C:\Kit') { throw 'Sandbox only.' }
 function Log($message) { Add-Content C:\Report\test.log "$message" -Encoding UTF8 }
 function Install($stage, $options) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process msiexec.exe -PassThru -ArgumentList "$options /qn /norestart /l*v C:\$stage.log"
     if (!$p.WaitForExit(15000)) {
         Log "Slow stage $stage $((Get-Process msiexec).MainWindowTitle)"
         Copy-Item "C:\$stage.log" C:\Report\
         if (!$p.WaitForExit(360000)) { throw "$stage timed out" }
     }
-    Log "$stage msiexec=$($p.ExitCode)"
+    Log "$stage msiexec=$($p.ExitCode) total_ms=$($timer.ElapsedMilliseconds)"
     Copy-Item "C:\$stage.log" C:\Report\
     if ($p.ExitCode -ne 0) { throw "$stage failed" }
 }
@@ -31,6 +32,7 @@ public static class MsiInput {
 }
 '@
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
+    $pageTime = [Diagnostics.Stopwatch]::StartNew()
     $wizard = Start-Process msiexec.exe -PassThru -ArgumentList '/i C:\new.msi /norestart /l*v C:\wizard.log'
     $root = [Windows.Automation.AutomationElement]::RootElement
     $matchProcess = New-Object Windows.Automation.PropertyCondition(
@@ -55,6 +57,7 @@ public static class MsiInput {
             if (!($controls | Where-Object { $_.Current.Name -match $marker })) { continue }
             $next = $controls | Where-Object { $_.Current.Name -eq $button } | Select-Object -First 1
         } until ($next)
+        Log "Wizard $page wait_ms=$($pageTime.ElapsedMilliseconds)"
         $bounds = $dialog.Current.BoundingRectangle
         $image = New-Object Drawing.Bitmap([int]$bounds.Width, [int]$bounds.Height)
         $graphics = [Drawing.Graphics]::FromImage($image)
@@ -72,6 +75,7 @@ public static class MsiInput {
         foreach ($box in $checks) {
             Click-Control $box
         }
+        $pageTime.Restart()
         Click-Control $next
         $next = $null
     }
@@ -108,7 +112,7 @@ function Assert-Removed {
     Log "After uninstall: $stats"
 }
 try {
-    Log "Starting MSI checks"
+    Log "Starting MSI checks on Windows $([Environment]::OSVersion.Version)"
     Set-Location C:\
     Copy-Item C:\Kit\*.msi C:\
     $app = "$env:LOCALAPPDATA\Programs\DittoRS"
@@ -152,6 +156,19 @@ try {
     Install uninstall '/x C:\new.msi'
     if (!$proc.WaitForExit(5000)) { throw 'Uninstall left app running' }
     Assert-Removed
+    if (Test-Path C:\Kit\portable.zip) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Expand-Archive -LiteralPath C:\Kit\portable.zip -DestinationPath C:\Extract
+        $zipApp = "$env:LOCALAPPDATA\Programs\DittoRs-ZIP"
+        New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\Programs" | Out-Null
+        Move-Item -LiteralPath C:\Extract\DittoRs -Destination $zipApp
+        Rename-Item -LiteralPath "$zipApp\portable.flag" -NewName portable.flag.off
+        $stats = & "$zipApp\dittors-cli.exe" stats
+        if ($LASTEXITCODE -or $stats -notmatch '^clips=12 ' -or (Test-Path "$zipApp\data")) {
+            throw "ZIP installation did not pick up the retained MSI profile"
+        }
+        Log "ZIP extract to retained profile stats_ms=$($timer.ElapsedMilliseconds) $stats"
+    }
     $result = 'PASS'
 } catch {
     Log "$_ $($_.ScriptStackTrace)"

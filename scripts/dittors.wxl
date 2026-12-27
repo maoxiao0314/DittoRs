@@ -14,7 +14,7 @@
   <String Id="Startup">Start DittoRs when I &amp;sign in  登录 Windows 时启动</String>
   <String Id="DataKept">Uninstalling keeps your history, settings and vault.&#13;&#10;卸载时保留剪贴板历史、设置和保险库。</String>
   <String Id="VerifyReadyDlgInstallTitle">{\DittoRsHeading}Ready to install  准备安装</String>
-  <String Id="VerifyReadyDlgInstallText">{\DittoRsBody}Click Install to begin, or Back to review your settings.&#13;&#10;&#13;&#10;点击 Install 开始安装，或点击 Back 返回检查设置。</String>
+  <String Id="VerifyReadyDlgInstallText">{\DittoRsBody}Click Install once. Windows policy checks may take about two minutes.&#13;&#10;&#13;&#10;点击 Install 开始安装。Windows 策略检查可能需要约两分钟，请勿重复启动。</String>
   <String Id="VerifyReadyDlgRemoveTitle">{\DittoRsHeading}Remove DittoRs  卸载 DittoRs</String>
   <String Id="VerifyReadyDlgRemoveText">{\DittoRsBody}Remove DittoRs, shortcuts and the startup entry. Your history, settings and vault will be kept.&#13;&#10;&#13;&#10;卸载程序并移除快捷方式和自启项。保留历史、设置和保险库。</String>
   <String Id="ExitDialogTitle">{\DittoRsHeading}Setup complete  操作完成</String>

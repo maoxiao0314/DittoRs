@@ -153,7 +153,8 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(int.from_bytes(bmp[22:26], "little"), height)
         messages = ET.parse(ROOT / "scripts/dittors.wxl")
         for key in ("WelcomeDlgTitle", "LicenseAgreementDlgLicenseAcceptedCheckBox",
-                    "InstallDirDlgTitle", "OptionsTitle", "Desktop", "Startup", "DataKept", "Launch"):
+                    "InstallDirDlgTitle", "OptionsTitle", "Desktop", "Startup", "DataKept",
+                    "VerifyReadyDlgInstallText", "Launch"):
             text = messages.find(f"{{*}}String[@Id='{key}']").text
             self.assertRegex(text, "[一-鿿]")
             text.encode("gbk")
