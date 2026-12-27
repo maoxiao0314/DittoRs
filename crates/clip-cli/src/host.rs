@@ -368,7 +368,7 @@ pub fn watch(
             | Event::CheckUpdates
             | Event::Wake(_)
             | Event::PauseHotkey
-            | Event::Copied
+            | Event::Copied(_)
             | Event::ImportDitto => {}
             Event::Stopped => break,
         }

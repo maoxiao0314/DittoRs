@@ -469,9 +469,10 @@ impl Worker<'_> {
                     sequence,
                     allowed,
                 } => {
-                    let sensitive = !matches!(content, ClipboardCopy::Item(_));
+                    let tag = content.tag();
+                    let sensitive = !matches!(content, ClipboardCopy::Item(..));
                     let (mut item, guard) = match content {
-                        ClipboardCopy::Item(item) => (item, PasteGuard::replay(sequence)),
+                        ClipboardCopy::Item(item, _) => (item, PasteGuard::replay(sequence)),
                         ClipboardCopy::Guarded(mut item, permitted) => {
                             if !permitted() {
                                 privacy::wipe(&mut item);
@@ -490,7 +491,7 @@ impl Worker<'_> {
                     if sensitive {
                         privacy::wipe(&mut item);
                     }
-                    result.map_or_else(Event::Warning, |_| Event::Copied)
+                    result.map_or_else(Event::Warning, |_| Event::Copied(tag))
                 }
                 Work::Paste {
                     allowed,

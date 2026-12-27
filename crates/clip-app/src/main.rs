@@ -107,7 +107,7 @@ enum Message {
     SaveImage(i64),
     Prune,
     CopyOcr(ReplayKey),
-    Copy(Box<ClipItem>),
+    Copy(Box<ClipItem>, u8),
     Ocr(ReplayKey),
     Captured(i64, bool),
     Recognized(Box<media::OcrResult>),

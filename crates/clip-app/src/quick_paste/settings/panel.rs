@@ -714,7 +714,15 @@ impl QuickPasteWindow {
             .pr(px(24.))
             .py(px(4.))
             .min_h(px(design::FOOTER))
-            .when(limits.is_none(), |row| row.child(hint(t::tabs(), cx)))
+            .when(limits.is_none(), |row| {
+                row.child(match self.about_notice() {
+                    Some(text) => hint(text.to_owned(), cx)
+                        .text_color(t.success)
+                        .min_w_0()
+                        .truncate(),
+                    None => hint(t::tabs(), cx),
+                })
+            })
             .child(reveal)
             .when_some(limits, |row, edit| {
                 row.child(self.preference_actions(edit, cx))

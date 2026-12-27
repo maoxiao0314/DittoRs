@@ -385,7 +385,8 @@ impl Worker {
             }
             COPY | GUARDED => {
                 let content = if op == COPY {
-                    ClipboardCopy::Item(read_item(body)?)
+                    let tag = byte(&mut body)?;
+                    ClipboardCopy::Item(read_item(body)?, tag)
                 } else {
                     let permit = CopyPermit {
                         peer: self.peer.clone(),
@@ -685,7 +686,7 @@ impl Session {
             Message::System(Event::OpenLogs) => {
                 let _ = Host::open_logs(&backend.paths.current);
             }
-            Message::System(Event::Copied) => self.forward(frame(COPIED))?,
+            Message::System(Event::Copied(tag)) => self.forward(Frame::new(vec![COPIED, tag]))?,
             Message::System(Event::Pasted { item, outcome, .. }) => {
                 let mut f = frame(PASTED);
                 number(&mut f, item.last_used_at_ms as u64);

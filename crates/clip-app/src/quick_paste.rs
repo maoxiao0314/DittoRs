@@ -994,6 +994,9 @@ impl Render for QuickPasteWindow {
                 }
             }));
         let page = self.regions.compose(self, root, cx);
+        if self.about_notice().is_some() {
+            return page;
+        }
         page.when_some(self.error.as_ref().or(self.notice.as_ref()), |d, text| {
             d.child(
                 div()

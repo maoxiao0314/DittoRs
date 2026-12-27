@@ -79,13 +79,34 @@ impl QuickPasteWindow {
         )
     }
 
+    pub(crate) fn copy_notice(tag: u8) -> String {
+        match tag.checked_sub(1).and_then(|i| UPGRADE.get(usize::from(i))) {
+            Some((label, _)) => a::command_copied(label),
+            None => crate::i18n::copied().into(),
+        }
+    }
+
+    pub(in crate::quick_paste) fn about_notice(&self) -> Option<&str> {
+        if self.settings.focus.is_some()
+            && self.settings.tab == Tab::About
+            && self.toast_kind == crate::overlay::Toast::Success
+        {
+            self.notice.as_deref()
+        } else {
+            None
+        }
+    }
+
     fn commands(&self, cx: &Cx) -> Vec<Stateful<Div>> {
         UPGRADE
             .iter()
-            .map(|&(label, command)| {
+            .enumerate()
+            .map(|(index, &(label, command))| {
                 button(label, cx).on_click(cx.listener(move |v, _, _, _| {
-                    let _ =
-                        v.ui.try_send(Message::Copy(Box::new(ClipItem::text(command))));
+                    let _ = v.ui.try_send(Message::Copy(
+                        Box::new(ClipItem::text(command)),
+                        index as u8 + 1,
+                    ));
                 }))
             })
             .collect()

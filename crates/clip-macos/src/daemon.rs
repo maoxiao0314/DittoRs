@@ -395,10 +395,10 @@ impl Clipboard<MacOS> for Daemon {
             let (data, check) = match &content.0 {
                 ClipboardCopy::Secret(text, check) => (Content::Secret(text), Some(&**check)),
                 ClipboardCopy::Guarded(item, check) => (Content::Clip(item, false), Some(&**check)),
-                ClipboardCopy::Item(item) => (Content::Clip(item, false), None),
+                ClipboardCopy::Item(item, _) => (Content::Clip(item, false), None),
             };
             w.write(data, |current| authorize(current, check))?;
-            w.send(Event::Copied)
+            w.send(Event::Copied(content.0.tag()))
         })
     }
     fn paste(

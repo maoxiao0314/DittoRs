@@ -123,7 +123,7 @@ impl QuickPasteWindow {
                     let display = text.clone();
                     Self::preview_button(id, format, cx, move |v, _, _| {
                         let _ =
-                            v.ui.try_send(Message::Copy(Box::new(ClipItem::text(&text))));
+                            v.ui.try_send(Message::Copy(Box::new(ClipItem::text(&text)), 0));
                     })
                     .flex()
                     .items_center()

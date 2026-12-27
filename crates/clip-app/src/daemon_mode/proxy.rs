@@ -203,7 +203,7 @@ impl BackendDaemon {
             Self::Remote(r) => r,
         };
         let (mut f, item, permission) = match copy {
-            ClipboardCopy::Item(item) => (frame(COPY), item, None),
+            ClipboardCopy::Item(item, tag) => (Frame::new(vec![COPY, tag]), item, None),
             ClipboardCopy::Guarded(item, check) => (frame(GUARDED), item, Some(check)),
             ClipboardCopy::Secret(..) => return Err(Error::Unsupported),
         };
@@ -387,7 +387,7 @@ impl Incoming {
                 };
                 return self.ui.try_send(message).map_err(|_| Error::Stopped);
             }
-            COPIED => Event::Copied,
+            COPIED => Event::Copied(byte(&mut body)?),
             PASTED => {
                 state.paste = None;
                 let at = take(&mut body)? as i64;

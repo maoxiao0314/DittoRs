@@ -315,7 +315,7 @@ impl Controller {
             return Ok(true);
         }
         match message {
-            Copy(_) | CopyOcr(_) | CopySelected(_) | Choose(..)
+            Copy(..) | CopyOcr(_) | CopySelected(_) | Choose(..)
                 if !capabilities().clipboard_monitoring =>
             {
                 self.error(t::settings::no_data_control())
@@ -549,7 +549,7 @@ impl Controller {
                     self.post(Notice(text.into()));
                 }
             }
-            Copy(item) => self.copy(ClipboardCopy::Item(item)),
+            Copy(item, tag) => self.copy(ClipboardCopy::Item(item, tag)),
             SecretCommand(command) => {
                 if matches!(command, secrets::Command::Lock) {
                     self.copy_valid.store(false, Ordering::Release);
@@ -575,7 +575,7 @@ impl Controller {
                     ));
                 }
             }
-            System(Event::Copied) => self.post(Notice(t::copied().into())),
+            System(Event::Copied(tag)) => self.post(Notice(QuickPasteWindow::copy_notice(tag))),
             Enqueue(keys) => {
                 self.submit(Job::Enqueue(keys));
             }

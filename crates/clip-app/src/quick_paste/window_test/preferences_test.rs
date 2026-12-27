@@ -123,6 +123,19 @@ pub(super) fn exercise(
                 for tab in 0..6 {
                     press("right", cx)?;
                     check_grip(true, cx)?;
+                    if tab == 4 {
+                        for (tag, manager) in [(1, "Scoop"), (2, "WinGet")] {
+                            handle.update(cx, |_, w, cx| {
+                                view.update(cx, |v, cx| {
+                                    v.status(QuickPasteWindow::copy_notice(tag), cx);
+                                    let expected = crate::i18n::about::command_copied(manager);
+                                    assert_eq!(v.about_notice(), Some(expected.as_str()));
+                                });
+                                w.draw(cx).clear(cx);
+                            })?;
+                        }
+                        view.update(cx, |v, _| v.clear_toast());
+                    }
                     if tab == 0 {
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {

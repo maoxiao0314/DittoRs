@@ -567,6 +567,7 @@ impl Clipboard<Linux> for Daemon {
             )
         };
         self.controls.submit(move |w| {
+            let tag = content.tag();
             let (data, guard) = match content {
                 ClipboardCopy::Guarded(mut item, check) => {
                     let guard = protected(check);
@@ -584,7 +585,7 @@ impl Clipboard<Linux> for Daemon {
                         .map_err(|_| Error::ClipboardChanged)?;
                     (mime::text(text.as_bytes(), true), guard)
                 }
-                ClipboardCopy::Item(item) => (
+                ClipboardCopy::Item(item, _) => (
                     mime::encode(&item, PasteMode::AllFormats)?,
                     PasteGuard::replay(sequence),
                 ),
@@ -597,7 +598,7 @@ impl Clipboard<Linux> for Daemon {
                     allowed,
                 },
             )?;
-            let _ = w.events.send(Event::Copied);
+            let _ = w.events.send(Event::Copied(tag));
             Ok(())
         })
     }
@@ -904,13 +905,13 @@ mod tests {
             "synthetic".to_owned().into(),
             Box::new(|| true),
         ))?;
-        assert!(matches!(events.recv_timeout(wait)?, Event::Copied));
+        assert!(matches!(events.recv_timeout(wait)?, Event::Copied(0)));
         assert!(matches!(
             received.recv_timeout(short),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        daemon.copy(ClipboardCopy::Item(item))?;
-        assert!(matches!(events.recv_timeout(wait)?, Event::Copied));
+        daemon.copy(ClipboardCopy::Item(item, 7))?;
+        assert!(matches!(events.recv_timeout(wait)?, Event::Copied(7)));
         assert_eq!(received.recv_timeout(wait)?["UTF8_STRING"], b"resumed");
         assert!(captures.try_recv().is_err());
         Ok(())

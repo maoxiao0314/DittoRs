@@ -24,6 +24,7 @@ pub(crate) mod about {
         diagnostics => "Copy diagnostics", "复制诊断信息";
         diagnosing => "Checking storage…", "正在检查存储…";
         sanitized => "Includes version, OS, display scale, clipboard backend and storage status only.", "仅包含版本、系统、显示缩放、剪贴板后端及存储状态。";
+        command_copied(manager: &str) => "Copied the {manager} upgrade command", "已复制 {manager} 更新命令";
         command => "Copy an upgrade command", "复制升级命令";
         welcome => "Your first clipboard entry", "开始使用 DittoRs";
         guide => "Copy something, then open history with", "复制任意内容后，按以下快捷键查看历史";

@@ -182,7 +182,7 @@ fn blocked_classifier_preserves_order_and_does_not_block_control() {
             // Invalid owner fails before opening the clipboard.
             tx.send(Work::Copy {
                 allowed: Box::new(|| true),
-                content: ClipboardCopy::Item(Box::new(ClipItem::text("test"))),
+                content: ClipboardCopy::Item(Box::new(ClipItem::text("test")), 0),
                 sequence: 0,
             })
             .unwrap();
@@ -241,7 +241,7 @@ fn queued_plain_copy_cannot_cross_a_lock_unlock_cycle() {
     let (events, output) = std::sync::mpsc::channel();
     tx.send(Work::Copy {
         allowed: gate.publication(),
-        content: ClipboardCopy::Item(Box::new(ClipItem::text("synthetic"))),
+        content: ClipboardCopy::Item(Box::new(ClipItem::text("synthetic")), 0),
         sequence: 1,
     })
     .unwrap();

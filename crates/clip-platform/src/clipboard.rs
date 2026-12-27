@@ -188,9 +188,19 @@ impl<H: Desktop> Captured<H> {
 }
 
 pub enum ClipboardCopy {
-    Item(Box<ClipItem>),
+    /// Echo the caller's opaque tag only after a successful write.
+    Item(Box<ClipItem>, u8),
     Guarded(Box<ClipItem>, Box<dyn Fn() -> bool + Send>),
     Secret(zeroize::Zeroizing<String>, Box<dyn Fn() -> bool + Send>),
+}
+
+impl ClipboardCopy {
+    pub fn tag(&self) -> u8 {
+        match self {
+            Self::Item(_, tag) => *tag,
+            Self::Guarded(..) | Self::Secret(..) => 0,
+        }
+    }
 }
 
 pub enum Event<H: Desktop> {
@@ -230,7 +240,7 @@ pub enum Event<H: Desktop> {
     },
     ImportDitto,
     Paused(bool),
-    Copied,
+    Copied(u8),
     Pasted {
         sequence: u32,
         item: Box<ClipItem>,
