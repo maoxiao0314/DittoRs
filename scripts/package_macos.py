@@ -1,11 +1,13 @@
 """Package and verify Apple Silicon and Intel disk images on a macOS build host."""
 
 import argparse
+import errno
 import platform
 import plistlib
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -77,6 +79,20 @@ def make_icon(stage: Path) -> Path:
     return icon
 
 
+def detach_test_image(mount: Path) -> None:
+    # macOS can hold the mounted CLI open briefly after doctor exits.
+    for delay in (1, 2, 4):
+        try:
+            run("hdiutil", "detach", mount)
+            return
+        except subprocess.CalledProcessError as error:
+            if error.returncode != errno.EBUSY:
+                raise
+        time.sleep(delay)
+    # Only our private, read-only test mount can reach this fallback.
+    run("hdiutil", "detach", mount, "-force")
+
+
 def check_image(dmg: Path, arch: str, stage: Path, icon: Path) -> None:
     run("hdiutil", "verify", dmg)
     mount = stage / f"mounted-{arch}"
@@ -100,7 +116,7 @@ def check_image(dmg: Path, arch: str, stage: Path, icon: Path) -> None:
         if arch == platform.machine():
             run(cli, "--data-dir", stage / "diagnostics", "doctor")
     finally:
-        run("hdiutil", "detach", mount)
+        detach_test_image(mount)
 
 
 def main() -> None:
