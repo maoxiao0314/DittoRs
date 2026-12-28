@@ -30,6 +30,13 @@ jobs:
           path: target
       - name: Package the verified x64 and ARM64 binaries
         run: python scripts/package.py --tag "$env:GITHUB_REF_NAME" --bin-dir target/binaries-x64 --arm64-bin-dir target/binaries-arm64
+      - name: Build both per-user EXE installers and exercise x64 before installing MSI
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          foreach ($arch in 'x64', 'arm64') {
+            ./scripts/Build-FastSetup.ps1 -BinDir "target/binaries-$arch" -Architecture $arch -OutputDir target/dist -Version $version
+          }
+          ./scripts/Test-FastSetup.ps1 -Candidate "target/dist/DittoRs-$version-windows-x64-setup.exe" -Version $version -BinDir target/binaries-x64
       - name: Verify MSI platforms without installing ARM64 on x64
         run: |
           $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -105,6 +112,7 @@ jobs:
         with:
           name: windows-packages
           path: |
+            target/dist/*-setup.exe
             target/dist/*.msi
             target/dist/*.zip
             target/dist/*.sha256
@@ -124,12 +132,15 @@ jobs:
           pattern: '*-packages'
           merge-multiple: true
           path: dist
-      - name: Assemble one checksum list from the eight verified packages
+      - name: Assemble one checksum list from the ten verified packages
         shell: bash
         working-directory: dist
         run: |
-          files=(*.msi *.zip *.deb *.tar.gz *.dmg)
-          test "${#files[@]}" -eq 8
+          shopt -s nullglob
+          files=(*-setup.exe *.msi *.zip *.deb *.tar.gz *.dmg)
+          sidecars=(*.sha256)
+          test "${#files[@]}" -eq 10
+          test "${#sidecars[@]}" -eq 10
           for file in "${files[@]}"; do
             sha256sum "$file" | cmp - "$file.sha256"
           done
@@ -140,6 +151,7 @@ jobs:
         with:
           create-storage-record: false
           subject-path: |
+            dist/*-setup.exe
             dist/*.msi
             dist/*.zip
             dist/*.deb
@@ -177,11 +189,13 @@ jobs:
           python scripts/update_scoop.py --dist dist
           python scripts/update_homebrew.py --dist dist
           python scripts/release_notes.py $tag release-notes.md
+          $version = $tag.Substring(1)
           $files = @(
-            "dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-x64.msi",
-            "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$($tag.Substring(1))-windows-arm64.msi",
-            "dittors-$tag-x86_64-unknown-linux-gnu.tar.gz", "dittors_$($tag.Substring(1))_amd64.deb",
-            "DittoRs-$($tag.Substring(1))-macos-arm64.dmg", "DittoRs-$($tag.Substring(1))-macos-x86_64.dmg"
+            "DittoRs-$version-windows-x64-setup.exe", "DittoRs-$version-windows-arm64-setup.exe",
+            "dittors-$tag-x86_64-pc-windows-msvc.zip", "DittoRs-$version-windows-x64.msi",
+            "dittors-$tag-aarch64-pc-windows-msvc.zip", "DittoRs-$version-windows-arm64.msi",
+            "dittors-$tag-x86_64-unknown-linux-gnu.tar.gz", "dittors_${version}_amd64.deb",
+            "DittoRs-$version-macos-arm64.dmg", "DittoRs-$version-macos-x86_64.dmg"
           )
           $sums = Get-Content dist/SHA256SUMS.txt
           if ($sums.Count -ne $files.Count) { throw 'Unexpected checksum count' }

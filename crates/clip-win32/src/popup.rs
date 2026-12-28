@@ -54,17 +54,20 @@ pub struct Popup {
 }
 
 impl Popup {
-    fn show_passive(&self, bounds: Placement, dark: bool) -> Result<()> {
+    fn show_nonactivating(&self, bounds: Placement, dark: bool, click_through: bool) -> Result<()> {
         let hwnd = self.hwnd()?;
         frame_style(dark, |attr, value| set_attribute(hwnd, attr, value));
-        // SAFETY: Prevent activation even if the user clicks through the transient popup.
+        // SAFETY: The validated window belongs to this thread. Only the transient
+        // status HUD ignores pointer input. None of these windows takes focus.
         unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                style | (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize,
-            );
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize;
+            let transparent = WS_EX_TRANSPARENT.0 as isize;
+            let style = if click_through {
+                style | transparent
+            } else {
+                style & !transparent
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
         }
         apply(hwnd, bounds)?;
         // SAFETY: The caller retains the GPUI window. Showing the passive window never activates it.
@@ -382,14 +385,21 @@ impl clip_platform::PopupWindow for Popup {
     /// Place an input-transparent progress indicator near the bottom of the active work area.
     fn show_hud(&self, width: u32, height: u32, dark: bool) -> Result<()> {
         let (work, dpi) = work_dpi(pointer()?)?;
-        self.show_passive(hud_bounds(work, dpi, width, height)?, dark)
+        self.show_nonactivating(hud_bounds(work, dpi, width, height)?, dark, true)
     }
 
     fn show_preview(&self, owner: Self, dark: bool) -> Result<()> {
         let rect = bounds(owner.hwnd()?)?;
         let (work, dpi) = work_dpi(center(rect))?;
         let frame = clip_platform::geometry::preview_bounds(screen_rect(rect), work, dpi)?;
-        self.show_passive(frame, dark)
+        self.show_nonactivating(frame, dark, false)
+    }
+
+    fn show_capsule(&self, owner: Self, dark: bool) -> Result<()> {
+        let rect = bounds(owner.hwnd()?)?;
+        let (work, dpi) = work_dpi(center(rect))?;
+        let frame = clip_platform::geometry::capsule_bounds(screen_rect(rect), work, dpi)?;
+        self.show_nonactivating(frame, dark, false)
     }
 
     fn hide(&self) -> Result<()> {

@@ -3,6 +3,12 @@
 use super::*;
 
 impl Controller {
+    pub(super) fn dismiss_capsule(&mut self, cx: &mut AsyncApp) {
+        if let Some(handle) = self.capsule.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     pub(super) fn window(
         &self,
         cx: &mut AsyncApp,
@@ -65,6 +71,9 @@ impl Controller {
         }
         if !self.daemon.is_worker() && old.check_for_updates != next.check_for_updates {
             self.schedule = updates::schedule(next.check_for_updates, self.ui.clone(), cx);
+        }
+        if !next.floating_capsule || !next.hide_on_blur {
+            self.dismiss_capsule(cx);
         }
         self.config = next;
         let apply = |v: &mut QuickPasteWindow, cx: &mut Context<QuickPasteWindow>| {
@@ -220,6 +229,7 @@ impl Controller {
         }
         self.last_blur = None;
         self.target = Some(snapshot);
+        self.dismiss_capsule(cx);
         Ok(())
     }
 

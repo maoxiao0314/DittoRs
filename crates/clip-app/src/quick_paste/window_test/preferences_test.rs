@@ -123,6 +123,17 @@ pub(super) fn exercise(
                 for tab in 0..6 {
                     press("right", cx)?;
                     check_grip(true, cx)?;
+                    if tab == 3 {
+                        assert!(matches!(events.try_recv()?, Message::MeasureHistory));
+                        view.update(cx, |v, cx| {
+                            assert_eq!(
+                                v.settings.history_size_label(),
+                                crate::i18n::settings::measuring()
+                            );
+                            v.history_measured(Some(2 << 30), cx);
+                            assert_eq!(v.settings.history_size_label(), "2.00 GiB");
+                        });
+                    }
                     if tab == 4 {
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {
@@ -190,6 +201,8 @@ pub(super) fn exercise(
     handle.update(cx, |_, w, cx| {
         view.update(cx, |v, cx| v.exercise_inline_limits(w, cx))
     })?;
+    assert!(matches!(events.try_recv()?, Message::MeasureHistory));
+    view.update(cx, |v, cx| v.history_measured(Some(21), cx));
     assert!(matches!(
         events.try_recv(),
         Ok(Message::Change(
@@ -203,6 +216,7 @@ pub(super) fn exercise(
         ))
     ));
     press("r", cx)?;
+    assert!(matches!(events.try_recv()?, Message::MeasureHistory));
     assert!(events.is_empty());
     press("escape", cx)?;
     press("b", cx)?;
@@ -233,6 +247,29 @@ pub(super) fn exercise(
         assert!(matches!(events.try_recv(), Ok(Message::StopRecompression)));
         p.cancelled = true;
         view.update(cx, |v, cx| v.compression(Some(p), false, cx));
+        assert!(events.is_empty());
+        view.update(cx, |v, cx| {
+            v.history_measured(Some(1), cx);
+            assert_eq!(
+                v.settings.history_size_label(),
+                crate::i18n::settings::measuring()
+            );
+        });
+        assert!(matches!(events.try_recv(), Ok(Message::MeasureHistory)));
+        view.update(cx, |v, cx| {
+            v.history_measured(Some(512 << 20), cx);
+            assert_eq!(v.settings.history_size_label(), "512.0 MiB");
+            p.cancelled = false;
+            v.compression(Some(p), false, cx);
+        });
+        assert!(matches!(events.try_recv(), Ok(Message::MeasureHistory)));
+        view.update(cx, |v, cx| {
+            v.history_measured(None, cx);
+            assert_eq!(
+                v.settings.history_size_label(),
+                crate::i18n::settings::size_unavailable()
+            );
+        });
         w.draw(cx).clear(cx);
         assert!(view.read(cx).settings.focus.is_some());
     })?;

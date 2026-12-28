@@ -298,6 +298,7 @@ impl QuickPasteWindow {
                 if !*inside && this.hovered == Some(id) {
                     this.hovered = None;
                     this.hover_task = None;
+                    this.leave_floating(cx);
                     this.regions.list(cx);
                 }
             }))

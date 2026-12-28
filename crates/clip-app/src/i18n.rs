@@ -141,6 +141,7 @@ clip_core::messages! {
     secret_gap => "Private queue full. Sensitive capture skipped.", "私密队列已满，已跳过敏感内容";
     dependency_failed => "Earlier history change failed. Paste cancelled.", "先前的历史操作失败，粘贴已取消";
     popup_title => "DittoRs QuickPaste", "DittoRs 快速粘贴";
+    capsule_title => "Open DittoRs history", "打开 DittoRs 历史";
     search => "Search clipboard history", "搜索剪贴板历史";
     short_search => "Search", "搜索";
     keep => "Keep", "保留";

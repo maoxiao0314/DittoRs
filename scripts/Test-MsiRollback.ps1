@@ -29,8 +29,12 @@ try {
         return $order
     }
     $ui = Get-Sequence InstallUISequence
-    if (!($ui.WelcomeDlg -lt $ui.ExecuteAction -and $ui.ExecuteAction -lt $ui.ApplyOnSecondaryVolume)) {
-        throw 'The update route must be chosen before either installation path runs.'
+    if (!($ui.CostFinalize -lt $ui.SetSecondaryVolumeUI -and
+          $ui.SetSecondaryVolumeUI -lt $ui.WelcomeDlg -and $ui.WelcomeDlg -lt $ui.ProgressDlg -and
+          $ui.SetSecondaryVolumeUI -lt $ui.MaintenanceWelcomeDlg -and $ui.MaintenanceWelcomeDlg -lt $ui.ProgressDlg -and
+          $ui.ProgressDlg -lt $ui.ExecuteAction -and $ui.ExecuteAction -lt $ui.ApplyOnSecondaryVolume -and
+          $ui.ApplyOnSecondaryVolume -lt $ui.RepairOnSecondaryVolume -and $ui.RepairOnSecondaryVolume -lt $ui.LaunchDittoRs)) {
+        throw 'Expected volume detection, wizard decisions, progress, execution, checked handoffs and launch in order.'
     }
     $order = Get-Sequence InstallExecuteSequence
     $remove = $order.RemoveExistingProducts

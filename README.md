@@ -61,11 +61,13 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. The last page can launch the app. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.6-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+**Quick setup EXE (next release)**  Choose `DittoRs-<version>-windows-x64-setup.exe` or its `-arm64-setup.exe` counterpart. Confirm the options and click **Install**. The program lives in `%LOCALAPPDATA%\Programs\DittoRs-Quick`. To update, quit and run the newer EXE. MSI users can stay on MSI. To switch, quit from the tray and uninstall the old package in **Installed apps** first. Both installers keep history, settings and the vault in the same Windows profile. The v0.11.6 downloads do not include quick setup.
+
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. Select **Launch DittoRs after setup** to start it automatically. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.6-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
 **Files in use or error 1926?** Save edits and exit DittoRs from the tray. If the failed upgrade removed DittoRs from **Installed apps**, reinstall to the default folder under the same account. Leave `Config.Msi` permissions intact. [Recovery steps](docs/SIGNING.md#windows-upgrade-recovery)
 
-**Setup looks stuck?** Windows Installer can spend about two minutes checking system policy. Let it finish before starting another install. To use your installed profile without MSI, quit DittoRs, extract a **fresh ZIP** into its own folder and rename `portable.flag` to `portable.flag.off` before launching `dittors.exe`. Keep the flag for existing portable profiles with a `data` folder. [Check the install log and profile path](docs/SIGNING.md#offline-windows-installation)
+**Setup looks stuck?** Windows Installer can spend about two minutes checking system policy. If a v0.11.6 completion window is off-screen, bring it back with Alt+Space → Move and click **Finish**. Let setup finish before starting another install. To use your installed profile without MSI, quit DittoRs, extract a **fresh ZIP** into its own folder and rename `portable.flag` to `portable.flag.off` before launching `dittors.exe`. Keep the flag for existing portable profiles with a `data` folder. [Check the install log and profile path](docs/SIGNING.md#offline-windows-installation)
 
 Use **Installed apps** or **Uninstall DittoRs** in Start to remove the program, shortcuts and its startup entry. The history, settings and vault stay in the profile above. For a portable upgrade exit the app and keep the existing `data` folder beside the new executables.
 
@@ -152,7 +154,12 @@ One desktop instance handles capture for each data directory. Starting DittoRs a
 
 For a smaller popup, close the preview with **F3** and drag an edge or corner. The list fits down to **336 × 256** logical pixels and remembers its size by default. The **…** menu keeps the queue, vault and paste actions within reach.
 
-With the preview pane closed, click a row or move the selection with the keyboard for a floating preview on Windows, X11 and macOS. Turn off **Floating preview on selection** in **Settings → General** to keep just the list. **Resume browsing history** restores the group, selection, scroll offset and ordinary search when you reopen Quick Paste. It defaults to off and keeps the position in memory until you lock the session or exit.
+On Windows, X11 and macOS, **Settings → General** has two independent switches.
+
+- **Floating preview in single-column mode** is on by default. Close the side pane with **F3**. Hover over a row briefly or press Space with an empty search. Move into the preview to scroll. Hovering leaves the selection for paste unchanged.
+- **Show desktop capsule on blur** is off by default. With **Hide when focus leaves the window** enabled, switching apps leaves a small button at the screen edge. Click it to reopen history or × to dismiss it. The capsule shows no clipboard content.
+
+**Resume browsing history** restores the group, selection, scroll offset and ordinary search when you reopen Quick Paste. It defaults to off and keeps the position in memory until you lock the session or exit.
 
 Search covers the first **131,072 Unicode characters** of each ordinary text clip. List summaries use at most 2,000 characters. The original paste payload stays intact. New Ditto imports also match a distinct short title and body. Search also accepts one or two Chinese characters. It uses a field-aware short-term index when possible and falls back to a database query when needed.
 
@@ -240,6 +247,8 @@ For the portable build, start DittoRs once to initialize `data`, then run `.\dit
 CopyQ, EcoPaste, ClipboardX and JSONL imports use the destination privacy rules. JSONL export uses the source rules. Ditto import preserves all history. Rapid writes can overwrite the clipboard before a reader sees it. Use [file import](docs/MIGRATION.md) for batches.
 
 ## Privacy and recovery
+
+Open **Settings → Data → Lossless recompression** to see **History on disk**. It refreshes after import or recompression. `dittors-cli stats --disk` reports the byte count. It includes the database, journals, search index and stored clips, excluding the vault and backups.
 
 Use **Settings → Data → Recompress history** or `dittors-cli recompress` to try a stronger lossless encoding on existing stored objects. Keep using history during the scan. The UI can stop after any finished batch. See [space requirements and results](docs/MIGRATION.md#recompressing-history).
 

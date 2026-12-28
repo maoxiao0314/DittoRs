@@ -20,6 +20,10 @@
     <Property Id="MSIRMSHUTDOWN" Value="0"/>
     <Property Id="MSIDISABLERMRESTART" Value="1"/>
     <Property Id="DITTORSUPDATE" Secure="yes"/>
+    <Property Id="QUICKINSTALLED">
+      <RegistrySearch Id="QuickSetup" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\DittoRs.Quick_is1" Name="UninstallString" Type="raw" Win64="yes"/>
+    </Property>
+    <Condition Message="!(loc.RemoveQuickSetup)">Installed OR NOT QUICKINSTALLED</Condition>
     <Condition Message="!(loc.UpdateRequiresInstall)">NOT DITTORSUPDATE OR (PREVIOUSDIR AND WIX_UPGRADE_DETECTED AND NOT Installed)</Condition>
     <Property Id="PREVIOUSDIR" Secure="yes">
       <RegistrySearch Id="PreviousDirectory" Root="HKCU" Key="Software\DittoRS" Name="InstallDir" Type="raw" Win64="yes"/>
@@ -33,6 +37,10 @@
     <SetProperty Id="INSTALLDIR" Value="[PREVIOUSDIR]" After="AppSearch">PREVIOUSDIR AND NOT INSTALLDIR</SetProperty>
     <SetProperty Id="ExplicitSetupOptions" Value="1" Before="AppSearch" Sequence="ui">
       AUTOSTART OR DESKTOPSHORTCUT OR OPTIONSSHOWN OR ADDLOCAL OR REMOVE OR REINSTALL
+    </SetProperty>
+    <SetProperty Id="SecondaryVolumeUI" Value="1" After="CostFinalize" Sequence="ui">
+      UILevel = 5 AND NOT DITTORSUPDATE AND NOT TRANSFORMS AND NOT PATCH AND NOT ExplicitSetupOptions
+      AND WindowsVolume AND PREVIOUSDIR AND NOT (PREVIOUSDIR ~&lt;&lt; WindowsVolume)
     </SetProperty>
     <Property Id="OPTIONSSHOWN" Secure="yes"/>
     <Property Id="AUTOSTART" Secure="yes"/>
@@ -57,23 +65,30 @@
     <WixVariable Id="WixUIBannerBmp" Value="assets/installer-banner.bmp"/>
     <WixVariable Id="WixUIDialogBmp" Value="assets/installer-dialog.bmp"/>
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf"/>
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.Launch)"/>
-    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="!(loc.DataKept)"/>
     <Property Id="WixShellExecTarget" Value="[#ClipApp]"/>
     <CustomAction Id="LaunchDittoRs" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
-    <!-- Only the full update dialog can request this route. Let the same MSI
-         run once with progress UI, before taking the execute mutex. A nonzero
-         exit must stop the outer wizard. Keep the error log for diagnosis. -->
+    <!-- Only explicit wizard buttons can request a handoff. The child owns
+         progress and the execute mutex. Keep WiX's full ecmus repair mode. -->
     <CustomAction Id="ApplyOnSecondaryVolume" Directory="SystemFolder"
                   ExeCommand='"[SystemFolder]msiexec.exe" /i "[OriginalDatabase]" /passive /norestart /le "[TempFolder]DittoRs-update-[ProductCode].log" DITTORSUPDATE=1'
                   Execute="immediate" Return="check"/>
+    <CustomAction Id="RepairOnSecondaryVolume" Directory="SystemFolder"
+                  ExeCommand='"[SystemFolder]msiexec.exe" /fecmus [ProductCode] /passive /norestart /le "[TempFolder]DittoRs-repair-[ProductCode].log"'
+                  Execute="immediate" Return="check"/>
     <InstallUISequence>
+      <Show Dialog="ProgressDlg" Before="ExecuteAction">NOT DittoRsVolumeUpdate AND NOT DittoRsVolumeRepair</Show>
+      <ExecuteAction>NOT DittoRsVolumeUpdate AND NOT DittoRsVolumeRepair</ExecuteAction>
       <Custom Action="ApplyOnSecondaryVolume" After="ExecuteAction">DittoRsVolumeUpdate</Custom>
-      <ExecuteAction>NOT DittoRsVolumeUpdate</ExecuteAction>
+      <Custom Action="RepairOnSecondaryVolume" After="ApplyOnSecondaryVolume">DittoRsVolumeRepair</Custom>
+      <Custom Action="LaunchDittoRs" After="RepairOnSecondaryVolume">
+        UILevel = 5 AND LaunchAfterSetup = 1 AND NOT Installed AND NOT DITTORSUPDATE AND NOT REMOVE AND NOT PATCH
+      </Custom>
+      <!-- Do not wait for a second confirmation after the transaction has committed. -->
+      <Show Dialog="ExitDialog" OnExit="success">0</Show>
     </InstallUISequence>
     <UI>
       <UIRef Id="WixUI_InstallDir"/>
-      <Error Id="1722">!(loc.UpdateIncomplete)</Error>
+      <Error Id="1722">!(loc.SetupIncomplete)</Error>
       <TextStyle Id="DittoRsHeading" FaceName="Microsoft YaHei UI" Size="11" Bold="yes"/>
       <TextStyle Id="DittoRsBody" FaceName="Microsoft YaHei UI" Size="9"/>
       <!-- WixUI's first-install Next event also matches a major upgrade. The last
@@ -86,12 +101,14 @@
         <Control Id="Title" Type="Text" X="15" Y="12" Width="290" Height="19" Transparent="yes" NoPrefix="yes"
                  Text="{\DittoRsHeading}!(loc.UpdateTitle)"/>
         <Control Id="Description" Type="Text" X="20" Y="62" Width="330" Height="74" Text="{\DittoRsBody}!(loc.UpdateHint)"/>
-        <Control Id="Directory" Type="Text" X="20" Y="146" Width="330" Height="67" NoPrefix="yes" Text="[INSTALLDIR]"/>
+        <Control Id="Directory" Type="Text" X="20" Y="146" Width="330" Height="45" NoPrefix="yes" Text="[INSTALLDIR]"/>
+        <Control Id="Launch" Type="CheckBox" X="20" Y="201" Width="330" Height="18"
+                 CheckBoxPropertyRef="LaunchAfterSetup" Text="!(loc.Launch)"/>
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
         <Control Id="Update" Type="PushButton" X="221" Y="243" Width="72" Height="17" Default="yes" Text="!(loc.UpdateButton)">
-          <Publish Property="DittoRsVolumeUpdate" Value="1" Order="1">UILevel = 5 AND NOT DITTORSUPDATE AND NOT TRANSFORMS AND NOT PATCH
-              AND NOT Installed AND NOT ExplicitSetupOptions AND WIX_UPGRADE_DETECTED AND WindowsVolume AND PREVIOUSDIR
-              AND INSTALLDIR ~= PREVIOUSDIR AND NOT (PREVIOUSDIR ~&lt;&lt; WindowsVolume)</Publish>
+          <Publish Property="DittoRsVolumeUpdate" Value="1" Order="1">
+            SecondaryVolumeUI AND NOT Installed AND WIX_UPGRADE_DETECTED AND INSTALLDIR ~= PREVIOUSDIR
+          </Publish>
           <Publish Event="EndDialog" Value="Return" Order="2">1</Publish>
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
@@ -108,7 +125,9 @@
                  Property="DESKTOPSHORTCUT" CheckBoxValue="1" Text="!(loc.Desktop)"/>
         <Control Id="Login" Type="CheckBox" X="24" Y="90" Width="320" Height="18"
                  Property="AUTOSTART" CheckBoxValue="1" Text="!(loc.Startup)"/>
-        <Control Id="History" Type="Text" X="24" Y="142" Width="315" Height="44"
+        <Control Id="Launch" Type="CheckBox" X="24" Y="115" Width="320" Height="18"
+                 Property="LaunchAfterSetup" CheckBoxValue="1" Text="!(loc.Launch)"/>
+        <Control Id="History" Type="Text" X="24" Y="154" Width="315" Height="44"
                  Text="{\DittoRsBody}!(loc.DataKept)"/>
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
@@ -126,8 +145,9 @@
         WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"
       </Publish>
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallOptionsDlg" Order="3">NOT Installed</Publish>
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchDittoRs">
-        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed
+      <Publish Dialog="VerifyReadyDlg" Control="Repair" Property="DittoRsVolumeRepair" Value="1" Order="1">
+        SecondaryVolumeUI AND Installed AND WixUI_InstallMode = "Repair"
+        AND OutOfDiskSpace &lt;&gt; 1 AND INSTALLDIR ~= PREVIOUSDIR
       </Publish>
     </UI>
     <!-- Include removal of the old product in the new transaction. A failed

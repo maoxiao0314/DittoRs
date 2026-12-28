@@ -95,6 +95,8 @@ enum Message {
     RevealConfig,
     Archive(Archive),
     Archived(Result<Completed>),
+    MeasureHistory,
+    HistoryMeasured(Option<u64>),
     StartRecompression,
     StopRecompression,
     Recompressing(clip_store::RecompressProgress),
@@ -157,6 +159,8 @@ enum Message {
     Imported(Result<Progress, ImportError>),
     Escape,
     Blur,
+    OpenCapsule,
+    DismissCapsule,
     Notice(String),
     Error(String),
 }

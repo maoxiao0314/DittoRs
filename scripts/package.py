@@ -1,4 +1,4 @@
-"""Package Windows x64 and optional ARM64 releases with Python 3.11+ and WiX Toolset 3.14."""
+"""Package Windows binaries as a portable ZIP, WiX MSI or Inno Setup EXE."""
 
 import argparse
 import hashlib
@@ -6,6 +6,7 @@ import os
 import posixpath
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -88,16 +89,29 @@ def check_machine(path: Path, expected: int) -> None:
             raise SystemExit(f"Expected PE machine {expected:#06x} in {path}")
 
 
+def wizard_icon(icon: Path) -> bytes:
+    """Reuse the 96px PNG already in the executable icon."""
+    data = icon.read_bytes()
+    count = int.from_bytes(data[4:6], "little")
+    for width, height, size, offset in struct.iter_unpack("<BB6xII", data[6:6 + count * 16]):
+        if width == height == 96 and data.startswith(b"\x89PNG\r\n\x1a\n", offset):
+            return data[offset:offset + size]
+    raise SystemExit("Missing 96px PNG in " + str(icon))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="expected Git tag (vX.Y.Z)")
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
     parser.add_argument("--arm64-bin-dir", type=Path, help="include ARM64 alongside x64")
     parser.add_argument("--dist", type=Path, default=ROOT / "target/dist")
-    parser.add_argument(
-        "--zip-only", action="store_true", help="skip the MSI installer"
-    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--zip-only", action="store_true", help="skip the MSI installer")
+    mode.add_argument("--iscc", type=Path, help="build only a quick installer with ISCC")
+    parser.add_argument("--setup-arch", choices=("x64", "arm64"))
     args = parser.parse_args()
+    if bool(args.iscc) != bool(args.setup_arch) or (args.iscc and args.arm64_bin_dir):
+        parser.error("quick setup needs --iscc, --setup-arch and a single --bin-dir")
     with (ROOT / "Cargo.toml").open("rb") as f:
         package = tomllib.load(f)["workspace"]["package"]
         version = package["version"]
@@ -131,7 +145,14 @@ def main() -> None:
         builds = [("x86_64", "x64", 0x8664, args.bin_dir)]
         if args.arm64_bin_dir:
             builds.append(("aarch64", "arm64", 0xAA64, args.arm64_bin_dir))
-        if not args.zip_only:
+        if args.iscc:
+            builds = [("", args.setup_arch, 0x8664 if args.setup_arch == "x64" else 0xAA64, args.bin_dir)]
+            (stage / "assets").mkdir()
+            shutil.copyfile(ROOT / "assets/dittors.ico", stage / "assets/dittors.ico")
+            (stage / "assets/wizard.png").write_bytes(wizard_icon(stage / "assets/dittors.ico"))
+            script = (ROOT / "scripts/dittors.iss").read_text(encoding="utf-8")
+            (stage / "dittors.iss").write_text(script, encoding="utf-8-sig")
+        elif not args.zip_only:
             for name in ("dittors.wxs", "dittors.wxl"):
                 shutil.copyfile(ROOT / "scripts" / name, stage / name)
             license_text = (stage / "LICENSE").read_text(encoding="ascii")
@@ -146,6 +167,13 @@ def main() -> None:
             for path in binaries:
                 shutil.copyfile(binary_dir / path, stage / path)
                 check_machine(stage / path, machine)
+            if args.iscc:
+                subprocess.run(
+                    [args.iscc.resolve(), "/Qp", f"/DAppVersion={version}", f"/DArch={arch}", "dittors.iss"],
+                    cwd=stage, check=True,
+                )
+                artifacts.append(stage / f"DittoRs-{version}-windows-{arch}-setup.exe")
+                continue
             portable = stage / f"dittors-{tag}-{cpu}-pc-windows-msvc.zip"
             with ZipFile(portable, "w", compression=ZIP_DEFLATED) as archive:
                 for path in (*binaries, *docs):
@@ -168,13 +196,14 @@ def main() -> None:
             )
             artifacts.append(msi)
         sums = [write_checksum(artifact) for artifact in artifacts]
-        manifest = stage / "SHA256SUMS.txt"
-        manifest.write_bytes(b"".join(sums))
         for artifact in artifacts:
             artifact.replace(dist / artifact.name)
             checksum = stage / f"{artifact.name}.sha256"
             checksum.replace(dist / checksum.name)
-        manifest.replace(dist / manifest.name)
+        if not args.iscc:
+            manifest = stage / "SHA256SUMS.txt"
+            manifest.write_bytes(b"".join(sums))
+            manifest.replace(dist / manifest.name)
 
 
 if __name__ == "__main__":

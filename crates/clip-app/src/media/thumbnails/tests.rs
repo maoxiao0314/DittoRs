@@ -125,6 +125,7 @@ fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> 
     private.ocr_text = "password=synthetic;".into();
     let private_id = db.insert_batch(&[private])?[0];
     let sensitive = preview::build(&reader, private_id, false, &theme, Some(cached), &rules)?;
+    assert!(sensitive.sensitive);
     assert!(sensitive.thumbnail.is_none());
     assert!(row_image(&reader, private_id, &rules)?.is_none());
     // Custom keyword rules also prevent caching and row thumbnail decoding.
@@ -133,6 +134,9 @@ fn preview_cache_excludes_originals_secrets_and_changed_content() -> Result<()> 
         ..Default::default()
     })
     .unwrap();
+    let text = db.insert_batch(&[ClipItem::text("employee top-secret-badge 99")])?[0];
+    assert!(preview::build(&reader, text, false, &theme, None, &custom)?.sensitive);
+    assert!(!preview::build(&reader, text, false, &theme, None, &rules)?.sensitive);
     let mut custom_private = clip(800, 20, 14)?;
     custom_private.ocr_text = "employee top-secret-badge 99".into();
     let custom_id = db.insert_batch(&[custom_private])?[0];

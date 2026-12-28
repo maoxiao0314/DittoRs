@@ -83,6 +83,16 @@ impl BackendDaemon {
             }
         }
     }
+    // Capture the current foreground app on click, even when a separate daemon owns the target.
+    pub fn open_capsule(&self, ui: &Sender<Message>) -> Result<()> {
+        match self {
+            Self::Local(_) => ui
+                .try_send(Message::System(Event::Wake(Target::snapshot())))
+                .map_err(|_| Error::Busy),
+            Self::Remote(r) => send(&r.peer.tx, frame(OPEN_CAPSULE)),
+        }
+    }
+
     pub fn check_updates(&self) -> Result<()> {
         if let Self::Remote(r) = self {
             send(&r.peer.tx, frame(CHECK_UPDATES))?;

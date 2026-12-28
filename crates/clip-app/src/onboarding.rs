@@ -53,7 +53,8 @@ pub(crate) fn bytes(n: u64) -> String {
     match n {
         0..1024 => format!("{n} B"),
         1024..1_048_576 => format!("{:.1} KiB", n as f64 / 1024.),
-        _ => format!("{:.1} MiB", n as f64 / 1_048_576.),
+        1_048_576..1_073_741_824 => format!("{:.1} MiB", n as f64 / 1_048_576.),
+        _ => format!("{:.2} GiB", n as f64 / 1_073_741_824.),
     }
 }
 
@@ -117,6 +118,13 @@ fn find_database(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_size_switches_to_gibibytes_for_large_profiles() {
+        assert_eq!(bytes(800 << 20), "800.0 MiB");
+        assert_eq!(bytes(1 << 30), "1.00 GiB");
+        assert_eq!(bytes(21 * (1 << 30) + (1 << 28)), "21.25 GiB");
+    }
 
     #[test]
     fn discovery_is_limited_to_install_locations() -> std::io::Result<()> {

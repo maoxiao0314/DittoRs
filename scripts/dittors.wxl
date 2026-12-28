@@ -3,9 +3,10 @@
   <String Id="WelcomeDlgTitle">{\DittoRsHeading}DittoRs  安装与更新</String>
   <String Id="WelcomeDlgDescription">{\DittoRsBody}Install or update DittoRs for this Windows account. Click Next to continue.&#13;&#10;&#13;&#10;为当前 Windows 账户安装或更新。点击 Next 继续。</String>
   <String Id="UpdateRequiresInstall">The installed copy could not be found.  未找到可更新的安装版本。</String>
+  <String Id="RemoveQuickSetup">Quit DittoRs and uninstall the quick setup version first. Your history and settings will be kept.  请先退出并卸载快速安装版。历史和设置会保留。</String>
   <String Id="UpdateTitle">Update DittoRs to [ProductVersion]  更新 DittoRs</String>
   <String Id="UpdateHint">Save edits and quit DittoRs from the tray first. Let Windows finish the update. Your history, vault and settings stay in your profile.&#13;&#10;&#13;&#10;请先保存编辑并从托盘退出。若提示文件占用，请允许 Windows 关闭程序。历史、保险库和设置会保留。</String>
-  <String Id="UpdateIncomplete">Update not confirmed. Check Installed apps and %TEMP%\DittoRs-update-*.log. Code 3010 requires a restart.&#13;&#10;更新未确认。请检查“已安装的应用”和上述日志。若返回 3010，请重启。</String>
+  <String Id="SetupIncomplete">Check Installed apps and %TEMP%\DittoRs-update-*.log or DittoRs-repair-*.log. Code 3010 requires a restart.&#13;&#10;未确认完成。请检查“已安装的应用”和上述日志。若返回 3010，请重启。</String>
   <String Id="UpdateButton">&amp;Update  更新</String>
   <String Id="LicenseAgreementDlgTitle">{\DittoRsHeading}License  许可协议</String>
   <String Id="LicenseAgreementDlgDescription">{\DittoRsBody}Review the GNU GPL v3.  请阅读以下许可协议。</String>
@@ -19,10 +20,9 @@
   <String Id="Startup">Start DittoRs when I &amp;sign in  登录 Windows 时启动</String>
   <String Id="DataKept">Uninstalling keeps your history, settings and vault.&#13;&#10;卸载时保留剪贴板历史、设置和保险库。</String>
   <String Id="VerifyReadyDlgInstallTitle">{\DittoRsHeading}Ready to install  准备安装</String>
-  <String Id="VerifyReadyDlgInstallText">{\DittoRsBody}Click Install once. Windows policy checks may take about two minutes.&#13;&#10;&#13;&#10;点击 Install 开始安装。Windows 策略检查可能需要约两分钟，请勿重复启动。</String>
+  <String Id="VerifyReadyDlgInstallText">{\DittoRsBody}Click Install once. Windows checks may take two minutes. Setup closes automatically on success.&#13;&#10;&#13;&#10;点击 Install 开始安装。Windows 检查可能需要约两分钟，安装成功后向导自动关闭。</String>
+  <String Id="VerifyReadyDlgRepairText">{\DittoRsBody}Quit DittoRs before repairing program files. Setup closes automatically on success.&#13;&#10;&#13;&#10;修复前请从托盘退出 DittoRs。修复仅针对程序文件，成功后向导自动关闭。</String>
   <String Id="VerifyReadyDlgRemoveTitle">{\DittoRsHeading}Remove DittoRs  卸载 DittoRs</String>
   <String Id="VerifyReadyDlgRemoveText">{\DittoRsBody}Remove DittoRs, shortcuts and the startup entry. Your history, settings and vault will be kept.&#13;&#10;&#13;&#10;卸载程序并移除快捷方式和自启项。保留历史、设置和保险库。</String>
-  <String Id="ExitDialogTitle">{\DittoRsHeading}Setup complete  操作完成</String>
-  <String Id="ExitDialogDescription">{\DittoRsBody}Click Finish to close.  点击 Finish 退出向导。</String>
-  <String Id="Launch">Launch DittoRs  立即启动 DittoRs</String>
+  <String Id="Launch">Launch DittoRs after setup  安装完成后启动 DittoRs</String>
 </WixLocalization>

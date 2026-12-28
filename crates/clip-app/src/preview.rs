@@ -16,6 +16,7 @@ use crate::{QuickPasteWindow, design, i18n as t};
 
 pub struct Preview {
     pub id: i64,
+    pub(crate) sensitive: bool,
     pub image: Option<Arc<RenderImage>>,
     pub(crate) thumbnail: Option<crate::media::Thumbnail>,
     original: bool,
@@ -116,12 +117,13 @@ pub fn build(
     rules: &clip_core::policy::PrivacyRules,
 ) -> Result<Preview> {
     let mut details = db.details(id)?;
+    let sensitive = crate::media::sensitive(&details, rules);
     let mut thumbnail = None;
     let mut image = None;
     let mut dimensions = None;
     let mut image_error = None;
     let text = if details.kind == FormatKind::Image {
-        match crate::media::preview_image(db, &details, original, cached, rules) {
+        match crate::media::preview_image(db, &details, original, cached, sensitive) {
             Ok(picture) => {
                 dimensions = Some(picture.dimensions);
                 image = Some(picture.image.clone());
@@ -135,6 +137,7 @@ pub fn build(
     };
     Ok(Preview {
         id,
+        sensitive,
         image,
         thumbnail,
         original,
@@ -417,7 +420,12 @@ impl Preview {
         self.zoom = zoom_step(self.zoom, delta);
     }
 
-    pub(super) fn floating(&self, window: &Window, cx: &App) -> AnyElement {
+    pub(super) fn floating(
+        &self,
+        window: &Window,
+        cx: &App,
+        owner: WeakEntity<QuickPasteWindow>,
+    ) -> AnyElement {
         let size = window.viewport_size();
         let narrow = size.width < px(328.);
         let mut body = v_flex().size_full().gap(px(8.)).child(
@@ -428,18 +436,34 @@ impl Preview {
         );
         if let Some(image) = &self.image {
             let reserve = if self.has_ocr() { 0.56 } else { 1.0 };
+            let id = self.id;
+            let height = (size.height - px(56.)) * reserve;
             body = body.child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .w_full()
-                    .h((size.height - px(56.)) * reserve)
+                    .h(height)
                     .flex_none()
                     .rounded(px(design::SMALL))
                     .overflow_hidden()
-                    .child(crate::ui::picture(
-                        image.clone(),
-                        ObjectFit::Contain,
-                        px(0.),
-                    )),
+                    .on_scroll(move |event, _, cx| {
+                        let delta = event.delta.pixel_delta(px(16.)).y.into();
+                        let _ = owner.update(cx, |view, cx| view.zoom_image(id, delta, cx));
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w((size.width - px(24.)) * self.zoom)
+                            .h(height * self.zoom)
+                            .child(crate::ui::picture(
+                                image.clone(),
+                                ObjectFit::Contain,
+                                px(0.),
+                            )),
+                    ),
             );
         }
         if let Some(value) = self.color {

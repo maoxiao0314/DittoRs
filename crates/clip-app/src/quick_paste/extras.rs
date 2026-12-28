@@ -9,16 +9,16 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 impl QuickPasteWindow {
     fn can_hover(&self) -> bool {
         self.active
-            && self.preview_open
+            && ((self.preview_open && !self.interacting())
+                || (self.can_float() && !self.selection.waiting))
             && self.wheel.is_none()
             && self.burst.is_none()
             && self.pending_choice.is_none()
             && self.deferred_cursor.is_none()
-            && !self.interacting()
     }
 
     pub(super) fn hover_row(&mut self, index: usize, id: i64, cx: &mut Cx) {
-        if self.selected == index || !self.can_hover() {
+        if (self.preview_open && self.selected == index) || !self.can_hover() {
             self.hover_task = None;
             return;
         }
@@ -31,21 +31,31 @@ impl QuickPasteWindow {
         }
         let delay = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(160));
+            .timer(std::time::Duration::from_millis(180));
         self.hover_task = Some((
             id,
             cx.spawn(async move |this, cx| {
                 delay.await;
-                let _ = this.update(cx, |view, cx| {
-                    if view.can_hover() && view.get(index).is_some_and(|row| row.id == id) {
-                        view.selected = index;
-                        view.regions.selection(cx);
-                        view.selection.clear(index);
-                        cx.notify();
-                    }
-                });
+                let _ = this.update(cx, |view, cx| view.finish_hover(index, id, cx));
             }),
         ));
+    }
+
+    pub(super) fn finish_hover(&mut self, index: usize, id: i64, cx: &mut Cx) {
+        if self.hovered != Some(id)
+            || !self.can_hover()
+            || self.get(index).is_none_or(|row| row.id != id)
+        {
+            return;
+        }
+        if self.preview_open {
+            self.selected = index;
+            self.regions.selection(cx);
+            self.selection.clear(index);
+        } else {
+            self.float_hover(index, id);
+        }
+        cx.notify();
     }
 
     pub fn set_preview(&mut self, enabled: bool, cx: &mut Cx) {
@@ -62,6 +72,7 @@ impl QuickPasteWindow {
     pub(crate) fn zoom_image(&mut self, id: i64, delta: f32, cx: &mut Cx) {
         if let Some(preview) = self.preview.as_mut().filter(|p| p.id == id) {
             preview.zoom_by(delta);
+            self.floating.refresh(cx);
             self.regions.preview(cx);
             cx.notify();
         }
@@ -100,8 +111,8 @@ impl QuickPasteWindow {
             && self.settings.focus.is_none()
     }
 
-    fn preview_id(&self) -> Option<i64> {
-        self.get(self.selected)
+    pub(super) fn preview_id(&self) -> Option<i64> {
+        self.preview_row()
             .filter(|_| self.preview_visible())
             .map(|r| r.id)
     }
@@ -159,11 +170,16 @@ impl QuickPasteWindow {
             return;
         }
         match result {
+            Ok(preview) if preview.sensitive && self.floating_requested() => {
+                self.floating.dismiss(cx);
+                cx.notify();
+                return;
+            }
             Ok(preview) => {
                 self.thumbs.remember(&preview, cx);
                 self.preview_failed = preview.image.is_none()
                     && self
-                        .get(self.selected)
+                        .preview_row()
                         .is_some_and(|row| row.kind == super::FormatKind::Image);
                 if let Some(old) = self.preview.replace(preview)
                     && let Some(image) = old.image

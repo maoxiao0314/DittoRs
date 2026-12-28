@@ -221,8 +221,16 @@ impl PopupWindow for Popup {
         let g = owner.geometry(false)?;
         self.set_frame_theme(dark);
         self.position(
-            Action::Hud,
+            Action::Pin,
             geometry::preview_bounds(g.frame.rect(1.), g.work.rect(1.), 96)?,
+        )
+    }
+    fn show_capsule(&self, owner: Self, dark: bool) -> Result<()> {
+        let g = owner.geometry(false)?;
+        self.set_frame_theme(dark);
+        self.position(
+            Action::Pin,
+            geometry::capsule_bounds(g.frame.rect(1.), g.work.rect(1.), 96)?,
         )
     }
     fn save_image_path(&self) -> Result<Option<PathBuf>> {

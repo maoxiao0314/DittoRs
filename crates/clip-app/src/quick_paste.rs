@@ -86,7 +86,7 @@ fn truncated_label() -> Div {
     div().flex_1().min_w_0().truncate()
 }
 
-fn close_button(id: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
+pub(crate) fn close_button(id: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
     let t = cx.theme();
     h_flex()
         .id(id)
@@ -636,7 +636,7 @@ impl QuickPasteWindow {
             self.regions.list(cx);
         }
         if let Some(id) = private_id {
-            if self.get(self.selected).is_some_and(|row| row.id == id) {
+            if self.preview_id() == Some(id) {
                 self.floating.dismiss(cx);
             }
             if self.preview.as_ref().is_some_and(|p| p.id == id) {
@@ -995,12 +995,28 @@ impl QuickPasteWindow {
             self.panel_key(key, window, cx);
             return;
         }
-        let Some(command) = shortcut(&self.config, &key.key, key.modifiers) else {
-            return;
-        };
-        if self.input.read(cx).is_composing() {
+        let input = self.input.read(cx);
+        if input.is_composing() {
             return;
         }
+        let Some(command) = shortcut(&self.config, &key.key, key.modifiers) else {
+            if key.key == "space"
+                && key.modifiers == Modifiers::default()
+                && input.value().is_empty()
+                && self.can_float()
+                && self.deferred_cursor.is_none()
+                && self.pending_choice.is_none()
+                && self.get(self.selected).is_some()
+            {
+                self.hover_task = None;
+                self.pointer = Some(window.mouse_position());
+                self.request_floating();
+                cx.stop_propagation();
+                window.prevent_default();
+                cx.notify();
+            }
+            return;
+        };
         cx.stop_propagation();
         window.prevent_default();
         self.pointer = Some(window.mouse_position());
