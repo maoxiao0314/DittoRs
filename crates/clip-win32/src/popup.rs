@@ -250,7 +250,7 @@ impl clip_platform::PopupWindow for Popup {
     /// native size and visibility changes synchronously re-enter GPUI's callbacks.
     fn prepare(&self, size: (u32, u32)) -> Result<()> {
         let hwnd = self.hwnd()?;
-        frame::install(hwnd)?;
+        frame::install(hwnd, true)?;
         position(hwnd, POINT::default(), None, size)
     }
 
@@ -388,13 +388,12 @@ impl clip_platform::PopupWindow for Popup {
         self.show_nonactivating(hud_bounds(work, dpi, width, height)?, dark, true)
     }
 
-    fn show_preview(&self, owner: Self, dark: bool) -> Result<()> {
-        let rect = bounds(owner.hwnd()?)?;
-        let (work, dpi) = work_dpi(center(rect))?;
-        let frame = clip_platform::geometry::preview_bounds(screen_rect(rect), work, dpi)?;
-        self.show_nonactivating(frame, dark, false)
+    fn show_preview(&self, frame: NativeResize, dark: bool) -> Result<()> {
+        if !self.is_visible() {
+            frame::install(self.hwnd()?, false)?;
+        }
+        self.show_nonactivating(frame.outer, dark, false)
     }
-
     fn show_capsule(&self, owner: Self, dark: bool) -> Result<()> {
         let rect = bounds(owner.hwnd()?)?;
         let (work, dpi) = work_dpi(center(rect))?;

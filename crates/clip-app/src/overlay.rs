@@ -27,6 +27,10 @@ pub(super) fn history_options(base: (u32, u32), preview: bool) -> WindowOptions 
 }
 
 pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
+    popup_at(Bounds::new(Point::default(), size(px(width), px(height))))
+}
+
+pub(super) fn popup_at(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         #[cfg(target_os = "linux")]
         app_id: Some("dittors".into()),
@@ -36,10 +40,7 @@ pub(super) fn popup_options(width: f32, height: f32) -> WindowOptions {
         kind: WindowKind::PopUp,
         is_resizable: false,
         is_minimizable: false,
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(width), px(height)),
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..Default::default()
     }
 }

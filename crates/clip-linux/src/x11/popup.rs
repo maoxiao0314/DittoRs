@@ -300,9 +300,8 @@ impl PopupWindow for Popup {
         let work = d.work(d.pointer().map_err(native)?).map_err(native)?;
         self.apply(geometry::hud_bounds(work, self.dpi, width, height)?, true)
     }
-    fn show_preview(&self, owner: Self, _dark: bool) -> Result<()> {
-        let (rect, work) = owner.frame()?;
-        self.apply(geometry::preview_bounds(rect, work, owner.dpi)?, true)
+    fn show_preview(&self, frame: NativeResize, _dark: bool) -> Result<()> {
+        self.apply(frame.outer, true)
     }
     fn show_capsule(&self, owner: Self, _dark: bool) -> Result<()> {
         let (rect, work) = owner.frame()?;

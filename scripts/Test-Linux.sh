@@ -124,9 +124,13 @@ wait_for selected
 # A stationary pointer must survive the inspector's initial pointer-out event.
 xdotool mousemove --window "$id" 110 98
 preview='^Floating preview in single-column mode$'
-timeout 10 xdotool search --sync --onlyvisible --name "$preview"
+inspector=$(timeout 10 xdotool search --sync --onlyvisible --name "$preview")
 sleep 0.6
-xdotool search --onlyvisible --name "$preview"
+test "$(xdotool search --onlyvisible --name "$preview")" = "$inspector"
+card_height() { xwininfo -id "$1" | awk '/Height:/ {print $2}'; }
+short_height=$(card_height "$inspector")
+echo "X11 short preview height: $short_height"
+(( short_height > 0 && short_height < 160 ))
 xdotool mousemove --window "$id" 82 24
 closed_preview() { ! xdotool search --onlyvisible --name "$preview"; }
 wait_for closed_preview
@@ -178,6 +182,17 @@ pin_ready() { (( $(grep -c ',selectable,' interaction) > before )); }
 xdotool mousemove 480 360 key ctrl+grave
 wait_for mapped IsViewable
 wait_for pin_ready
+# At this position a preview mapped at (0, 0) would cover the pointer,
+# send LeaveNotify to the source row and cancel itself before placement.
+xdotool windowmove --sync "$id" 12 0
+xdotool mousemove --window "$id" 96 24 sleep .3 mousemove --window "$id" 110 98
+image_card=$(timeout 10 xdotool search --sync --onlyvisible --name "$preview")
+sleep .4
+test "$(xdotool search --onlyvisible --name "$preview")" = "$image_card"
+echo "X11 image preview height: $(card_height "$image_card")"
+(( $(card_height "$image_card") > short_height ))
+(( $(xwininfo -id "$image_card" | awk '/Absolute upper-left X:/ {print $NF}') > 122 ))
+test "$(xdotool getwindowfocus)" = "$id"
 xdotool key ctrl+i
 pin=$(timeout 12 xdotool search --sync --onlyvisible --name '^DittoRs pinned image$')
 position() { xwininfo -id "$pin" | awk '/Absolute upper-left [XY]:/ {print $NF}' | xargs; }

@@ -14,6 +14,7 @@ clip_core::messages! {
     pins_hidden => "Pinned clips are hidden", "已隐藏置顶记录";
     pins_hidden_hint => "Copy something new or show pinned clips again.", "可复制新内容，或切回显示全部记录。";
     type_all => "All", "全部";
+    preview_link => "Link", "链接";
     type_link => "Links", "链接";
     type_code => "Code", "代码";
     type_text => "Text", "文本";

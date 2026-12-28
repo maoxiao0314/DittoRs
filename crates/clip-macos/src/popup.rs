@@ -217,13 +217,9 @@ impl PopupWindow for Popup {
         self.set_frame_theme(dark);
         self.position(Action::Hud, geometry::hud_bounds(work, 96, width, height)?)
     }
-    fn show_preview(&self, owner: Self, dark: bool) -> Result<()> {
-        let g = owner.geometry(false)?;
+    fn show_preview(&self, frame: NativeResize, dark: bool) -> Result<()> {
         self.set_frame_theme(dark);
-        self.position(
-            Action::Pin,
-            geometry::preview_bounds(g.frame.rect(1.), g.work.rect(1.), 96)?,
-        )
+        self.apply(Action::Pin, Frame::from_drag(frame), 0)
     }
     fn show_capsule(&self, owner: Self, dark: bool) -> Result<()> {
         let g = owner.geometry(false)?;
