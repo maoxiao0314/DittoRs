@@ -2,7 +2,7 @@
 
 Download the package and `SHA256SUMS.txt` from the same [release](https://github.com/maoxiao0314/DittoRs/releases). The [release workflow](../.github/workflows/release.yml) attests each package, its individual checksum file and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
-Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.6^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
+Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.7^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
 ## Linux
 
@@ -11,10 +11,10 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.11.6_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.11.7_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.6
+            --source-ref refs/tags/v0.11.7
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
@@ -27,11 +27,11 @@ Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance
 ```sh
 (
     set -e
-    dmg=DittoRs-0.11.6-macos-arm64.dmg
+    dmg=DittoRs-0.11.7-macos-arm64.dmg
     for file in "$dmg" SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.6
+            --source-ref refs/tags/v0.11.7
     done
     shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
     hdiutil verify "$dmg"
@@ -45,10 +45,10 @@ After copying the app to Applications, run `codesign --verify --deep --strict --
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.11.6-windows-x64.msi'
+$package = 'DittoRs-0.11.7-windows-x64.msi'
 $ErrorActionPreference = 'Stop'
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.6
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.7
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
@@ -95,7 +95,9 @@ For regular same-folder maintenance on a non-system drive, **Update** or **Repai
 
 ## Offline Windows installation
 
-**Fast setup without MSI.** Verify the ZIP for your CPU. For a new portable profile, extract the whole archive to a writable folder and run `dittors.exe`. To keep the default MSI profile, back it up and exit DittoRs first. Extract a **fresh** ZIP into a separate folder, such as `%LOCALAPPDATA%\Programs\DittoRs-ZIP`. Before starting the app, rename `portable.flag` to `portable.flag.off` in that folder. From PowerShell in the extracted folder, run `.\dittors-cli.exe stats` and check the clip count. Launch `dittors.exe` and pin it to Start if desired. This route has no MSI repair or uninstall entry. To remove it, turn off login startup, exit and remove just that program folder.
+**Quick setup EXE.** Verify the matching `-setup.exe` using the same steps as the MSI. To switch installers, exit DittoRs and remove the previous installation in **Installed apps** first. Leave the data folder in place. For subsequent updates, quit and run the new EXE.
+
+**Portable ZIP.** Verify the ZIP for your CPU. For a new portable profile, extract the whole archive to a writable folder and run `dittors.exe`. To keep the default MSI profile, back it up and exit DittoRs first. Extract a **fresh** ZIP into a separate folder, such as `%LOCALAPPDATA%\Programs\DittoRs-ZIP`. Before starting the app, rename `portable.flag` to `portable.flag.off` in that folder. From PowerShell in the extracted folder, run `.\dittors-cli.exe stats` and check the clip count. Launch `dittors.exe` and pin it to Start if desired. This route has no MSI repair or uninstall entry. To remove it, turn off login startup, exit and remove just that program folder.
 
 Keep the flag for a portable installation that already has a `data` folder. The flag selects a profile, it does not move data. Without it, both executables use `%LOCALAPPDATA%\DittoRS` unless you set `DITTORS_DATA_DIR` or pass `--data-dir`. Keep the ZIP separate from any MSI-managed folder. If you switch editions, check that shortcuts and login startup point to the intended copy.
 
@@ -104,7 +106,7 @@ Keep the flag for a portable installation that already has a `data` folder. The 
 To capture a verbose log, start one installation from PowerShell.
 
 ```powershell
-msiexec.exe /i ".\DittoRs-0.11.6-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
+msiexec.exe /i ".\DittoRs-0.11.7-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
 ```
 
 Compare the timestamps on consecutive `SOFTWARE RESTRICTION POLICY` lines. A gap between `Verifying package` and the signature result is time spent in Windows policy checks. For a failure, look just above the first `Return value 3`. Redact names, file paths and identifiers before sharing a short excerpt. Keep Windows security policies enabled.

@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.11.7 · Quick setup for Windows and floating previews
 
-- Windows users can choose a separate per-user setup EXE on x64 and ARM64. Quick setup and MSI check for the other installer before making changes. Both retain history on uninstall.
-- Windows Installer closes automatically after success. Interactive repair on a secondary volume uses a single progress window and records rollback-file warnings in a log.
-- Hover over a row in single-column mode or press Space with an empty search to preview it. A separate option leaves a small desktop button when the popup hides on focus loss.
-- The Data settings show the active history size after imports and recompression. `dittors-cli stats --disk` reports the total in bytes.
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README_zh.md)
+
+- **Windows quick setup** for [x64](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-x64-setup.exe) and [ARM64](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-arm64-setup.exe) installs for the current user without running Windows Installer. If you already use MSI, upgrade with the matching MSI. To switch, exit DittoRs and uninstall the old package first. Both installers keep your history, settings and vault.
+- MSI setup closes automatically on success. Interactive repairs on secondary drives use one progress window and log rollback-file warnings.
+- Press **F3** to hide the side panel, then hover over a row or press **Space** with an empty search to preview it. A separate option leaves a desktop button when the window hides on focus loss.
+- **Settings → Data → Lossless recompression** shows history size on disk and refreshes after imports and recompression. Run `dittors-cli stats --disk` for the byte count.
+
+[Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
 
 ## v0.11.6 · Windows upgrade recovery
 
