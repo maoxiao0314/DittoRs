@@ -18,6 +18,7 @@ try {
     Copy-Item -LiteralPath $Candidate -Destination "$kit\new.msi"
     if ($Portable) { Copy-Item -LiteralPath $Portable -Destination "$kit\portable.zip" }
     Copy-Item -LiteralPath "$PSScriptRoot\MsiSandboxGuest.ps1" -Destination "$kit\test.ps1"
+    Copy-Item -LiteralPath "$PSScriptRoot\Test-MsiRollback.ps1" -Destination $kit.FullName
     $config = @"
 <Configuration>
 <Networking>Disable</Networking><ClipboardRedirection>Disable</ClipboardRedirection>

@@ -31,6 +31,9 @@
       <RegistrySearch Id="CurrentDesktop" Root="HKCU" Key="Software\DittoRS" Name="Desktop" Type="raw" Win64="yes"/>
     </Property>
     <SetProperty Id="INSTALLDIR" Value="[PREVIOUSDIR]" After="AppSearch">PREVIOUSDIR AND NOT INSTALLDIR</SetProperty>
+    <SetProperty Id="ExplicitSetupOptions" Value="1" Before="AppSearch" Sequence="ui">
+      AUTOSTART OR DESKTOPSHORTCUT OR OPTIONSSHOWN OR ADDLOCAL OR REMOVE OR REINSTALL
+    </SetProperty>
     <Property Id="OPTIONSSHOWN" Secure="yes"/>
     <Property Id="AUTOSTART" Secure="yes"/>
     <Property Id="DESKTOPSHORTCUT" Secure="yes"/>
@@ -58,8 +61,19 @@
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="!(loc.DataKept)"/>
     <Property Id="WixShellExecTarget" Value="[#ClipApp]"/>
     <CustomAction Id="LaunchDittoRs" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
+    <!-- Only the full update dialog can request this route. Let the same MSI
+         run once with progress UI, before taking the execute mutex. A nonzero
+         exit must stop the outer wizard. Keep the error log for diagnosis. -->
+    <CustomAction Id="ApplyOnSecondaryVolume" Directory="SystemFolder"
+                  ExeCommand='"[SystemFolder]msiexec.exe" /i "[OriginalDatabase]" /passive /norestart /le "[TempFolder]DittoRs-update-[ProductCode].log" DITTORSUPDATE=1'
+                  Execute="immediate" Return="check"/>
+    <InstallUISequence>
+      <Custom Action="ApplyOnSecondaryVolume" After="ExecuteAction">DittoRsVolumeUpdate</Custom>
+      <ExecuteAction>NOT DittoRsVolumeUpdate</ExecuteAction>
+    </InstallUISequence>
     <UI>
       <UIRef Id="WixUI_InstallDir"/>
+      <Error Id="1722">!(loc.UpdateIncomplete)</Error>
       <TextStyle Id="DittoRsHeading" FaceName="Microsoft YaHei UI" Size="11" Bold="yes"/>
       <TextStyle Id="DittoRsBody" FaceName="Microsoft YaHei UI" Size="9"/>
       <!-- WixUI's first-install Next event also matches a major upgrade. The last
@@ -75,7 +89,10 @@
         <Control Id="Directory" Type="Text" X="20" Y="146" Width="330" Height="67" NoPrefix="yes" Text="[INSTALLDIR]"/>
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
         <Control Id="Update" Type="PushButton" X="221" Y="243" Width="72" Height="17" Default="yes" Text="!(loc.UpdateButton)">
-          <Publish Event="EndDialog" Value="Return">1</Publish>
+          <Publish Property="DittoRsVolumeUpdate" Value="1" Order="1">UILevel = 5 AND NOT DITTORSUPDATE AND NOT TRANSFORMS AND NOT PATCH
+              AND NOT Installed AND NOT ExplicitSetupOptions AND WIX_UPGRADE_DETECTED AND WindowsVolume AND PREVIOUSDIR
+              AND INSTALLDIR ~= PREVIOUSDIR AND NOT (PREVIOUSDIR ~&lt;&lt; WindowsVolume)</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="2">1</Publish>
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
           <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
@@ -113,10 +130,13 @@
         WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed
       </Publish>
     </UI>
-    <!-- The same release can replace an emulated x64 installation on ARM64. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
+    <!-- Include removal of the old product in the new transaction. A failed
+         install must not strand a user without the previous registration. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of DittoRs is already installed."/>
     <Media Id="1" Cabinet="dittors.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="SystemFolder"/>
       <Directory Id="DesktopFolder"/>
       <Directory Id="ProgramMenuFolder">
         <Directory Id="MenuGroup" Name="DittoRs"/>
