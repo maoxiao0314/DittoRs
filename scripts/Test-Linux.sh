@@ -63,6 +63,8 @@ export DITTORS_INTERACTION_TRACE="$HOME/interaction"
 bin=$1
 cd "$HOME" || exit
 profile="$HOME/TestProfile"
+mkdir -p "$profile"
+printf 'language = "en"\npreview = false\nfloating_capsule = true\n' > "$profile/config.toml"
 "$bin/dittors" --data-dir "$profile" --show >app.log 2>&1 &
 app=$!
 cleanup() {
@@ -119,6 +121,30 @@ xdotool key ctrl+grave
 wait_for mapped IsViewable
 selected() { grep -q ',selectable,' interaction; }
 wait_for selected
+# A stationary pointer must survive the inspector's initial pointer-out event.
+xdotool mousemove --window "$id" 110 98
+preview='^Floating preview in single-column mode$'
+timeout 10 xdotool search --sync --onlyvisible --name "$preview"
+sleep 0.6
+xdotool search --onlyvisible --name "$preview"
+xdotool mousemove --window "$id" 82 24
+closed_preview() { ! xdotool search --onlyvisible --name "$preview"; }
+wait_for closed_preview
+# A passive inspector must not take over the next paste. A capsule stays
+# available after focus loss and targets the newly focused window on reopen.
+xdotool key space
+inspector=$(timeout 10 xdotool search --sync --onlyvisible --name "$preview")
+test "$(xdotool getwindowfocus)" = "$id"
+xdotool windowfocus "$target"
+wait_for mapped IsUnMapped
+capsule=$(timeout 10 xdotool search --sync --onlyvisible --name '^Open DittoRs history$')
+test "$(xdotool getwindowfocus)" = "$target"
+closed_preview
+xdotool mousemove --window "$capsule" 36 16 click 1
+wait_for mapped IsViewable
+focused() { [[ $(xdotool getwindowfocus) == "$id" ]]; }
+wait_for focused
+echo "X11 floating inspector $inspector and desktop capsule $capsule passed"
 xdotool key Return
 wait_for mapped IsUnMapped
 wait_for grep -m1 'state 0x4, keycode .*keysym 0x76, v' keys.log

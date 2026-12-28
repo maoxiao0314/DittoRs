@@ -170,6 +170,23 @@ pub fn preview_bounds(owner: Rect, work: Rect, dpi: u32) -> Result<Placement> {
     clamp(Point { x: owner.left, y }, work, width, height)
 }
 
+pub const CAPSULE_SIZE: (u32, u32) = (124, 36);
+
+pub fn capsule_bounds(owner: Rect, work: Rect, dpi: u32) -> Result<Placement> {
+    let (width, height) = CAPSULE_SIZE;
+    let margin = scaled(12, dpi);
+    let center = owner.center();
+    let x = if center.x < work.center().x {
+        work.left.saturating_add(margin)
+    } else {
+        work.right
+            .saturating_sub(margin)
+            .saturating_sub(scaled(width, dpi))
+    };
+    let y = center.y.saturating_sub(scaled(height, dpi) / 2);
+    placement(work, dpi, Some(Point { x, y }), CAPSULE_SIZE)
+}
+
 pub fn hud_bounds(work: Rect, dpi: u32, width: u32, height: u32) -> Result<Placement> {
     let (width, height) = (scaled(width, dpi), scaled(height, dpi));
     let margin = scaled(20, dpi);
@@ -371,6 +388,40 @@ impl ResizeFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capsule_stays_on_owners_monitor_at_the_nearest_edge() -> Result<()> {
+        let work = Rect {
+            left: -1920,
+            top: -180,
+            right: 0,
+            bottom: 900,
+        };
+        let left = Rect {
+            left: -1800,
+            top: -170,
+            right: -1500,
+            bottom: 170,
+        };
+        let right = Rect {
+            left: -420,
+            top: 800,
+            right: 20,
+            bottom: 1050,
+        };
+        assert_eq!(
+            capsule_bounds(left, work, 144)?,
+            Placement {
+                x: -1902,
+                y: -27,
+                width: 186,
+                height: 54,
+            }
+        );
+        let frame = capsule_bounds(right, work, 120)?;
+        assert_eq!((frame.x + frame.width, frame.y + frame.height), (-15, 900));
+        Ok(())
+    }
 
     #[test]
     fn floating_preview_avoids_history_on_either_side_and_in_portrait() -> Result<()> {

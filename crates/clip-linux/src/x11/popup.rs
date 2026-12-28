@@ -304,6 +304,10 @@ impl PopupWindow for Popup {
         let (rect, work) = owner.frame()?;
         self.apply(geometry::preview_bounds(rect, work, owner.dpi)?, true)
     }
+    fn show_capsule(&self, owner: Self, _dark: bool) -> Result<()> {
+        let (rect, work) = owner.frame()?;
+        self.apply(geometry::capsule_bounds(rect, work, owner.dpi)?, true)
+    }
     fn save_image_path(&self) -> Result<Option<PathBuf>> {
         crate::save_image_path()
     }

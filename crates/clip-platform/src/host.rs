@@ -179,8 +179,10 @@ pub trait PopupWindow: Copy + Send + 'static {
     fn resize_pin(&self, anchor: &mut PinAnchor, width: u32, height: u32) -> Result<()>;
     fn set_opacity(&self, alpha: u8) -> Result<()>;
     fn show_hud(&self, width: u32, height: u32, dark: bool) -> Result<()>;
-    /// Display a passive inspector adjacent to the history window, without activating it.
+    /// Accept pointer events without taking focus from the history window.
     fn show_preview(&self, owner: Self, dark: bool) -> Result<()>;
+    /// Keep the foreground app active so reopening can capture the paste target.
+    fn show_capsule(&self, owner: Self, dark: bool) -> Result<()>;
     fn save_image_path(&self) -> Result<Option<PathBuf>>;
 }
 

@@ -163,9 +163,15 @@ impl QuickPasteWindow {
                 Center => ("center", center), Last => ("last", last))
             }),
             Some(setting!(cx, c, hide, hide_on_blur)),
+            super::super::resize::can_position()
+                .then(|| setting!(cx, c, floating_capsule, floating_capsule)),
+            (c.floating_capsule && super::super::resize::can_position())
+                .then(|| hint(t::floating_capsule_help(), cx)),
             Some(setting!(cx, c, preview, preview)),
             super::super::resize::can_position()
                 .then(|| setting!(cx, c, floating_preview, floating_preview)),
+            (c.floating_preview && super::super::resize::can_position())
+                .then(|| hint(t::floating_preview_help(), cx)),
             Some(setting!(cx, c, remember_history, remember_history_position)),
             Some(setting!(cx, c, hide_pinned, hide_pinned)),
             Some(setting!(cx, c, remember, remember_size)),

@@ -166,6 +166,7 @@ schema! {
         colors: Colors = Colors::default(),
         anchor: Anchor = Anchor::Caret,
         hide_on_blur: bool = true,
+        floating_capsule: bool = false,
         check_for_updates: bool = false,
         sensitive_policy: SensitivePolicy = SensitivePolicy::Skip,
         ocr_enabled: bool = true,
@@ -559,10 +560,25 @@ mod tests {
         assert_eq!(Config::parse("")?, Config::default());
         let old = Config::parse("remember_size=false")?;
         assert!(!old.remember_history_position && !old.hide_pinned && old.floating_preview);
+        assert!(!old.floating_capsule);
         let new = Config::parse(
             "remember_history_position=true\nhide_pinned=true\nfloating_preview=false",
         )?;
         assert!(new.remember_history_position && new.hide_pinned && !new.floating_preview);
+        Ok(())
+    }
+
+    #[test]
+    fn floating_preview_and_capsule_are_independent() -> Result<()> {
+        for preview in [false, true] {
+            for capsule in [false, true] {
+                let config = Config::parse(&format!(
+                    "floating_preview={preview}\nfloating_capsule={capsule}"
+                ))?;
+                assert_eq!(config.floating_preview, preview);
+                assert_eq!(config.floating_capsule, capsule);
+            }
+        }
         Ok(())
     }
 

@@ -14,9 +14,12 @@ remember_history_position = false
 # Hide pins in history. Explicit pin:true and pin:false take precedence.
 # 隐藏历史中的置顶记录。手动输入 pin:true 或 pin:false 时以搜索条件为准。
 hide_pinned = false
-# Show a floating preview on selection when the preview pane is closed (except Wayland).
-# 关闭固定预览栏时，选中条目显示浮动预览。Wayland 不支持独立定位。
+# With the side pane closed, hover a row or press Space with the search empty.
+# 关闭侧栏预览后，悬停条目或在搜索框为空时按空格预览。
 floating_preview = true
+# Leave a clickable desktop capsule when history hides on blur. Requires hide_on_blur.
+# 历史窗口失焦隐藏后保留可点击的桌面悬浮胶囊。需开启 hide_on_blur。
+floating_capsule = false
 # Settings > About > Check once a day. Manual checks work with this off.
 # 设置 > 关于 > 每天自动检查一次。默认关闭，仍可手动检查更新。
 check_for_updates = false

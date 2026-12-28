@@ -291,6 +291,10 @@ impl Worker {
                 backend.fresh = false;
                 self.starting = None;
             }
+            OPEN_CAPSULE => {
+                end(body)?;
+                self.open(Event::Wake(Target::snapshot()), true)?;
+            }
             CHECK_UPDATES => {
                 end(body)?;
                 let _ = backend.ui.try_send(Message::System(Event::CheckUpdates));

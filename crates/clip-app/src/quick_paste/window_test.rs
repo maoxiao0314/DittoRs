@@ -202,13 +202,46 @@ async fn exercise(
                 v.receive_total(version.wrapping_sub(1), Ok(1), cx);
                 assert!(!v.exact);
             });
+            let fixed = view.read_with(cx, |v, _| v.preview_open);
             view.update(cx, |v, cx| {
-                let fixed = v.preview_open;
                 v.set_preview(false, cx);
                 assert!(
                     !v.floating_requested(),
                     "initial selection must not open an inspector"
                 );
+                let first = v.get(0).unwrap().id;
+                let second = v.get(1).unwrap().id;
+                v.hovered = Some(first);
+                v.hover_row(0, first, cx);
+                assert!(
+                    v.hover_task.take().is_some(),
+                    "first row must preview on hover"
+                );
+                v.finish_hover(0, first, cx);
+                assert_eq!(v.preview_id(), Some(first));
+                v.hovered = Some(second);
+                v.finish_hover(1, second, cx);
+                assert_eq!(v.preview_id(), Some(second));
+                assert_eq!(v.selected, 0, "hover must not redirect Enter");
+                assert!(v.selection.ids.is_empty());
+                v.finish_hover(0, first, cx);
+                assert_eq!(v.preview_id(), Some(second), "stale hover replaced card");
+                v.leave_floating(cx);
+                assert!(
+                    !v.floating_requested(),
+                    "late result must not open a card after leaving"
+                );
+                v.hovered = None;
+            });
+            let space = Keystroke::parse("space")?;
+            handle.update(cx, |_, window, cx| {
+                assert!(window.dispatch_keystroke(space, cx));
+                view.update(cx, |v, cx| {
+                    assert!(v.input.read(cx).value().is_empty());
+                    assert_eq!(v.preview_id(), v.get(0).map(|row| row.id));
+                });
+            })?;
+            view.update(cx, |v, cx| {
                 let first = v.get(0).unwrap().id;
                 v.click(0, first, Default::default(), 1, cx);
                 assert!(v.floating_requested());
@@ -217,6 +250,8 @@ async fn exercise(
                 v.queue_panel = false;
                 v.floating.dismiss(cx);
                 v.config.floating_preview = false;
+                v.hover_row(0, first, cx);
+                assert!(v.hover_task.is_none());
                 v.request_floating();
                 assert!(!v.floating_requested());
                 v.config.floating_preview = true;

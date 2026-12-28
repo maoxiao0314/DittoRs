@@ -1,9 +1,16 @@
 use super::*;
 use crate::overlay::popup_options;
 
+#[derive(Clone, Copy)]
+enum Target {
+    Selection,
+    Hover { index: usize, id: i64 },
+}
+
 #[derive(Default)]
 pub(super) struct Floating {
-    requested: bool,
+    target: Option<Target>,
+    closing: Option<Task<()>>,
     opening: bool,
     window: Option<(AnyWindowHandle, WeakEntity<Inspector>)>,
 }
@@ -14,6 +21,19 @@ impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let frame = v_flex()
+            .id("floating-inspector")
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                let _ = this.0.update(cx, |view, cx| {
+                    if *inside {
+                        view.floating.closing = None;
+                        view.hover_task = None;
+                    } else if view.hovered.is_none() {
+                        // A newly shown window reports an initial outside state
+                        // while the pointer is still over the source row.
+                        view.leave_floating(cx);
+                    }
+                });
+            }))
             .size_full()
             .overflow_hidden()
             .bg(theme.background)
@@ -25,7 +45,7 @@ impl Render for Inspector {
         if let Some(owner) = self.0.upgrade()
             && let Some(preview) = owner.read(cx).floating_content()
         {
-            return frame.child(preview.floating(window, cx));
+            return frame.child(preview.floating(window, cx, self.0.clone()));
         }
         frame.child(t::loading())
     }
@@ -33,7 +53,8 @@ impl Render for Inspector {
 
 impl Floating {
     pub(super) fn dismiss(&mut self, cx: &mut App) {
-        self.requested = false;
+        self.target = None;
+        self.closing = None;
         if let Some((handle, _)) = self.window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -50,28 +71,69 @@ impl Floating {
 
 impl QuickPasteWindow {
     pub(super) fn request_floating(&mut self) {
-        #[cfg(target_os = "linux")]
-        if crate::Host::wayland() {
-            return;
-        }
-        self.floating.requested = self.can_float();
+        self.floating.closing = None;
+        self.floating.target = self.can_float().then_some(Target::Selection);
     }
 
-    fn can_float(&self) -> bool {
-        self.active && !self.preview_open && self.config.floating_preview && !self.panel_open()
+    pub(super) fn float_hover(&mut self, index: usize, id: i64) {
+        self.floating.closing = None;
+        self.floating.target = Some(Target::Hover { index, id });
+    }
+
+    pub(super) fn leave_floating(&mut self, cx: &mut Cx) {
+        if !matches!(self.floating.target, Some(Target::Hover { .. })) {
+            return;
+        }
+        if self.floating.window.is_none() {
+            self.floating.dismiss(cx);
+            cx.notify();
+            return;
+        }
+        // Keep the inspector alive while crossing the gap between native windows.
+        self.floating.closing = Some(cx.spawn(async move |owner, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(350))
+                .await;
+            let _ = owner.update(cx, |view, cx| {
+                view.floating.dismiss(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn can_float(&self) -> bool {
+        self.active
+            && !self.preview_open
+            && self.config.floating_preview
+            && !self.panel_open()
+            && resize::can_position()
     }
 
     pub(super) fn floating_requested(&self) -> bool {
-        self.floating.requested && self.can_float()
+        self.floating.target.is_some() && self.can_float()
+    }
+
+    pub(super) fn preview_row(&self) -> Option<&HistoryRow> {
+        if !self.preview_open
+            && let Some(Target::Hover { index, id }) = self.floating.target
+        {
+            return self.get(index).filter(|row| row.id == id);
+        }
+        self.get(self.selected)
     }
 
     fn floating_content(&self) -> Option<&crate::preview::Preview> {
         let preview = self.preview.as_deref()?;
-        (self.floating_requested() && self.get(self.selected)?.id == preview.id).then_some(preview)
+        (!preview.sensitive && self.floating_requested() && self.preview_id()? == preview.id)
+            .then_some(preview)
     }
 
     pub(super) fn sync_floating(&mut self, window: &mut Window, cx: &mut Cx) {
-        if !self.floating_requested() || !window.is_window_active() {
+        if !self.floating_requested()
+            || !window.is_window_active()
+            || (matches!(self.floating.target, Some(Target::Hover { .. }))
+                && self.preview_row().is_none())
+        {
             self.floating.dismiss(cx);
             return;
         }
@@ -90,7 +152,8 @@ impl QuickPasteWindow {
             let weak = owner.clone();
             let opened = cx
                 .update(|cx| {
-                    gpui_kit::open_window(popup_options(360., 380.), cx, move |_, cx| {
+                    gpui_kit::open_window(popup_options(360., 380.), cx, move |window, cx| {
+                        window.set_window_title(t::settings::floating_preview());
                         cx.new(|_| Inspector(weak))
                     })
                 })
@@ -105,7 +168,7 @@ impl QuickPasteWindow {
             let ready = owner
                 .update(cx, |this, cx| {
                     this.floating.opening = false;
-                    if !this.floating_requested() || !parent.is_visible() {
+                    if this.floating_content().is_none() || !parent.is_visible() {
                         return false;
                     }
                     this.floating.window = Some((handle, inspector.downgrade()));

@@ -35,7 +35,10 @@ clip_core::messages! {
     remember => "Remember window size", "记忆弹窗大小";
     remember_history => "Resume browsing history", "记住上次浏览位置";
     hide_pinned => "Hide pinned", "隐藏置顶";
-    floating_preview => "Floating preview on selection", "选中时浮动预览";
+    floating_capsule => "Show desktop capsule on blur", "失焦收起为桌面悬浮胶囊";
+    floating_capsule_help => "Turn on “Hide when focus leaves the window”. Click the capsule at the screen edge to reopen history.", "需开启“失去焦点时隐藏”。点击屏幕边缘的胶囊可重新打开历史。";
+    floating_preview => "Floating preview in single-column mode", "单栏悬浮预览";
+    floating_preview_help => "Close the side preview, then hover a row or press Space with an empty search.", "关闭侧边预览后，悬停条目即可查看。搜索框为空时也可按空格。";
     density => "Row density", "列表密度";
     standard => "Standard", "标准";
     compact => "Compact", "紧凑";

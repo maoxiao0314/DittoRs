@@ -12,9 +12,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub(crate) use thumbnails::preview_image;
 use thumbnails::row_image;
 pub use thumbnails::{RowImage, Thumbnail, Thumbnails};
+pub(crate) use thumbnails::{preview_image, sensitive};
 
 use crate::ui::theme::SyntaxPalette;
 use async_channel::Sender;

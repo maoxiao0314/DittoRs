@@ -40,6 +40,7 @@ struct Controller {
     number: u64,
     writes: Writes,
     hud: overlay::Hud,
+    capsule: Option<AnyWindowHandle>,
     importing: bool,
     archiving: bool,
     recompress: Option<Recompression>,
@@ -220,6 +221,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
         number: 0,
         writes: Writes::default(),
         hud: overlay::Hud::default(),
+        capsule: None,
         importing: false,
         archiving: false,
         recompress: None,
@@ -381,6 +383,7 @@ impl Controller {
                 // Drafts, pins, queued pastes and searches stay in the worker.
                 // Only numeric browsing anchors can transfer on retirement.
                 let retained = self.target.is_some()
+                    || self.capsule.is_some()
                     || self.busy()
                     || self.data_busy()
                     || self.pending_open.is_some()
@@ -782,7 +785,30 @@ impl Controller {
             }
             Blur if self.popup.is_foreground()
                 || !view.read_with(cx, |v, _| v.should_hide_on_blur(self.picking)) => {}
-            Escape | Blur => self.hide(matches!(message, Blur), cx)?,
+            OpenCapsule => {
+                if self.capsule.is_some() {
+                    self.report(self.daemon.open_capsule(&self.ui));
+                }
+            }
+            DismissCapsule => self.dismiss_capsule(cx),
+            Escape => {
+                self.dismiss_capsule(cx);
+                self.hide(false, cx)?;
+            }
+            Blur => {
+                let visible = self.target.is_some();
+                self.hide(true, cx)?;
+                if visible
+                    && self.target.is_none()
+                    && self.config.floating_capsule
+                    && capabilities().desktop_pin_overlay
+                {
+                    match overlay::capsule(self.popup, self.ui.clone(), cx).await {
+                        Ok(handle) => self.capsule = Some(handle),
+                        Err(error) => self.error(error),
+                    }
+                }
+            }
             System(
                 event @ (Event::ItemHotkey { .. }
                 | Event::QueueHotkey { .. }

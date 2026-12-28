@@ -66,6 +66,10 @@ impl QuickPasteWindow {
     pub(super) fn wheel_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Cx) {
         self.hover_task = None;
         self.hovered = None;
+        if self.floating_requested() {
+            self.floating.dismiss(cx);
+            cx.notify();
+        }
         self.pointer = Some(event.position);
         self.regions.list(cx);
         let now = Instant::now();

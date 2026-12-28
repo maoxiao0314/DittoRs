@@ -159,6 +159,8 @@ enum Message {
     Imported(Result<Progress, ImportError>),
     Escape,
     Blur,
+    OpenCapsule,
+    DismissCapsule,
     Notice(String),
     Error(String),
 }

@@ -26,7 +26,7 @@ pub enum RowImage {
     Stopped,
 }
 
-fn sensitive(details: &Details, rules: &PrivacyRules) -> bool {
+pub(crate) fn sensitive(details: &Details, rules: &PrivacyRules) -> bool {
     rules.detect(&details.text).is_some() || rules.detect(&details.ocr_text).is_some()
 }
 
@@ -64,14 +64,14 @@ pub(crate) fn preview_image(
     details: &Details,
     original: bool,
     cached: Option<Thumbnail>,
-    rules: &PrivacyRules,
+    sensitive: bool,
 ) -> clip_store::Result<Thumbnail> {
     decode(
         db,
         details,
         (!original).then_some(PREVIEW_EDGE),
         cached,
-        !original && !sensitive(details, rules),
+        !original && !sensitive,
     )
 }
 

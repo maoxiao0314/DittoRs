@@ -59,6 +59,69 @@ pub(super) fn show(
     result
 }
 
+pub async fn capsule(
+    owner: crate::Popup,
+    ui: Sender<Message>,
+    cx: &mut AsyncApp,
+) -> Result<AnyWindowHandle> {
+    let (width, height) = clip_platform::geometry::CAPSULE_SIZE;
+    let options = popup_options(width as f32, height as f32);
+    let (handle, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title(t::capsule_title());
+                cx.new(|_| Capsule(ui))
+            })
+        })
+        .await?;
+    let dark = cx.update(|cx| cx.theme().is_dark());
+    show(handle, cx, |popup| popup.show_capsule(owner, dark))?;
+    Ok(handle)
+}
+
+struct Capsule(Sender<Message>);
+
+impl Render for Capsule {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        h_flex()
+            .size_full()
+            .p(px(3.))
+            .bg(t.popover)
+            .text_color(t.foreground)
+            .font(crate::design::ui())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .id("reopen-history")
+                    .h_full()
+                    .flex_1()
+                    .justify_center()
+                    .gap(px(6.))
+                    .rounded(px(crate::design::SMALL))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.list_active))
+                    .tooltip(Tooltip::text(t::capsule_title()))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.0.try_send(Message::OpenCapsule);
+                    }))
+                    .child(
+                        Icon::new(IconName::Copy)
+                            .with_size(px(15.))
+                            .text_color(t.primary),
+                    )
+                    .child("DittoRs"),
+            )
+            .child(
+                crate::quick_paste::close_button("dismiss-capsule", t::about::dismiss(), cx)
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.0.try_send(Message::DismissCapsule);
+                    })),
+            )
+    }
+}
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 static PINS: AtomicUsize = AtomicUsize::new(0);
 pub fn has_pin() -> bool {
