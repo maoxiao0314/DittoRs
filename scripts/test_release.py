@@ -107,12 +107,38 @@ class DistributionTest(unittest.TestCase):
         self.git("push", "-q", "origin", "main")
         self.git("switch", "-q", "--detach", self.base)
         gh = self.root / "gh"
-        gh.write_text("""#!/bin/sh
+        gh.write_text(r"""#!/bin/sh
+set -e
+calls=$RUNNER_TEMP/calls
 case "$1 $2" in
+    "api repos/example/project/releases/latest")
+        if [ -e "$RUNNER_TEMP/created" ]; then echo "${FINAL_TAG:-v1.2.3}"; else echo "${LATEST_TAG:-v1.2.3}"; fi ;;
+    "api repos/example/project/git/commits/merged")
+        if [ -n "$DIFFERENT_TREE" ]; then echo changed; else git rev-parse 'origin/chore/sync-distribution-v1.2.3^{tree}'; fi ;;
+    "issue list")
+        if [ -e "$RUNNER_TEMP/issue" ]; then cat "$RUNNER_TEMP/issue"; else echo '[]'; fi ;;
+    "issue create")
+        echo issue >> "$calls"
+        [ -z "$ISSUE_DENIED" ] || exit 1
+        echo '[{"title":"Sync Scoop and Homebrew for v1.2.3","author":{"login":"app/github-actions"},"url":"https://github.com/example/project/issues/8"}]' > "$RUNNER_TEMP/issue"
+        echo https://github.com/example/project/issues/8 ;;
     "pr list") echo "$OPEN_PR" ;;
-    "pr create") echo create >> "$RUNNER_TEMP/calls"
+    "pr create") echo create >> "$calls"
+                 [ -f "$RUNNER_TEMP/issue" ]
+                 case "$*" in *"Closes #8."*) ;; *) exit 2 ;; esac
                  if [ -n "$FAIL" ]; then echo "$FAIL" >&2; exit 1; fi
+                 touch "$RUNNER_TEMP/created"
                  echo https://github.com/example/project/pull/1 ;;
+    "pr view")
+        case "$*" in *"--json mergeCommit"*) echo merged; exit 0 ;; esac
+        if [ -z "$OVERRIDE" ]; then OVERRIDE='{}'; fi
+        jq -n --arg main "$(git rev-parse origin/main)" --arg head "$(git rev-parse origin/chore/sync-distribution-v1.2.3)" \
+            --argjson override "$OVERRIDE" '
+            {state:"OPEN",isDraft:false,isCrossRepository:false,author:{login:"app/github-actions",is_bot:true},
+             baseRefName:"main",baseRefOid:$main,headRefName:"chore/sync-distribution-v1.2.3",headRefOid:$head} + $override' ;;
+    "pr merge")
+        echo "$*" >> "$calls"
+        [ -z "$MERGE_DENIED" ] || exit 1 ;;
     *) exit 2 ;;
 esac
 """)
@@ -129,7 +155,7 @@ esac
         branch = "chore/sync-distribution-v1.2.3"
         self.git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
         self.git("switch", "-q", "--detach", self.base)
-        self.write("bucket/dittors.json", "new")
+        self.write("bucket/dittors.json", '{"version":"1.2.3"}')
         result = self.script(sync)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("outside the two manifests", result.stdout)
@@ -147,7 +173,7 @@ esac
     def test_sync_retries_without_overwriting_main_or_duplicating_prs(self):
         main = self.prepare_origin()
         self.write("bucket/dittors.json", '{"version":"1.2.3"}')
-        self.write("Casks/dittors.rb", "new")
+        self.write("Casks/dittors.rb", '  version "1.2.3"\n')
         branch = "origin/chore/sync-distribution-v1.2.3"
         sync = "sync-distribution.sh"
         denied = self.script(sync, FAIL="GitHub Actions is not permitted to create or approve pull requests")
@@ -157,11 +183,76 @@ esac
         self.assertEqual(self.git("rev-parse", head + "^"), main)
         self.assertEqual(self.git("diff", "--name-only", main, head), "Casks/dittors.rb\nbucket/dittors.json")
         self.assertNotEqual(self.script(sync, FAIL="network failure").returncode, 0)
-        self.script(sync).check_returncode()
+        self.assertIn("Verified the merged tree", self.script(sync).stdout)
         self.assertEqual(self.git("rev-parse", branch), head)
-        self.write("Casks/dittors.rb", "updated")
+        self.write("Casks/dittors.rb", '  version "1.2.3"\n# updated')
         self.script(sync, OPEN_PR="https://github.com/example/project/pull/1").check_returncode()
         self.assertEqual(self.git("rev-parse", branch + "^"), head)
-        self.assertEqual(self.git("show", branch + ":Casks/dittors.rb"), "updated")
-        self.assertEqual((self.root / "calls").read_text().count("create"), 3)
+        self.assertEqual(self.git("show", branch + ":Casks/dittors.rb"), 'version "1.2.3"\n# updated')
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertEqual(calls[:4], ["issue", "create", "create", "create"])
+        self.assertEqual(len(calls), 6)
+        for call, expected in zip(calls[4:], [head, self.git("rev-parse", branch)]):
+            self.assertIn("pr merge https://github.com/example/project/pull/1", call)
+            self.assertIn("--squash --match-head-commit " + expected, call)
+            self.assertNotIn("--admin", call)
         self.assertEqual(self.git("rev-parse", "origin/main"), main)
+
+    def prepare_manifests(self):
+        self.prepare_origin()
+        self.write("bucket/dittors.json", '{"version":"1.2.3"}')
+        self.write("Casks/dittors.rb", '  version "1.2.3"\n')
+
+    def test_auto_merge_rejects_other_prs_and_changed_refs(self):
+        self.prepare_manifests()
+        for override in (
+            '{"author":{"login":"app/dependabot","is_bot":true}}',
+            '{"author":{"login":"someone","is_bot":false}}',
+            '{"isCrossRepository":true}', '{"isDraft":true}', '{"state":"CLOSED"}',
+            '{"headRefOid":"changed"}', '{"baseRefOid":"changed"}',
+            '{"headRefName":"other"}', '{"baseRefName":"stable"}',
+        ):
+            with self.subTest(override=override):
+                result = self.script("sync-distribution.sh", OVERRIDE=override,
+                                     OPEN_PR="https://github.com/example/project/pull/1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Unexpected PR", result.stdout)
+        self.assertEqual((self.root / "calls").read_text(), "issue\n")
+
+    def test_auto_merge_rechecks_latest_release_and_obeys_protection(self):
+        self.prepare_manifests()
+        sync = "sync-distribution.sh"
+        self.assertIn("no longer the latest", self.script(sync, LATEST_TAG="v1.3.0").stdout)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertIn("no longer the latest", self.script(sync, FINAL_TAG="v1.3.0").stdout)
+        self.assertEqual((self.root / "calls").read_text(), "issue\ncreate\n")
+        denied = self.script(sync, MERGE_DENIED="yes", OPEN_PR="https://github.com/example/project/pull/1")
+        self.assertEqual(denied.returncode, 0, denied.stderr)
+        self.assertIn("GitHub declined the merge", denied.stdout)
+        self.assertEqual((self.root / "calls").read_text().count("pr merge"), 1)
+
+    def test_auto_merge_checks_versions_and_reports_changed_merge_tree(self):
+        self.prepare_manifests()
+        sync = "sync-distribution.sh"
+        self.write("Casks/dittors.rb", '  version "1.2.2"\n')
+        self.assertIn("release version", self.script(sync).stdout)
+        self.assertFalse((self.root / "calls").exists())
+        self.write("Casks/dittors.rb", '  version "1.2.3"\n')
+        result = self.script(sync, DIFFERENT_TREE="yes")
+        self.assertIn("The merged tree changed", result.stdout)
+        self.assertNotIn("Verified the merged tree", result.stdout)
+
+    def test_no_pr_without_both_regular_manifests_and_issue(self):
+        self.prepare_manifests()
+        sync = "sync-distribution.sh"
+        self.git("restore", "Casks/dittors.rb")
+        self.assertIn("two regular", self.script(sync).stdout)
+        self.write("Casks/dittors.rb", '  version "1.2.3"\n')
+        cask = self.repo / "Casks/dittors.rb"
+        cask.chmod(0o755)
+        self.assertIn("two regular", self.script(sync).stdout)
+        self.assertFalse((self.root / "calls").exists())
+        cask.chmod(0o644)
+        self.assertIn("tracking issue", self.script(sync, ISSUE_DENIED="yes").stdout)
+        self.assertEqual((self.root / "calls").read_text(), "issue\n")
+        self.assertFalse(self.git("branch", "-r", "--list", "origin/chore/*"))

@@ -49,7 +49,7 @@ See the [architecture](docs/ARCHITECTURE.md) for the boundaries between these cr
 
 ## Before submitting
 
-Create a topic branch from `main`. Keep each pull request focused on one change and include a regression test when fixing a bug. Run these checks from the repository root.
+Open or find an issue first. Create a topic branch from `main`, link the issue in the pull request and merge through GitHub after checks pass. Never push changes directly to `main`. Keep each pull request focused on one change and include a regression test when fixing a bug. Run these checks from the repository root.
 
 ```powershell
 cargo fmt --all -- --check
@@ -96,7 +96,9 @@ Wait for all platform checks to pass on the release commit. Push an annotated `v
 
 ### Scoop and Homebrew
 
-After publication, `sync-distribution` checks the public checksum list against the attested packages and opens a PR from `chore/sync-distribution-vX.Y.Z`. Review both architectures, URLs and hashes before merging. Reruns update the same branch. If Actions cannot create PRs, follow the comparison link in the job summary to open the PR manually.
+After publication, `sync-distribution` matches the public checksums to the attested packages, validates both architectures, opens a tracking issue and creates a PR from `chore/sync-distribution-vX.Y.Z`. It can merge only its own PR for the latest release, pinned to the verified commit with exactly the two generated manifests. It checks the merged tree afterward. Other changes, including dependency updates, still require review.
+
+Reruns reuse the issue and branch. If GitHub blocks PR creation or merging, check the job summary, review the two manifests and finish through a PR. Keep branch protections in place.
 
 To reproduce the changes locally, [verify the published artifacts](docs/SIGNING.md) and run the following commands from the matching checkout. Use a fresh output directory for each release.
 
