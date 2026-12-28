@@ -80,6 +80,8 @@ try {
     $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DittoRs.lnk'
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'DittoRs'
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    & "$PSScriptRoot\Test-MsiRollback.ps1" -Candidate $new -App $app -Work $stage
+    Assert-ProfileFiles $files
     Invoke-Installer /i $new 'DESKTOPSHORTCUT=1 AUTOSTART=1'
     if (!(Test-Path $desktop) -or !(Test-Path "$menu\DittoRs.lnk") -or !(Test-Path "$menu\Uninstall DittoRs.lnk")) {
         throw 'Missing desktop or Start menu shortcuts.'

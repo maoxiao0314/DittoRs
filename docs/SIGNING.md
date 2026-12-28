@@ -1,8 +1,8 @@
 # Verify a release
 
-Download the package and `SHA256SUMS.txt` from the same [v0.11.5 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.5). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
+Download the package and `SHA256SUMS.txt` from the same [v0.11.6 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.6). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
-Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.5^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
+Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.6^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
 ## Linux
 
@@ -11,10 +11,10 @@ Run these commands in a directory containing only the downloaded package and the
 ```sh
 (
     set -e
-    for file in dittors_0.11.5_amd64.deb SHA256SUMS.txt; do
+    for file in dittors_0.11.6_amd64.deb SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.5
+            --source-ref refs/tags/v0.11.6
     done
     sha256sum --check --ignore-missing SHA256SUMS.txt
 )
@@ -27,11 +27,11 @@ Choose `arm64` for Apple Silicon or `x86_64` for Intel. Verify GitHub provenance
 ```sh
 (
     set -e
-    dmg=DittoRs-0.11.5-macos-arm64.dmg
+    dmg=DittoRs-0.11.6-macos-arm64.dmg
     for file in "$dmg" SHA256SUMS.txt; do
         gh attestation verify "$file" --repo maoxiao0314/DittoRs \
             --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml \
-            --source-ref refs/tags/v0.11.5
+            --source-ref refs/tags/v0.11.6
     done
     shasum -a 256 "$dmg" | grep -Fx -f - SHA256SUMS.txt
     hdiutil verify "$dmg"
@@ -45,10 +45,10 @@ After copying the app to Applications, run `codesign --verify --deep --strict --
 In PowerShell, compare the hash with the line for that exact filename.
 
 ```powershell
-$package = 'DittoRs-0.11.5-windows-x64.msi'
+$package = 'DittoRs-0.11.6-windows-x64.msi'
 $ErrorActionPreference = 'Stop'
 foreach ($file in $package, 'SHA256SUMS.txt') {
-    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.5
+    gh attestation verify $file --repo maoxiao0314/DittoRs --signer-workflow maoxiao0314/DittoRs/.github/workflows/release.yml --source-ref refs/tags/v0.11.6
     if ($LASTEXITCODE) { throw "Verification failed for $file" }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant()
@@ -69,6 +69,18 @@ python scripts/package.py --bin-dir target/x86_64-pc-windows-msvc/release --arm6
 
 Both installers use the existing per-user upgrade family. Separate component IDs distinguish the native EXEs. Same-version major upgrades let an ARM64 MSI replace the x64 build of the same release. CI checks the MSI platform metadata for both targets and runs installation and removal on x64. Native ARM64 installation, architecture switching and desktop behavior require an ARM64 machine. The Scoop manifest lists a separate hash for each portable ZIP. The [WinGet manifest generator](../scripts/New-WinGetManifest.ps1) reads the product codes and shared upgrade code from the two installers. Publishing the GitHub release does not submit a WinGet update.
 
+## Windows upgrade recovery
+
+Save edits, finish imports and exit DittoRs from the tray. The [Files in Use dialog](https://learn.microsoft.com/en-us/windows/win32/msi/msirmfilesinuse-dialog) lets Windows close the registered application. It can appear even on a successful update.
+
+[Error 1926](https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages) with error 5 on `Config.Msi\*.rbf` means Windows Installer was denied permission to secure a rollback file on that volume. Windows can log this during cleanup even when the install succeeds. Let setup finish and verify the installed version before retrying.
+
+For a regular same-folder update on a non-system drive, the **Update** button uses [Windows Installer progress mode](https://learn.microsoft.com/en-us/windows/win32/msi/standard-installer-command-line-options#passive). Windows handles open files through Restart Manager. This mode avoids a prompt per rollback file and keeps a separate error log in `%TEMP%\DittoRs-update-{ProductCode}.log`. It does not grant additional permissions. The wizard waits for the update and treats a nonzero result as incomplete. If the log shows 3010, Windows requires a restart to finish.
+
+1. Check **Settings → Apps → Installed apps** under the same Windows account. Starting with 0.11.6, removal of the previous product is part of the [upgrade transaction](https://docs.firegiant.com/wix3/xsd/wix/majorupgrade/). This lets Windows roll it back if installation fails. An earlier failed update can leave no registered product.
+2. If the entry is gone, run the verified MSI once and accept the default program folder, `%LOCALAPPDATA%\Programs\DittoRS`. The normal profile is separate, at `%LOCALAPPDATA%\DittoRS`. Keep any existing profile overrides. Do not point the installer at a profile.
+3. If Windows still refuses access, leave the registered copy in place and use the [ZIP with the existing profile](#offline-windows-installation). Keep only one copy running. Do not delete `Config.Msi`, take ownership of it, change its permissions or disable rollback.
+
 ## Offline Windows installation
 
 **Fast setup without MSI.** Verify the ZIP for your CPU. For a new portable profile, extract the whole archive to a writable folder and run `dittors.exe`. To keep the default MSI profile, back it up and exit DittoRs first. Extract a **fresh** ZIP into a separate folder, such as `%LOCALAPPDATA%\Programs\DittoRs-ZIP`. Before starting the app, rename `portable.flag` to `portable.flag.off` in that folder. From PowerShell in the extracted folder, run `.\dittors-cli.exe stats` and check the clip count. Launch `dittors.exe` and pin it to Start if desired. This route has no MSI repair or uninstall entry. To remove it, turn off login startup, exit and remove just that program folder.
@@ -80,7 +92,7 @@ Keep the flag for a portable installation that already has a `data` folder. The 
 To capture a verbose log, start one installation from PowerShell.
 
 ```powershell
-msiexec.exe /i ".\DittoRs-0.11.5-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
+msiexec.exe /i ".\DittoRs-0.11.6-windows-x64.msi" /L*v "$env:TEMP\DittoRs-install.log"
 ```
 
 Compare the timestamps on consecutive `SOFTWARE RESTRICTION POLICY` lines. A gap between `Verifying package` and the signature result is time spent in Windows policy checks. For a failure, look just above the first `Return value 3`. Redact names, file paths and identifiers before sharing a short excerpt. Keep Windows security policies enabled.

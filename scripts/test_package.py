@@ -107,6 +107,34 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(install.get("Name"), "DittoRS")
         self.assertEqual(install.find(".//{*}Shortcut").get("Name"), "DittoRs")
 
+    def test_failed_upgrade_can_roll_back_removal_of_the_previous_product(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        self.assertEqual(product.find("{*}MajorUpgrade").get("Schedule"), "afterInstallInitialize")
+        self.assertIsNone(product.find(".//{*}Property[@Id='DISABLEROLLBACK']"))
+        self.assertIsNone(product.find(".//{*}DisableRollback"))
+        self.assertEqual(product.find("{*}Property[@Id='MSIRMSHUTDOWN']").get("Value"), "0")
+
+    def test_secondary_volume_upgrade_has_one_checked_install_path(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        update = product.find(".//{*}Dialog[@Id='UpdateDlg']/{*}Control[@Id='Update']")
+        route = update.find("{*}Publish[@Property='DittoRsVolumeUpdate']")
+        self.assertIsNotNone(route)
+        for guard in ("UILevel = 5", "NOT DITTORSUPDATE", "NOT TRANSFORMS", "NOT PATCH",
+                      "NOT ExplicitSetupOptions", "WIX_UPGRADE_DETECTED", "INSTALLDIR ~= PREVIOUSDIR",
+                      "NOT (PREVIOUSDIR ~<< WindowsVolume)"):
+            self.assertIn(guard, route.text)
+        sequence = product.find("{*}InstallUISequence")
+        self.assertEqual(sequence.find("{*}ExecuteAction").text, "NOT DittoRsVolumeUpdate")
+        action = sequence.find("{*}Custom[@Action='ApplyOnSecondaryVolume']")
+        self.assertEqual(action.text, "DittoRsVolumeUpdate")
+        self.assertEqual(action.get("After"), "ExecuteAction")
+        command = product.find("{*}CustomAction[@Id='ApplyOnSecondaryVolume']")
+        self.assertEqual(command.get("Return"), "check")
+        self.assertIn('"[SystemFolder]msiexec.exe" /i "[OriginalDatabase]" /passive /norestart',
+                      command.get("ExeCommand"))
+        self.assertIn("DITTORSUPDATE=1", command.get("ExeCommand"))
+        self.assertIn("/le ", command.get("ExeCommand"))
+
     def test_installer_uses_the_application_icon(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
         prop = product.find("{*}Property[@Id='ARPPRODUCTICON']")

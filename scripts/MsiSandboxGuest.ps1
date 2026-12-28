@@ -139,6 +139,8 @@ try {
     Log 'Starting upgrade test'
     Install old '/i C:\old.msi'
     Log "Old: $(& "$app\dittors-cli.exe" stats)"
+    & C:\Kit\Test-MsiRollback.ps1 -Candidate C:\new.msi -App $app -Work C:\ | ForEach-Object { Log $_ }
+    if ((& "$app\dittors-cli.exe" stats) -notmatch '^clips=12 ') { throw 'Rollback lost history' }
     $proc = Start-App
     Install upgrade '/i C:\new.msi DESKTOPSHORTCUT=1 AUTOSTART=1'
     if (!$proc.WaitForExit(5000)) { throw 'Upgrade left app running' }

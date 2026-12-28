@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.11.6 · Windows upgrade recovery
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/README_zh.md)
+
+- On non-system drives, the Windows update wizard now uses progress mode for in-place upgrades. Windows can record rollback-file permission warnings in the installer log without interrupting the upgrade for each file.
+- Windows Installer now removes the previous version inside the upgrade transaction so a failed install can restore the program files and registration. An installation test deliberately fails after removal and verifies the restored files.
+- Save edits and exit DittoRs from the tray before updating. If an earlier MSI failed with error 1926 and DittoRs no longer appears in **Installed apps**, run the new MSI under the same account and accept the default program folder. [Recovery steps and ZIP fallback](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/docs/SIGNING.md#windows-upgrade-recovery)
+- Scoop and Homebrew updates now go through a tracked pull request. Automatic merging is limited to the verified release manifests.
+
+[Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.5 · Recent clips, live recompression and Windows updates
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.5/README_zh.md)
