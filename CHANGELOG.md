@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Windows users can choose a separate per-user setup EXE on x64 and ARM64. Quick setup and MSI check for the other installer before making changes. Both retain history on uninstall.
+- Windows Installer closes automatically after success. Interactive repair on a secondary volume uses a single progress window and records rollback-file warnings in a log.
+- Hover over a row in single-column mode or press Space with an empty search to preview it. A separate option leaves a small desktop button when the popup hides on focus loss.
+- The Data settings show the active history size after imports and recompression. `dittors-cli stats --disk` reports the total in bytes.
+
 ## v0.11.6 · Windows upgrade recovery
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.6/README_zh.md)

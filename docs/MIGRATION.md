@@ -47,6 +47,8 @@ Import reports calculate deduplication and compression over standalone payloads.
 
 Use **Settings → Data → Recompress history** or run `dittors-cli --data-dir <profile> recompress` against an existing profile. Keep a backup before a large maintenance run. You can search, copy and paste during the scan. Run imports, restores and backups separately. Leave room for one replacement pack (normally up to 64 MiB), scratch space for large objects and the SQLite journal. A single object can exceed the pack target.
 
+**History on disk** under **Settings → Data → Lossless recompression** sums file lengths in the active profile. This includes SQLite, its journals and shared memory, the search index, pack files and loose objects. It excludes the vault, backups and settings. Run `dittors-cli --data-dir <profile> stats --disk` for `history_bytes`. This is a live reading. Journal checkpoints and pack compaction can change it independently of the payload savings shown by the recompression job.
+
 Each batch tries a stronger Zstd encoding and, for eligible bitmaps, reversible WebP. It keeps the smaller representation only after checking the original content hash. Shared objects count once. Inline text, the encrypted vault and the original Ditto database are outside the scan. A deferred batch can be retried after concurrent activity ends. **Stop** discards the in-flight batch and retains the completed ones. Running again rechecks the profile.
 
 The report counts objects examined, objects improved, payload bytes saved and objects deferred. File headers, temporary space and free database pages affect disk usage separately. Use `gc` separately to collect unreferenced objects.

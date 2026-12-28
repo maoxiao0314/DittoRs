@@ -1,6 +1,6 @@
 # Verify a release
 
-Download the package and `SHA256SUMS.txt` from the same [v0.11.6 release](https://github.com/maoxiao0314/DittoRs/releases/tag/v0.11.6). The [release workflow](../.github/workflows/release.yml) attests all eight packages, their individual checksum files and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
+Download the package and `SHA256SUMS.txt` from the same [release](https://github.com/maoxiao0314/DittoRs/releases). The [release workflow](../.github/workflows/release.yml) attests each package, its individual checksum file and the combined list. Windows installers and executables have no Authenticode signature. The macOS app is signed ad hoc and has no Apple notarization.
 
 Use the GitHub CLI to check both files. The commands constrain the repository, workflow and source tag. To also pin the source commit, run `git rev-parse 'v0.11.6^{commit}'` in a trusted checkout with the release tag. Pass that full commit ID to each verification with `--source-digest`. The annotated tag object has a different ID. Change the filename and tag to match your download. If the hash differs or verification fails, do not run the download.
 
@@ -67,7 +67,17 @@ cargo build --locked --release --workspace --target x86_64-pc-windows-msvc --tar
 python scripts/package.py --bin-dir target/x86_64-pc-windows-msvc/release --arm64-bin-dir target/aarch64-pc-windows-msvc/release
 ```
 
-Both installers use the existing per-user upgrade family. Separate component IDs distinguish the native EXEs. Same-version major upgrades let an ARM64 MSI replace the x64 build of the same release. CI checks the MSI platform metadata for both targets and runs installation and removal on x64. Native ARM64 installation, architecture switching and desktop behavior require an ARM64 machine. The Scoop manifest lists a separate hash for each portable ZIP. The [WinGet manifest generator](../scripts/New-WinGetManifest.ps1) reads the product codes and shared upgrade code from the two installers. Publishing the GitHub release does not submit a WinGet update.
+Both MSIs use the existing per-user upgrade family. Separate component IDs distinguish the native EXEs. Same-version major upgrades let an ARM64 MSI replace the x64 build of the same release. CI checks the MSI platform metadata for both targets and runs installation and removal on x64. Native ARM64 installation, architecture switching and desktop behavior require an ARM64 machine. The Scoop manifest lists a separate hash for each portable ZIP. The [WinGet manifest generator](../scripts/New-WinGetManifest.ps1) reads the product codes and shared upgrade code from the two MSIs. Publishing the GitHub release does not submit a WinGet update.
+
+The new [quick installer](../scripts/dittors.iss) uses [Inno Setup](https://jrsoftware.org/isdl.php) at build time only. For a local x64 build with ISCC on PATH, run the following from the repository root.
+
+```powershell
+$bin = 'target/x86_64-pc-windows-msvc/release'
+$version = (Get-Item "$bin/dittors.exe").VersionInfo.FileVersion
+./scripts/Build-FastSetup.ps1 -BinDir $bin -Architecture x64 -OutputDir target/dist -Version $version
+```
+
+Set the architecture to `arm64` and use the corresponding ARM64 binaries for the other package. CI checks the downloaded compiler's SHA-256 before running it. The release job includes both setup EXEs in the checksum list and build provenance. Only run a setup EXE after verifying its own filename, tag and hash.
 
 ## Windows upgrade recovery
 
