@@ -1,4 +1,5 @@
 use gpui_kit::base::v_flex;
+mod floating;
 mod syntax;
 
 use std::{ops::Range, sync::Arc};
@@ -213,14 +214,25 @@ fn wrapped_lines(
     std::iter::from_fn(move || {
         let start = next.take()?;
         let mut width = 0;
+        let mut word_break = None;
         for (offset, c) in text[start..].char_indices() {
             let advance = if c.is_ascii() { 1 } else { 2 };
+            if c != '\n'
+                && width + advance > columns
+                && let Some((end, used)) = word_break
+            {
+                next = Some(end);
+                return Some((start..end, used));
+            }
             if c == '\n' || width + advance > columns {
                 let end = start + offset + usize::from(c == '\n');
                 next = Some(end);
                 return Some((start..end, width));
             }
             width += advance;
+            if c == ' ' && width >= columns / 2 {
+                word_break = Some((start + offset + 1, width));
+            }
         }
         Some((start..text.len(), width))
     })
@@ -418,64 +430,6 @@ impl Preview {
 
     pub fn zoom_by(&mut self, delta: f32) {
         self.zoom = zoom_step(self.zoom, delta);
-    }
-
-    pub(super) fn floating(
-        &self,
-        window: &Window,
-        cx: &App,
-        owner: WeakEntity<QuickPasteWindow>,
-    ) -> AnyElement {
-        let size = window.viewport_size();
-        let narrow = size.width < px(328.);
-        let mut body = v_flex().size_full().gap(px(8.)).child(
-            div()
-                .flex_none()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.caption()),
-        );
-        if let Some(image) = &self.image {
-            let reserve = if self.has_ocr() { 0.56 } else { 1.0 };
-            let id = self.id;
-            let height = (size.height - px(56.)) * reserve;
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .h(height)
-                    .flex_none()
-                    .rounded(px(design::SMALL))
-                    .overflow_hidden()
-                    .on_scroll(move |event, _, cx| {
-                        let delta = event.delta.pixel_delta(px(16.)).y.into();
-                        let _ = owner.update(cx, |view, cx| view.zoom_image(id, delta, cx));
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .w((size.width - px(24.)) * self.zoom)
-                            .h(height * self.zoom)
-                            .child(crate::ui::picture(
-                                image.clone(),
-                                ObjectFit::Contain,
-                                px(0.),
-                            )),
-                    ),
-            );
-        }
-        if let Some(value) = self.color {
-            body = body.child(swatch(value, 64., cx).w_full());
-        }
-        if !self.body.text.is_empty() {
-            body = body.child(
-                self.body
-                    .render(self.id, self.kind == FormatKind::Files, narrow),
-            );
-        }
-        body.into_any_element()
     }
 
     pub fn render(
@@ -844,6 +798,20 @@ mod tests {
         }
         let json = r#"{"receipt":10}"#;
         assert_eq!(Body::for_kind(json.into(), &theme, false).text, json);
+    }
+
+    #[test]
+    fn large_preview_wraps_at_word_boundaries_without_losing_text() {
+        let text = "Review the next items before Friday. ".repeat(2048);
+        let body = Body::new(text.clone(), &SyntaxPalette::default_light());
+        for layout in [&body.wide, body.layout(true)] {
+            let lines = layout
+                .rows(&text, 0..layout.line_count)
+                .map(|row| &text[row])
+                .collect::<Vec<_>>();
+            assert!(lines.iter().all(|s| s.ends_with(' ')));
+            assert_eq!(lines.concat(), text);
+        }
     }
 
     #[test]

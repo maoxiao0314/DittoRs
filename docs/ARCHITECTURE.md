@@ -54,7 +54,7 @@ The macOS CI build targets macOS 13 or newer on Apple Silicon and Intel (`MACOSX
 | Display and files | `NSScreen.visibleFrame` bounds popups and pins. The caret anchor falls back to the pointer. AppKit handles open and save panels. File drop into history is supported. Dragging out is unavailable. |
 | OCR and login | Apple Vision recognizes supported Chinese and English text on the OCR worker. Login startup manages `~/Library/LaunchAgents/io.github.maoxiao0314.dittors.plist`. |
 
-The macOS CI job uses unique, disposable pasteboards, a temporary profile and LaunchAgent, and a synthetic PNG. The isolated runner also registers Carbon hotkeys and tests rollback on conflict. It runs native tests on Apple Silicon and verifies both release architectures with `lipo`. Human checks still include menu interaction, TCC permission changes and paste into a separate foreground application.
+The macOS CI job uses unique, disposable pasteboards, a temporary profile and LaunchAgent, and a synthetic PNG. The isolated runner also registers Carbon hotkeys and tests rollback on conflict. It tests the host architecture natively, cross-compiles for the other Mac architecture and verifies both disk images with `lipo` and `codesign`. Human checks still include menu interaction, TCC permission changes and paste into a separate foreground application.
 
 ## Linux desktop preview
 

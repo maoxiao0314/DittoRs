@@ -1,6 +1,7 @@
 """Package and verify Apple Silicon and Intel disk images on a macOS build host."""
 
 import argparse
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -13,6 +14,16 @@ from package import ROOT, stage_markdown, write_checksum
 BINARIES = ("dittors", "dittors-cli")
 DOCS = ("LICENSE", "README.md", "README_zh.md")
 BUNDLE_ID = "io.github.maoxiao0314.dittors"
+
+
+def build_dirs(host: str) -> dict[str, Path]:
+    targets = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
+    if host not in targets:
+        raise SystemExit(f"Unsupported Mac build host: {host}")
+    return {
+        arch: ROOT / "target" / ("" if arch == host else target) / "release"
+        for arch, target in targets.items()
+    }
 
 
 def dmg_name(version: str, arch: str) -> str:
@@ -86,7 +97,7 @@ def check_image(dmg: Path, arch: str, stage: Path, icon: Path) -> None:
             binary = contents / "MacOS" / name
             run("lipo", "-info", binary)
             run("lipo", binary, "-verify_arch", arch)
-        if arch == "arm64":
+        if arch == platform.machine():
             run(cli, "--data-dir", stage / "diagnostics", "doctor")
     finally:
         run("hdiutil", "detach", mount)
@@ -108,10 +119,7 @@ def main() -> None:
         stage = Path(tmp)
         icon = make_icon(stage)
         artifacts = []
-        for arch, bin_dir in (
-            ("arm64", ROOT / "target/release"),
-            ("x86_64", ROOT / "target/x86_64-apple-darwin/release"),
-        ):
+        for arch, bin_dir in build_dirs(platform.machine()).items():
             volume = stage / arch
             app = stage_app(volume, bin_dir, icon, version, package["repository"])
             (volume / "Applications").symlink_to("/Applications", target_is_directory=True)

@@ -228,7 +228,7 @@ impl QuickPasteWindow {
         let thumbnail = self.thumbs.row(id);
         let line = div()
             .id(("clip", id as u64))
-            .when(row.kind == FormatKind::Files, |line| {
+            .when(row.kind == FormatKind::Files && !self.can_float(), |line| {
                 let ui = self.ui.clone();
                 line.hoverable_tooltip(move |_, cx| {
                     let (reply, rx) = async_channel::bounded(1);
@@ -620,7 +620,7 @@ impl QuickPasteWindow {
     }
 }
 
-fn app_name(app: &str) -> &str {
+pub(crate) fn app_name(app: &str) -> &str {
     let Some((stem, ext)) = app.rsplit_once('.') else {
         return app;
     };

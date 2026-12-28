@@ -49,7 +49,7 @@ use crate::{
 use actions::{Command, Selection, Tree, shortcut};
 use panel::{Field, MenuKind, Panel};
 
-use rows::clip_icon;
+pub(crate) use rows::{app_name, clip_icon};
 use search::Cursor;
 
 type Cx<'a> = Context<'a, QuickPasteWindow>;
@@ -406,7 +406,12 @@ impl QuickPasteWindow {
                 listener(event, window, cx);
             }
         });
-        let bounds = cx.observe_window_bounds(window, |this, _, cx| this.floating.dismiss(cx));
+        let bounds = cx.observe_window_bounds(window, |this, _, cx| {
+            this.floating.dismiss(cx);
+            if std::mem::take(&mut this.floating.no_room) {
+                this.regions.list(cx);
+            }
+        });
         vec![change, activation, appearance, keys, bounds]
     }
 

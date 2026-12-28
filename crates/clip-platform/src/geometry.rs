@@ -140,36 +140,6 @@ pub fn scaled(pixels: u32, dpi: u32) -> i32 {
     ((u64::from(pixels) * u64::from(dpi) + base / 2) / base).min(i32::MAX as u64) as i32
 }
 
-/// Never cover history rows or shift the history window to make space.
-pub fn preview_bounds(owner: Rect, work: Rect, dpi: u32) -> Result<Placement> {
-    let gap = scaled(8, dpi);
-    let left = owner.left.saturating_sub(work.left).saturating_sub(gap);
-    let right = work.right.saturating_sub(owner.right).saturating_sub(gap);
-    let width = scaled(PREVIEW_WIDTH, dpi);
-    let height = scaled(380, dpi);
-    if left.max(right) >= scaled(224, dpi) {
-        let width = width.min(left.max(right));
-        let x = if right >= width {
-            owner.right + gap
-        } else {
-            owner.left - gap - width
-        };
-        return clamp(Point { x, y: owner.top }, work, width, height);
-    }
-    let above = owner.top.saturating_sub(work.top).saturating_sub(gap);
-    let below = work.bottom.saturating_sub(owner.bottom).saturating_sub(gap);
-    if above.max(below) < scaled(160, dpi) {
-        return Err(Error::Unsupported);
-    }
-    let height = height.min(above.max(below));
-    let y = if below >= height {
-        owner.bottom + gap
-    } else {
-        owner.top - gap - height
-    };
-    clamp(Point { x: owner.left, y }, work, width, height)
-}
-
 pub const CAPSULE_SIZE: (u32, u32) = (124, 36);
 
 pub fn capsule_bounds(owner: Rect, work: Rect, dpi: u32) -> Result<Placement> {
@@ -306,6 +276,69 @@ impl ResizeFrame {
         }
     }
 
+    /// Choose a side before measuring the content so browsing between rows
+    /// never flips the card from one side of the list to the other.
+    pub fn preview(
+        &self,
+        row_y: u32,
+        measure: impl FnOnce((u32, u32)) -> (u32, u32),
+    ) -> Result<NativeResize> {
+        let Self {
+            rect: r, work, dpi, ..
+        } = *self;
+        let gap = scaled(6, dpi);
+        let left = r.left - work.left - gap;
+        let right = work.right - r.right - gap;
+        let above = r.top - work.top - gap;
+        let below = work.bottom - r.bottom - gap;
+        let beside = left.max(right) >= scaled(184, dpi);
+        let (w, h) = if beside {
+            (
+                if right >= scaled(480, dpi) {
+                    right
+                } else {
+                    left.max(right)
+                },
+                work.bottom - work.top,
+            )
+        } else {
+            (work.right - work.left, above.max(below))
+        };
+        let logical =
+            |px: i32| (i64::from(px) * i64::from(BASE_DPI) / i64::from(dpi)).max(0) as u32;
+        let limit = (logical(w), logical(h));
+        if limit.0 < 180 || limit.1 < 88 {
+            return Err(Error::Unsupported);
+        }
+        let (width, height) = measure(limit);
+        let logical = (width.min(limit.0), height.min(limit.1));
+        let (width, height) = (scaled(logical.0, dpi), scaled(logical.1, dpi));
+        let point = if beside {
+            Point {
+                x: if right == w {
+                    r.right + gap
+                } else {
+                    r.left - gap - width
+                },
+                y: r.top + scaled(row_y, dpi) - height / 2,
+            }
+        } else {
+            Point {
+                x: r.center().x - width / 2,
+                y: if below >= above {
+                    r.bottom + gap
+                } else {
+                    r.top - gap - height
+                },
+            }
+        };
+        Ok(NativeResize {
+            dpi,
+            outer: clamp(point, work, width, height)?,
+            logical,
+        })
+    }
+
     pub fn drag(&self, edge: Edge, dx: i32, dy: i32, released: bool) -> NativeResize {
         let (x, y) = edge.axes();
         let r = self.rect;
@@ -431,7 +464,7 @@ mod tests {
             right: 0,
             bottom: 1100,
         };
-        for dpi in [96, 144] {
+        for dpi in [96, 120, 144] {
             for (left, right) in [(-1400, -840), (-560, 0), (-1330, -70)] {
                 let owner = Rect {
                     left,
@@ -439,7 +472,8 @@ mod tests {
                     right,
                     bottom: 520,
                 };
-                let p = preview_bounds(owner, work, dpi)?;
+                let frame = ResizeFrame::new(owner, work, dpi, false, None);
+                let p = frame.preview(190, |_| (480, 360))?.outer;
                 assert!(
                     p.x >= work.left
                         && p.x + p.width <= work.right
@@ -449,7 +483,39 @@ mod tests {
                 assert!(p.x + p.width <= left || p.x >= right || p.y >= owner.bottom);
             }
         }
-        assert!(preview_bounds(work, work, 144).is_err());
+        assert!(
+            ResizeFrame::new(work, work, 144, false, None)
+                .preview(120, |_| (200, 100))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn floating_preview_tracks_rows_and_keeps_a_stable_side_when_content_changes() -> Result<()> {
+        let work = Rect {
+            left: -1740,
+            right: 0,
+            top: -320,
+            bottom: 960,
+        };
+        let owner = Rect {
+            left: -1030,
+            right: -480,
+            top: -220,
+            bottom: 760,
+        };
+        for dpi in [96, 120, 144] {
+            let frame = ResizeFrame::new(owner, work, dpi, false, None);
+            let small = frame.preview(110, |_| (200, 80))?.outer;
+            let large = frame.preview(380, |(max, _)| (max.min(480), 300))?.outer;
+            assert_eq!(small.x + small.width, owner.left - scaled(6, dpi));
+            assert_eq!(large.x + large.width, small.x + small.width);
+            assert_eq!(small.y + small.height / 2, owner.top + scaled(110, dpi));
+            assert_eq!(large.y + large.height / 2, owner.top + scaled(380, dpi));
+            assert!(large.x >= work.left);
+            assert_eq!(frame.preview(0, |_| (260, 340))?.outer.y, work.top);
+        }
         Ok(())
     }
 

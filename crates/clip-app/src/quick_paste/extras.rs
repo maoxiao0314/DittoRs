@@ -29,9 +29,10 @@ impl QuickPasteWindow {
         {
             return;
         }
+        let pause = if self.floating.mounted() { 42 } else { 180 };
         let delay = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(180));
+            .timer(std::time::Duration::from_millis(pause));
         self.hover_task = Some((
             id,
             cx.spawn(async move |this, cx| {
@@ -91,7 +92,6 @@ impl QuickPasteWindow {
     }
 
     pub(super) fn clear_preview(&mut self, window: &mut Window, cx: &mut Cx) {
-        self.floating.refresh(cx);
         self.thumbs.cancel_preview();
         self.preview_ticket += 1;
         self.preview_failed = false;
@@ -196,7 +196,8 @@ impl QuickPasteWindow {
         if self.preview_failed {
             self.floating.dismiss(cx);
         } else if self.floating_requested() {
-            self.floating.refresh(cx);
+            // OCR and edits can change the dimensions of the same row.
+            self.floating.remeasure();
             cx.notify();
         }
     }

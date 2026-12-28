@@ -15,11 +15,11 @@ use windows::Win32::{
 
 use super::{bounds, screen_rect, set_attribute};
 
-pub(super) fn install(hwnd: HWND) -> Result<()> {
-    // SAFETY: prepare runs on GPUI's HWND thread before showing the main popup.
+pub(super) fn install(hwnd: HWND, resizable: bool) -> Result<()> {
+    // SAFETY: Installation runs on GPUI's HWND thread before showing the popup.
     // The subclass stores no application pointer and detaches on WM_NCDESTROY.
     unsafe {
-        SetWindowSubclass(hwnd, Some(frame_proc), 1, 0)
+        SetWindowSubclass(hwnd, Some(frame_proc), 1, usize::from(resizable))
             .ok()
             .map_err(crate::native)?;
         SetWindowPos(
@@ -62,12 +62,13 @@ unsafe extern "system" fn frame_proc(
     wp: WPARAM,
     lp: LPARAM,
     id: usize,
-    _: usize,
+    resizable: usize,
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE => return LRESULT(0),
         // GPUI repaints the entire swap chain. Its Win32 class background is black.
         WM_ERASEBKGND => return LRESULT(1),
+        WM_NCHITTEST if resizable == 0 => return LRESULT(HTCLIENT as isize),
         WM_NCHITTEST => {
             // SAFETY: The subclass receives a live HWND. Coordinates are physical signed screen pixels.
             let dpi = unsafe { GetDpiForWindow(hwnd) };

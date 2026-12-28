@@ -27,6 +27,32 @@ impl Render for Nested {
     }
 }
 
+pub(crate) fn floating_layout(window: &Window) -> Result<()> {
+    use clip_core::model::ClipItem;
+    let dir = tempfile::tempdir()?;
+    let mut store = clip_store::Store::open(dir.path())?;
+    let ids = store.insert_batch(&[
+        ClipItem::text("短句"),
+        ClipItem::text(r#"{"language":"中文 English","total":42}"#),
+        ClipItem::text(&"Long text 这是合成内容 ".repeat(90)),
+        ClipItem::text(&"全文检索\n".repeat(10_000)),
+        ClipItem::text("#D97757"),
+    ])?;
+    let reader = store.reader()?;
+    let theme = SyntaxPalette::default_light();
+    let card = |i: usize| super::build(&reader, ids[i], false, &theme, None, &Default::default());
+    let room = (800, 640);
+    let short = card(0)?.floating_size(window, room);
+    let code = card(1)?.floating_size(window, room);
+    let long = card(2)?.floating_size(window, room);
+    let huge = card(3)?.floating_size(window, (216, 212));
+    let color = card(4)?.floating_size(window, room);
+    assert!(short.1 < code.1 && code.1 < long.1);
+    assert!(short.0 < long.0 && color.1 < code.1);
+    assert!(long.1 <= 380 && huge.0 <= 216 && huge.1 <= 212);
+    Ok(())
+}
+
 pub(crate) async fn nested_ocr_wheel(cx: &mut AsyncApp) -> Result<()> {
     let (handle, view) = cx
         .update(|cx| {

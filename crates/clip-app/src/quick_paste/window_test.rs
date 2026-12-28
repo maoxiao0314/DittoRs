@@ -99,6 +99,9 @@ async fn exercise(
     let (handle, view) = opening.await?;
     let popup = handle.update(cx, |_, window, _| crate::native_popup(window))??;
     popup.prepare((640, 480))?;
+    handle.update(cx, |_, window, _| {
+        crate::preview::scroll_test::floating_layout(window)
+    })??;
     crate::preview::scroll_test::nested_ocr_wheel(cx).await?;
     // A late item load after button-up cannot enter a modal drag or block the next one.
     for _ in 0..2 {

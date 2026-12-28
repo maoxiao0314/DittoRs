@@ -2,7 +2,7 @@
 
 Start with the [automated checks](../CONTRIBUTING.md#before-submitting). Normal workspace tests use generated data. Use a separate profile on an unlocked desktop for interactive checks. Close other instances that might hold the same shortcut.
 
-For changes to public documentation, run the repository link and package checks from the project root. To check an extracted release, add `--tag v0.11.7 --package DIR` to the first command. Point each `--package` at the directory containing both READMEs.
+For changes to public documentation, run the repository link and package checks from the project root. To check an extracted release, add `--tag v0.11.8 --package DIR` to the first command. Point each `--package` at the directory containing both READMEs.
 
 ```sh
 python3 scripts/check_docs.py
@@ -86,36 +86,40 @@ Use Debian or Ubuntu on x86_64 with Python 3.11+, `dpkg-dev`, `binutils` and `de
 
 ```sh
 python3 -m unittest discover -s scripts
-python3 scripts/package_linux.py --tag v0.11.7 --bin-dir target/release --out target/dist
+python3 scripts/package_linux.py --tag v0.11.8 --bin-dir target/release --out target/dist
 desktop-file-validate assets/dittors.desktop
 for file in target/release/dittors target/release/dittors-cli; do
     ldd "$file"
     readelf --version-info "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 done
-dpkg-deb --info target/dist/dittors_0.11.7_amd64.deb
-dpkg-deb --contents target/dist/dittors_0.11.7_amd64.deb
-tar -tzvf target/dist/dittors-v0.11.7-x86_64-unknown-linux-gnu.tar.gz
+dpkg-deb --info target/dist/dittors_0.11.8_amd64.deb
+dpkg-deb --contents target/dist/dittors_0.11.8_amd64.deb
+tar -tzvf target/dist/dittors-v0.11.8-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 The highest required GLIBC symbol can differ between local and release builds. Check for unresolved libraries in `ldd`. The archive should contain one writable `DittoRs/` tree with executable binaries and `portable.flag`. The system package uses `/usr/bin` and must not include a portable flag. Install, run `dittors-cli doctor` and purge only on a disposable runner. The [release workflow](../.github/workflows/release.yml) performs this check before publishing.
 
 ## macOS packages
 
-On Apple Silicon, install Xcode with the Metal toolchain and Python 3.11 or newer. Use a separate output directory for disk images.
+On an Apple Silicon or Intel Mac, install Xcode with the Metal toolchain and Python 3.11 or newer. Use a separate output directory for disk images.
 
 ```sh
 export MACOSX_DEPLOYMENT_TARGET=13.0
-rustup target add x86_64-apple-darwin
+case "$(uname -m)" in
+  arm64) cross=x86_64-apple-darwin ;;
+  x86_64) cross=aarch64-apple-darwin ;;
+esac
+rustup target add "$cross"
 cargo test --locked --workspace
 cargo build --locked --release --workspace
-cargo build --locked --release --workspace --target x86_64-apple-darwin
-python3 scripts/package_macos.py --tag v0.11.7 --dist target/mac-dist
+cargo build --locked --release --workspace --target "$cross"
+python3 scripts/package_macos.py --tag v0.11.8 --dist target/mac-dist
 python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
 ruby -c target/tap/Casks/dittors.rb
 brew style target/tap/Casks/dittors.rb
 ```
 
-The [macOS job](../.github/workflows/macos-package.yml) renders the icon, signs the CLI and app ad hoc, mounts each compressed image read-only and verifies the app, CLI, plist, icon, architecture and Applications shortcut. It runs the mounted Apple Silicon CLI’s `doctor` against a temporary profile. The Intel check covers cross-compilation and bundle verification only.
+The [macOS job](../.github/workflows/macos-package.yml) renders the icon, signs the CLI and app ad hoc, mounts each compressed image read-only and verifies the app, CLI, plist, icon, architecture and Applications shortcut. It runs the mounted host CLI’s `doctor` against a temporary profile. The job summary identifies the native and cross-compiled targets. Pull requests start on Intel and pushes on Apple Silicon. A rerun can use the other runner pool.
 
 For a keyboard check, copy the app to Applications on a test account. Launch it from Finder and verify that it starts in the menu bar without a Dock icon. With another app active, press Control + backtick and type immediately. The search box should receive the first character. Press Escape to return focus. Repeat from the menu bar on a second display. The agent bundle uses GPUI’s accessory activation policy, and the popup becomes the key window on show. Check manual paste before granting Accessibility and automatic paste afterwards.
 
@@ -142,7 +146,7 @@ The test MSI uses the workspace version. Packaging checks that version against t
 For the interactive wizard, use PowerShell 7 on a Windows host with the Windows Sandbox CLI. Use the previous release as the upgrade source and the current build as the candidate and run the [isolated test](../scripts/Test-MsiSandbox.ps1) with a fresh report path.
 
 ```powershell
-pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.11.4-windows-x64.msi -Candidate .\target\dist\DittoRs-0.11.7-windows-x64.msi -Portable .\target\dist\dittors-v0.11.7-x86_64-pc-windows-msvc.zip -Report .\target\msi-report
+pwsh -NoProfile -File scripts/Test-MsiSandbox.ps1 -Previous .\DittoRs-0.11.4-windows-x64.msi -Candidate .\target\dist\DittoRs-0.11.8-windows-x64.msi -Portable .\target\dist\dittors-v0.11.8-x86_64-pc-windows-msvc.zip -Report .\target\msi-report
 ```
 
 Check the log for a live upgrade, a custom path containing spaces, repair while running, desktop and Start menu shortcuts, login startup and a clean uninstall. Compare the synthetic profile after each removal. The optional `-Portable` check extracts a clean ZIP, renames the portable marker and checks that the CLI sees all 12 clips after uninstall. Compare the wizard and silent installation timers with [the policy check in the MSI log](SIGNING.md#offline-windows-installation). Never use your everyday account for installer tests.
@@ -282,7 +286,7 @@ Save the first run's aggregate counts and timings. For a complete, unchanged inp
 | Preview and pins | Use F3 with a color such as `#16a34a`, code, JSON and an image. Use Ctrl+0 for actual pixels and Ctrl+wheel to zoom. Switch rows quickly during decoding. Ctrl+I floats the image. Drag it, scroll to zoom and Ctrl+scroll to adjust opacity. Right-click copies the image, O copies OCR text. Close with Esc or double-click. Repeat with the same image and check that dedicated GPU memory and private bytes settle after closing. |
 | Resume and float | Enable session resume. Close the fixed preview, click an image, verify that focus stays in search, hide, then reopen after inserting a new row. Check selected identity and scroll offset. Locking the session must discard the bookmark. |
 | Resize | At 150% DPI start at 336 logical pixels, drag the left edge quickly to the left and release. The right edge must stay fixed and reopening must restore the final width. |
-| Single-column preview | Turn off the fixed pane. Hover without moving for a second, cross into the preview and zoom an image. Test Space with an empty search. Check the paste target and selected row stay unchanged. |
+| Single-column preview | Turn off the fixed pane. Hover over a short note, JSON, a color, a portrait and a landscape in turn. Check the card follows the row without covering history or switching sides. Cross into the card to scroll a long note or zoom an image. With search empty, press Space and check the selected row and paste target stay unchanged. Repeat at both screen edges and on a secondary monitor. |
 | Desktop capsule | Enable hiding on focus loss and the separate capsule switch. Switch apps, click the capsule and paste into the new target. Check × dismisses it and Escape on the main window leaves no capsule. |
 | History on disk | Compare Data with `stats --disk` on a quiet synthetic profile. Reopen Data after import. Stop and restart recompression and verify the figure refreshes. |
 | Online recompression | Use a temporary profile with shared objects. Keep pasting and capturing during the scan, stop partway through, rerun and check hashes with doctor. Compare payload bytes and verify that a second run does not inflate any object. |

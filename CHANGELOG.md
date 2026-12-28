@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.11.8 · Floating previews that fit each clip
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/README_zh.md)
+
+On Windows, X11 and macOS, press **F3** to close the side pane. Hover over a row, or press **Space** with an empty search to preview the selected clip.
+
+- Short notes fit in a small card. Code keeps its indentation and highlighting. Move into the card to scroll longer text or zoom a photo. Color samples show HEX, RGB and HSL together.
+- The preview follows the row and stays on the same side as you browse. Moving between rows reuses the window and leaves the keyboard selection and paste target unchanged.
+- Fixed a first-hover dismissal near the top left of X11 screens and clipped preview edges on Windows at high DPI.
+
+[Photo preview](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/assets/screenshots/floating-en-light.png) · [Code preview](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/assets/screenshots/floating-dark.png)
+
+**Windows updates** — Exit DittoRs and use the installer that matches your current installation (quick setup EXE or MSI). Portable users can replace the program files and keep the data directory. This update keeps the existing storage format and settings.
+
+[Verify SHA-256 and build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/docs/SIGNING.md). Windows packages are unsigned. macOS apps use ad hoc signatures and are not notarized.
+
 ## v0.11.7 · Quick setup for Windows and floating previews
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README_zh.md)
