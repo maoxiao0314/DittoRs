@@ -85,7 +85,11 @@ enum Command {
         count_only: bool,
     },
     /// Show history and blob statistics.
-    Stats,
+    Stats {
+        /// Also measure the current database, journals, index and payload files.
+        #[arg(long)]
+        disk: bool,
+    },
     /// Recompress history losslessly while the app stays open.
     Recompress,
     /// Reclaim unreferenced blobs.
@@ -323,7 +327,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 writeln!(out, "{}\t{}", hit.id, sanitize(&hit.preview_text))?;
             }
         }
-        Command::Stats => {
+        Command::Stats { disk } => {
             let s = Store::open(&dir)?.reader()?.stats()?;
             writeln!(
                 io::stdout(),
@@ -337,6 +341,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 s.inline_utf16_bytes,
                 s.inline_utf8_bytes
             )?;
+            if disk {
+                writeln!(
+                    io::stdout(),
+                    "history_bytes={}",
+                    profile::history_bytes(&dir)?
+                )?;
+            }
         }
         Command::Recompress => {
             let mut last = Instant::now();

@@ -95,6 +95,8 @@ enum Message {
     RevealConfig,
     Archive(Archive),
     Archived(Result<Completed>),
+    MeasureHistory,
+    HistoryMeasured(Option<u64>),
     StartRecompression,
     StopRecompression,
     Recompressing(clip_store::RecompressProgress),

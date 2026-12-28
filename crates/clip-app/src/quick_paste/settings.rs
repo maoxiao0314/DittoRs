@@ -124,6 +124,15 @@ impl Draft {
 }
 
 #[derive(Default)]
+enum HistorySize {
+    #[default]
+    Unavailable,
+    Measuring,
+    RefreshQueued,
+    Ready(u64),
+}
+
+#[derive(Default)]
 pub(super) struct Preferences {
     pub(super) focus: Option<FocusHandle>,
     tab: Tab,
@@ -138,12 +147,21 @@ pub(super) struct Preferences {
     startup: Option<bool>,
     confirming: bool,
     busy: Option<Archive>,
+    history_size: HistorySize,
     compression: Option<clip_store::RecompressProgress>,
     compressing: bool,
     stopping: bool,
 }
 
 impl Preferences {
+    pub(super) fn history_size_label(&self) -> String {
+        match self.history_size {
+            HistorySize::Unavailable => t::size_unavailable().into(),
+            HistorySize::Measuring | HistorySize::RefreshQueued => t::measuring().into(),
+            HistorySize::Ready(bytes) => crate::onboarding::bytes(bytes),
+        }
+    }
+
     fn can_bind(&self, action: Shortcut) -> bool {
         self.saving.is_none() && crate::capabilities().supports_shortcut(action)
     }
@@ -214,6 +232,29 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
+    pub fn refresh_history_size(&mut self) {
+        if self.settings.focus.is_none() || self.settings.tab != Tab::Data {
+            return;
+        }
+        // A slow legacy CAS scan must not overwrite a newer post-compression result.
+        self.settings.history_size = match self.settings.history_size {
+            HistorySize::Measuring | HistorySize::RefreshQueued => HistorySize::RefreshQueued,
+            _ if self.ui.try_send(Message::MeasureHistory).is_ok() => HistorySize::Measuring,
+            _ => HistorySize::Unavailable,
+        };
+    }
+
+    pub fn history_measured(&mut self, bytes: Option<u64>, cx: &mut Cx) {
+        let queued = matches!(self.settings.history_size, HistorySize::RefreshQueued);
+        self.settings.history_size = bytes.map_or(HistorySize::Unavailable, HistorySize::Ready);
+        if queued {
+            self.refresh_history_size();
+        }
+        if self.settings.focus.is_some() && self.settings.tab == Tab::Data {
+            self.regions.secondary(cx);
+        }
+    }
+
     pub fn compression(
         &mut self,
         progress: Option<clip_store::RecompressProgress>,
@@ -223,6 +264,9 @@ impl QuickPasteWindow {
         self.settings.compression = progress;
         self.settings.compressing = running;
         self.settings.stopping &= running;
+        if !running {
+            self.refresh_history_size();
+        }
         if self.settings.focus.is_some() && self.settings.tab == Tab::Data {
             self.regions.secondary(cx);
         }
@@ -270,6 +314,7 @@ impl QuickPasteWindow {
         self.settings.limits_modified = false;
         self.settings.edit = match tab {
             Tab::Data => {
+                self.refresh_history_size();
                 let inputs = limits(&self.config).map(|value| {
                     let field = cx.new(|cx| InputState::new(window, cx).default_value(value));
                     self.settings

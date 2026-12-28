@@ -582,6 +582,20 @@ pub(crate) fn orphans(
         "SELECT 1 FROM blobs WHERE hash=? AND compression=?"
     })?;
     let mut count = 0;
+    visit_loose(root, |file, hex, codec| {
+        if !known.exists([hex, codec])? {
+            visit(file.path())?;
+            count += 1;
+        }
+        Ok(())
+    })?;
+    Ok(count)
+}
+
+pub(crate) fn visit_loose(
+    root: &Path,
+    mut visit: impl FnMut(&fs::DirEntry, &str, &str) -> Result<()>,
+) -> Result<()> {
     for first in fs::read_dir(root)? {
         let first = first?;
         if !shard(&first)? {
@@ -607,17 +621,13 @@ pub(crate) fn orphans(
                 let Ok(hash) = Hash::from_hex(hex) else {
                     continue;
                 };
-                if file.file_type()?.is_file()
-                    && file.path() == path(root, &hash, codec)
-                    && !known.exists([hex, codec])?
-                {
-                    visit(file.path())?;
-                    count += 1;
+                if file.file_type()?.is_file() && file.path() == path(root, &hash, codec) {
+                    visit(&file, hex, codec)?;
                 }
             }
         }
     }
-    Ok(count)
+    Ok(())
 }
 
 // WAL protects database pages, but a reader may still need a blob after its final

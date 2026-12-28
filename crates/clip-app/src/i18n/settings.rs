@@ -103,6 +103,10 @@ clip_core::messages! {
     import_help => "Close the source app. Imports enter unencrypted history. Ditto keeps all items. Other imports and JSONL export use your privacy rules.", "请先关闭来源应用。导入内容存入未加密的普通历史。Ditto 保留所有条目，其他导入和 JSONL 导出应用当前隐私规则。";
     backups => "Backup and restore", "备份与恢复";
     compression => "Lossless recompression", "无损重压缩";
+    history_size => "History on disk", "历史库总占用";
+    history_size_help => "Includes the database, journals, search index and stored clips. Excludes backups and the vault.", "包含数据库及其日志、搜索索引和历史内容，不含备份和保险库。";
+    measuring => "Measuring…", "统计中…";
+    size_unavailable => "Size unavailable", "暂时无法统计";
     compression_help => "Keep copying and pasting while stored data is compressed in batches. Temporary space is required. Stopping keeps finished batches.", "后台分批压缩历史载荷，期间可继续复制和粘贴。需要临时磁盘空间，停止后保留已完成的批次。";
     start_compression => "Recompress history", "开始重压缩";
     stop_compression => "Stop", "停止重压缩";

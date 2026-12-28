@@ -205,6 +205,13 @@ fn import_samples_newest_clips_and_retries_without_exposing_previews() {
         success(&out, &["stats"])
             .contains("clips=1 blobs=0 references=0 raw_bytes=14 stored_bytes=18 inline_utf16_bytes=14 inline_utf8_bytes=18")
     );
+    let disk = success(&out, &["stats", "--disk"]);
+    let expected = clip_store::profile::history_bytes(&out).unwrap();
+    assert!(expected > 18);
+    assert_eq!(
+        disk.lines().nth(1).unwrap(),
+        format!("history_bytes={expected}")
+    );
     assert!(success(&out, &["search", "中文"]).contains("中文私有预览"));
     assert_eq!(std::fs::read(&source).unwrap(), before);
 }

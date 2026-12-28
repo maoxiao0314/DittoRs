@@ -544,6 +544,16 @@ impl Controller {
                 .detach();
             }
             RevealConfig => cx.update(|cx| cx.reveal_path(&self.paths.current.join("config.toml"))),
+            MeasureHistory => {
+                let dir = self.paths.current.clone();
+                let ui = self.ui.clone();
+                cx.background_spawn(async move {
+                    let bytes = clip_store::profile::history_bytes(&dir).ok();
+                    let _ = ui.send(HistoryMeasured(bytes)).await;
+                })
+                .detach();
+            }
+            HistoryMeasured(bytes) => view.update(cx, |v, cx| v.history_measured(bytes, cx)),
             Archive(_) | StartRecompression if self.data_busy() => {
                 view.update(cx, |v, cx| v.warn(t::data_busy().into(), cx))
             }
@@ -907,6 +917,9 @@ impl Controller {
         self.view.update(cx, |v, cx| {
             v.migration.running = self.importing;
             v.migration.progress = progress;
+            if !self.importing {
+                v.refresh_history_size();
+            }
             cx.notify();
         });
     }

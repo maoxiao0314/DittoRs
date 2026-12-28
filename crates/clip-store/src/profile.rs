@@ -30,6 +30,36 @@ pub fn history_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// Current file lengths, not logical clip sizes or filesystem allocation units.
+/// Packs include their headers and any space waiting for compaction.
+pub fn history_bytes(root: &Path) -> Result<u64> {
+    fn bytes(metadata: std::io::Result<fs::Metadata>) -> Result<u64> {
+        match metadata {
+            Ok(m) if m.is_file() => Ok(m.len()),
+            Ok(_) => Err(crate::StoreError::InvalidBlob),
+            // A checkpoint or GC can retire a file while we measure it.
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    let mut total = 0;
+    let blobs = root.join("blobs");
+    if blobs.try_exists()? {
+        if !blobs.symlink_metadata()?.is_dir() {
+            return Err(crate::StoreError::InvalidBlob);
+        }
+        crate::blob::visit_loose(&blobs, |file, _, _| {
+            total += bytes(file.metadata())?;
+            Ok(())
+        })?;
+    }
+    for path in history_files(root)? {
+        total += bytes(path.symlink_metadata())?;
+    }
+    Ok(total)
+}
+
 pub fn configured_root() -> Option<PathBuf> {
     env::var_os("DITTORS_DATA_DIR")
         .filter(|v| !v.is_empty())
@@ -112,6 +142,44 @@ pub fn activate(root: &Path, name: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::Store;
+
+    #[test]
+    fn history_usage_includes_sidecars_packs_and_loose_objects_only() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::write(root.join("history.db"), [0; 111])?;
+        assert_eq!(history_bytes(root)?, 111);
+        for name in [
+            "history.db-wal",
+            "history.db-shm",
+            "history.db-journal",
+            crate::cjk_index::IMAGE,
+        ] {
+            fs::write(root.join(name), [0; 20])?;
+        }
+        let blobs = root.join("blobs");
+        let hash = blake3::hash(b"synthetic");
+        let loose = crate::blob::path(&blobs, &hash, "raw");
+        fs::create_dir_all(loose.parent().unwrap())?;
+        fs::write(&loose, [1; 50])?;
+        fs::write(crate::pack::path(&blobs, 1), [2; 300])?;
+        fs::write(crate::pack::path(&blobs, 2), [3; 100])?;
+        for name in [
+            "vault.db",
+            "vault.db-wal",
+            "config.toml",
+            "backup.tar",
+            "blobs/pack-temp.dtp",
+        ] {
+            fs::write(root.join(name), [4; 100])?;
+        }
+        fs::write(loose.with_file_name("other.raw"), [5; 100])?;
+        assert_eq!(history_bytes(root)?, 111 + 4 * 20 + 50 + 300 + 100);
+        fs::remove_file(root.join("history.db-wal"))?;
+        fs::remove_file(loose)?;
+        assert_eq!(history_bytes(root)?, 111 + 3 * 20 + 300 + 100);
+        Ok(())
+    }
 
     #[test]
     fn recovery_preserves_old_profile_and_rejects_invalid_pointers() {
