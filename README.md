@@ -138,7 +138,7 @@ Click the menu bar icon or press **Control + backtick** to open history. Right-c
 
 The default profile is `~/Library/Application Support/DittoRs`. Homebrew’s `--zap` also removes the default configuration file and login LaunchAgent. Back up settings before using it.
 
-CI runs [native tests on Apple Silicon and cross-compiles for Intel](docs/ARCHITECTURE.md#macos-backend). We welcome [reports from Mac users](https://github.com/maoxiao0314/DittoRs/issues) about the menu bar, multiple displays and pasting between apps. Include your macOS version and chip, and use synthetic examples.
+CI runs [native tests on the build Mac and verifies both disk images](docs/ARCHITECTURE.md#macos-backend). We welcome [reports from Mac users](https://github.com/maoxiao0314/DittoRs/issues) about the menu bar, multiple displays and pasting between apps. Include your macOS version and chip, and use synthetic examples.
 
 ### First run and updates
 

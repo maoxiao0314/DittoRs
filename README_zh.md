@@ -138,7 +138,7 @@ brew install --cask maoxiao0314/dittors/dittors
 
 数据默认保存在 `~/Library/Application Support/DittoRs`。Homebrew 卸载时加上 `--zap` 还会移除默认配置文件和登录自启项，请先备份设置。
 
-CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.md#macos-backend)。欢迎 Mac 用户通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈菜单栏、多屏和跨应用粘贴体验，请注明 macOS 版本和芯片型号，示例仅使用合成内容。
+CI 在 [Mac 上运行原生测试并挂载校验两种架构的镜像](docs/ARCHITECTURE.md#macos-backend)。欢迎 Mac 用户通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈菜单栏、多屏和跨应用粘贴体验，请注明 macOS 版本和芯片型号，示例仅使用合成内容。
 
 ### 首次使用与更新
 

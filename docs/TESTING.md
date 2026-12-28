@@ -101,21 +101,25 @@ The highest required GLIBC symbol can differ between local and release builds. C
 
 ## macOS packages
 
-On Apple Silicon, install Xcode with the Metal toolchain and Python 3.11 or newer. Use a separate output directory for disk images.
+On an Apple Silicon or Intel Mac, install Xcode with the Metal toolchain and Python 3.11 or newer. Use a separate output directory for disk images.
 
 ```sh
 export MACOSX_DEPLOYMENT_TARGET=13.0
-rustup target add x86_64-apple-darwin
+case "$(uname -m)" in
+  arm64) cross=x86_64-apple-darwin ;;
+  x86_64) cross=aarch64-apple-darwin ;;
+esac
+rustup target add "$cross"
 cargo test --locked --workspace
 cargo build --locked --release --workspace
-cargo build --locked --release --workspace --target x86_64-apple-darwin
+cargo build --locked --release --workspace --target "$cross"
 python3 scripts/package_macos.py --tag v0.11.8 --dist target/mac-dist
 python3 scripts/update_homebrew.py --dist target/mac-dist --candidate --output target/tap/Casks/dittors.rb
 ruby -c target/tap/Casks/dittors.rb
 brew style target/tap/Casks/dittors.rb
 ```
 
-The [macOS job](../.github/workflows/macos-package.yml) renders the icon, signs the CLI and app ad hoc, mounts each compressed image read-only and verifies the app, CLI, plist, icon, architecture and Applications shortcut. It runs the mounted Apple Silicon CLI’s `doctor` against a temporary profile. The Intel check covers cross-compilation and bundle verification only.
+The [macOS job](../.github/workflows/macos-package.yml) renders the icon, signs the CLI and app ad hoc, mounts each compressed image read-only and verifies the app, CLI, plist, icon, architecture and Applications shortcut. It runs the mounted host CLI’s `doctor` against a temporary profile. The job summary identifies the native and cross-compiled targets. Pull requests start on Intel and pushes on Apple Silicon. A rerun can use the other runner pool.
 
 For a keyboard check, copy the app to Applications on a test account. Launch it from Finder and verify that it starts in the menu bar without a Dock icon. With another app active, press Control + backtick and type immediately. The search box should receive the first character. Press Escape to return focus. Repeat from the menu bar on a second display. The agent bundle uses GPUI’s accessory activation policy, and the popup becomes the key window on show. Check manual paste before granting Accessibility and automatic paste afterwards.
 

@@ -342,6 +342,17 @@ class PackageTest(unittest.TestCase):
                     result = archive.read("DittoRs/" + path).decode("utf-8")
                     self.assert_document_links(path, source, result, installed, tag)
 
+    def test_macos_native_and_cross_targets_on_either_host(self):
+        native = ROOT / "target/release"
+        self.assertEqual(package_macos.build_dirs("arm64"), {
+            "arm64": native, "x86_64": ROOT / "target/x86_64-apple-darwin/release",
+        })
+        self.assertEqual(package_macos.build_dirs("x86_64"), {
+            "arm64": ROOT / "target/aarch64-apple-darwin/release", "x86_64": native,
+        })
+        with self.assertRaisesRegex(SystemExit, "Unsupported Mac build host"):
+            package_macos.build_dirs("unknown")
+
     def test_macos_agent_bundle_and_versioned_documents(self):
         with (ROOT / "Cargo.toml").open("rb") as manifest:
             package = tomllib.load(manifest)["workspace"]["package"]
