@@ -92,6 +92,59 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(package["url"], url)
         self.assertRegex(package["hash"], r"^[0-9a-f]{64}$")
 
+    def test_quick_setup_and_msi_cannot_manage_the_same_profile_installation(self):
+        product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        search = product.find("{*}Property[@Id='QUICKINSTALLED']/{*}RegistrySearch")
+        self.assertEqual(search.get("Root"), "HKCU")
+        self.assertEqual(search.get("Name"), "UninstallString")
+        self.assertIn("Installed OR NOT QUICKINSTALLED", [c.text for c in product.findall("{*}Condition")])
+        setup = (ROOT / "scripts/dittors.iss").read_text(encoding="utf-8")
+        self.assertIn("AppId=DittoRs.Quick\n", setup)
+        self.assertTrue(search.get("Key").endswith(r"\Uninstall\DittoRs.Quick_is1"))
+        self.assertIn(r"RegValueExists(HKCU64, 'Software\DittoRS', 'InstallDir')", setup)
+        self.assertIn("PrivilegesRequired=lowest", setup)
+        self.assertNotIn("[UninstallDelete]", setup)
+        self.assertNotIn("[InstallDelete]", setup)
+
+    def test_quick_setup_hashes_only_the_requested_architecture_and_checks_pe(self):
+        with (ROOT / "Cargo.toml").open("rb") as f:
+            version = tomllib.load(f)["workspace"]["package"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "SHA256SUMS.txt"
+            manifest.write_bytes(b"prior packages\n")
+            for arch, machine in (("x64", 0x8664), ("arm64", 0xAA64)):
+                name = f"DittoRs-{version}-windows-{arch}-setup.exe"
+                args = ["package.py", "--bin-dir", tmp, "--dist", tmp, "--iscc", "ISCC.exe", "--setup-arch", arch]
+                payload = pe(machine)
+                (root / "dittors.exe").write_bytes(payload)
+                (root / "dittors-cli.exe").write_bytes(pe(0))
+
+                def compile_setup(cmd, cwd, check):
+                    self.assertIn(f"/DArch={arch}", cmd)
+                    self.assertIn(f"/DAppVersion={version}", cmd)
+                    script = (cwd / "dittors.iss").read_text(encoding="utf-8-sig")
+                    files = re.findall('^Source: "([^"]+)"', script, re.M)
+                    self.assertEqual(set(files), {
+                        "dittors.exe", "dittors-cli.exe", "LICENSE", "README.md",
+                        "README_zh.md", "CHANGELOG.md", r"docs\windows-config.example.toml",
+                    })
+                    for file in files:
+                        self.assertTrue((cwd / file.replace("\\", "/")).is_file())
+                    (cwd / name).write_bytes(payload)
+
+                with patch.object(sys, "argv", args), patch("package.subprocess.run", side_effect=compile_setup) as iscc:
+                    with self.assertRaisesRegex(SystemExit, "Expected PE machine"):
+                        package.main()
+                    iscc.assert_not_called()
+                    (root / "dittors-cli.exe").write_bytes(payload)
+                    package.main()
+                    iscc.assert_called_once()
+                self.assertEqual(manifest.read_bytes(), b"prior packages\n")
+                self.assertEqual((root / name).read_bytes(), payload)
+                self.assertEqual((root / (name + ".sha256")).read_bytes(),
+                                 f"{hashlib.sha256(payload).hexdigest()}  {name}\n".encode())
+
     def test_installer_keeps_the_v020_upgrade_identity(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
         self.assertEqual(product.get("UpgradeCode"), "8E5F04E7-D3BC-4C80-8E3D-FD2B1792B5FE")

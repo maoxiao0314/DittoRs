@@ -234,6 +234,16 @@ jobs:
       - name: Check Windows x64 release sizes and short searches
         if: matrix.arch == 'x64'
         run: python scripts/check-footprint.py windows "target/$env:TARGET/release"
+      - name: Build the fast installer and test its lifecycle on x64
+        if: github.ref_type != 'tag'
+        run: |
+          $arch = '${{ matrix.arch }}'
+          $bin = "target/$env:TARGET/release"
+          $version = (Get-Item "$bin/dittors.exe").VersionInfo.FileVersion
+          ./scripts/Build-FastSetup.ps1 -BinDir $bin -Architecture $arch -OutputDir target/dist -Version $version
+          if ($arch -eq 'x64') {
+            ./scripts/Test-FastSetup.ps1 -Candidate "target/dist/DittoRs-$version-windows-x64-setup.exe" -Version $version -BinDir $bin
+          }
       - name: Check binary versions against the release tag
         if: github.ref_type == 'tag'
         run: |

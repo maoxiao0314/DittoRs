@@ -20,6 +20,10 @@
     <Property Id="MSIRMSHUTDOWN" Value="0"/>
     <Property Id="MSIDISABLERMRESTART" Value="1"/>
     <Property Id="DITTORSUPDATE" Secure="yes"/>
+    <Property Id="QUICKINSTALLED">
+      <RegistrySearch Id="QuickSetup" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\DittoRs.Quick_is1" Name="UninstallString" Type="raw" Win64="yes"/>
+    </Property>
+    <Condition Message="!(loc.RemoveQuickSetup)">Installed OR NOT QUICKINSTALLED</Condition>
     <Condition Message="!(loc.UpdateRequiresInstall)">NOT DITTORSUPDATE OR (PREVIOUSDIR AND WIX_UPGRADE_DETECTED AND NOT Installed)</Condition>
     <Property Id="PREVIOUSDIR" Secure="yes">
       <RegistrySearch Id="PreviousDirectory" Root="HKCU" Key="Software\DittoRS" Name="InstallDir" Type="raw" Win64="yes"/>
