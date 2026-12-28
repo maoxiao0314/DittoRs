@@ -103,8 +103,10 @@ jq -e --arg main "$main" --arg branch "$branch" --arg head "$head" '
 require_latest
 gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject "$subject" --body "$body" ||
     manual "GitHub declined the merge. Review permissions, required checks and current head at $pr."
-merged=$(gh pr view "$pr" --repo "$repo" --json mergeCommit --jq '.mergeCommit.oid // empty')
+merged=$(gh pr view "$pr" --repo "$repo" --json mergeCommit,state --jq 'select(.state == "MERGED") | .mergeCommit.oid // empty')
 [[ -n $merged ]] || manual "Merge not yet complete. Follow $pr."
 actual=$(gh api "repos/$repo/git/commits/$merged" --jq .tree.sha)
 [[ $actual == "$tree" ]] || manual "The merged tree changed. Inspect $pr and main."
 echo "Verified the merged tree at $merged via $pr." | tee -a "$GITHUB_STEP_SUMMARY"
+bash "$(dirname "$0")/delete-merged-branch.sh" "$branch" "$head" ||
+    manual "The manifests are merged. Could not remove the verified head of $branch."

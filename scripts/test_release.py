@@ -80,6 +80,8 @@ class DistributionTest(unittest.TestCase):
         self.write(".github/workflows/linux-package.yml", "      - uses: actions/checkout@" + "a" * 40 + " # v7.0.1\n")
         self.write(".github/dependabot.yml", "version: 2")
         self.write("scripts/release_notes.py", "notes")
+        self.write("scripts/delete-merged-branch.sh", "cleanup")
+        self.write(".github/workflows/cleanup-branches.yml", "merged only")
         metadata = self.commit()
         self.assertTrue(reusable(self.base))
         self.assertFalse(reusable("missing-ref"))
@@ -115,6 +117,20 @@ case "$1 $2" in
         if [ -e "$RUNNER_TEMP/created" ]; then echo "${FINAL_TAG:-v1.2.3}"; else echo "${LATEST_TAG:-v1.2.3}"; fi ;;
     "api repos/example/project/git/commits/merged")
         if [ -n "$DIFFERENT_TREE" ]; then echo changed; else git rev-parse 'origin/chore/sync-distribution-v1.2.3^{tree}'; fi ;;
+    "api graphql")
+        case "$*" in
+            *"query=mutation("*)
+                printf '%s\n' "$*" >> "$RUNNER_TEMP/deleted"
+                [ -z "$CHANGED_DURING_DELETE" ] || exit 1 ;;
+            *"query=query("*)
+                oid=${OID:-$(git rev-parse origin/chore/sync-distribution-v1.2.3)}
+                jq -n --arg oid "$oid" --argjson base "${BASE_COUNT:-0}" --argjson head "${HEAD_COUNT:-0}" \
+                    --arg protected "$PROTECTED" '
+                    {data:{repository:{id:"test",ref:{target:{oid:$oid},
+                    branchProtectionRule:(if $protected == "" then null else {id:"rule"} end)},
+                    head:{totalCount:$head},base:{totalCount:$base}}}}' ;;
+            *) exit 2 ;;
+        esac ;;
     "issue list")
         if [ -e "$RUNNER_TEMP/issue" ]; then cat "$RUNNER_TEMP/issue"; else echo '[]'; fi ;;
     "issue create")
@@ -241,6 +257,36 @@ esac
         result = self.script(sync, DIFFERENT_TREE="yes")
         self.assertIn("The merged tree changed", result.stdout)
         self.assertNotIn("Verified the merged tree", result.stdout)
+        self.assertFalse((self.root / "deleted").exists())
+
+    def test_sync_deletes_only_the_verified_head_after_merge(self):
+        self.prepare_manifests()
+        self.script("sync-distribution.sh").check_returncode()
+        branch = "chore/sync-distribution-v1.2.3"
+        sha = self.git("rev-parse", "origin/" + branch)
+        request = (self.root / "deleted").read_text()
+        self.assertIn("ref=refs/heads/" + branch, request)
+        self.assertIn("sha=" + sha, request)
+        self.assertIn("beforeOid: $sha", request)
+        self.assertNotIn("force:", request)
+
+    def test_cleanup_leaves_changed_referenced_and_protected_branches_alone(self):
+        self.prepare_origin()
+        cleanup = "delete-merged-branch.sh"
+        sha = "b" * 40
+        self.assertNotEqual(self.script(cleanup, "main", sha, OID=sha).returncode, 0)
+        for override in (dict(OID="c"*40), dict(HEAD_COUNT="1"), dict(BASE_COUNT="1"), dict(PROTECTED="yes")):
+            self.script(cleanup, "dependabot/cargo/test", sha, **({"OID": sha} | override)).check_returncode()
+        self.assertFalse((self.root / "deleted").exists())
+        self.script(cleanup, "dependabot/cargo/test", sha, OID=sha).check_returncode()
+        self.assertIn("ref=refs/heads/dependabot/cargo/test", (self.root / "deleted").read_text())
+
+    def test_branch_change_during_cleanup_never_forces_a_retry(self):
+        self.prepare_manifests()
+        result = self.script("sync-distribution.sh", CHANGED_DURING_DELETE="yes")
+        result.check_returncode()
+        self.assertIn("Could not remove the verified head", result.stdout)
+        self.assertEqual((self.root / "deleted").read_text().count("query=mutation("), 1)
 
     def test_no_pr_without_both_regular_manifests_and_issue(self):
         self.prepare_manifests()

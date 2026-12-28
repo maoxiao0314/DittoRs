@@ -17,6 +17,7 @@ for base in "$@"; do
         ':(exclude).github/dependabot.yml' ':(exclude).github/workflows/ci.yml' \
         ':(exclude).github/workflows/release.yml' \
         ':(exclude).github/workflows/linux-package.yml' ':(exclude).github/workflows/macos-package.yml' \
+        ':(exclude).github/workflows/cleanup-branches.yml' ':(exclude)scripts/delete-merged-branch.sh' \
         ':(exclude)scripts/ci-metadata.sh' ':(exclude)scripts/sync-distribution.sh' \
         ':(exclude)scripts/release_notes.py' ':(exclude)scripts/test_release.py'
     for file in .github/workflows/{linux,macos}-package.yml; do
