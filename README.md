@@ -39,7 +39,7 @@ DittoRs is a native clipboard manager built with Rust and GPUI Kit. Import your 
 
 *The pinned JSON clip has the alias `lookup`. [Light](assets/screenshots/quick-paste-en-light.png) · [Dark](assets/screenshots/quick-paste-en-dark.png)*
 
-[Image preview](assets/screenshots/image-en-dark.png) · [Shortcuts](assets/screenshots/shortcuts-en-dark.png) · [Privacy](assets/screenshots/privacy-en-light.png) · [Narrow Data tab](assets/screenshots/data-en-light.png) · [Window corners at 150%](assets/screenshots/corners-150.png). The demo profile uses dedicated test shortcuts.
+[Floating image preview](assets/screenshots/floating-en-light.png) · [Side preview](assets/screenshots/image-en-dark.png) · [Shortcuts](assets/screenshots/shortcuts-en-dark.png) · [Privacy](assets/screenshots/privacy-en-light.png) · [Narrow Data tab](assets/screenshots/data-en-light.png) · [Window corners at 150%](assets/screenshots/corners-150.png). The demo profile uses dedicated test shortcuts.
 
 </details>
 
@@ -156,7 +156,7 @@ For a smaller popup, close the preview with **F3** and drag an edge or corner. T
 
 On Windows, X11 and macOS, **Settings → General** has two independent switches.
 
-- **Floating preview in single-column mode** is on by default. Close the side pane with **F3**. Hover over a row briefly or press Space with an empty search. Move into the preview to scroll. Hovering leaves the selection for paste unchanged.
+- **Floating preview in single-column mode** is on by default. Close the side pane with **F3**. Pause over a row or press Space with an empty search. The preview follows the row and fits the content. Move into it to scroll text or zoom an image. Hovering leaves the paste selection unchanged.
 - **Show desktop capsule on blur** is off by default. With **Hide when focus leaves the window** enabled, switching apps leaves a small button at the screen edge. Click it to reopen history or × to dismiss it. The capsule shows no clipboard content.
 
 **Resume browsing history** restores the group, selection, scroll offset and ordinary search when you reopen Quick Paste. It defaults to off and keeps the position in memory until you lock the session or exit.

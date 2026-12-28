@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Single-column previews follow the row you are browsing. Short text fits in a small card, images keep their proportions, and color samples show HEX, RGB and HSL. Moving to another row reuses the window and keeps keyboard focus in history.
+
 ## v0.11.7 · Quick setup for Windows and floating previews
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.7/README_zh.md)

@@ -39,7 +39,7 @@ DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Dit
 
 *置顶 JSON 条目的别名为 `lookup`。[浅色](assets/screenshots/quick-paste-light.png) · [深色](assets/screenshots/quick-paste-dark.png)*
 
-[图片预览](assets/screenshots/image-dark.png) · [快捷键](assets/screenshots/shortcuts-light.png) · [隐私](assets/screenshots/privacy-dark.png) · [窄窗数据页](assets/screenshots/data-dark.png) · [150% 缩放下的窗口边角](assets/screenshots/corners-150.png)。演示配置中的热键与默认值不同。
+[单栏悬浮预览](assets/screenshots/floating-dark.png) · [侧栏图片预览](assets/screenshots/image-dark.png) · [快捷键](assets/screenshots/shortcuts-light.png) · [隐私](assets/screenshots/privacy-dark.png) · [窄窗数据页](assets/screenshots/data-dark.png) · [150% 缩放下的窗口边角](assets/screenshots/corners-150.png)。演示配置中的热键与默认值不同。
 
 </details>
 
@@ -156,7 +156,7 @@ CI 已完成 [Apple 芯片原生测试与 Intel 交叉编译](docs/ARCHITECTURE.
 
 Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
-- **单栏悬浮预览**默认开启。按 **F3** 收起侧栏，鼠标在一条记录上停留片刻，或在搜索框为空时按空格。可以移入浮窗滚动查看内容。悬停不会改变待粘贴的选中项。
+- **单栏悬浮预览**默认开启。按 **F3** 收起侧栏，在一条记录上悬停，或在搜索框为空时按空格。浮窗跟随当前行，大小随内容调整。移入浮窗后，滚轮可滚动长文或缩放图片。悬停不会改变待粘贴的选中项。
 - **失焦收起为桌面悬浮胶囊**默认关闭。配合**失去焦点时隐藏**使用，切到其他应用时会在屏幕边缘保留一个小按钮。点击它重新打开历史，点击 × 收起胶囊。胶囊不显示剪贴板内容。
 
 开启同页的**记住上次浏览位置**后，再次呼出会恢复分组、选中行、滚动位置和普通搜索词。该选项默认关闭，记录只保留在内存中，锁屏或退出即清除。
