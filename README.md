@@ -13,17 +13,17 @@
 
 DittoRs is a native clipboard manager built with Rust and GPUI Kit. Import your [Ditto](https://github.com/sabrogden/Ditto) groups, pins and aliases, search history, paste a selection or queue clips in order. The interface follows the system language or your choice of English or Simplified Chinese.
 
-**v0.11.7** adds quick setup for Windows, floating previews in single-column mode and a disk usage readout for history. [Recover from a failed MSI update](docs/SIGNING.md#windows-upgrade-recovery) · [Compact popup](assets/screenshots/compact-en-light.png) · [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
+**v0.11.8** fits the [floating preview](assets/screenshots/floating-en-light.png) to each clip. Hide the side pane with **F3** and hover over a row to read a note or zoom a photo. [Recover from a failed MSI update](docs/SIGNING.md#windows-upgrade-recovery) · [Compact popup](assets/screenshots/compact-en-light.png) · [Release notes](CHANGELOG.md) · [Performance tests](docs/benchmarks/v0.11.0.md) · [Compare five tools](#clipboard-tools-compared)
 
 [Back up your profile](docs/MIGRATION.md#upgrading-dittors) before upgrading. The first writable open updates the indexes. Keep the original backup for rollback.
 
-**Windows** · [**x64 setup EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-x64-setup.exe) · [**ARM64 setup EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-arm64-setup.exe) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors-v0.11.7-x86_64-pc-windows-msvc.zip) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors-v0.11.7-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-windows-arm64.msi) · [Scoop](#scoop)
+**Windows** · [**x64 setup EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-x64-setup.exe) · [**ARM64 setup EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-arm64-setup.exe) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-x86_64-pc-windows-msvc.zip) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-arm64.msi) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors_0.11.7_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors-v0.11.7-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors_0.11.8_amd64.deb) · [Portable .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-x86_64-unknown-linux-gnu.tar.gz) · [Installation and shortcuts](#linux)
 
-**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/DittoRs-0.11.7-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple Silicon DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/SHA256SUMS.txt) · [Verify build provenance](docs/SIGNING.md)
 
 ![Search for ditto, filter code, preview an image and paste a color into a blank field](assets/screenshots/demo.gif)
 
@@ -61,9 +61,9 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**Quick setup EXE.** Choose `DittoRs-0.11.7-windows-x64-setup.exe` or its `DittoRs-0.11.7-windows-arm64-setup.exe` counterpart. Confirm the options and click **Install**. The program lives in `%LOCALAPPDATA%\Programs\DittoRs-Quick`. To update, quit and run the newer EXE. MSI users can stay on MSI. To switch, quit from the tray and uninstall the old package in **Installed apps** first. Both installers keep history, settings and the vault in the same Windows profile.
+**Quick setup EXE.** Choose `DittoRs-0.11.8-windows-x64-setup.exe` or its `DittoRs-0.11.8-windows-arm64-setup.exe` counterpart. Confirm the options and click **Install**. The program lives in `%LOCALAPPDATA%\Programs\DittoRs-Quick`. To update, quit and run the newer EXE. MSI users can stay on MSI. To switch, quit from the tray and uninstall the old package in **Installed apps** first. Both installers keep history, settings and the vault in the same Windows profile.
 
-**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. Select **Launch DittoRs after setup** to start it automatically. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.7-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
+**MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. Select **Launch DittoRs after setup** to start it automatically. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.8-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
 **Files in use or error 1926?** Save edits and exit DittoRs from the tray. If the failed upgrade removed DittoRs from **Installed apps**, reinstall to the default folder under the same account. Leave `Config.Msi` permissions intact. [Recovery steps](docs/SIGNING.md#windows-upgrade-recovery)
 
@@ -93,7 +93,7 @@ The release packages are built on Ubuntu 22.04 (glibc 2.35). The GUI needs a wor
 **Debian / Ubuntu** installs a DittoRs entry in the applications menu.
 
 ```sh
-sudo apt install ./dittors_0.11.7_amd64.deb
+sudo apt install ./dittors_0.11.8_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -101,7 +101,7 @@ dittors --show
 **Portable** builds need a writable folder. Keep `portable.flag` and preserve the adjacent `data/` directory when updating.
 
 ```sh
-tar -xzf dittors-v0.11.7-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.8-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -146,7 +146,7 @@ A fresh, empty profile shows the history shortcut and offers imports from Ditto,
 
 **Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
-On Windows MSI versions before 0.11.5, install the v0.11.7 MSI once. For MSI installs from 0.11.5 onward, **Update and restart** appears when the next stable release is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For quick setup, quit DittoRs and run the new EXE. For portable and package-managed copies, use the release page or the original package manager.
+On Windows MSI versions before 0.11.5, install the v0.11.8 MSI once. For MSI installs from 0.11.5 onward, **Update and restart** appears when the next stable release is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For quick setup, quit DittoRs and run the new EXE. For portable and package-managed copies, use the release page or the original package manager.
 
 ## Find and paste
 
