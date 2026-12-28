@@ -1,16 +1,16 @@
 {
-    "version": "0.11.6",
+    "version": "0.11.7",
     "description": "Windows clipboard manager with offline OCR, a paste queue and read-only Ditto imports.",
     "homepage": "https://github.com/maoxiao0314/DittoRs",
     "license": "GPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.6/dittors-v0.11.6-x86_64-pc-windows-msvc.zip",
-            "hash": "3f5a891a98bb84d3346faa764f65486531c3b9c8977cd17525848de60ff82999"
+            "url": "https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors-v0.11.7-x86_64-pc-windows-msvc.zip",
+            "hash": "03e75904582e516f9ba25ffe6d38182ea8cab6ade69d9f48cb7adb3e47aa72c1"
         },
         "arm64": {
-            "url": "https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.6/dittors-v0.11.6-aarch64-pc-windows-msvc.zip",
-            "hash": "7461de78d932feea74c1752dd3637b69de54ad38be1bce3ecc05dc8d327193f6"
+            "url": "https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.7/dittors-v0.11.7-aarch64-pc-windows-msvc.zip",
+            "hash": "278063b1f6432ca0650e8bd6da0427566f98dd49621165896887b6871406140f"
         }
     },
     "extract_dir": "DittoRs",
