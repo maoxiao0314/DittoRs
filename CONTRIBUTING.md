@@ -96,9 +96,9 @@ Wait for all platform checks to pass on the release commit. Push an annotated `v
 
 ### Scoop and Homebrew
 
-After publication, `sync-distribution` matches the public checksums to the attested packages, validates both architectures, opens a tracking issue and creates a PR from `chore/sync-distribution-vX.Y.Z`. It can merge only its own PR for the latest release, pinned to the verified commit with exactly the two generated manifests. It checks the merged tree afterward. Other changes, including dependency updates, still require review.
+After publication, `sync-distribution` matches the public checksums to the attested packages, validates both architectures, opens a tracking issue and creates a PR from `chore/sync-distribution-vX.Y.Z`. It can merge only its own PR for the latest release, pinned to the verified commit with exactly the two generated manifests. After verifying the merged tree, the same job deletes its branch only if the head still matches. A manual merge of a bot channel or Dependabot PR triggers the same check for that PR alone. Other changes, including dependency updates, still require review.
 
-Reruns reuse the issue and branch. If GitHub blocks PR creation or merging, check the job summary, review the two manifests and finish through a PR. Keep branch protections in place.
+Before a merge, reruns reuse the issue and branch. If GitHub blocks PR creation or merging, check the job summary, review the two manifests and finish through a PR. Keep branch protections in place.
 
 To reproduce the changes locally, [verify the published artifacts](docs/SIGNING.md) and run the following commands from the matching checkout. Use a fresh output directory for each release.
 

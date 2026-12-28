@@ -1,65 +1,37 @@
-name: Clean up automation branches
+name: Retire merged bot branch
 
 on:
-  workflow_run:
-    workflows: [Release]
-    types: [completed]
-  # Picks up manually closed PRs and merges that didn't trigger another workflow.
-  schedule:
-    - cron: '37 3 * * *'
+  pull_request_target:
+    branches: [main]
+    types: [closed]
 
-permissions:
-  contents: write
-  pull-requests: read
-
-concurrency: cleanup-automation-branches
+permissions: {}
 
 jobs:
   cleanup:
+    # The release job handles its own merge. Also cover manual channel merges.
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.pull_request.user.login == 'dependabot[bot]' &&
+        startsWith(github.head_ref, 'dependabot/')) ||
+       (github.event.pull_request.user.login == 'github-actions[bot]' &&
+        github.actor != 'github-actions[bot]' &&
+        startsWith(github.head_ref, 'chore/sync-distribution-v')))
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
     steps:
-      # Never check out or execute code from the branch being inspected.
-      - name: Delete unchanged branches of finished bot PRs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/delete-merged-branch.sh
+          sparse-checkout-cone-mode: false
+      - name: Delete only the merged PR head
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          repo=$GITHUB_REPOSITORY
-          node_id=$(gh api "repos/$repo" --jq .node_id)
-          branches=$(gh api --paginate "repos/$repo/branches?per_page=100" \
-            --jq '.[] | select(.protected == false) | [.name, .commit.sha] | @tsv')
-          open=$(gh api --paginate "repos/$repo/pulls?state=open&per_page=100" \
-            --jq '.[] | .head.ref, .base.ref')
-
-          while IFS=$'\t' read -r branch sha; do
-            if [[ $branch =~ ^chore/sync-distribution-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              bot='github-actions[bot]'
-            elif [[ $branch == dependabot/* ]]; then
-              bot='dependabot[bot]'
-            else
-              continue
-            fi
-            if grep -Fxq -- "$branch" <<<"$open"; then continue; fi
-            pr=$(gh api --method GET "repos/$repo/pulls" -f state=all -F per_page=1 \
-              -f head="$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0]')
-            jq -e --arg bot "$bot" --arg repo "$repo" --arg branch "$branch" --arg sha "$sha" '
-              .state == "closed" and .base.ref == "main" and .user.login == $bot and
-              .head.repo.full_name == $repo and .head.ref == $branch and .head.sha == $sha
-            ' <<<"$pr" >/dev/null || continue
-
-            number=$(jq -er .number <<<"$pr")
-            # Preserve unmerged work if a contributor added commits to a bot branch.
-            if [[ $(jq -r .merged_at <<<"$pr") == null ]]; then
-              commits=$(gh api --paginate --slurp "repos/$repo/pulls/$number/commits?per_page=100")
-              jq -e --arg bot "$bot" 'add | length > 0 and length < 250 and
-                all(.[]; .author.login == $bot)' <<<"$commits" >/dev/null || continue
-            fi
-            # Check the expected SHA atomically with deletion. Never force an update.
-            # shellcheck disable=SC2016 # GraphQL variables are passed separately.
-            gh api graphql -f query='mutation($repo: ID!, $ref: GitRefname!, $sha: GitObjectID!) {
-              updateRefs(input: {repositoryId: $repo, refUpdates: [{
-                name: $ref, beforeOid: $sha, afterOid: "0000000000000000000000000000000000000000"
-              }]}) { clientMutationId }
-            }' -f repo="$node_id" -f ref="refs/heads/$branch" -f sha="$sha" --silent
-            echo "Removed $branch for #$number"
-          done <<<"$branches"
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/delete-merged-branch.sh "$HEAD_BRANCH" "$HEAD_SHA"
