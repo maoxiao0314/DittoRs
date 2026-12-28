@@ -114,26 +114,41 @@ class PackageTest(unittest.TestCase):
         self.assertIsNone(product.find(".//{*}DisableRollback"))
         self.assertEqual(product.find("{*}Property[@Id='MSIRMSHUTDOWN']").get("Value"), "0")
 
-    def test_secondary_volume_upgrade_has_one_checked_install_path(self):
+    def test_secondary_volume_install_and_repair_have_exclusive_checked_routes(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
+        common = product.find("{*}SetProperty[@Id='SecondaryVolumeUI']")
+        self.assertEqual((common.get("Sequence"), common.get("After")), ("ui", "CostFinalize"))
+        for guard in ("UILevel = 5", "NOT DITTORSUPDATE", "NOT TRANSFORMS", "NOT PATCH",
+                      "NOT ExplicitSetupOptions", "WindowsVolume AND PREVIOUSDIR",
+                      "NOT (PREVIOUSDIR ~<< WindowsVolume)"):
+            self.assertIn(guard, common.text)
+        for event in product.findall(".//{*}Publish"):
+            self.assertLessEqual(len(event.text or ""), 255, event.attrib)
         update = product.find(".//{*}Dialog[@Id='UpdateDlg']/{*}Control[@Id='Update']")
         route = update.find("{*}Publish[@Property='DittoRsVolumeUpdate']")
-        self.assertIsNotNone(route)
-        for guard in ("UILevel = 5", "NOT DITTORSUPDATE", "NOT TRANSFORMS", "NOT PATCH",
-                      "NOT ExplicitSetupOptions", "WIX_UPGRADE_DETECTED", "INSTALLDIR ~= PREVIOUSDIR",
-                      "NOT (PREVIOUSDIR ~<< WindowsVolume)"):
-            self.assertIn(guard, route.text)
+        self.assertEqual(route.text.strip(),
+                         "SecondaryVolumeUI AND NOT Installed AND WIX_UPGRADE_DETECTED AND INSTALLDIR ~= PREVIOUSDIR")
+        repair = product.find(".//{*}Publish[@Property='DittoRsVolumeRepair']")
+        self.assertEqual((repair.get("Dialog"), repair.get("Control")), ("VerifyReadyDlg", "Repair"))
+        self.assertEqual(" ".join(repair.text.split()),
+                         'SecondaryVolumeUI AND Installed AND WixUI_InstallMode = "Repair" '
+                         'AND OutOfDiskSpace <> 1 AND INSTALLDIR ~= PREVIOUSDIR')
+        for event in (route, repair):
+            self.assertEqual((event.get("Order"), event.get("Value")), ("1", "1"))
         sequence = product.find("{*}InstallUISequence")
-        self.assertEqual(sequence.find("{*}ExecuteAction").text, "NOT DittoRsVolumeUpdate")
-        action = sequence.find("{*}Custom[@Action='ApplyOnSecondaryVolume']")
-        self.assertEqual(action.text, "DittoRsVolumeUpdate")
-        self.assertEqual(action.get("After"), "ExecuteAction")
-        command = product.find("{*}CustomAction[@Id='ApplyOnSecondaryVolume']")
-        self.assertEqual(command.get("Return"), "check")
-        self.assertIn('"[SystemFolder]msiexec.exe" /i "[OriginalDatabase]" /passive /norestart',
-                      command.get("ExeCommand"))
-        self.assertIn("DITTORSUPDATE=1", command.get("ExeCommand"))
-        self.assertIn("/le ", command.get("ExeCommand"))
+        for element in ("ExecuteAction", "Show[@Dialog='ProgressDlg']"):
+            self.assertEqual(sequence.find(f"{{*}}{element}").text,
+                             "NOT DittoRsVolumeUpdate AND NOT DittoRsVolumeRepair")
+        for name, after, flag, args in (
+            ("ApplyOnSecondaryVolume", "ExecuteAction", "DittoRsVolumeUpdate", '/i "[OriginalDatabase]"'),
+            ("RepairOnSecondaryVolume", "ApplyOnSecondaryVolume", "DittoRsVolumeRepair", "/fecmus [ProductCode]"),
+        ):
+            action = sequence.find(f"{{*}}Custom[@Action='{name}']")
+            self.assertEqual((action.get("After"), action.text), (after, flag))
+            command = product.find(f"{{*}}CustomAction[@Id='{name}']")
+            self.assertEqual(command.get("Return"), "check")
+            self.assertIn(f'"[SystemFolder]msiexec.exe" {args} /passive /norestart /le ', command.get("ExeCommand"))
+            self.assertEqual("DITTORSUPDATE=1" in command.get("ExeCommand"), flag == "DittoRsVolumeUpdate")
 
     def test_installer_uses_the_application_icon(self):
         product = ET.parse(ROOT / "scripts/dittors.wxs").find("{*}Product")
@@ -165,7 +180,8 @@ class PackageTest(unittest.TestCase):
         self.assertGreater(int(event.get("Order")), 2)
         self.assertEqual(event.text.strip(), "NOT Installed AND WIX_UPGRADE_DETECTED AND PREVIOUSDIR")
         update = product.find(".//{*}Dialog[@Id='UpdateDlg']")
-        self.assertIsNone(update.find(".//{*}Control[@Type='CheckBox']"))
+        checks = update.findall("{*}Control[@Type='CheckBox']")
+        self.assertEqual([box.get("CheckBoxPropertyRef") for box in checks], ["LaunchAfterSetup"])
         self.assertIsNotNone(update.find(".//{*}Publish[@Event='EndDialog'][@Value='Return']"))
         guard = product.find("{*}Condition[@Message='!(loc.UpdateRequiresInstall)']")
         self.assertIn("NOT DITTORSUPDATE OR", guard.text)
@@ -176,13 +192,20 @@ class PackageTest(unittest.TestCase):
         props = {p.get("Id"): p.get("Value") for p in product.findall("{*}Property")}
         self.assertEqual(props["WIXUI_INSTALLDIR"], "INSTALLDIR")
         self.assertIsNotNone(product.find(".//{*}UIRef[@Id='WixUI_InstallDir']"))
-        controls = product.findall(".//{*}Control[@Type='CheckBox']")
-        self.assertEqual({node.get("Property") for node in controls}, {"AUTOSTART", "DESKTOPSHORTCUT"})
+        options = product.find(".//{*}Dialog[@Id='InstallOptionsDlg']")
+        controls = options.findall("{*}Control[@Type='CheckBox']")
+        self.assertCountEqual([node.get("Property") for node in controls],
+                              ["AUTOSTART", "DESKTOPSHORTCUT", "LaunchAfterSetup"])
         for node in controls:
-            self.assertIsNone(props[node.get("Property")])
-        launch = product.find(".//{*}Publish[@Value='LaunchDittoRs']")
-        self.assertEqual(launch.get("Dialog"), "ExitDialog")
-        self.assertIn("WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed", launch.text)
+            self.assertIsNone(props.get(node.get("Property")))
+            self.assertEqual(node.get("CheckBoxValue"), "1")
+        sequence = product.find("{*}InstallUISequence")
+        launch = sequence.find("{*}Custom[@Action='LaunchDittoRs']")
+        self.assertEqual(launch.get("After"), "RepairOnSecondaryVolume")
+        self.assertEqual(launch.text.strip(),
+                         "UILevel = 5 AND LaunchAfterSetup = 1 AND NOT Installed AND NOT DITTORSUPDATE AND NOT REMOVE AND NOT PATCH")
+        self.assertEqual(sequence.find("{*}Show[@Dialog='ExitDialog'][@OnExit='success']").text, "0")
+        self.assertIsNone(product.find(".//{*}Publish[@Value='LaunchDittoRs']"))
         self.assertEqual(product.find(".//{*}Shortcut[@Id='Uninstall']").get("Arguments"), "/x [ProductCode]")
         self.assertFalse(product.findall(".//{*}RemoveFile"))
         for key, height in (("WixUIBannerBmp", 58), ("WixUIDialogBmp", 312)):
@@ -195,7 +218,7 @@ class PackageTest(unittest.TestCase):
         messages = ET.parse(ROOT / "scripts/dittors.wxl")
         for key in ("WelcomeDlgTitle", "LicenseAgreementDlgLicenseAcceptedCheckBox",
                     "InstallDirDlgTitle", "OptionsTitle", "Desktop", "Startup", "DataKept",
-                    "VerifyReadyDlgInstallText", "Launch"):
+                    "VerifyReadyDlgInstallText", "VerifyReadyDlgRepairText", "SetupIncomplete", "Launch"):
             text = messages.find(f"{{*}}String[@Id='{key}']").text
             self.assertRegex(text, "[一-鿿]")
             text.encode("gbk")

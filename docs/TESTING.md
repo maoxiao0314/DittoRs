@@ -131,6 +131,8 @@ The [rollback probe](../scripts/Test-MsiRollback.ps1) changes a disposable copy 
 
 To test rollback-file errors, use a standard user on a second NTFS volume inside a disposable Windows VM. Install v0.11.4 with a desktop shortcut and login startup, populate a synthetic profile, then open the new MSI and choose **Update**. Verify a single product, both EXE versions, shortcuts, startup and clip count. Keep the installer log. A 1926 entry during rollback-file cleanup can coexist with a successful install. Confirm the wizard finishes without prompting for each file. An administrator-only test may miss this case.
 
+With the same test account, exit DittoRs and move the installed test CLI out of its directory. Open the same MSI, select **Repair** and check that the wizard exits with code 0 without asking for per-file acknowledgements or a final click. Verify the restored CLI against its original SHA-256 and confirm the clip count, shortcuts and login startup are unchanged. Test the optional launch checkbox separately on a clean installation.
+
 The test MSI uses the workspace version. Packaging checks that version against the app's Windows file version and writes the test package to the runner's temporary directory.
 
 For the interactive wizard, use PowerShell 7 on a Windows host with the Windows Sandbox CLI. Use the previous release as the upgrade source and the current build as the candidate and run the [isolated test](../scripts/Test-MsiSandbox.ps1) with a fresh report path.

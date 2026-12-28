@@ -61,11 +61,11 @@ DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Dit
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式和登录自启，安装完成后可直接启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.6-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
+**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式、登录自启和安装完成后启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.6-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
 
 **更新提示文件占用或错误 1926？** 先保存编辑并从托盘退出。若之前的升级失败，且 Windows「已安装的应用」中已没有 DittoRs，请安装到默认目录，沿用原账户的数据。不要修改 `Config.Msi` 的权限。[查看恢复步骤](docs/SIGNING.md#windows-upgrade-recovery)
 
-**安装停在原地？** Windows Installer 的系统策略检查有时会耗时约两分钟。请勿重复启动安装。若希望沿用安装版历史又不经过 MSI，请先退出旧版，将**新下载**的 ZIP 解压到独立目录，在首次启动前把其中的 `portable.flag` 改名为 `portable.flag.off`，再运行 `dittors.exe`。已有 `data` 的便携版请保留原标记。[检查安装日志与数据路径](docs/SIGNING.md#offline-windows-installation)
+**安装停在原地？** Windows Installer 的系统策略检查有时会耗时约两分钟。如果 v0.11.6 完成页移出了屏幕，用 Alt+Tab 选中安装向导，按 Alt+空格选“移动”，用方向键移回后点 **Finish**，无需再点“修复”。请勿重复启动安装。若希望沿用安装版历史又不经过 MSI，请先退出旧版，将**新下载**的 ZIP 解压到独立目录，在首次启动前把其中的 `portable.flag` 改名为 `portable.flag.off`，再运行 `dittors.exe`。已有 `data` 的便携版请保留原标记。[检查安装日志与数据路径](docs/SIGNING.md#offline-windows-installation)
 
 在“已安装的应用”或开始菜单的 **Uninstall DittoRs** 中卸载。程序文件、快捷方式和自启项会移除，历史、配置和保险库仍在上表的数据目录中。升级便携版时先退出程序，再替换可执行文件，保留 `data` 目录。
 

@@ -37,13 +37,12 @@ public static class MsiInput {
     $root = [Windows.Automation.AutomationElement]::RootElement
     $matchProcess = New-Object Windows.Automation.PropertyCondition(
         [Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$wizard.Id)
-    foreach ($page in @('Welcome', 'License', 'Destination', 'Options', 'Ready', 'Finish')) {
-        $button = switch ($page) { 'Ready' {'Install'} 'Finish' {'Finish'} default {'Next'} }
+    foreach ($page in @('Welcome', 'License', 'Destination', 'Options', 'Ready')) {
+        $button = switch ($page) { 'Ready' {'Install'} default {'Next'} }
         $marker = switch ($page) {
             'License' {'^I accept the terms'}
             'Destination' {'^Install DittoRs to'}
             'Options' {'^Create a desktop shortcut'}
-            'Finish' {'^Launch DittoRs'}
             default {'^' + $button + '$'}
         }
         $deadline = [DateTime]::UtcNow.AddMinutes(5)
@@ -70,7 +69,7 @@ public static class MsiInput {
         }
         $checks = @($controls | Where-Object { $_.Current.Name -match '^(I accept the terms|Create a desktop shortcut|Start DittoRs when|Launch DittoRs)' })
         Log "Wizard $page $($next.Current.Name) $($checks.ForEach({$_.Current.Name}) -join ', ')"
-        $expected = switch ($page) { 'License' {1} 'Options' {2} 'Finish' {1} default {0} }
+        $expected = switch ($page) { 'License' {1} 'Options' {3} default {0} }
         if ($checks.Count -ne $expected) { throw "Expected $expected checkboxes on $page" }
         foreach ($box in $checks) {
             Click-Control $box
@@ -79,9 +78,14 @@ public static class MsiInput {
         Click-Control $next
         $next = $null
     }
-    if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Wizard failed' }
+    if (!$wizard.WaitForExit(300000)) { throw 'Wizard did not close automatically after Install' }
+    Log "Wizard auto-close wait_ms=$($pageTime.ElapsedMilliseconds) exit=$($wizard.ExitCode)"
+    if ($wizard.ExitCode -ne 0) { throw 'Wizard failed' }
     Start-Sleep 3
-    if (!(Get-Process dittors -ErrorAction Ignore)) { throw 'No launch after Finish' }
+    if (!(Get-Process dittors -ErrorAction Ignore | Where-Object { $_.Path -eq "$app\dittors.exe" })) {
+        throw 'Opt-in launch did not start the installed application'
+    }
+    Log 'Opt-in launch verified'
     & "$app\dittors-cli.exe" --data-dir $data bench --count 12 | Out-Null
     Assert-Installed
 }
