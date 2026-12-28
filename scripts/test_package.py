@@ -1,6 +1,7 @@
 """Exercise the release contract without using a working profile or shipping real binaries."""
 
 import configparser
+import errno
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -393,6 +394,33 @@ class PackageTest(unittest.TestCase):
                     name, (ROOT / name).read_text(encoding="utf-8"),
                     (resources / name).read_text(encoding="utf-8"), docs, f"v{version}",
                 )
+
+    @patch.object(package_macos.time, "sleep")
+    def test_busy_macos_image_retries_only_its_test_mount(self, sleep):
+        mount = Path("mounted-x86_64")
+        busy = subprocess.CalledProcessError(errno.EBUSY, "hdiutil")
+        detach = call("hdiutil", "detach", mount)
+        with patch.object(package_macos, "run", side_effect=[busy, None]) as command:
+            package_macos.detach_test_image(mount)
+            self.assertEqual(command.call_args_list, [detach, detach])
+            sleep.assert_called_once_with(1)
+
+        with patch.object(package_macos, "run", side_effect=[busy] * 3 + [None]) as command:
+            package_macos.detach_test_image(mount)
+            self.assertEqual(command.call_args_list, [detach] * 3 + [call("hdiutil", "detach", mount, "-force")])
+
+    @patch.object(package_macos.time, "sleep")
+    def test_macos_detach_errors_remain_fatal(self, sleep):
+        denied = subprocess.CalledProcessError(errno.EACCES, "hdiutil")
+        busy = subprocess.CalledProcessError(errno.EBUSY, "hdiutil")
+        for errors in ([denied], [busy] * 4):
+            with patch.object(package_macos, "run", side_effect=errors) as command:
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    package_macos.detach_test_image(Path("mounted-arm64"))
+                self.assertIs(caught.exception, errors[-1])
+                self.assertEqual(command.call_count, len(errors))
+                self.assertEqual(sleep.call_count, len(errors) - 1)
+                sleep.reset_mock()
 
     @unittest.skipUnless(os.name == "posix", "DMG symlinks need a POSIX host")
     def test_failed_signature_check_detaches_the_image(self):
