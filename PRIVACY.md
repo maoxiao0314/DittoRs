@@ -10,6 +10,8 @@ A [profile backup](docs/MIGRATION.md#upgrading-dittors) includes ordinary histor
 
 Deleting an item removes it from history. A shared pack can retain unused bytes until collection and compaction. Deletion does not securely erase old database pages, backups or copies outside DittoRs. The Windows installer preserves your profile when you uninstall the app.
 
+Dragging an ordinary screenshot on Windows can create an unencrypted PNG in the user’s temporary directory for apps that accept only files. DittoRs checks the text formats and available OCR before staging. A cancelled drop releases the file. After a successful drop the receiving app has up to ten minutes to open it. DittoRs retains at most 16 such files and releases them on session lock or normal exit. A crash, a file in use or an app that made its own copy can leave data behind.
+
 ## History and protection rules
 
 In **Settings → Privacy**, choose how to handle new copies. By default, DittoRs checks supported privacy markers before reading the clipboard payload. These include Windows history exclusions, the Linux password-manager hint and macOS concealed or transient pasteboard types. Disabling this protection can save passwords copied from other apps.
@@ -54,7 +56,7 @@ Use **Settings → About → Check for updates** to request the [latest release 
 
 The request uses system curl over HTTPS with the fixed user agent `DittoRs`. GitHub receives ordinary connection metadata such as your IP address. DittoRs sends no device identifiers, clipboard history, settings or diagnostic reports. Version comparison happens locally. Checking never installs an update.
 
-Choosing **Update and restart** in a Windows MSI installation requests the release metadata again and downloads the matching installer from GitHub over HTTPS. DittoRs checks its size and SHA-256 against the release metadata before closing and handing off to Windows Installer. GitHub and its download service can see the request and the requested architecture.
+Choosing **Update and restart** on a registered Quick setup or MSI installation requests the release metadata again and downloads the matching installer from GitHub over HTTPS. DittoRs checks its size and SHA-256 against the release metadata before closing and handing off to the corresponding installer. This verifies the download against GitHub’s metadata. The app does not independently verify a publisher signature. GitHub and its download service can see the request and the requested architecture.
 
 **Resume browsing history** is off by default. It keeps ordinary search text, the group and row identities in memory across hides. Searches flagged by the active privacy policy are excluded. Session lock, exit or turning off the option clears the bookmark. Online recompression reads local history objects and writes temporary files in the profile. It sends no data to a server.
 

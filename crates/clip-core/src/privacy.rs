@@ -224,6 +224,11 @@ fn sensitive_text(rules: &PrivacyRules, item: &ClipItem) -> Option<Hit> {
         .map(|kind| (kind, Zeroizing::new(preview.clone())))
 }
 
+/// Recheck every text representation before staging a copy outside the profile.
+pub fn contains_sensitive_text(rules: &PrivacyRules, item: &ClipItem) -> bool {
+    sensitive_text(rules, item).is_some()
+}
+
 /// Ordinary clips retain all formats. A sensitive clip never leaves this boundary with
 /// any secondary payloads attached. None means the user requested immediate disposal.
 pub fn classify(

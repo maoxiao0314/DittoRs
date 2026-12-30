@@ -86,7 +86,7 @@ enum Message {
     #[cfg(windows)]
     InstallUpdate,
     #[cfg(windows)]
-    UpdatePrepared(Option<updates::msi::Prepared>),
+    UpdatePrepared(Option<updates::installer::Prepared>),
     Diagnostics(u32),
     DiagnosticsReady(ClipboardCopy),
     HotkeyConflict(String),
@@ -131,7 +131,7 @@ enum Message {
     WorkerTicket(u64),
     Enqueue(Vec<ReplayKey>),
     Queued(Vec<(ReplayKey, ClipLabel)>),
-    Drag(ReplayKey),
+    Drag(ReplayKey, Option<Popup>),
     DropFiles(Vec<PathBuf>),
     Change(u64, preferences::Change),
     PreferenceFailed(u64, String),
@@ -147,6 +147,7 @@ enum Message {
         operation: u64,
         mode: PasteMode,
         item: Result<Box<ClipItem>>,
+        drag_file: Option<tempfile::TempPath>,
     },
     HideAfterWrite(u64, mpsc::Sender<clip_platform::Result<()>>),
     Import(ImportKind),

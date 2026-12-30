@@ -12,6 +12,7 @@ pub(super) struct Floating {
     target: Option<Target>,
     closing: Option<Task<()>>,
     opening: bool,
+    inside: bool,
     pub(super) no_room: bool,
     placed: Option<(u64, u32, bool)>,
     window: Option<(AnyWindowHandle, WeakEntity<Inspector>)>,
@@ -26,6 +27,7 @@ impl Render for Inspector {
             .id("floating-inspector")
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 let _ = this.0.update(cx, |view, cx| {
+                    view.floating.inside = *inside;
                     if *inside {
                         view.floating.closing = None;
                         view.hover_task = None;
@@ -45,6 +47,40 @@ impl Render for Inspector {
         if let Some(owner) = self.0.upgrade()
             && let Some(preview) = owner.read(cx).floating_content()
         {
+            let frame = if preview.image.is_some() && crate::capabilities().drag_out {
+                let motion = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    let _ = this.0.update(cx, |view, _| {
+                        if view.drag_source.is_some()
+                            && let Ok(popup) = crate::native_popup(window)
+                        {
+                            view.track_drag(event, Some(popup));
+                        }
+                    });
+                });
+                let finish = cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if event.button == MouseButton::Left {
+                        let _ = this.0.update(cx, |view, cx| {
+                            view.cancel_drag();
+                            view.finish_drag(cx);
+                        });
+                    }
+                });
+                frame
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            let _ = this.0.update(cx, |view, _| {
+                                view.cancel_drag();
+                                view.drag_source =
+                                    view.preview_row().map(|row| (row.replay, event.position));
+                                view.floating.closing = None;
+                            });
+                        }),
+                    )
+                    .child(resize::pointer_capture(motion, finish))
+            } else {
+                frame
+            };
             return frame.child(preview.floating(window, cx, self.0.clone()));
         }
         frame.justify_center().items_center().child(t::loading())
@@ -54,6 +90,7 @@ impl Render for Inspector {
 impl Floating {
     pub(super) fn dismiss(&mut self, cx: &mut App) {
         self.target = None;
+        self.inside = false;
         self.placed = None;
         self.closing = None;
         if let Some((handle, _)) = self.window.take() {
@@ -89,8 +126,19 @@ impl QuickPasteWindow {
         self.floating.target = Some(Target::Hover { index, id });
     }
 
+    pub fn finish_drag(&mut self, cx: &mut Cx) {
+        self.drag_dispatched = false;
+        self.drag_source = None;
+        if !self.floating.inside && self.hovered.is_none() {
+            self.leave_floating(cx);
+        }
+    }
+
     pub(super) fn leave_floating(&mut self, cx: &mut Cx) {
-        if !matches!(self.floating.target, Some(Target::Hover { .. })) {
+        if self.drag_source.is_some()
+            || self.drag_dispatched
+            || !matches!(self.floating.target, Some(Target::Hover { .. }))
+        {
             return;
         }
         if self.floating.window.is_none() {

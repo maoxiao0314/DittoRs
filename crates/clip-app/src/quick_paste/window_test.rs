@@ -446,7 +446,7 @@ async fn exercise(
                         }),
                         cx,
                     );
-                    assert!(matches!(events.try_recv(), Ok(Message::Drag(k)) if k == key));
+                    assert!(matches!(events.try_recv(), Ok(Message::Drag(k, None)) if k == key));
                     if release {
                         window.dispatch_event(
                             PlatformInput::MouseUp(MouseUpEvent {

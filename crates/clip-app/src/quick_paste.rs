@@ -146,7 +146,7 @@ pub struct QuickPasteWindow {
     pub update_available: Option<String>,
     pub update_status: Option<crate::updates::Status>,
     portable: bool,
-    pub msi: bool,
+    pub can_update: bool,
     pub updating: bool,
     toast_kind: crate::overlay::Toast,
     pub hotkey_conflict: Option<String>,
@@ -264,7 +264,7 @@ impl QuickPasteWindow {
             welcome: false,
             update_available: None,
             update_status: None,
-            msi: false,
+            can_update: false,
             updating: false,
             portable: std::env::current_exe().is_ok_and(|path| crate::updates::portable(&path)),
             toast_kind: crate::overlay::Toast::Success,
@@ -630,6 +630,14 @@ impl QuickPasteWindow {
 
     pub fn preferences_changed(&self, cx: &mut Cx) {
         self.regions.all(cx);
+    }
+
+    pub fn private_image(&self, id: i64) -> bool {
+        self.thumbs.is_private(id)
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.id == id && p.sensitive)
     }
 
     pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Cx) {

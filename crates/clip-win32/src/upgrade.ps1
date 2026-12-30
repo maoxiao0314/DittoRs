@@ -1,10 +1,17 @@
 # Embedded in the executable. No script or command is loaded from the release.
 $ErrorActionPreference = 'Stop'
-$package = $env:DITTORS_UPDATE_MSI
+$package = $env:DITTORS_UPDATE_PACKAGE
+$channel = $env:DITTORS_UPDATE_CHANNEL
+$expected = switch ($channel) {
+    'msi' { 'setup.msi' }
+    'quick' { 'setup.exe' }
+    default { exit 1 }
+}
+if ([IO.Path]::GetFileName($package) -ne $expected) { exit 1 }
 $exe = $env:DITTORS_UPDATE_EXE
 $stream = [IO.File]::OpenRead($package)
 try {
-    # Deny replacement between verification and Windows Installer opening the package.
+    # Deny replacement between verification and the installer opening the package.
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $digest = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
@@ -21,19 +28,28 @@ try {
     if (!$worker.WaitForExit(30000) -or !$owner.WaitForExit(30000)) { exit 1 }
     $installer = [Diagnostics.ProcessStartInfo]::new()
     $installer.UseShellExecute = $false
-    $installer.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
-    $installer.Arguments = '/i "' + $package + '" /passive /norestart DITTORSUPDATE=1'
+    if ($channel -eq 'quick') {
+        $installer.FileName = $package
+        $installer.Arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCLOSEAPPLICATIONS'
+    } else {
+        $installer.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
+        $installer.Arguments = '/i "' + $package + '" /passive /norestart DITTORSUPDATE=1'
+    }
     $code = 1
     try {
-        $msi = [Diagnostics.Process]::Start($installer)
-        $msi.WaitForExit()
-        $code = $msi.ExitCode
+        $install = [Diagnostics.Process]::Start($installer)
+        $install.WaitForExit()
+        $code = $install.ExitCode
     } catch {
         $code = $_.Exception.HResult
     }
 } finally {
     $stream.Dispose()
     Remove-Item -LiteralPath $package -Force -ErrorAction SilentlyContinue
+    $folder = [IO.Path]::GetDirectoryName($package)
+    if ([IO.Path]::GetFileName($folder) -like 'dittors-update-*') {
+        try { [IO.Directory]::Delete($folder, $false) } catch [IO.IOException] {}
+    }
 }
 try {
     if ($code -notin 0, 3010) {

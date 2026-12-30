@@ -19,7 +19,7 @@ impl QuickPasteWindow {
         }
     }
 
-    pub(super) fn track_drag(&mut self, event: &MouseMoveEvent) {
+    pub(super) fn track_drag(&mut self, event: &MouseMoveEvent, source: Option<crate::Popup>) {
         if !event.dragging() {
             self.cancel_drag();
             self.drag_source = None;
@@ -29,7 +29,7 @@ impl QuickPasteWindow {
                 || (event.position.y - from.y).abs() > px(6.))
         {
             self.drag_source = None;
-            self.drag_dispatched = self.ui.try_send(Message::Drag(id)).is_ok();
+            self.drag_dispatched = self.ui.try_send(Message::Drag(id, source)).is_ok();
         }
     }
 

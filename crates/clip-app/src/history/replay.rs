@@ -98,6 +98,7 @@ fn accepted(ok: bool, ui: &Sender<Message>) -> bool {
 
 pub enum Source {
     Selection(Vec<ReplayKey>),
+    ImageDrop(ReplayKey, clip_core::policy::PrivacyRules),
     Hotkey(i64),
     Latest,
 }
@@ -106,6 +107,7 @@ impl Source {
     fn contains(&self, id: i64) -> bool {
         match self {
             Self::Selection(keys) => keys.iter().any(|k| k.id == id),
+            Self::ImageDrop(key, _) => key.id == id,
             Self::Hotkey(key) => *key == id,
             Self::Latest => true,
         }
@@ -114,6 +116,7 @@ impl Source {
     pub fn ids(&self) -> Vec<i64> {
         match self {
             Self::Selection(keys) => keys.iter().map(|k| k.id).collect(),
+            Self::ImageDrop(key, _) => vec![key.id],
             Self::Hotkey(id) => vec![*id],
             Self::Latest => vec![],
         }
@@ -135,6 +138,7 @@ impl Request {
             mode: self.paste.mode,
             ids: Vec::new(),
             item: Err(error.into()),
+            drag_file: None,
         }
     }
 
@@ -149,6 +153,7 @@ impl Request {
         }
         match &self.source {
             Source::Selection(keys) => load(reader, keys, self.paste, &self.separator),
+            Source::ImageDrop(key, _) => load(reader, &[*key], self.paste, &self.separator),
             Source::Hotkey(id) => load(reader, &[reader.key(*id)?], self.paste, &self.separator),
             Source::Latest => Err(clip_platform::Error::Invalid(t::no_history()).into()),
         }
@@ -199,11 +204,19 @@ impl Loader {
                         .get()
                         .map_err(Into::into)
                         .and_then(|reader| request.run(reader));
+                    let drag_file = match (&request.source, &item) {
+                        (Source::ImageDrop(key, rules), Ok(clip)) => db
+                            .get()
+                            .ok()
+                            .and_then(|reader| crate::media::drag_file(reader, *key, clip, rules)),
+                        _ => None,
+                    };
                     let message = Message::Loaded {
                         operation: request.operation,
                         mode: request.paste.mode,
                         ids: request.source.ids(),
                         item,
+                        drag_file,
                     };
                     if ui.try_send(message).is_err() {
                         break;

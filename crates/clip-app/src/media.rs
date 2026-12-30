@@ -284,6 +284,45 @@ impl Media {
     }
 }
 
+/// A Windows file-only drop target needs a path, even for a screenshot.
+pub fn drag_file(
+    db: &Reader,
+    key: ReplayKey,
+    item: &ClipItem,
+    rules: &PrivacyRules,
+) -> Option<tempfile::TempPath> {
+    if item.primary_kind != clip_core::model::FormatKind::Image
+        || item
+            .formats
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case("CF_HDROP"))
+        || clip_core::privacy::contains_sensitive_text(rules, item)
+    {
+        return None;
+    }
+    // Replay deliberately omits OCR. Recheck the bound record before writing any file.
+    let (source, picture) = db
+        .ocr_frame_for::<clip_store::StoreError>(key.id, Some(key), |_| Ok(None))
+        .ok()?;
+    if rules.detect(source.cached()).is_some() {
+        return None;
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix("DittoRs-")
+        .suffix(".png")
+        .tempfile()
+        .ok()?;
+    {
+        let mut out = std::io::BufWriter::new(file.as_file_mut());
+        picture
+            .pixels
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))
+            .ok()?;
+        out.flush().ok()?;
+    }
+    Some(file.into_temp_path())
+}
+
 fn write_image(path: &Path, pixels: &image::RgbaImage) -> Result<()> {
     use image::codecs::{png::PngEncoder, webp::WebPEncoder};
     let format = image::ImageFormat::from_path(path)?;
@@ -384,6 +423,63 @@ impl MediaLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_drop_stages_full_png_and_cleans_up_on_cancel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let png = thumbnails::tests::clip(840, 12, 42)?;
+        let mut dib = png.clone();
+        let pixels = image::load_from_memory(&png.formats[0].data)?.into_rgb8();
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut bmp, image::ImageFormat::Bmp)?;
+        dib.formats[0].name = "CF_DIB".into();
+        dib.formats[0].win_format_id = Some(8);
+        dib.formats[0].data = bmp.into_inner().split_off(14);
+        for clip in [png, dib] {
+            let id = store.insert_batch(std::slice::from_ref(&clip))?[0];
+            let db = store.reader()?;
+            let file = drag_file(&db, db.key(id)?, &clip, PrivacyRules::standard()).unwrap();
+            let path = file.to_path_buf();
+            assert_eq!(path.extension().unwrap(), "png");
+            assert_eq!(image::open(&path)?.into_rgb8(), pixels);
+            drop(file);
+            assert!(!path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_drop_file_for_existing_files_sensitive_text_private_ocr_or_changed_row() -> Result<()> {
+        use clip_core::{formats::encode_dropfiles, model::ClipFormat};
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let mut item = thumbnails::tests::clip(100, 40, 77)?;
+        let mut protected = thumbnails::tests::clip(80, 40, 78)?;
+        protected.ocr_text = "private-example".into();
+        let rules = PrivacyRules::compile(clip_core::policy::PrivacySettings {
+            keywords: vec!["private-example".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let ids = store.insert_batch(&[item.clone(), protected.clone()])?;
+        let db = store.reader()?;
+        let key = db.key(ids[0])?;
+        protected.ocr_text.clear(); // Replay does not carry the OCR field.
+        assert!(drag_file(&db, db.key(ids[1])?, &protected, &rules).is_none());
+        assert!(drag_file(&db, key.with_id(ids[1]), &item, &rules).is_none());
+        item.formats.push(ClipFormat::unicode("private-example"));
+        assert!(drag_file(&db, key, &item, &rules).is_none());
+        item.formats.pop();
+        item.formats.push(ClipFormat {
+            name: "CF_HDROP".into(),
+            win_format_id: Some(15),
+            data: encode_dropfiles(&["sample.png"]),
+            priority: 1,
+        });
+        assert!(drag_file(&db, key, &item, &rules).is_none());
+        Ok(())
+    }
 
     #[test]
     fn export_preserves_dimensions_pixels_and_existing_non_image_files() -> Result<()> {

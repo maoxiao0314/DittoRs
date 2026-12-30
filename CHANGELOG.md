@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Windows screenshot drags now also offer a temporary PNG to file-only targets. Start from a history row or the floating picture without changing the clipboard.
+- Very wide images with OCR use a scrollable text preview and a recognizable row icon. The original image remains available in the side pane.
+- Registered Windows Quick setup installations can download, verify, install and restart from the update banner. MSI installations keep their own upgrade path.
 - Fixed a Windows message loop that could keep hiding history and consuming CPU and memory after a screen lock, sleep or power change. Unlocking preserves the previous monitoring state.
 
 ## v0.11.8 · Floating previews that fit each clip

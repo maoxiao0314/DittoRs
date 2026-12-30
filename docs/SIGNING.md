@@ -95,7 +95,7 @@ For regular same-folder maintenance on a non-system drive, **Update** or **Repai
 
 ## Offline Windows installation
 
-**Quick setup EXE.** Verify the matching `-setup.exe` using the same steps as the MSI. To switch installers, exit DittoRs and remove the previous installation in **Installed apps** first. Leave the data folder in place. For subsequent updates, quit and run the new EXE.
+**Quick setup EXE.** Verify the matching `-setup.exe` using the same steps as the MSI. To switch installers, exit DittoRs and remove the previous installation in **Installed apps** first. Leave the data folder in place. Quick setup through v0.11.8 needs a manual upgrade. Builds with **Update and restart** can download and verify the matching Quick setup executable in the app. Offline, quit and run the verified EXE yourself.
 
 **Portable ZIP.** Verify the ZIP for your CPU. For a new portable profile, extract the whole archive to a writable folder and run `dittors.exe`. To keep the default MSI profile, back it up and exit DittoRs first. Extract a **fresh** ZIP into a separate folder, such as `%LOCALAPPDATA%\Programs\DittoRs-ZIP`. Before starting the app, rename `portable.flag` to `portable.flag.off` in that folder. From PowerShell in the extracted folder, run `.\dittors-cli.exe stats` and check the clip count. Launch `dittors.exe` and pin it to Start if desired. This route has no MSI repair or uninstall entry. To remove it, turn off login startup, exit and remove just that program folder.
 

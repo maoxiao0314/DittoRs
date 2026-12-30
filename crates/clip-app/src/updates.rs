@@ -1,6 +1,6 @@
 //! Opt-in metadata lookup. Release bodies, URLs and install commands never come from the response.
 #[cfg(windows)]
-pub mod msi;
+pub mod installer;
 
 use crate::{Message, i18n::about as t};
 use async_channel::Sender;
