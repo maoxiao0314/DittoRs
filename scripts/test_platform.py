@@ -1,6 +1,5 @@
 """Keep the portable crates and desktop consumers independent of desktop backend internals."""
 
-import os
 import re
 import tomllib
 import unittest
@@ -67,11 +66,11 @@ class PlatformBoundary(unittest.TestCase):
             self.assertEqual(set(manifest["target"]), {target})
 
 
-class ZbusBackport(unittest.TestCase):
-    def test_review_new_zbus_advisories_after_cargo_deny(self):
-        # The weekly CI audit fetches RustSec before running these offline tests.
-        cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-        advisories = {p.stem for p in (cargo / "advisory-dbs").glob("*/crates/zbus/RUSTSEC-*.md")}
-        if not advisories:
-            self.skipTest("No local cargo-deny advisory database")
-        self.assertEqual(advisories - {"RUSTSEC-2026-0724"}, set(), "Review vendor/zbus against new advisories")
+class DBusDependencies(unittest.TestCase):
+    def test_both_zbus_versions_are_visible_to_cargo_deny(self):
+        with (CRATES.parent / "Cargo.lock").open("rb") as file:
+            packages = tomllib.load(file)["package"]
+        versions = [p for p in packages if p["name"] == "zbus"]
+        self.assertTrue(versions)
+        for package in versions:
+            self.assertEqual(package.get("source"), "registry+https://github.com/rust-lang/crates.io-index")
