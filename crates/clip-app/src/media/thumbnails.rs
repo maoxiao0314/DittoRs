@@ -181,6 +181,10 @@ impl Thumbnails {
             .or_else(|| self.transient.get(&id)?.as_ref())
     }
 
+    pub fn is_private(&self, id: i64) -> bool {
+        self.private.contains(&id)
+    }
+
     pub fn retain_rows(
         &mut self,
         ids: impl AsRef<[i64]>,

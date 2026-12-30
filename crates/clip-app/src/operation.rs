@@ -6,7 +6,7 @@ use clip_platform::PasteCancellation;
 pub enum Action {
     Paste(Pending),
     Copy(u32),
-    Drag,
+    Drag(Option<crate::Popup>),
 }
 
 impl Action {
@@ -66,7 +66,7 @@ impl Operation {
         if matches!(
             self,
             Self::Loading {
-                action: Action::Drag,
+                action: Action::Drag(_),
                 ..
             }
         ) {
@@ -82,7 +82,7 @@ impl Operation {
                     direct: false,
                     queued: false,
                     ..
-                }) | Action::Drag
+                }) | Action::Drag(_)
                     | Action::Copy(_),
                 ..
             } | Self::Writing {
@@ -135,7 +135,7 @@ mod tests {
             number: 5,
             session: 2,
             ids: vec![7],
-            action: Action::Drag,
+            action: Action::Drag(None),
         };
         assert!(operation.selection());
         operation.cancel_drag();

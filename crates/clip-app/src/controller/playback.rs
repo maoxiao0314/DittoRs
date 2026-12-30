@@ -53,7 +53,7 @@ impl Controller {
         }
     }
 
-    fn load(&mut self, source: Source, paste: Paste, separator: String, action: Action) {
+    pub(super) fn load(&mut self, source: Source, paste: Paste, separator: String, action: Action) {
         self.number += 1;
         let latest = matches!(source, Source::Latest);
         let request = self.writes.request(self.number, source, paste, separator);
@@ -151,6 +151,7 @@ impl Controller {
         finished: u64,
         mode: PasteMode,
         item: Result<Box<ClipItem>>,
+        drag_file: Option<tempfile::TempPath>,
         cx: &mut AsyncApp,
     ) {
         let Some(action) = self.operation.take(finished, self.session) else {
@@ -178,17 +179,46 @@ impl Controller {
                 let guard = self.copy_guard(sequence);
                 return self.copy(ClipboardCopy::Guarded(item, guard));
             }
-            Action::Drag => {
-                if self.popup.is_visible() && self.popup.is_foreground() {
+            Action::Drag(origin) => {
+                let source = origin.unwrap_or(self.popup);
+                if self.popup.is_visible() && self.popup.is_foreground() && source.is_visible() {
+                    let mut item = item;
+                    let file = drag_file.filter(|_| {
+                        ids.first()
+                            .is_some_and(|id| !self.view.read_with(cx, |v, _| v.private_image(*id)))
+                    });
+                    if let Some(path) = file.as_deref().and_then(std::path::Path::to_str) {
+                        item.formats.push(clip_core::model::ClipFormat {
+                            name: "CF_HDROP".into(),
+                            win_format_id: Some(15),
+                            data: clip_core::formats::encode_dropfiles(&[path]),
+                            priority: 0,
+                        });
+                    }
                     // OLE pumps native messages. Keep the source visible and GPUI unborrowed.
-                    match self.popup.drag_out(item) {
-                        Ok(true) if !self.view.read_with(cx, |v, _| v.keep_open) => {
-                            self.post(Message::Blur)
+                    match source.drag_out(item) {
+                        Ok(true) => {
+                            if let Some(file) = file {
+                                // Some targets resolve the path only after returning from Drop.
+                                if self.drag_files.len() == 16 {
+                                    self.drag_files.pop_front();
+                                }
+                                let delay =
+                                    cx.background_executor().timer(Duration::from_secs(600));
+                                self.drag_files.push_back(cx.background_spawn(async move {
+                                    delay.await;
+                                    drop(file);
+                                }));
+                            }
+                            if !self.view.read_with(cx, |v, _| v.keep_open) {
+                                self.post(Message::Blur)
+                            }
                         }
-                        Ok(_) => {}
+                        Ok(false) => {}
                         Err(error) => self.post(Message::Error(t::drag_failed(error))),
                     }
                 }
+                self.view.update(cx, |v, cx| v.finish_drag(cx));
                 return;
             }
             Action::Paste(pending) => pending,

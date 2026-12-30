@@ -68,6 +68,9 @@ unsafe extern "system" fn frame_proc(
         WM_NCCALCSIZE => return LRESULT(0),
         // GPUI repaints the entire swap chain. Its Win32 class background is black.
         WM_ERASEBKGND => return LRESULT(1),
+        // GPUI normally activates popups on mouse-down. An inspector must
+        // receive the press without deactivating its source history window.
+        WM_MOUSEACTIVATE if resizable == 0 => return LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST if resizable == 0 => return LRESULT(HTCLIENT as isize),
         WM_NCHITTEST => {
             // SAFETY: The subclass receives a live HWND. Coordinates are physical signed screen pixels.
@@ -110,6 +113,22 @@ unsafe extern "system" fn frame_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_press_is_delivered_without_activating_the_preview() {
+        // SAFETY: This message returns a constant before consulting the HWND.
+        let reply = unsafe {
+            frame_proc(
+                HWND::default(),
+                WM_MOUSEACTIVATE,
+                WPARAM(0),
+                LPARAM(0),
+                1,
+                0,
+            )
+        };
+        assert_eq!(reply, LRESULT(MA_NOACTIVATE as isize));
+    }
 
     #[test]
     fn signed_screen_coordinates_map_to_all_native_resize_cursors() {

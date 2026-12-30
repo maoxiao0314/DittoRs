@@ -17,6 +17,7 @@ struct Controller {
     jobs: Sender<Job>,
     stage: mpsc::SyncSender<Stage>,
     loader: replay::Loader,
+    drag_files: std::collections::VecDeque<Task<()>>,
     media: media::Media,
     view: Entity<QuickPasteWindow>,
     handle: AnyWindowHandle,
@@ -185,6 +186,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
 
     let mut app = Controller {
         diagnosing: false,
+        drag_files: Default::default(),
         checks: updates::Checks::default(),
         schedule: updates::schedule(
             !daemon.is_worker() && config.check_for_updates,
@@ -424,6 +426,7 @@ impl Controller {
                 return Ok(false);
             }
             System(Event::SessionLocked) => {
+                self.drag_files.clear();
                 view.update(cx, |v, _| v.session_locked());
                 self.invalidate(None, cx);
                 if self.secrets.send(secrets::Command::Lock).is_err() {
@@ -712,13 +715,26 @@ impl Controller {
                 self.submit(Job::Enqueue(keys));
             }
             Queued(entries) => view.update(cx, |v, cx| v.enqueued(entries, cx)),
-            CopySelected(key) | Drag(key) => {
+            CopySelected(key) | Drag(key, _) => {
                 if self.busy() {
                     self.error(t::busy());
                 } else if matches!(message, CopySelected(_)) {
                     self.load_selection(key, Action::Copy(Host::clipboard_sequence()));
-                } else if self.popup.is_visible() && self.popup.is_foreground() {
-                    self.load_selection(key, Action::Drag);
+                } else if let Drag(_, source) = message
+                    && self.popup.is_visible()
+                    && self.popup.is_foreground()
+                {
+                    let action = Action::Drag(source);
+                    if cfg!(windows) && !view.read_with(cx, |v, _| v.private_image(key.id)) {
+                        self.load(
+                            Source::ImageDrop(key, self.config.policy.privacy.clone()),
+                            Paste::new(PasteMode::AllFormats),
+                            String::new(),
+                            action,
+                        );
+                    } else {
+                        self.load_selection(key, action);
+                    }
                 }
             }
             DropFiles(paths) => {
@@ -824,7 +840,8 @@ impl Controller {
                 operation,
                 mode,
                 item,
-            } => self.loaded(ids, operation, mode, item, cx),
+                drag_file,
+            } => self.loaded(ids, operation, mode, item, drag_file, cx),
             HideAfterWrite(finished, done) => self.hide_after_write(finished, done, cx)?,
             System(Event::Pasted { item, outcome, .. }) => {
                 self.pasted(item.last_used_at_ms, outcome, cx)

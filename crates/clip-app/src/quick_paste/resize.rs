@@ -89,7 +89,7 @@ impl QuickPasteWindow {
         let motion = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
             let Some(drag) = &mut this.resizing else {
                 // A captured pointer can leave the popup before crossing the row drag threshold.
-                return this.track_drag(event);
+                return this.track_drag(event, None);
             };
             if !event.dragging() {
                 return;
@@ -145,25 +145,7 @@ impl QuickPasteWindow {
                 }),
             )
         }))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase.capture() {
-                            motion(event, window, cx);
-                        }
-                    });
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                        if phase.capture() {
-                            finish(event, window, cx);
-                        }
-                    });
-                },
-            )
-            .absolute()
-            .size_full(),
-        )
+        .child(pointer_capture(motion, finish))
     }
 
     #[cfg(target_os = "linux")]
@@ -211,6 +193,30 @@ impl QuickPasteWindow {
             self.change_preference(Change::Size(width, height));
         }
     }
+}
+
+/// Track a captured mouse even when a fast movement leaves the originating window.
+pub(super) fn pointer_capture(
+    motion: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    finish: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase.capture() {
+                    motion(event, window, cx);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase.capture() {
+                    finish(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 #[cfg(test)]

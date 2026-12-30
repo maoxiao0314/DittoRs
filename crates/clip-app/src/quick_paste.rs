@@ -632,6 +632,14 @@ impl QuickPasteWindow {
         self.regions.all(cx);
     }
 
+    pub fn private_image(&self, id: i64) -> bool {
+        self.thumbs.is_private(id)
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.id == id && p.sensitive)
+    }
+
     pub fn thumbnail(&mut self, result: crate::media::RowImage, cx: &mut Cx) {
         let private_id = match result {
             crate::media::RowImage::Private(id) => Some(id),
