@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed a Windows message loop that could keep hiding history and consuming CPU and memory after a screen lock, sleep or power change. Unlocking preserves the previous monitoring state.
+
 ## v0.11.8 · Floating previews that fit each clip
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.8/README_zh.md)

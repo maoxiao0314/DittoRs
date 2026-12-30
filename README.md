@@ -144,6 +144,8 @@ CI runs [native tests on the build Mac and verifies both disk images](docs/ARCHI
 
 A fresh, empty profile shows the history shortcut and offers imports from Ditto, CopyQ, EcoPaste and ClipboardX. Choose **Skip** to start empty. When monitoring is paused the tray or menu bar shows a pause symbol.
 
+On Windows, launching DittoRs again opens the existing window without resuming paused capture. If history stops opening after locking the screen or waking from sleep on v0.11.8, quit DittoRs from the tray and reopen it. Keep your profile in place.
+
 **Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
 On Windows MSI versions before 0.11.5, install the v0.11.8 MSI once. For MSI installs from 0.11.5 onward, **Update and restart** appears when the next stable release is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For quick setup, quit DittoRs and run the new EXE. For portable and package-managed copies, use the release page or the original package manager.
