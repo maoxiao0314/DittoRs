@@ -6,6 +6,7 @@ const LINE: u32 = 20;
 const HEADER: u32 = 32;
 const GUTTER: u32 = 12;
 const IMAGE_PAD: u32 = 4;
+const PHOTO_MAX_WIDTH: u32 = 384;
 const SCROLL_GUTTER: u32 = 12;
 const PHOTO_MIN_HEIGHT: u32 = 48;
 
@@ -14,8 +15,23 @@ fn color_width(value: u32) -> u32 {
 }
 
 fn ocr_height(lines: usize, height: u32) -> u32 {
-    let available = height.saturating_sub(PHOTO_MIN_HEIGHT + 2 * IMAGE_PAD);
-    (lines.min(4) as u32).min(available / LINE) * LINE
+    let available = height.saturating_sub(PHOTO_MIN_HEIGHT + 4 * IMAGE_PAD);
+    let rows = (lines.min(6) as u32).min(available / LINE);
+    if rows == 0 {
+        0
+    } else {
+        rows * LINE + 2 * IMAGE_PAD
+    }
+}
+
+// Some apps render a whole paragraph into a single horizontal bitmap. Once
+// fitted below one line, that strip adds no detail to its readable OCR text.
+fn show_photo((w, h): (u32, u32), width: u32, has_ocr: bool) -> bool {
+    let fitted_width = width
+        .saturating_sub(2 * IMAGE_PAD)
+        .min(PHOTO_MAX_WIDTH)
+        .min(w);
+    !has_ocr || u64::from(h) * u64::from(fitted_width) >= u64::from(w) * u64::from(LINE)
 }
 
 fn image_size((w, h): (u32, u32), (max_w, max_h): (u32, u32)) -> (u32, u32) {
@@ -49,12 +65,14 @@ impl Preview {
     }
 
     pub(crate) fn floating_size(&self, window: &Window, (w, h): (u32, u32)) -> (u32, u32) {
-        if let Some(dimensions) = self.dimensions {
+        if let Some(dimensions) = self.dimensions
+            && show_photo(dimensions, w, self.has_ocr())
+        {
             let ocr = self.ocr_height(h);
             let inset = IMAGE_PAD * 2;
             let (width, height) = image_size(
                 dimensions,
-                ((w - inset).min(384), (h - inset - ocr).min(320)),
+                ((w - inset).min(PHOTO_MAX_WIDTH), (h - inset - ocr).min(320)),
             );
             return (
                 if ocr > 0 {
@@ -143,7 +161,7 @@ impl Preview {
             .text_size(size)
             .pr(px(SCROLL_GUTTER as f32))
             .child(self.body.line(0..self.body.text.len()))
-            .overflow_y_scrollbar()
+            .preview_scrollbar()
             // GPUI converts wheel notches using the viewport's inherited line height.
             .line_height(px(LINE as f32))
             .into_any_element()
@@ -158,13 +176,19 @@ impl Preview {
         let size = window.viewport_size();
         let theme = cx.theme();
         let pad = px(GUTTER as f32);
-        if let Some(image) = &self.image {
+        if let Some((image, dimensions)) = self.image.as_ref().zip(self.dimensions)
+            && show_photo(
+                dimensions,
+                f32::from(size.width).round() as u32,
+                self.has_ocr(),
+            )
+        {
             let inset = px(IMAGE_PAD as f32);
             let id = self.id;
             let width = size.width - inset * 2;
             let ocr = px(self.ocr_height(f32::from(size.height).round() as u32) as f32);
             let height = size.height - inset * 2 - ocr;
-            let (pixel_w, pixel_h) = self.dimensions.unwrap_or_default();
+            let (pixel_w, pixel_h) = dimensions;
             let photo = div()
                 .group("photo")
                 .relative()
@@ -214,7 +238,14 @@ impl Preview {
                 .p(inset)
                 .child(photo)
                 .when(ocr > px(0.), |d| {
-                    d.child(div().h(ocr).px(px(8.)).child(self.floating_text(width)))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .h(ocr)
+                            .px(px(8.))
+                            .py(inset)
+                            .child(self.floating_text(width - px(16.))),
+                    )
                 })
                 .into_any_element();
         }
@@ -254,7 +285,9 @@ impl Preview {
         }
         let sample = &self.body.text[..self.body.text.floor_char_boundary(256)];
         let (icon, tint) = clip_icon(self.kind, sample, theme);
-        let title = if self.kind == FormatKind::Text && clip_core::query::is_link(sample.trim()) {
+        let title = if self.has_ocr() {
+            t::recognized().to_owned()
+        } else if self.kind == FormatKind::Text && clip_core::query::is_link(sample.trim()) {
             t::popup::preview_link().to_owned()
         } else {
             self.caption()
@@ -303,16 +336,30 @@ impl Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{IMAGE_PAD, LINE, PHOTO_MIN_HEIGHT, image_size, ocr_height};
+    use super::{IMAGE_PAD, LINE, PHOTO_MIN_HEIGHT, image_size, ocr_height, show_photo};
+
+    #[test]
+    fn a_strip_collapses_only_when_ocr_can_replace_it_at_this_width() {
+        let strip = (4200, 30);
+        for width in [184, 392, 800] {
+            assert!(!show_photo(strip, width, true));
+            assert!(show_photo(strip, width, false));
+            assert!(show_photo((640, 480), width, true));
+        }
+        assert!(show_photo((3840, 200), 392, true));
+        assert!(!show_photo((3840, 200), 216, true));
+        assert!(!show_photo((160, 10), 392, true));
+    }
 
     #[test]
     fn ocr_reservation_survives_refitting_a_small_picture() {
-        for lines in 1..=5 {
+        for lines in 1..=8 {
             let reserved = ocr_height(lines, 360);
             let height = PHOTO_MIN_HEIGHT + 2 * IMAGE_PAD + reserved;
             assert_eq!(ocr_height(lines, height), reserved);
         }
-        assert_eq!(ocr_height(5, 88), LINE);
+        assert_eq!(ocr_height(5, 88), LINE + 2 * IMAGE_PAD);
+        assert_eq!(ocr_height(99, 640), 6 * LINE + 2 * IMAGE_PAD);
     }
 
     #[test]

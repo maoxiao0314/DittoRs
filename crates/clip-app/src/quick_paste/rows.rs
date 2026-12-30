@@ -60,6 +60,11 @@ pub(crate) fn clip_icon(kind: FormatKind, summary: &str, t: &AppTheme) -> (Icon,
     clip_icon_for_mark(kind, mark, t)
 }
 
+fn can_crop_thumbnail((width, height): (u32, u32)) -> bool {
+    // A square crop of an extreme strip often shows only a transparent gap.
+    width.max(height) <= width.min(height).saturating_mul(8)
+}
+
 #[derive(Clone, Copy)]
 enum RowTool {
     Pin,
@@ -364,7 +369,9 @@ impl QuickPasteWindow {
                             .into_any_element()
                     } else if let Some(rgba) = swatch {
                         crate::preview::swatch(rgba, size, cx).into_any_element()
-                    } else if let Some(thumbnail) = thumbnail {
+                    } else if let Some(thumbnail) =
+                        thumbnail.filter(|image| can_crop_thumbnail(image.dimensions))
+                    {
                         crate::ui::picture(
                             thumbnail.image.clone(),
                             ObjectFit::Cover,
@@ -644,7 +651,17 @@ fn relative_time(now: i64, at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::search::cache_page;
-    use super::{Extent, PAGE, Page, TextMark, VecDeque, classify_text, relative_time, t};
+    use super::{
+        Extent, PAGE, Page, TextMark, VecDeque, can_crop_thumbnail, classify_text, relative_time, t,
+    };
+
+    #[test]
+    fn extreme_strips_keep_the_image_icon_instead_of_a_blank_square() {
+        assert!(!can_crop_thumbnail((4200, 30)));
+        assert!(!can_crop_thumbnail((40, 800)));
+        assert!(can_crop_thumbnail((640, 480)));
+        assert!(can_crop_thumbnail((480, 960)));
+    }
 
     #[test]
     fn content_marks_use_the_summary_without_parsing_full_documents() {
