@@ -61,7 +61,7 @@ Choose **Settings → General → Language** to switch immediately. In `config.t
 
 Both programs accept `--data-dir`, which overrides `DITTORS_DATA_DIR` and the defaults. Use a local disk for the history. [Configuration example](docs/windows-config.example.toml)
 
-**Quick setup EXE.** Choose `DittoRs-0.11.8-windows-x64-setup.exe` or its `DittoRs-0.11.8-windows-arm64-setup.exe` counterpart. Confirm the options and click **Install**. The program lives in `%LOCALAPPDATA%\Programs\DittoRs-Quick`. To update, quit and run the newer EXE. MSI users can stay on MSI. To switch, quit from the tray and uninstall the old package in **Installed apps** first. Both installers keep history, settings and the vault in the same Windows profile.
+**Quick setup EXE.** Choose `DittoRs-0.11.8-windows-x64-setup.exe` or its `DittoRs-0.11.8-windows-arm64-setup.exe` counterpart. Confirm the options and click **Install**. The program lives in `%LOCALAPPDATA%\Programs\DittoRs-Quick`. For an older copy without **Update and restart**, quit and run the newer Quick setup EXE once. MSI users can stay on MSI. To switch, quit from the tray and uninstall the old package in **Installed apps** first. Both installers keep history, settings and the vault in the same Windows profile.
 
 **MSI setup.** Review the license, choose an install folder (default `%LOCALAPPDATA%\Programs\DittoRS`) and optionally add a desktop shortcut or start at sign-in. Select **Launch DittoRs after setup** to start it automatically. The installer uses Windows Restart Manager to close the installed copy during updates. Save unfinished edits first. For unattended installs use `msiexec /i DittoRs-0.11.8-windows-x64.msi /qn /norestart`. Set `INSTALLDIR="D:\Apps\DittoRs"`, `DESKTOPSHORTCUT=1` or `AUTOSTART=1` as needed.
 
@@ -148,7 +148,7 @@ On Windows, launching DittoRs again opens the existing window without resuming p
 
 **Settings → About** shows the build and backend. Use **Copy diagnostics** for a short summary without paths or history. **Check for updates** is also in the tray menu. A check uses system `curl` to read the latest GitHub release. Automatic checks are off by default. Set `check_for_updates = true` for at most one automatic request per day. The banner opens the release page. On Windows and macOS you can copy an upgrade command and run it yourself.
 
-On Windows MSI versions before 0.11.5, install the v0.11.8 MSI once. For MSI installs from 0.11.5 onward, **Update and restart** appears when the next stable release is available. DittoRs downloads and verifies the matching MSI, then runs Windows Installer in update mode. The installation folder, shortcuts, startup preference and history stay in place. Save edits and finish pending data operations first. For quick setup, quit DittoRs and run the new EXE. For portable and package-managed copies, use the release page or the original package manager.
+On a registered Windows installation, choose **Update and restart** when a newer stable version is available. Quick setup downloads the matching EXE and runs it silently. MSI installations use Windows Installer. DittoRs verifies the package before it closes, then starts again with the same profile. Save edits, finish transfers, close pinned images and empty the paste queue first. Quick setup through v0.11.8 and MSI before v0.11.5 require a manual upgrade first. For portable or package-managed copies, use the release page or the original package manager.
 
 ## Find and paste
 
@@ -205,7 +205,7 @@ Drag the title or empty space in the header to move the window. Settings, the ed
 
 Click once to select and double-click to paste. Settings lets you enable single-click paste, choose a middle-click action and adjust row density. Drag any edge or corner to resize history, settings, the editor or the vault. Enable size memory in General to keep the dimensions. Plain-text mode leaves images and files intact.
 
-On Windows, drag a row into an app that accepts drops. Press Esc to cancel. Dragging hands the formats directly to the target and leaves the clipboard intact.
+On Windows, drag a row or an image in the floating preview into a drop target. Press Esc to cancel. DittoRs keeps the system clipboard intact and offers a [temporary PNG](PRIVACY.md#what-stays-on-disk) for ordinary screenshots. A terminal may insert only the path. Attach or copy the file before it expires. When a very wide strip would shrink below one line, the floating preview shows its readable OCR text. Open the side pane with F3 to see the original.
 
 Under **Settings → Shortcuts**, click a binding and press the new keys. Esc cancels recording. Backspace clears either optional global shortcut, for pasting the latest clip as text or pausing capture. Numbered paste accepts Ctrl, Alt or Command (macOS only), or you can turn it off. [Example configuration](docs/windows-config.example.toml)
 

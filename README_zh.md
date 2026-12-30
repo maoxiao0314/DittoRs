@@ -61,7 +61,7 @@ DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Dit
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-**快速安装 EXE**　选择与系统匹配的 `DittoRs-0.11.8-windows-x64-setup.exe` 或 `DittoRs-0.11.8-windows-arm64-setup.exe`。确认选项后点击**安装**，程序会安装到 `%LOCALAPPDATA%\Programs\DittoRs-Quick`。后续更新时先退出，再运行新版 EXE。已有 MSI 用户可继续用 MSI。若要切换，请先从托盘退出，在 Windows「已安装的应用」中卸载旧版，保留原数据目录，再运行 EXE。两种安装方式共用当前账户的历史、设置和保险库。
+**快速安装 EXE**　选择与系统匹配的 `DittoRs-0.11.8-windows-x64-setup.exe` 或 `DittoRs-0.11.8-windows-arm64-setup.exe`。确认选项后点击**安装**，程序会安装到 `%LOCALAPPDATA%\Programs\DittoRs-Quick`。旧版若没有**更新并重启**按钮，先从托盘退出，再运行一次新版快速安装 EXE。已有 MSI 用户可继续用 MSI。若要切换，请先从托盘退出，在 Windows「已安装的应用」中卸载旧版，保留原数据目录，再运行 EXE。两种安装方式共用当前账户的历史、设置和保险库。
 
 **MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式、登录自启和安装完成后启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.8-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
 
@@ -148,7 +148,7 @@ CI 在 [Mac 上运行原生测试并挂载校验两种架构的镜像](docs/ARCH
 
 在 **设置 → 关于** 中查看版本和后端，点击**复制诊断信息**可获取不含路径和历史的简短摘要。可在该页或托盘菜单里**检查更新**。程序用系统 `curl` 查询 GitHub 最新版本，默认不自动联网。开启 `check_for_updates = true` 后每天最多自动检查一次。更新提示条可打开发布页，Windows 和 macOS 还可复制升级命令自行执行。
 
-使用早于 v0.11.5 的 Windows MSI 时，请先手动安装 v0.11.8。从 v0.11.5 起，MSI 版检测到下一个稳定版时即可点击**更新并重启**。程序会下载并校验对应架构的 MSI，交给 Windows Installer 在原位置更新，保留快捷方式、自启偏好和历史。更新前请先保存编辑内容并结束数据任务。快速安装版请先退出再运行新版 EXE。便携版仍从发布页下载，包管理器安装的版本请通过原渠道更新。
+Windows 安装版检测到较新的稳定版后，可点击**更新并重启**。快速安装版会下载同架构的 EXE 并静默升级，MSI 版继续使用 Windows Installer。程序先校验安装包，再退出、升级并用原配置重新启动。请先保存编辑、完成数据任务、关闭贴图并清空粘贴队列。v0.11.8 及更早的快速安装版、早于 v0.11.5 的 MSI 版需要先手动升级一次。便携版请从发布页下载，包管理器安装的版本请通过原渠道更新。
 
 ## 搜索与粘贴
 
@@ -205,7 +205,7 @@ Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
 默认单击选中、双击粘贴。可在设置中启用单击粘贴，指定中键动作和列表密度。在历史、设置、文本编辑和保险库视图中均可拖动四边或四角调整窗口大小。在常规设置中开启尺寸记忆可保留调整结果。纯文本模式仍保留图片和文件的原始格式。
 
-在 Windows 上可以按住一行，直接拖到接受拖放的应用里，按 Esc 取消。拖放把格式直接交给目标应用，保留系统剪贴板原内容。
+在 Windows 上可从历史行或悬浮预览拖出图片，按 Esc 取消。拖放不会改写系统剪贴板，普通截图还会提供[临时 PNG 文件](PRIVACY.md#what-stays-on-disk)。有些终端只插入路径，请在临时文件过期前发送或另存。超宽图片缩小后不足一行且有识别文字时，悬浮窗优先展示可滚动的文字，按 F3 可查看原图。
 
 在 **设置 → 快捷键** 中点击按键组合，再按下新组合。Esc 取消录制，Backspace 解除可选的全局绑定。纯文本粘贴最近一条、暂停或恢复监听默认未绑定。编号粘贴可选 Ctrl、Alt 或 Command（仅 macOS），也可关闭。[配置示例](docs/windows-config.example.toml)
 
