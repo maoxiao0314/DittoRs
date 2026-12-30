@@ -13,17 +13,17 @@
 
 DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Ditto](https://github.com/sabrogden/Ditto) 迁入分组、置顶与别名，搜索历史、批量粘贴或按顺序使用队列。界面跟随系统语言，也可手动选择简体中文或英文。
 
-**v0.11.8** 的[悬浮预览](assets/screenshots/floating-dark.png)会跟随当前行，按内容调整大小。按 **F3** 收起侧栏，悬停即可读短句、看代码或缩放图片。[MSI 升级失败后的恢复方法](docs/SIGNING.md#windows-upgrade-recovery) · [小窗截图](assets/screenshots/compact-dark.png) · [更新记录](CHANGELOG.md) · [性能实测](docs/benchmarks/v0.11.0.md) · [五款工具对比](#剪贴板工具对比)
+**v0.11.9** 修复了 Windows 锁屏或休眠后无法呼出的问题。现在可以从历史列表或[悬浮预览](assets/screenshots/floating-dark.png)拖出截图，快速安装版也支持应用内更新。[MSI 升级失败后的恢复方法](docs/SIGNING.md#windows-upgrade-recovery) · [小窗截图](assets/screenshots/compact-dark.png) · [更新记录](CHANGELOG.md) · [性能实测](docs/benchmarks/v0.11.0.md) · [五款工具对比](#剪贴板工具对比)
 
 升级前请先[备份当前数据](docs/MIGRATION.md#upgrading-dittors)。第一次以可写方式打开时会更新索引，回退时请用旧版恢复原备份。
 
-**Windows** · [**x64 快速安装 EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-x64-setup.exe) · [**ARM64 快速安装 EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-arm64-setup.exe) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-x86_64-pc-windows-msvc.zip) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-windows-arm64.msi) · [Scoop](#scoop)
+**Windows** · [**x64 快速安装 EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-windows-x64-setup.exe) · [**ARM64 快速安装 EXE**](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-windows-arm64-setup.exe) · [x64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/dittors-v0.11.9-x86_64-pc-windows-msvc.zip) · [ARM64 ZIP](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/dittors-v0.11.9-aarch64-pc-windows-msvc.zip) · [x64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-windows-x64.msi) · [ARM64 MSI](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-windows-arm64.msi) · [Scoop](#scoop)
 
-**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors_0.11.8_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/dittors-v0.11.8-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
+**Linux** · [Debian / Ubuntu .deb](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/dittors_0.11.9_amd64.deb) · [便携版 .tar.gz](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/dittors-v0.11.9-x86_64-unknown-linux-gnu.tar.gz) · [安装与快捷键](#linux)
 
-**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/DittoRs-0.11.8-macos-x86_64.dmg) · [Homebrew](#macos)
+**macOS** · [Apple 芯片 DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-macos-arm64.dmg) · [Intel DMG](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/DittoRs-0.11.9-macos-x86_64.dmg) · [Homebrew](#macos)
 
-[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.8/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
+[SHA-256](https://github.com/maoxiao0314/DittoRs/releases/download/v0.11.9/SHA256SUMS.txt) · [核验构建来源](docs/SIGNING.md)
 
 ![搜索 ditto、筛选代码、预览图片并将色值粘贴到空白输入框](assets/screenshots/demo-zh.gif)
 
@@ -61,9 +61,9 @@ DittoRs 是用 Rust 和 GPUI Kit 编写的原生剪贴板管理器。可从 [Dit
 
 两个程序均支持 `--data-dir`，优先级高于环境变量 `DITTORS_DATA_DIR` 和默认目录。请把历史库存放在本机磁盘。[配置示例](docs/windows-config.example.toml)
 
-**快速安装 EXE**　选择与系统匹配的 `DittoRs-0.11.8-windows-x64-setup.exe` 或 `DittoRs-0.11.8-windows-arm64-setup.exe`。确认选项后点击**安装**，程序会安装到 `%LOCALAPPDATA%\Programs\DittoRs-Quick`。旧版若没有**更新并重启**按钮，先从托盘退出，再运行一次新版快速安装 EXE。已有 MSI 用户可继续用 MSI。若要切换，请先从托盘退出，在 Windows「已安装的应用」中卸载旧版，保留原数据目录，再运行 EXE。两种安装方式共用当前账户的历史、设置和保险库。
+**快速安装 EXE**　选择与系统匹配的 `DittoRs-0.11.9-windows-x64-setup.exe` 或 `DittoRs-0.11.9-windows-arm64-setup.exe`。确认选项后点击**安装**，程序会安装到 `%LOCALAPPDATA%\Programs\DittoRs-Quick`。旧版若没有**更新并重启**按钮，先从托盘退出，再运行一次新版快速安装 EXE。已有 MSI 用户可继续用 MSI。若要切换，请先从托盘退出，在 Windows「已安装的应用」中卸载旧版，保留原数据目录，再运行 EXE。两种安装方式共用当前账户的历史、设置和保险库。
 
-**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式、登录自启和安装完成后启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.8-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
+**MSI 安装向导**会显示许可协议，默认安装到 `%LOCALAPPDATA%\Programs\DittoRS`。可更改路径、勾选桌面快捷方式、登录自启和安装完成后启动。升级时 Windows Restart Manager 会请求关闭正在运行的安装版，请先保存编辑内容。静默安装可用 `msiexec /i DittoRs-0.11.9-windows-x64.msi /qn /norestart`，按需追加 `INSTALLDIR="D:\Apps\DittoRs"`、`DESKTOPSHORTCUT=1` 或 `AUTOSTART=1`。
 
 **更新提示文件占用或错误 1926？** 先保存编辑并从托盘退出。若之前的升级失败，且 Windows「已安装的应用」中已没有 DittoRs，请安装到默认目录，沿用原账户的数据。不要修改 `Config.Msi` 的权限。[查看恢复步骤](docs/SIGNING.md#windows-upgrade-recovery)
 
@@ -93,7 +93,7 @@ scoop install dittors/dittors
 **Debian / Ubuntu** 安装后可从应用菜单打开 DittoRs。
 
 ```sh
-sudo apt install ./dittors_0.11.8_amd64.deb
+sudo apt install ./dittors_0.11.9_amd64.deb
 dittors-cli doctor
 dittors --show
 ```
@@ -101,7 +101,7 @@ dittors --show
 **便携版** 请解压到可写目录。保留 `portable.flag`，升级时保留同目录的 `data/`。
 
 ```sh
-tar -xzf dittors-v0.11.8-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf dittors-v0.11.9-x86_64-unknown-linux-gnu.tar.gz
 ./DittoRs/dittors-cli doctor
 ./DittoRs/dittors --show
 ```
@@ -144,7 +144,7 @@ CI 在 [Mac 上运行原生测试并挂载校验两种架构的镜像](docs/ARCH
 
 新建的空库会显示呼出快捷键，并提供 Ditto、CopyQ、EcoPaste 和 ClipboardX 的导入入口。点击**跳过**即可从空库开始。暂停监听时，托盘或菜单栏图标会显示暂停符号。
 
-在 Windows 上再次启动 DittoRs 会唤起已有窗口，已暂停的监听会保持暂停。若 v0.11.8 在锁屏或睡眠后无法呼出，请从托盘退出后重新打开，无需删除数据目录。
+在 Windows 上再次启动 DittoRs 会唤起已有窗口。已暂停的监听在唤起、锁屏和解锁后仍保持暂停。
 
 在 **设置 → 关于** 中查看版本和后端，点击**复制诊断信息**可获取不含路径和历史的简短摘要。可在该页或托盘菜单里**检查更新**。程序用系统 `curl` 查询 GitHub 最新版本，默认不自动联网。开启 `check_for_updates = true` 后每天最多自动检查一次。更新提示条可打开发布页，Windows 和 macOS 还可复制升级命令自行执行。
 
