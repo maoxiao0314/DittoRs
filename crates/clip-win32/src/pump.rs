@@ -768,7 +768,7 @@ impl Windows {
                     && let Mode::App(gate, ..) = &mode
                 {
                     match msg.wParam.0 as u32 {
-                        WTS_SESSION_LOCK => {
+                        WTS_SESSION_LOCK if !gate.locked() => {
                             gate.set_locked(true);
                             let _ = events.send(Event::SessionLocked);
                         }
@@ -830,6 +830,10 @@ impl Windows {
                     WM_CLOSE => {
                         let _ = events.send(Event::Stopped);
                     }
+                    // The outer pump is the final consumer. Dispatching the original
+                    // MSG here would make window_proc post it again indefinitely.
+                    WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {}
+                    WM_HOTKEY | CONTROL if msg.hwnd == self.listener || msg.hwnd == self.shell => {}
                     _ if !msg.hwnd.is_invalid() => {
                         // SAFETY: The message came directly from PeekMessageW on this thread.
                         unsafe {

@@ -169,6 +169,92 @@ fn only_app_capture_is_controlled_by_the_tray() {
     assert_eq!(mode.generation(), Some(2));
 }
 
+fn send_notice(pump: &Thread, msg: u32, reason: u32) {
+    // SAFETY: Send scalar notifications exclusively to our own still-live hidden window.
+    let result = unsafe {
+        SendMessageTimeoutW(
+            HWND(pump.owner as _),
+            msg,
+            WPARAM(reason as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2000,
+            None,
+        )
+    };
+    assert_ne!(result.0, 0);
+}
+
+fn test_app(root: &std::path::Path) -> Result<(Thread, mpsc::Receiver<Event>, CaptureGate)> {
+    let owner = Instance::acquire(root)?.ok_or(Error::Stopped)?;
+    let gate = CaptureGate::new(Config::parse("queue_hotkey='Ctrl+Alt+Shift+F14'")?);
+    let mode = Mode::App(gate.clone(), Arc::new(owner));
+    let (commands, _) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let (pump, _) = Thread::start(None, mode, commands, tx)?;
+    Ok((pump, rx, gate))
+}
+
+#[test]
+fn lock_is_delivered_once_and_unlock_restores_instance_wake() -> Result<()> {
+    use std::time::Duration;
+    let root = tempfile::tempdir()?;
+    let (pump, rx, gate) = test_app(root.path())?;
+    let next = || rx.recv_timeout(Duration::from_secs(3));
+    for paused in [false, true] {
+        if paused {
+            pump.controls.toggle_pause();
+            assert!(matches!(next(), Ok(Event::Paused(true))));
+        }
+        send_notice(&pump, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        assert!(matches!(next(), Ok(Event::SessionLocked)));
+        assert!(gate.locked());
+        assert_eq!(gate.generation(), None);
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        send_notice(&pump, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        send_notice(&pump, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        assert!(matches!(next(), Ok(Event::Recovered("session"))));
+        assert!(!gate.locked());
+        assert_eq!(gate.generation().is_none(), paused);
+        assert!(Instance::acquire(root.path())?.is_none());
+        assert!(matches!(next(), Ok(Event::Wake(_))));
+        assert_eq!(gate.paused(), paused);
+    }
+    Ok(())
+}
+
+#[test]
+fn suspend_and_disconnect_do_not_starve_instance_wake() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (pump, rx, _) = test_app(root.path())?;
+    let next = || rx.recv_timeout(std::time::Duration::from_secs(3));
+    send_notice(&pump, WM_POWERBROADCAST, PBT_APMSUSPEND);
+    send_notice(&pump, WM_POWERBROADCAST, PBT_APMPOWERSTATUSCHANGE);
+    send_notice(&pump, WM_WTSSESSION_CHANGE, WTS_CONSOLE_DISCONNECT);
+    send_notice(&pump, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+    assert!(matches!(next(), Ok(Event::Recovered("resume"))));
+    assert!(Instance::acquire(root.path())?.is_none());
+    assert!(matches!(next(), Ok(Event::Wake(_))));
+    Ok(())
+}
+
+#[test]
+fn hotkey_sent_to_shell_cannot_starve_instance_wake() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (pump, rx, _) = test_app(root.path())?;
+    // Only the listener window owns hotkeys. The shell must consume stray messages.
+    send_notice(&pump, WM_HOTKEY, 0);
+    send_notice(&pump, WM_WTSSESSION_CHANGE, WTS_SESSION_LOGON);
+    let next = || rx.recv_timeout(std::time::Duration::from_secs(3));
+    assert!(matches!(next(), Ok(Event::Recovered("session"))));
+    assert!(Instance::acquire(root.path())?.is_none());
+    assert!(matches!(next(), Ok(Event::Wake(_))));
+    Ok(())
+}
+
 #[test]
 fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<()> {
     use std::time::Duration;
@@ -183,19 +269,7 @@ fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<(
         (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, "session"),
         (taskbar, 0, "explorer"),
     ] {
-        // SAFETY: Send scalar notifications exclusively to our own still-live hidden window.
-        let result = unsafe {
-            SendMessageTimeoutW(
-                HWND(pump.owner as _),
-                msg,
-                WPARAM(reason as usize),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                2000,
-                None,
-            )
-        };
-        assert_ne!(result.0, 0);
+        send_notice(&pump, msg, reason);
         assert!(
             matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(Event::Recovered(actual)) if actual == expected)
         );
