@@ -1,11 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.11.9 · Windows wake, screenshot drops and Quick setup updates
+
+**Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README_zh.md)
+
+**Upgrading from Quick setup v0.11.8 or earlier** · Quit from the tray and run the new `-setup.exe` once. Subsequent stable releases will offer **Update and restart**. Keep your profile in place. MSI users can stay on MSI.
+
+**快速安装版用户** · 从 v0.11.8 或更早版本升级时，请先从托盘退出，再运行一次新版快速安装 EXE。此后有新稳定版时可在应用内点**更新并重启**。无需卸载或移动历史目录。
 
 - Windows screenshot drags now also offer a temporary PNG to file-only targets. Start from a history row or the floating picture without changing the clipboard.
 - Very wide images with OCR use a scrollable text preview and a recognizable row icon. The original image remains available in the side pane.
 - Registered Windows Quick setup installations can download, verify, install and restart from the update banner. MSI installations keep their own upgrade path.
 - Fixed a Windows message loop that could keep hiding history and consuming CPU and memory after a screen lock, sleep or power change. Unlocking preserves the previous monitoring state.
+- Linux now uses patched upstream D-Bus libraries for both desktop integration paths. Release builds shorten machine-specific diagnostic paths.
+
+[Verify SHA-256 and GitHub build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/docs/SIGNING.md)
 
 ## v0.11.8 · Floating previews that fit each clip
 
