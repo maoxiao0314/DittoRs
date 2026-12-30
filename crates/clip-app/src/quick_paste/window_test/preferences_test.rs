@@ -139,8 +139,11 @@ pub(super) fn exercise(
                             view.update(cx, |v, cx| {
                                 v.offer_update("9.8.7".into(), cx);
                                 assert_eq!(v.update_available.as_deref(), Some("9.8.7"));
-                                assert!(!v.msi, "the test binary is not an MSI installation");
-                                v.msi = true;
+                                assert!(
+                                    !v.can_update,
+                                    "the test binary is not a registered installation"
+                                );
+                                v.can_update = true;
                             });
                             w.draw(cx).clear(cx);
                             view.update(cx, |v, cx| {
@@ -151,7 +154,7 @@ pub(super) fn exercise(
                             view.update(cx, |v, cx| {
                                 v.update_available = None;
                                 v.updating = false;
-                                v.msi = false;
+                                v.can_update = false;
                                 v.update_changed(cx);
                             });
                         })?;

@@ -494,7 +494,7 @@ impl Controller {
                 if self.restart_blocked(cx) {
                     self.error(t::about::update_busy());
                 } else if let Some(version) = view.update(cx, |v, cx| {
-                    if v.updating || !v.msi {
+                    if v.updating || !v.can_update {
                         return None;
                     }
                     let version = v.update_available.clone()?;
@@ -505,7 +505,7 @@ impl Controller {
                     let paths = self.paths.clone();
                     let ui = self.ui.clone();
                     cx.background_spawn(async move {
-                        let ready = updates::msi::prepare(&version, &paths);
+                        let ready = updates::installer::prepare(&version, &paths);
                         let _ = ui.send(UpdatePrepared(ready)).await;
                     })
                     .detach();
@@ -519,7 +519,7 @@ impl Controller {
                 });
                 if self.restart_blocked(cx) {
                     self.error(t::about::update_busy());
-                } else if ready.is_some_and(updates::msi::Prepared::install) {
+                } else if ready.is_some_and(updates::installer::Prepared::install) {
                     return Ok(self.daemon.is_worker() && self.stop_owner());
                 } else {
                     self.error(t::about::update_failed());

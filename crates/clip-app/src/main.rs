@@ -86,7 +86,7 @@ enum Message {
     #[cfg(windows)]
     InstallUpdate,
     #[cfg(windows)]
-    UpdatePrepared(Option<updates::msi::Prepared>),
+    UpdatePrepared(Option<updates::installer::Prepared>),
     Diagnostics(u32),
     DiagnosticsReady(ClipboardCopy),
     HotkeyConflict(String),

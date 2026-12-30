@@ -34,8 +34,7 @@ impl QuickPasteWindow {
     pub fn offer_update(&mut self, version: String, cx: &mut Cx) {
         #[cfg(windows)]
         {
-            self.msi = !self.portable
-                && std::env::current_exe().is_ok_and(|p| crate::Host::installed_by_msi(&p));
+            self.can_update = !self.portable && updates::installer::available();
         }
         self.update_available = Some(version);
         self.update_status = None;
@@ -112,7 +111,7 @@ impl QuickPasteWindow {
         let actions = if self.updating {
             return actions.child(hint(a::downloading(), cx));
         } else {
-            actions.when(self.msi, |d| {
+            actions.when(self.can_update, |d| {
                 d.child(
                     button(a::install(), cx)
                         .text_color(cx.theme().primary)
@@ -123,7 +122,7 @@ impl QuickPasteWindow {
             })
         };
         actions
-            .when(!banner || !self.layout.small || !self.msi, |d| {
+            .when(!banner || !self.layout.small || !self.can_update, |d| {
                 d.child(button(a::release(), cx).on_click(move |_, _, cx| cx.open_url(&url)))
             })
             .when(banner, |d| {

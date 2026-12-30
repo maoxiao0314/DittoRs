@@ -26,7 +26,7 @@ pub(crate) mod about {
         downloading => "Downloading and verifying…", "正在下载并校验…";
         update_busy => "Finish editing, pasting or transferring data and close pinned images before updating.", "请先结束编辑、粘贴队列和数据传输，并关闭贴图再更新。";
         update_failed => "Couldn’t prepare the update. Retry or download it from the release page.", "下载、校验或启动更新失败，请重试或从发布页下载。";
-        installer_failed => "Windows Installer could not update DittoRs", "Windows 安装程序未能更新 DittoRs";
+        installer_failed => "The installer could not update DittoRs", "Windows 安装程序未能更新 DittoRs";
     }
     clip_core::messages! {
         release => "View release", "查看发布页";

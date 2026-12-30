@@ -17,6 +17,7 @@ mod target;
 mod time;
 mod worker;
 
+pub use startup::Installer;
 pub use time::format_local_timestamp;
 
 use std::{

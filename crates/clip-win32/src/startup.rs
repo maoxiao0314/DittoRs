@@ -1,5 +1,9 @@
 //! Per-user startup and the restore handoff. Neither needs elevation.
-use std::{env, os::windows::ffi::OsStrExt, path::Path};
+use std::{
+    env,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{
@@ -86,21 +90,64 @@ fn registry_string(key: PCWSTR, name: PCWSTR) -> Result<Option<Vec<u16>>> {
     Ok(Some(data))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installer {
+    Msi,
+    Quick,
+}
+
+fn installation(
+    exe: &Path,
+    msi: Option<&[u16]>,
+    quick: Option<&[u16]>,
+    local: Option<&Path>,
+) -> Option<Installer> {
+    let value = |raw: &[u16]| String::from_utf16(raw.strip_suffix(&[0])?).ok();
+    let (dir, channel) = match (msi, quick) {
+        (Some(raw), None) => (PathBuf::from(value(raw)?), Installer::Msi),
+        (None, Some(raw)) => {
+            // The registration is evidence of the installation, never a command to execute.
+            let command = value(raw)?;
+            let path = command
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(&command);
+            let remove = Path::new(path);
+            let name = remove.file_name()?.to_str()?.to_ascii_lowercase();
+            let number = name.strip_prefix("unins")?.strip_suffix(".exe")?;
+            let dir = local?.join("Programs/DittoRs-Quick");
+            if number.len() != 3
+                || !number.bytes().all(|b| b.is_ascii_digit())
+                || !remove.is_absolute()
+                || !remove.is_file()
+                || remove.canonicalize().ok()?.parent()? != dir.canonicalize().ok()?
+            {
+                return None;
+            }
+            (dir, Installer::Quick)
+        }
+        _ => return None,
+    };
+    if !dir.is_absolute() || dir.join("portable.flag").try_exists().ok()? {
+        return None;
+    }
+    (dir.join("dittors.exe").canonicalize().ok()? == exe.canonicalize().ok()?).then_some(channel)
+}
+
 impl crate::Windows {
-    pub fn installed_by_msi(exe: &Path) -> bool {
-        use std::os::windows::ffi::OsStringExt;
-        let Ok(Some(dir)) = registry_string(w!("Software\\DittoRS"), w!("InstallDir")) else {
-            return false;
-        };
-        let Some(dir) = dir.strip_suffix(&[0]).filter(|path| !path.is_empty()) else {
-            return false;
-        };
-        let registered = std::path::PathBuf::from(std::ffi::OsString::from_wide(dir));
-        registered.is_absolute()
-            && registered
-                .join("dittors.exe")
-                .canonicalize()
-                .is_ok_and(|path| exe.canonicalize().is_ok_and(|exe| exe == path))
+    pub fn installer(exe: &Path) -> Option<Installer> {
+        let msi = registry_string(w!("Software\\DittoRS"), w!("InstallDir")).ok()?;
+        let quick = registry_string(
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DittoRs.Quick_is1"),
+            w!("UninstallString"),
+        )
+        .ok()?;
+        installation(
+            exe,
+            msi.as_deref(),
+            quick.as_deref(),
+            env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
+        )
     }
 
     pub fn upgrade_command() -> Option<std::process::Command> {
@@ -181,6 +228,46 @@ pub fn wait_for_exit(pid: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_requires_a_single_matching_registration_and_rejects_portable_files()
+    -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("Programs/DittoRs-Quick");
+        std::fs::create_dir_all(&dir)?;
+        let gui = dir.join("dittors.exe");
+        let other = root.path().join("dittors.exe");
+        let uninstaller = dir.join("unins000.exe");
+        for file in [&gui, &other, &uninstaller] {
+            std::fs::write(file, [])?;
+        }
+        let wide = |s: String| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let quick = wide(format!(r#""{}""#, uninstaller.display()));
+        let msi = wide(root.path().display().to_string());
+        let detect = |exe: &Path, msi: Option<&[u16]>, quick: Option<&[u16]>| {
+            installation(exe, msi, quick, Some(root.path()))
+        };
+        assert_eq!(detect(&gui, None, Some(&quick)), Some(Installer::Quick));
+        assert_eq!(detect(&other, Some(&msi), None), Some(Installer::Msi));
+        assert_eq!(detect(&gui, Some(&msi), Some(&quick)), None);
+        assert_eq!(detect(&gui, Some(&msi), None), None);
+        assert_eq!(detect(&other, None, Some(&quick)), None);
+        assert_eq!(detect(&gui, None, None), None);
+        for invalid in [
+            format!(r#""{}" /SILENT"#, uninstaller.display()),
+            gui.display().to_string(),
+            root.path().join("unins000.exe").display().to_string(),
+            "unins000.exe".to_owned(),
+        ] {
+            assert_eq!(detect(&gui, None, Some(&wide(invalid))), None);
+        }
+        std::fs::write(dir.join("portable.flag"), [])?;
+        assert_eq!(detect(&gui, None, Some(&quick)), None);
+        std::fs::remove_file(dir.join("portable.flag"))?;
+        std::fs::remove_file(uninstaller)?;
+        assert_eq!(detect(&gui, None, Some(&quick)), None);
+        Ok(())
+    }
 
     #[test]
     fn startup_quotes_paths_and_escapes_trailing_separators() -> Result<()> {

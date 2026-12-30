@@ -1,12 +1,16 @@
-//! Only an explicit click on a registered per-user MSI installation reaches this path.
-use crate::{Host, Paths, i18n::about};
+//! A user-initiated update stays on the registered per-user installation channel.
+use crate::{Host, Paths, i18n::about, native::Installer};
 use std::{
     env,
     io::{Read, Write},
     process::{ChildStdin, Stdio},
 };
 
-fn package(body: &[u8], requested: &str) -> Option<(String, u64, String)> {
+pub fn available() -> bool {
+    env::current_exe().is_ok_and(|exe| Host::installer(&exe).is_some())
+}
+
+fn package(body: &[u8], requested: &str, channel: Installer) -> Option<(String, u64, String)> {
     let release: serde_json::Value = serde_json::from_slice(body).ok()?;
     if super::classify_release(&release, super::CURRENT)? != super::Check::New(requested.into()) {
         return None;
@@ -16,7 +20,11 @@ fn package(body: &[u8], requested: &str) -> Option<(String, u64, String)> {
     } else {
         "x64"
     };
-    let name = format!("DittoRs-{requested}-windows-{arch}.msi");
+    let suffix = match channel {
+        Installer::Msi => ".msi",
+        Installer::Quick => "-setup.exe",
+    };
+    let name = format!("DittoRs-{requested}-windows-{arch}{suffix}");
     let url =
         format!("https://github.com/maoxiao0314/DittoRs/releases/download/v{requested}/{name}");
     let mut matches = release["assets"]
@@ -46,15 +54,16 @@ impl Prepared {
 
 pub fn prepare(version: &str, paths: &Paths) -> Option<Prepared> {
     let exe = env::current_exe().ok()?;
-    if super::portable(&exe) || !Host::installed_by_msi(&exe) {
-        return None;
-    }
-    let (url, size, digest) = package(&super::metadata()?, version)?;
-    let file = tempfile::Builder::new()
-        .suffix(".msi")
-        .tempfile()
-        .ok()?
-        .into_temp_path();
+    let channel = Host::installer(&exe)?;
+    let (url, size, digest) = package(&super::metadata()?, version, channel)?;
+    let folder = tempfile::Builder::new()
+        .prefix("dittors-update-")
+        .tempdir()
+        .ok()?;
+    let file = folder.path().join(match channel {
+        Installer::Msi => "setup.msi",
+        Installer::Quick => "setup.exe",
+    });
     let status = super::curl()?
         .args([
             "-q",
@@ -81,20 +90,37 @@ pub fn prepare(version: &str, paths: &Paths) -> Option<Prepared> {
         .arg(url)
         .status()
         .ok()?;
-    if !status.success() || file.metadata().ok()?.len() != size {
+    if !status.success() || file.metadata().ok()?.len() != size || Host::installer(&exe)? != channel
+    {
         return None;
     }
-    verify_and_wait(file, &digest, paths)
+    let prepared = verify_and_wait(&file, channel, &digest, paths)?;
+    // The helper holds a read-only handle until installation or cancellation.
+    // It now owns cleanup of the file and its private staging directory.
+    let _ = folder.keep();
+    Some(prepared)
 }
 
-fn verify_and_wait(file: tempfile::TempPath, digest: &str, paths: &Paths) -> Option<Prepared> {
+fn verify_and_wait(
+    file: &std::path::Path,
+    channel: Installer,
+    digest: &str,
+    paths: &Paths,
+) -> Option<Prepared> {
     let exe = env::current_exe().ok()?;
     let mut command = Host::upgrade_command()?;
     if let Some(root) = &paths.explicit {
         command.env("DITTORS_DATA_DIR", root);
     }
     let mut child = command
-        .env("DITTORS_UPDATE_MSI", &file)
+        .env("DITTORS_UPDATE_PACKAGE", file)
+        .env(
+            "DITTORS_UPDATE_CHANNEL",
+            match channel {
+                Installer::Msi => "msi",
+                Installer::Quick => "quick",
+            },
+        )
         .env("DITTORS_UPDATE_SHA256", digest)
         .env("DITTORS_UPDATE_EXE", exe)
         .env("DITTORS_UPDATE_OWNER", paths.owner_pid.to_string())
@@ -113,8 +139,6 @@ fn verify_and_wait(file: tempfile::TempPath, digest: &str, paths: &Paths) -> Opt
     if ready != [1] {
         return None;
     }
-    // The helper holds a read-only handle through installation and always removes the MSI.
-    let _ = file.keep().ok()?;
     Some(Prepared(child.stdin.take()?))
 }
 
@@ -133,44 +157,71 @@ mod tests {
             owner_pid: std::process::id(),
         };
         let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        for (content, valid) in [(b"abd", false), (b"abc", true)] {
-            let mut file = tempfile::Builder::new()
-                .prefix("update test ")
-                .suffix(".msi")
-                .tempfile_in(dir.path())?;
-            file.write_all(content)?;
-            let path = file.path().to_owned();
-            let prepared = verify_and_wait(file.into_temp_path(), sha, &paths);
-            assert_eq!(prepared.is_some(), valid);
-            if valid {
-                assert!(std::fs::write(&path, b"replacement").is_err());
-            }
-            drop(prepared);
-            for _ in 0..100 {
-                if !path.exists() {
-                    break;
+        for (channel, filename) in [
+            (Installer::Msi, "setup.msi"),
+            (Installer::Quick, "setup.exe"),
+        ] {
+            for (content, valid) in [(b"abd", false), (b"abc", true)] {
+                let folder = tempfile::Builder::new()
+                    .prefix("dittors-update-test ")
+                    .tempdir_in(dir.path())?;
+                let path = folder.path().join(filename);
+                std::fs::write(&path, content)?;
+                let prepared = verify_and_wait(&path, channel, sha, &paths);
+                assert_eq!(prepared.is_some(), valid);
+                if valid {
+                    assert!(std::fs::write(&path, b"replacement").is_err());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                drop(prepared);
+                for _ in 0..100 {
+                    if !folder.path().exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                assert!(
+                    !folder.path().exists(),
+                    "the helper must remove cancelled downloads"
+                );
             }
-            assert!(!path.exists(), "the helper must remove cancelled downloads");
         }
         Ok(())
     }
 
     #[test]
     fn only_the_requested_new_stable_msi_for_this_arch_can_be_installed() {
+        check_package(Installer::Msi, ".msi", Installer::Quick);
+    }
+
+    #[test]
+    fn quick_setup_cannot_switch_architecture_channel_or_download_origin() {
+        check_package(Installer::Quick, "-setup.exe", Installer::Msi);
+    }
+
+    fn check_package(channel: Installer, suffix: &str, other: Installer) {
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
             "x64"
         };
-        let name = format!("DittoRs-9.8.7-windows-{arch}.msi");
+        let name = format!("DittoRs-9.8.7-windows-{arch}{suffix}");
         let url = format!("https://github.com/maoxiao0314/DittoRs/releases/download/v9.8.7/{name}");
         let asset = serde_json::json!({"name":name, "state":"uploaded", "size":7, "browser_download_url":url, "digest":format!("sha256:{}", "a".repeat(64))});
         let release = serde_json::json!({"tag_name":"v9.8.7", "draft":false, "prerelease":false, "assets":[asset]});
-        let check = |value: &serde_json::Value| package(value.to_string().as_bytes(), "9.8.7");
+        let check =
+            |value: &serde_json::Value| package(value.to_string().as_bytes(), "9.8.7", channel);
         assert_eq!(check(&release), Some((url, 7, "a".repeat(64))));
-        assert!(package(release.to_string().as_bytes(), "9.8.6").is_none());
+        assert!(package(release.to_string().as_bytes(), "9.8.6", channel).is_none());
+        assert!(package(release.to_string().as_bytes(), "9.8.7", other).is_none());
+        let other_arch = if arch == "x64" { "arm64" } else { "x64" };
+        assert!(
+            package(
+                release.to_string().replace(arch, other_arch).as_bytes(),
+                "9.8.7",
+                channel
+            )
+            .is_none()
+        );
         for (key, invalid) in [
             ("state", "new".into()),
             ("digest", "sha256:00".into()),
