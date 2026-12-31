@@ -119,7 +119,7 @@ The installed build uses `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors` by
 - In [Hyprland’s Lua configuration](https://wiki.hypr.land/configuring/core/binds/), use `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`.
 - In KDE Plasma, add a custom shortcut for `dittors --toggle` in System Settings.
 
-**Offline OCR on Linux (source builds after v0.11.10).** On Debian or Ubuntu, install the languages you use and restart DittoRs. For English and Simplified Chinese, run `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim`. Traditional Chinese uses `tesseract-ocr-chi-tra`. Check `ocr_available` and `ocr_languages` in `dittors-cli doctor`. Both X11 and Wayland work without Tesseract for normal clipboard use.
+**Source builds after v0.11.10** include [offline OCR](#offline-ocr) on both X11 and Wayland. No separate language packs are required.
 
 Wayland lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
 
@@ -177,7 +177,7 @@ For screenshots, **Source** identifies the app that put the image on the clipboa
 
 Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
 
-The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS. Offline recognition uses Windows OCR, Apple Vision or optional local Tesseract on Linux.
+The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS.
 
 On [macOS](docs/macos-config.example.toml), use **⌘Return** to copy only, **⌘1–9** for numbered paste, **⌘E** to edit and **⌘,** for settings. Use Option for Alt. The global history and queue shortcuts still use Control.
 
@@ -217,11 +217,17 @@ Hiding the window keeps your text draft in memory until you exit DittoRs. Press 
 
 Windows supports 38 configurable in-window actions and four global actions. Global shortcuts use `RegisterHotKey` without a low-level keyboard hook.
 
-In **Settings → Privacy**, select automatic recognition or an installed language. Screenshots share the same contrast, transparency and long-image handling across platforms. Windows can combine English and Chinese by line. macOS uses Vision’s language detection. On Linux, automatic mode selects Simplified or Traditional Chinese when available and adds English if installed. An unavailable explicit language never silently falls back to another model.
+### Offline OCR
 
-**Use your own OCR model (source builds after v0.11.10).** Install [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) in its standard location on Windows, use `brew install tesseract` on Apple Silicon or a local Tesseract installation under `/usr/local/bin` or `/opt/local/bin` on Intel Macs or install `tesseract-ocr` on Debian or Ubuntu. Restart DittoRs. Under **Settings → Privacy → Text recognition → Choose model…**, select one trusted [`.traineddata` file](https://github.com/tesseract-ocr/tessdata_fast), such as `chi_sim.traineddata`. The app tests the file locally before saving. **Use default** restores the previous language and platform engine.
+**Source builds after v0.11.10** include PP-OCRv6 Tiny (4.3 MiB) in `dittors-cli` on Windows, Linux and macOS. Keep both executables together. Tiny reads horizontal text in screenshots offline, including mixed Chinese and English. Complex layouts and vertical text can lose their reading order.
 
-You can also set `ocr_model` at the top of `config.toml` to an absolute file path, for example `ocr_model = 'C:\OCR\eng.traineddata'`. An empty string restores the default. Keep the file in place. DittoRs saves only the path and never downloads models. Check `dittors-cli doctor` for `ocr_available=true` and `ocr_model=custom`. Changing models leaves existing OCR text untouched until you rerun recognition.
+Under **Settings → Privacy → Text recognition**, turn automatic recognition on or off and choose a model.
+
+- **Download & use** fetches PP-OCRv6 Small (20.3 MiB) from ModelScope on request. Try it for Traditional Chinese if accuracy matters more than speed. DittoRs checks the size and SHA-256 and tests the model locally before switching. Images stay on your device.
+- **Choose model…** accepts a trusted [compatible CTC recognizer](docs/ARCHITECTURE.md) (`.onnx` or `.rten`). If it lacks an embedded dictionary, place a matching `.txt` file with the same base name or `keys.txt` beside it. For a `.traineddata` file, install [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) in its standard location and restart DittoRs.
+- **Use built-in** switches back to Tiny. The top-level `ocr_model` in `config.toml` stores an absolute file path or `""` for Tiny. Keep external files in place. The older `ocr_language` setting is accepted but no longer selects a language.
+
+Check the selected model with `dittors-cli doctor`. Switching models leaves earlier results intact. To try a screenshot without opening your history, run `dittors-cli ocr sample.png` for Tiny or `dittors-cli ocr --model custom.onnx sample.png` for a local model.
 
 Press **Ctrl+R** on an image to rerun OCR. In the preview, you can scroll through the text independently and correct mistakes without changing the image. A blank retry keeps existing corrections. Check small type, punctuation and numbers against the original.
 
@@ -328,6 +334,7 @@ cargo build --locked --release --workspace
 Install [Rust with rustup](https://rustup.rs/) and Visual Studio Build Tools with **Desktop development with C++**, MSVC x64 and the Windows 11 SDK. Open PowerShell at the repository root.
 
 ```powershell
+cargo build --locked -p clip-cli
 cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
 cargo test --locked --workspace
 cargo build --locked --release

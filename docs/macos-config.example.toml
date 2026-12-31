@@ -2,12 +2,16 @@
 # Cmd = ⌘, Option = ⌥. Edit shortcuts in Settings or here.
 # Cmd 表示 ⌘，Option 表示 ⌥。未指定的操作沿用默认快捷键。
 language = "auto"
-# Local OCR models only. Select an installed language or leave auto.
-# 仅使用本机识别模型，可选已安装的语言或自动识别。
+# Disabling automatic OCR still allows manual recognition.
+# 关闭自动识别后仍可手动识别图片。
 ocr_enabled = true
-ocr_language = "auto"  # en-US, zh-Hans, zh-Hant
-# Optional absolute path to one local Tesseract .traineddata file. Empty restores the language above.
-# 可填本机 Tesseract 模型文件的绝对路径，留空使用上方语言设置。
+# Legacy setting. The selected model determines language support.
+# 保留旧版配置字段，识别语言由模型决定。
+ocr_language = "auto"
+# Empty uses built-in PP-OCRv6 Tiny offline. For a trusted local model, use an absolute path.
+# Compatible CTC .onnx/.rten models use dittors-cli. Only .traineddata requires Tesseract.
+# 留空使用内置 PP-OCRv6 Tiny 离线识别。可填可信本机模型的绝对路径。
+# 兼容的 CTC .onnx/.rten 模型由 dittors-cli 识别，仅 .traineddata 需要 Tesseract。
 ocr_model = ""
 # 0 keeps the UI resident (60 s idle timeout with --daemon). Restart to change modes.
 # Positive values unload the hidden UI after N idle seconds. Capture continues.

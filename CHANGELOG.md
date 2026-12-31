@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Use the same screenshot preparation on Windows, macOS and Linux. Linux can recognize screenshots with local Tesseract. On all three desktops, choose a trusted Tesseract `.traineddata` file in Settings → Privacy or restore the default engine and language.
-- 三端共用截图预处理，Linux 支持本机 Tesseract 离线识别。Windows、macOS 和 Linux 均可在「设置 → 隐私」选择自己的 Tesseract `.traineddata` 文件，或恢复默认引擎与语言。
+- Recognize screenshots offline with PP-OCRv6 Tiny built into the Windows, Linux and macOS packages. In Settings → Privacy, download and switch to PP-OCRv6 Small after verification, choose a compatible local CTC model (`.onnx` or `.rten`) or use a `.traineddata` file with Tesseract. Switch back to Tiny without changing earlier OCR results.
+- Windows、Linux 和 macOS 均内置 PP-OCRv6 Tiny，可直接离线识别截图。在「设置 → 隐私」可一键下载 PP-OCRv6 Small 并在校验通过后启用，选择兼容的本地 CTC 模型（`.onnx` 或 `.rten`），或配合 Tesseract 使用 `.traineddata` 文件。切回内置模型也会保留已有识别结果。
 - Keep screenshot sources when a temporary Windows clipboard window disappears or a matching image arrives in another format. Resolve X11 client leaders and macOS pasteboard source declarations. Explain missing sources in the preview.
 - 修复 Windows 临时窗口消失和截图分阶段写入时的来源丢失，补充 X11 与 macOS 的来源识别。预览会区分采集和导入时缺少来源的情况。
 
