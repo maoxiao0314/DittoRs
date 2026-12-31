@@ -55,6 +55,7 @@ python scripts/check-footprint.py windows .\after
 - [Import and restore](../scripts/compare-storage.py) checks the source digest and the restored IDs, formats and payload bytes. Include the database, WAL, short-term index, loose blobs and packs when reporting file lengths. Allocated blocks vary by filesystem.
 - [Search](../scripts/compare-search.py) uses separate copies of one closed synthetic database. It compares ordered output and counts before reporting medians. Include hits, misses and regressions. See [million-row and cancellation tests](benchmarks/v0.11.0.md#reproduce).
 - [Footprint](../scripts/check-footprint.py) checks uncompressed x64 executables and first and repeated short searches after import. Its size limits are regression thresholds. Archive size and installed size need separate measurements.
+- The Windows GUI and Linux CLI budgets include the optional local OCR adapter and model probe (10.7 and 5.4 MiB respectively). The packages include neither Tesseract nor its model data. Count those separately when comparing complete OCR installations.
 
 ## Desktop checks
 

@@ -36,6 +36,11 @@ With local Tesseract and the English model installed, run
 `DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh target/release`. This adds a real
 recognition test and copies a generated PNG to the private X11 clipboard.
 The test requires one match for `ocr:HELLO` from the running app's profile.
+Set `DITTORS_TEST_OCR_MODEL` to the absolute path of a trusted English `eng.traineddata` file to exercise a renamed custom model in that profile. On any desktop with Tesseract installed, the same environment variable enables the standalone test below. It copies the file to a temporary directory, recognizes a synthetic word and checks missing and corrupted copies.
+
+```sh
+cargo test --locked -p clip-platform --lib -- --ignored --exact tesseract::tests::custom_model_reads_synthetic_text
+```
 
 For an independent Wayland check, install Sway with data-control support and wl-clipboard, then
 run `bash scripts/Test-Linux.sh --wayland` as a non-root user. The script creates
