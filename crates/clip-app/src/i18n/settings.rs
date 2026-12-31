@@ -93,6 +93,7 @@ clip_core::messages! {
     ocr => "Text recognition", "图片识别";
     ocr_auto => "Recognize text in new images automatically", "自动识别新图片中的文字";
     ocr_language => "OCR language", "OCR 识别语言";
+    ocr_probe_failed => "Could not check OCR languages. Restart DittoRs to retry.", "无法检测 OCR 语言，重启 DittoRs 后重试。";
     ocr_unavailable => "No matching OCR language installed", "未安装匹配的 OCR 语言包";
     ocr_help => "Uses on-device text recognition. You can still run OCR on an individual image when this is off.", "在本机离线识别。关闭后仍可手动识别单张图片。";
     migration => "Migrate history", "迁移历史";
@@ -179,6 +180,7 @@ clip_core::messages! {
 
 #[cfg(target_os = "linux")]
 clip_core::messages! {
+    install_ocr => "For offline OCR, install Tesseract and English or Chinese language data, then restart DittoRs.", "如需离线识别，请安装 Tesseract 和英文或中文语言包，然后重启 DittoRs。";
     type_help => "If the desktop intercepts a shortcut, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若桌面截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
     process_help => "Use the process name, such as kitty. Case is ignored.", "填写进程名，如 kitty，忽略大小写。";
 }

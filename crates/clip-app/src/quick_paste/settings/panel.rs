@@ -458,27 +458,36 @@ impl QuickPasteWindow {
                         })),
                 )
             })
-            .when(crate::capabilities().offline_ocr, |panel| {
-                panel.child(
-                    group(IconName::Frame, t::ocr(), cx)
-                        .child(setting!(cx, c, ocr_auto, ocr_enabled))
-                        .when(cfg!(windows), |group| {
-                            let langs = std::iter::once("auto").chain(self.ocr_languages.iter().map(String::as_str));
-                            group.child(row().child(t::ocr_language()).child(track(cx).children(
-                                langs.enumerate().map(|(i, tag)| {
-                                    let selected = c.ocr_language.eq_ignore_ascii_case(tag);
-                                    let choice = tag.to_owned();
-                                    segment(("ocr-language", i), selected, cx)
-                                        .child(if tag == "auto" { t::auto() } else { tag }.to_owned())
-                                        .on_click(cx.listener(move |this, _, _, _| {
-                                            this.change_preference(Change::Text(fields::ocr_language(), choice.clone()));
-                                        }))
-                                })
-                            ))).when(self.active_ocr_language().is_none(), |d| d.child(hint(t::ocr_unavailable(), cx)))
-                        })
-                        .child(hint(t::ocr_help(), cx)),
-                )
-            })
+            .child(self.ocr_preferences(cx))
+    }
+
+    fn ocr_preferences(&self, cx: &Cx) -> Div {
+        let c = &self.config;
+        let card =
+            group(IconName::Frame, t::ocr(), cx).child(setting!(cx, c, ocr_auto, ocr_enabled));
+        let installed = match self.ocr_probe.languages() {
+            Ok(tags) => tags,
+            Err(reason) => return card.child(hint(reason, cx)),
+        };
+        let languages = std::iter::once("auto").chain(installed.iter().map(String::as_str));
+        let choices = languages.enumerate().map(|(i, tag)| {
+            let selected = self.config.ocr_language.eq_ignore_ascii_case(tag);
+            let choice = tag.to_owned();
+            segment(("ocr-language", i), selected, cx)
+                .child(if tag == "auto" { t::auto() } else { tag }.to_owned())
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.change_preference(Change::Text(fields::ocr_language(), choice.clone()));
+                }))
+        });
+        card.child(
+            row()
+                .child(t::ocr_language())
+                .child(track(cx).children(choices)),
+        )
+        .when(self.active_ocr_language().is_err(), |d| {
+            d.child(hint(t::ocr_unavailable(), cx))
+        })
+        .child(hint(t::ocr_help(), cx))
     }
 
     pub(super) fn data_preferences(&self, cx: &Cx) -> Div {

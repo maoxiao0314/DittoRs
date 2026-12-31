@@ -306,7 +306,10 @@ mod tests {
     #[test]
     fn linux_keeps_saved_ocr_text_but_hides_unsupported_actions() {
         assert_eq!(command(Shortcut::CopyOcr, false), Some(CopyOcr));
-        assert_eq!(command(Shortcut::Ocr, false), None);
+        assert_eq!(
+            command(Shortcut::Ocr, false),
+            crate::capabilities().offline_ocr.then_some(Ocr)
+        );
         if crate::Host::wayland() {
             for action in [
                 Shortcut::Hotkey,

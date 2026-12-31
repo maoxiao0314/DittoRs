@@ -127,25 +127,35 @@ pub fn doctor(dir: &Path, config: Config) -> Result<(), Box<dyn Error>> {
             "permissions elevated={elevated} integrity_rid={integrity}"
         )?;
     }
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        if Host::capabilities().offline_ocr {
-            let languages = std::thread::Builder::new()
-                .name("ocr-probe".into())
-                .spawn(Host::installed_languages)?
-                .join()
-                .map_err(|_| "OCR probe failed")?;
-            match languages {
-                Ok(tags) => writeln!(
-                    io::stdout(),
-                    "ocr_enabled={} ocr_available={} ocr_languages={}",
-                    config.ocr_enabled,
-                    config.active_ocr_language(&tags).is_some(),
-                    tags.join(",")
-                )?,
-                Err(error) => writeln!(io::stdout(), "ocr_available=false reason={error}")?,
-            }
+    if Host::capabilities().offline_ocr {
+        // The Linux probe already runs the recognizer in a bounded child process.
+        #[cfg(target_os = "linux")]
+        let languages = Host::installed_languages();
+        #[cfg(not(target_os = "linux"))]
+        let languages = std::thread::Builder::new()
+            .name("ocr-probe".into())
+            .spawn(Host::installed_languages)?
+            .join()
+            .map_err(|_| "OCR probe failed")?;
+        match languages {
+            Ok(tags) => writeln!(
+                io::stdout(),
+                "ocr_enabled={} ocr_available={} ocr_languages={} ocr_requested={}",
+                config.ocr_enabled,
+                config.active_ocr_language(&tags).is_some(),
+                tags.join(","),
+                config.ocr_language
+            )?,
+            Err(_) => writeln!(
+                io::stdout(),
+                "ocr_available=false reason=language_probe_failed"
+            )?,
         }
+    } else {
+        writeln!(
+            io::stdout(),
+            "ocr_available=false reason=engine_not_installed"
+        )?;
     }
     let Diagnostics { status, conflicts } = Host::probe((!running).then_some(&config))?;
     registrations((!running).then_some(config.hotkey), &status)?;

@@ -53,6 +53,13 @@ struct Job {
     permit: Permit,
 }
 
+impl Job {
+    fn should_run(&self, unavailable: Option<u64>) -> bool {
+        self.permit.active()
+            && (self.how != Recognition::Automatic || unavailable != Some(self.permit.policy))
+    }
+}
+
 type Pending = Arc<Mutex<VecDeque<Job>>>;
 
 pub(super) struct Queue {
@@ -173,9 +180,11 @@ impl Queue {
         let (queue, work) = Self::channel();
         let pending = queue.pending.clone();
         thread::Builder::new()
-            .name("windows-ocr".into())
+            .name("offline-ocr".into())
             .spawn(move || {
                 let mut engine = None;
+                // Missing languages stay unavailable until a config change or an explicit retry.
+                let mut unavailable = None;
                 while recv_idle(&work, Duration::from_secs(30), || {
                     engine = None;
                     images.close();
@@ -190,7 +199,7 @@ impl Queue {
                         else {
                             break;
                         };
-                        if !job.permit.active() {
+                        if !job.should_run(unavailable) {
                             continue;
                         }
                         match images
@@ -199,6 +208,9 @@ impl Queue {
                             .and_then(|db| recognize(db, &mut engine, &job, &decoder, &mut log))
                         {
                             Ok((source, text, cached)) if job.permit.active() => {
+                                if !cached {
+                                    unavailable = None;
+                                }
                                 let result = OcrResult {
                                     job,
                                     source,
@@ -216,8 +228,20 @@ impl Queue {
                             Err(error) => {
                                 log.warn(error.as_ref());
                                 engine = None;
+                                let unsupported = matches!(
+                                    error.downcast_ref::<clip_platform::Error>(),
+                                    Some(clip_platform::Error::Unsupported)
+                                );
+                                if unsupported {
+                                    unavailable = Some(job.permit.policy);
+                                }
                                 if job.how != Recognition::Automatic && job.permit.active() {
-                                    let _ = updates.try_send(Message::Error(t::ocr_failed(error)));
+                                    let reason = if unsupported {
+                                        t::settings::ocr_unavailable().to_owned()
+                                    } else {
+                                        t::ocr_failed(error)
+                                    };
+                                    let _ = updates.try_send(Message::Error(reason));
                                 }
                             }
                         }
@@ -260,7 +284,7 @@ fn recognize(
     log: &mut MediaLog,
 ) -> Result<(OcrSource, Zeroizing<String>, bool)> {
     // Initialize the OCR engine before locking the shared image decoder so
-    // preview/thumbnail decodes are never stalled behind WinRT/Vision startup.
+    // preview/thumbnail decodes are never stalled behind engine startup.
     if job.how != Recognition::Manual
         && engine
             .as_ref()
@@ -270,7 +294,7 @@ fn recognize(
             let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
             db.ocr_frame_for(job.id, job.selected, |cached| {
                 if cached {
-                    // Validate the decoded representation without starting WinRT.
+                    // Validate the decoded representation without starting the engine.
                     Ok(Some(1))
                 } else {
                     Err(CopyProbe::NeedEngine)
@@ -407,6 +431,23 @@ mod tests {
             queue.pending.lock().unwrap().front().unwrap().language,
             "zh-Hans-CN"
         );
+    }
+
+    #[test]
+    fn missing_ocr_language_pauses_automatic_jobs_but_permits_retry_and_config_change() {
+        let (queue, _rx) = Queue::channel();
+        let next = |how| {
+            queue
+                .enqueue(1, None, how, &clip_platform::Config::default())
+                .unwrap();
+            queue.pending.lock().unwrap().pop_front().unwrap()
+        };
+        let missing = Some(next(Recognition::Automatic).permit.policy);
+        assert!(!next(Recognition::Automatic).should_run(missing));
+        assert!(next(Recognition::Manual).should_run(missing));
+        assert!(next(Recognition::Copy).should_run(missing));
+        queue.invalidate();
+        assert!(next(Recognition::Automatic).should_run(missing));
     }
 
     #[test]

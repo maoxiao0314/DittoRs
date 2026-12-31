@@ -436,7 +436,7 @@ impl Preview {
         &self,
         window: &mut Window,
         cx: &Context<QuickPasteWindow>,
-        ocr_language: Option<&str>,
+        ocr_language: std::result::Result<&str, &str>,
         small: bool,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -453,18 +453,20 @@ impl Preview {
                     self.kind,
                     self.image.as_ref().map(|_| self.original),
                     self.has_ocr(),
-                    ocr_language.is_some(),
+                    ocr_language.is_ok(),
                     cx,
                 ))
             })
-            .when(cfg!(windows) && self.kind == FormatKind::Image, |d| {
-                d.child(div().flex_none().text_color(theme.muted_foreground).child(
-                    ocr_language.map_or_else(
-                        || t::settings::ocr_unavailable().to_owned(),
-                        |tag| format!("{} · {tag}", t::settings::ocr_language()),
-                    ),
-                ))
-            })
+            .when(
+                self.kind == FormatKind::Image && crate::capabilities().offline_ocr,
+                |d| {
+                    d.child(div().flex_none().text_color(theme.muted_foreground).child(
+                        ocr_language.map_or_else(str::to_owned, |tag| {
+                            format!("{} · {tag}", t::settings::ocr_language())
+                        }),
+                    ))
+                },
+            )
         };
         let card = || {
             div()
