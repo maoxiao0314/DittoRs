@@ -359,7 +359,10 @@ impl Config {
         // A backup may be restored on another OS. Check file access only on the OCR worker.
         if !config.ocr_model.is_empty()
             && (config.ocr_model.chars().any(char::is_control)
-                || !config.ocr_model.ends_with(".traineddata"))
+                || !matches!(
+                    config.ocr_model.rsplit_once('.'),
+                    Some((_, "traineddata" | "onnx" | "rten"))
+                ))
         {
             return Err(Error::Config(i18n::ocr_model().into()));
         }
@@ -725,15 +728,18 @@ mod tests {
     }
 
     #[test]
-    fn ocr_model_defaults_to_system_and_loads_without_touching_the_filesystem() -> super::Result<()>
+    fn ocr_model_defaults_to_builtin_and_loads_without_touching_the_filesystem() -> super::Result<()>
     {
         assert!(
             super::Config::parse("ocr_language='en-US'")?
                 .ocr_model
                 .is_empty()
         );
-        let chosen = super::Config::parse("ocr_model='/models/中文/receipt.traineddata'")?;
-        assert_eq!(chosen.ocr_model, "/models/中文/receipt.traineddata");
+        for ext in ["traineddata", "onnx", "rten"] {
+            let path = format!("/models/中文/receipt.{ext}");
+            let chosen = super::Config::parse(&format!("ocr_model='{path}'"))?;
+            assert_eq!(chosen.ocr_model, path);
+        }
         let err = super::Config::parse("ocr_model='/private/model.exe'").unwrap_err();
         assert!(!err.to_string().contains("/private/"));
         Ok(())

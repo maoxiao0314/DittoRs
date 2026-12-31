@@ -6,8 +6,14 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result, i18n};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod local;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub use local::{LocalModel, ModelRevision, installed_languages};
+
 /// The reader limits the whole frame separately from each engine request.
 pub const MAX_EDGE: u32 = 16_384;
+pub const BUILTIN_NAME: &str = "PP-OCRv6 Tiny";
 
 /// Engines that return plain text preserve reading order by processing each column first.
 pub fn recognize_text(

@@ -1,4 +1,4 @@
-//! Optional, local Tesseract. Only the OCR worker passes images to this process.
+//! Bounded child processes keep model parsing and inference outside the desktop process.
 use std::{
     borrow::Borrow,
     path::{Path, PathBuf},
@@ -10,15 +10,15 @@ use std::{
 use crate::{Error, OcrEngine, Result, ocr};
 use image::{GrayImage, RgbaImage};
 
-#[cfg_attr(unix, path = "tesseract/unix.rs")]
-#[cfg_attr(windows, path = "tesseract/windows.rs")]
+#[cfg_attr(unix, path = "local/unix.rs")]
+#[cfg_attr(windows, path = "local/windows.rs")]
 mod pipe;
 use pipe::run;
 
 clip_core::messages! {
-    invalid_model => "Choose a valid local .traineddata file with a simple model name.", "请选择有效的本机 .traineddata 文件，文件名请以文字或数字开头。";
-    unavailable => "Could not run Tesseract. Check the installed language data.", "无法运行 Tesseract，请检查已安装的语言包。";
-    timeout => "Tesseract timed out.", "Tesseract 识别超时。";
+    invalid_model => "Choose a valid local OCR model.", "请选择有效的本机 OCR 模型。";
+    unavailable => "Could not run the local OCR model.", "无法运行本机 OCR 模型。";
+    timeout => "OCR timed out.", "OCR 识别超时。";
 }
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -89,10 +89,6 @@ fn local_path(path: &Path) -> bool {
     path.is_absolute()
 }
 
-pub fn available() -> bool {
-    PROGRAM.is_some()
-}
-
 fn supported(list: &str) -> Vec<String> {
     LANGUAGES
         .iter()
@@ -123,72 +119,163 @@ fn model(tags: &[String], requested: &str) -> Result<String> {
     Ok((*code).to_owned())
 }
 
-pub struct Tesseract {
-    model: String,
-    directory: Option<PathBuf>,
+enum Backend {
+    Tesseract {
+        model: String,
+        directory: Option<PathBuf>,
+    },
+    Neural {
+        cli: PathBuf,
+        model: PathBuf,
+    },
 }
 
-impl Tesseract {
+pub struct LocalModel(Backend);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModelRevision {
+    model: std::time::SystemTime,
+    dictionary: Option<(bool, std::time::SystemTime)>,
+}
+
+fn companion() -> Result<PathBuf> {
+    // Never search PATH or the directory containing the user's model.
+    let exe = std::env::current_exe()?;
+    let mut dir = exe.parent().ok_or(Error::Unsupported)?;
+    if cfg!(debug_assertions) && dir.ends_with("deps") {
+        dir = dir.parent().ok_or(Error::Unsupported)?;
+    }
+    let path = dir.join(if cfg!(windows) {
+        "dittors-cli.exe"
+    } else {
+        "dittors-cli"
+    });
+    #[cfg(unix)]
+    let present = usable(&path);
+    #[cfg(windows)]
+    let present = path.is_file();
+    present.then_some(path).ok_or(Error::Unsupported)
+}
+
+impl LocalModel {
+    /// The matching desktop distribution carries the weights in dittors-cli.
+    pub fn builtin() -> Result<Self> {
+        Ok(Self(Backend::Neural {
+            cli: companion()?,
+            model: "builtin".into(),
+        }))
+    }
+
+    pub fn is_neural(path: &Path) -> bool {
+        matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("onnx" | "rten")
+        )
+    }
+
     /// Lets the worker retry a repaired download without repeatedly starting a failing engine.
-    pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    pub fn modified(path: &Path) -> Option<ModelRevision> {
         if !local_path(path) {
             return None;
         }
-        path.metadata().ok()?.modified().ok()
+        let model = path.metadata().ok()?.modified().ok()?;
+        let dictionary = if Self::is_neural(path) {
+            [
+                (true, path.with_extension("txt")),
+                (false, path.with_file_name("keys.txt")),
+            ]
+            .into_iter()
+            .find_map(|(specific, file)| Some((specific, file.metadata().ok()?.modified().ok()?)))
+        } else {
+            None
+        };
+        Some(ModelRevision { model, dictionary })
+    }
+
+    pub fn probe(&self) -> Result<()> {
+        self.read(
+            GrayImage::from_pixel(64, 32, image::Luma([255])),
+            Instant::now() + Duration::from_secs(10),
+        )?;
+        Ok(())
     }
 
     /// Probe the selected model with a synthetic tile before accepting it.
     /// A file listing alone cannot distinguish a trained model from a damaged download.
     pub fn from_file(path: &Path) -> Result<Self> {
+        let engine = Self::open(path)?;
+        engine.probe()?;
+        Ok(engine)
+    }
+
+    /// For callers immediately running inference on a real image.
+    pub fn open(path: &Path) -> Result<Self> {
         let invalid = || Error::Invalid(invalid_model());
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_suffix(".traineddata"))
-            .ok_or_else(invalid)?;
-        // Tesseract interprets + and ~ as language selectors and / as a subdirectory.
-        if !local_path(path)
-            || !name.starts_with(char::is_alphanumeric)
-            || !name
-                .chars()
-                .all(|c| c.is_alphanumeric() || " ._-".contains(c))
-            || !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
+        if !local_path(path) || !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
             return Err(invalid());
         }
-        let engine = Self {
-            model: name.to_owned(),
-            directory: Some(path.parent().ok_or_else(invalid)?.to_owned()),
+        let engine = if Self::is_neural(path) {
+            Self(Backend::Neural {
+                cli: companion()?,
+                model: path.to_owned(),
+            })
+        } else {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".traineddata"))
+                .ok_or_else(invalid)?;
+            // Tesseract interprets + and ~ as language selectors and / as a subdirectory.
+            if !name.starts_with(char::is_alphanumeric)
+                || !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ._-".contains(c))
+            {
+                return Err(invalid());
+            }
+            Self(Backend::Tesseract {
+                model: name.to_owned(),
+                directory: Some(path.parent().ok_or_else(invalid)?.to_owned()),
+            })
         };
-        engine.read(
-            GrayImage::from_pixel(64, 32, image::Luma([255])),
-            Instant::now() + Duration::from_secs(10),
-        )?;
         Ok(engine)
     }
 
     fn read(&self, tile: GrayImage, deadline: Instant) -> Result<String> {
-        let mut cmd = Command::new(PROGRAM.as_deref().ok_or(Error::Unsupported)?);
-        cmd.env("OMP_THREAD_LIMIT", "1").args(["stdin", "stdout"]);
-        if let Some(directory) = &self.directory {
-            cmd.arg("--tessdata-dir").arg(directory);
-        }
-        run(cmd.args(["-l", &self.model]), Some(tile), deadline)
+        let mut cmd = match &self.0 {
+            Backend::Tesseract { model, directory } => {
+                let mut cmd = Command::new(PROGRAM.as_deref().ok_or(Error::Unsupported)?);
+                cmd.env("OMP_THREAD_LIMIT", "1").args(["stdin", "stdout"]);
+                if let Some(directory) = directory {
+                    cmd.arg("--tessdata-dir").arg(directory);
+                }
+                cmd.arg("-l").arg(model);
+                cmd
+            }
+            Backend::Neural { cli, model } => {
+                let mut cmd = Command::new(cli);
+                cmd.env("RTEN_NUM_THREADS", "1")
+                    .arg("--ocr-tile")
+                    .arg(model);
+                cmd
+            }
+        };
+        run(&mut cmd, Some(tile), deadline)
     }
 }
 
-impl OcrEngine for Tesseract {
+impl OcrEngine for LocalModel {
     type Image = RgbaImage;
 
     fn new() -> Result<Self> {
-        Self::for_language("auto")
+        Self::builtin()
     }
 
     fn for_language(tag: &str) -> Result<Self> {
-        Ok(Self {
+        Ok(Self(Backend::Tesseract {
             model: model(&installed_languages()?, tag)?,
             directory: None,
-        })
+        }))
     }
 
     fn max_dimension(&self) -> u32 {
@@ -306,14 +393,14 @@ mod tests {
         ] {
             let path = dir.path().join(path);
             assert!(
-                matches!(Tesseract::from_file(&path), Err(Error::Invalid(reason)) if reason == invalid_model())
+                matches!(LocalModel::from_file(&path), Err(Error::Invalid(reason)) if reason == invalid_model())
             );
         }
         let path = dir.path().join("empty.traineddata");
         std::fs::write(&path, [])?;
         for bad in [path.as_path(), Path::new("eng.traineddata")] {
             assert!(
-                matches!(Tesseract::from_file(bad), Err(Error::Invalid(reason)) if reason == invalid_model())
+                matches!(LocalModel::from_file(bad), Err(Error::Invalid(reason)) if reason == invalid_model())
             );
         }
         Ok(())
@@ -349,12 +436,12 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("OCR model ").tempdir()?;
         let path = dir.path().join("测试 sample-v2.1_test.traineddata");
         std::fs::copy(model, &path)?;
-        let mut engine = Tesseract::from_file(&path)?;
+        let mut engine = LocalModel::from_file(&path)?;
         assert_eq!(engine.recognize(hello())?, "HELLO");
         std::fs::remove_file(&path)?;
         assert!(engine.recognize(hello()).is_err());
         std::fs::write(&path, b"broken downloaded model")?;
-        assert!(Tesseract::from_file(&path).is_err());
+        assert!(LocalModel::from_file(&path).is_err());
         Ok(())
     }
 
@@ -362,18 +449,13 @@ mod tests {
     #[ignore = "requires local Tesseract with an English model"]
     fn local_tesseract_reads_synthetic_text() -> Result<()> {
         let page = hello();
-        if let Some(path) = std::env::var_os("DITTORS_TEST_OCR_FIXTURE") {
-            let file = std::fs::File::create_new(path)?;
-            page.write_to(&mut std::io::BufWriter::new(file), image::ImageFormat::Png)
-                .unwrap();
-        }
-        let mut engine = Tesseract::for_language("en-US")?;
+        let mut engine = LocalModel::for_language("en-US")?;
         let result = engine.recognize(&page)?;
         assert_eq!(result, "HELLO");
-        let mut missing = Tesseract {
+        let mut missing = LocalModel(Backend::Tesseract {
             model: "dittors_missing_model+eng".into(),
             directory: None,
-        };
+        });
         assert!(
             matches!(missing.recognize(page), Err(Error::Invalid(msg)) if msg == unavailable())
         );

@@ -116,6 +116,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
     let options = overlay::history_options(base_size, preview);
     let actions = ui.clone();
     let initial = config.clone();
+    let models_dir = paths.root.join("models");
     let bookmark = daemon.take_bookmark();
     let (handle, view) = cx
         .update(|cx| {
@@ -134,6 +135,7 @@ pub(super) async fn run(backend: Task<Result<Backend>>, cx: &mut AsyncApp) -> Re
                     let mut view =
                         QuickPasteWindow::new(search, groups, actions, initial, window, cx);
                     view.welcome = fresh;
+                    view.models_dir = models_dir;
                     view.bookmark = bookmark;
                     view
                 })
@@ -875,7 +877,7 @@ impl Controller {
                 if let Captured(id, image) = message {
                     self.cancel(Some(id), cx);
                     self.view.update(cx, |v, cx| v.invalidate_clip(id, cx));
-                    if capabilities().offline_ocr && image && self.config.ocr_enabled {
+                    if image && self.config.ocr_enabled && capabilities().offline_ocr {
                         self.media
                             .recognize(id, media::Recognition::Automatic, &self.config);
                     }

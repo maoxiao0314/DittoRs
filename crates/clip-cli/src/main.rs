@@ -2,6 +2,8 @@
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod host;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod neural;
 #[cfg(target_os = "linux")]
 use clip_linux::Linux as Host;
 #[cfg(target_os = "macos")]
@@ -36,6 +38,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Recognize one image locally without opening a history profile.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    Ocr {
+        /// Use the built-in PP-OCRv6 Tiny or a .onnx, .rten or .traineddata file.
+        #[arg(long, default_value = "builtin")]
+        model: PathBuf,
+        image: PathBuf,
+    },
     /// Write an online snapshot and all referenced blobs to a new .tar file.
     Backup { archive: PathBuf },
     /// Verify and restore a trusted .tar into a new or empty data directory.
@@ -209,6 +219,17 @@ pub(crate) fn sanitize(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ocr-tile")) {
+        let result = std::env::args_os()
+            .nth(2)
+            .and_then(|path| neural::worker(Path::new(&path)));
+        return if result.is_some() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error)
@@ -225,24 +246,34 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+fn profile_dir(cli: &Cli) -> Result<PathBuf, Box<dyn Error>> {
     let explicit_out = match &cli.command {
         Command::Import(cmd) => cmd.parts().1.out.clone(),
         _ => None,
     };
     let root = match explicit_out
-        .or(cli.data_dir)
+        .or_else(|| cli.data_dir.clone())
         .or_else(profile::configured_root)
     {
         Some(dir) => dir,
         None if matches!(cli.command, Command::Bench { .. }) => ".dittors".into(),
         None => profile::default_root()?,
     };
-    let dir = match &cli.command {
+    Ok(match &cli.command {
         Command::Restore { .. } | Command::Import(_) => root,
         _ => profile::active(&root)?,
+    })
+}
+
+fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    let dir = match &cli.command {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        Command::Ocr { .. } => PathBuf::new(),
+        _ => profile_dir(&cli)?,
     };
     match cli.command {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        Command::Ocr { model, image } => neural::read(&model, &image)?,
         Command::Backup { archive } => report("backup", backup::export(&dir, &archive)?)?,
         Command::Restore { archive } => report("restore", backup::restore(&archive, &dir)?)?,
         Command::Doctor {

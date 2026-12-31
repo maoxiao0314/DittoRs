@@ -1,5 +1,6 @@
 #[path = "about.rs"]
 mod about;
+mod ocr;
 mod panel;
 #[path = "privacy_rules.rs"]
 mod privacy_rules;
@@ -138,7 +139,7 @@ pub(super) struct Preferences {
     tab: Tab,
     edit: Option<Draft>,
     privacy: Option<privacy_rules::Editor>,
-    pub(super) ocr_picker: Option<Task<()>>,
+    model_task: Option<ocr::ModelTask>,
     limit_changes: Vec<Subscription>,
     limits_modified: bool,
     pub(super) recording: Option<Shortcut>,
@@ -168,10 +169,14 @@ impl Preferences {
         self.saving.is_none() && crate::capabilities().supports_shortcut(action)
     }
 
+    pub(super) fn cancel_model(&mut self) {
+        self.model_task = None;
+    }
+
     pub(super) fn close(&mut self) {
         self.focus = None;
         self.privacy = None;
-        self.ocr_picker = None;
+        self.cancel_model();
         self.confirming = false;
         self.edit = None;
         self.limit_changes.clear();
@@ -309,6 +314,9 @@ impl QuickPasteWindow {
 
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Cx) {
         self.clear_toast();
+        if tab != Tab::Privacy {
+            self.settings.cancel_model();
+        }
         self.settings.tab = tab;
         self.settings.installed_notes = false;
         self.settings.privacy =

@@ -10,6 +10,7 @@ mod design;
 mod history;
 mod i18n;
 mod media;
+mod model_pack;
 mod onboarding;
 mod operation;
 use history::replay::{self, Source, Stage, Writes};

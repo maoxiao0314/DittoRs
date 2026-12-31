@@ -150,7 +150,7 @@ pub fn notes(body: &str, language: clip_core::i18n::Language) -> String {
         .replace('`', "")
 }
 
-fn curl() -> Option<Command> {
+pub(crate) fn curl() -> Option<Command> {
     #[cfg(windows)]
     {
         crate::Host::system_curl()

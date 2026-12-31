@@ -60,6 +60,8 @@ rusqlite = { version = "0.44", features = ["bundled", "jiff", "functions", "limi
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 blake3 = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["webp", "bmp", "png", "jpeg", "gif"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "rten_format"] }
+rten-tensor = "0.28"
 curve25519-dalek = { version = "5.1.0", default-features = false, features = ["zeroize"] }
 same-file = "1"
 flate2 = "1.1"
@@ -97,3 +99,13 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Vectorize the inference kernels without changing the desktop size profile.
+[profile.release.package.rten-gemm]
+opt-level = 3
+
+[profile.release.package.rten-vecmath]
+opt-level = 3
+
+[profile.release.package.rten-simd]
+opt-level = 3

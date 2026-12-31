@@ -40,6 +40,18 @@ def links(markdown):
 
 
 class PackageTest(unittest.TestCase):
+    def assert_licenses(self, payload):
+        self.assertTrue(payload.startswith((ROOT / "LICENSE").read_bytes()))
+        self.assertIn((ROOT / "assets/ocr/NOTICE.txt").read_bytes(), payload)
+        self.assertIn((ROOT / "assets/ocr/LICENSE-2.0.txt").read_bytes(), payload)
+        # The WiX license dialog uses the same text as the installed file.
+        package.license_rtf(payload.decode("ascii")).encode("ascii")
+
+    def test_bundled_model_matches_the_redistribution_notice(self):
+        model = ROOT / "assets/ocr/ppocrv6-tiny.onnx"
+        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        self.assertIn(f"SHA-256: {digest}", (model.parent / "NOTICE.txt").read_text(encoding="ascii"))
+
     def test_markdown_paths_fragments_and_reference_definitions(self):
         contents = {
             "README.md": (
@@ -132,6 +144,7 @@ class PackageTest(unittest.TestCase):
                     })
                     for file in files:
                         self.assertTrue((cwd / file.replace("\\", "/")).is_file())
+                    self.assert_licenses((cwd / "LICENSE").read_bytes())
                     (cwd / name).write_bytes(payload)
 
                 with patch.object(sys, "argv", args), patch("package.subprocess.run", side_effect=compile_setup) as iscc:
@@ -336,6 +349,7 @@ class PackageTest(unittest.TestCase):
                 shipped = {path.removeprefix("DittoRs/") for path in archive.namelist()}
                 self.assertEqual(installed, shipped - {"portable.flag"})
                 self.assertFalse(any(name.startswith("assets/") for name in shipped))
+                self.assert_licenses(archive.read("DittoRs/LICENSE"))
                 for path in sorted(shipped):
                     if not path.endswith(".md"):
                         continue
@@ -383,7 +397,7 @@ class PackageTest(unittest.TestCase):
             self.assertIs(info["NSHighResolutionCapable"], True)
             self.assertIs(info["LSUIElement"], True)
             self.assertEqual((resources / info["CFBundleIconFile"]).read_bytes(), b"icon.icns")
-            self.assertEqual((resources / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+            self.assert_licenses((resources / "LICENSE").read_bytes())
             for name in ("dittors", "dittors-cli"):
                 binary = contents / "MacOS" / name
                 self.assertEqual(binary.read_bytes(), name.encode())
@@ -570,6 +584,7 @@ class PackageTest(unittest.TestCase):
                 ])
                 self.assertTrue(tar.getmember("DittoRs").isdir())
                 self.assertEqual(tar.extractfile("DittoRs/portable.flag").read(), b"")
+                self.assert_licenses(tar.extractfile("DittoRs/LICENSE").read())
                 for name, path in paths.items():
                     member = tar.getmember(f"DittoRs/{name}")
                     self.assertTrue(member.isfile())
@@ -773,6 +788,9 @@ class PackageTest(unittest.TestCase):
             (release / "history.db").touch()
             (root / "assets/screenshots").mkdir(parents=True)
             (root / "assets/screenshots/private.png").touch()
+            (root / "assets/ocr").mkdir()
+            (root / "assets/ocr/NOTICE.txt").write_bytes(b"notice")
+            (root / "assets/ocr/LICENSE-2.0.txt").write_bytes(b"model license")
             for asset in package.MSI_ASSETS:
                 shutil.copyfile(ROOT / "assets" / asset, root / "assets" / asset)
 
@@ -792,6 +810,8 @@ class PackageTest(unittest.TestCase):
                 )
                 for name in files:
                     expected = (release / name).read_bytes() if name.endswith(".exe") else name.encode()
+                    if name == "LICENSE":
+                        expected = b"LICENSE\nnotice\nmodel license"
                     self.assertEqual(archive.read(f"DittoRs/{name}"), expected)
                 self.assertEqual(archive.read("DittoRs/portable.flag"), b"")
             digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()

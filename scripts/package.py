@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 MSI_ASSETS = ("dittors.ico", "installer-banner.bmp", "installer-dialog.bmp")
 
 
+def stage_license(stage: Path) -> None:
+    # All desktop packages ship the CLI with the unmodified Tiny weights embedded.
+    parts = ("LICENSE", "assets/ocr/NOTICE.txt", "assets/ocr/LICENSE-2.0.txt")
+    (stage / "LICENSE").write_bytes(b"\n".join((ROOT / name).read_bytes() for name in parts))
+
+
 def license_rtf(text: str) -> str:
     escaped = re.sub(r"[\\{}]", r"\\\g<0>", text)
     return r"{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 " + escaped.replace("\n", "\\par\n") + "}"
@@ -137,7 +143,9 @@ def main() -> None:
         )
         for path in docs:
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
-            if path.endswith(".md"):
+            if path == "LICENSE":
+                stage_license(stage)
+            elif path.endswith(".md"):
                 stage_markdown(path, stage, docs + binaries, package["repository"], tag)
             else:
                 shutil.copyfile(ROOT / path, stage / path)
