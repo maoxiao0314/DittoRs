@@ -53,7 +53,7 @@ Each batch tries a stronger Zstd encoding and, for eligible bitmaps, reversible 
 
 The CLI reports `saved_bytes` for smaller encoded payloads and `reclaimed_bytes` for the net reduction in pack and loose file lengths. Settings displays the latter. This includes gaps left by deletions and subtracts new record headers. A pass can recover space even when `improved=0`. SQLite, filesystem allocation units and the search index are outside both counters. A deferred count represents objects awaiting a retry or one item per deferred compaction-only pack. Use `gc` for unreferenced loose files and orphan packs.
 
-Manual recompression tries an extra Zstd pass on compressible objects up to 4 MiB. This trades CPU time for space on structured data such as copied HTML tables. Capture and import keep the fast path. PNG and JPEG files can have little remaining redundancy. DittoRs keeps their original bytes, including metadata.
+Manual recompression tries an extra Zstd pass on compressible objects up to 4 MiB. For highly repetitive data that already shrinks to 10% or less of the original size, the limit increases to 12 MiB. This trades CPU time for space on HTML tables and uncompressed screenshot bitmaps. Capture and import keep the fast path. PNG and JPEG files can have little remaining redundancy. DittoRs keeps their original bytes, including metadata.
 
 ## Source formats
 

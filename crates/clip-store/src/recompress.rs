@@ -332,10 +332,15 @@ fn stage(
         let mut raw = Vec::with_capacity(old.raw);
         blob::decode_verified(open()?, old, hash, &mut raw)?;
         let mut best = encoders.standard.compress(&raw)?;
-        // The stronger parser can lose to level 10 on text. Keep both candidates
-        // bounded and skip deep searches on entropy-coded media and large frames.
+        // A 1920×1080 BGRA screenshot takes nearly 8 MiB before compression.
+        // Extend the dense pass only for highly repetitive inputs such as UI captures.
+        let dense_limit = if best.len() <= raw.len() / 10 {
+            12 << 20
+        } else {
+            4 << 20
+        };
         if best.len() >= 1024
-            && raw.len() <= 4 << 20
+            && raw.len() <= dense_limit
             && best.len() < raw.len() - raw.len() / 16
             && old.codec != "webp"
             && !cancel.load(Ordering::Relaxed)
@@ -466,6 +471,13 @@ fn publish(
     drop(update);
     if let Some(id) = source {
         tx.execute("DELETE FROM blobs WHERE pack_id=? AND ref_count=0", [id])?;
+        // Corrupt reference counts can hide rows from both the live scan and deletion.
+        if tx
+            .prepare_cached("SELECT 1 FROM blobs WHERE pack_id=?")?
+            .exists([id])?
+        {
+            return Err(StoreError::InvalidBlob);
+        }
     }
     // Readers remain free to paste throughout metadata revalidation. Only
     // publishing the durable map and retiring its predecessor are exclusive.
@@ -604,6 +616,35 @@ mod tests {
     }
 
     #[test]
+    fn recompress_never_retires_a_pack_with_inconsistent_reference_counts() -> Result<()> {
+        for count in [-1, 0] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let items = [cas_text("live"), cas_text("also live")];
+            let ids = store.insert_batch(&items)?;
+            let root = dir.path().join("blobs");
+            let file = pack::path(&root, 1);
+            let original = fs::read(&file)?;
+            store.db.execute(
+                "UPDATE blobs SET ref_count=? WHERE hash=(SELECT blob_hash FROM clip_formats WHERE clip_id=?)",
+                params![count, ids[1]],
+            )?;
+            let error = store.recompress(&false.into(), |_| {}).unwrap_err();
+            if count < 0 {
+                assert!(matches!(error, StoreError::InvalidBlob));
+            } else {
+                assert!(matches!(error, StoreError::Database(_)));
+            }
+            assert_eq!(pack::files(&root)?, vec![1]);
+            assert_eq!(fs::read(&file)?, original);
+            for (id, item) in ids.into_iter().zip(items) {
+                assert!(store.formats(id)? == item.formats);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recompress_rechecks_dead_pack_revival_and_defers_for_readers() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("blobs");
@@ -642,6 +683,53 @@ mod tests {
         let report = store.recompress(&stop, |_| {})?;
         assert_eq!((report.reclaimed_bytes, report.deferred), (0, 0));
         assert!(!store.db.prepare("SELECT 1 FROM blobs")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn dense_pass_reaches_full_size_ui_bitmaps() -> Result<()> {
+        // Repeated stripes with different small glyphs in each row of a 5 MiB DIB.
+        let (width, height) = (1280u32, 1024u32);
+        let mut data = vec![0; 40];
+        data[..4].copy_from_slice(&40u32.to_le_bytes());
+        data[4..8].copy_from_slice(&width.to_le_bytes());
+        data[8..12].copy_from_slice(&height.to_le_bytes());
+        data[12] = 1;
+        data[14] = 32;
+        let mut rng = blake3::Hasher::new().finalize_xof();
+        let mut glyphs = [0; 320];
+        for y in 0..height {
+            if y % 20 == 0 {
+                rng.fill(&mut glyphs);
+            }
+            for glyph in glyphs {
+                let shade = if y % 20 < 12 && glyph & 1 != 0 {
+                    23
+                } else {
+                    250
+                };
+                for _ in 0..4 {
+                    data.extend_from_slice(&[shade, shade, shade, 255]);
+                }
+            }
+        }
+        let dense = zstd::bulk::Compressor::new(16)?.compress(&data)?;
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let item = ClipItem {
+            primary_kind: FormatKind::Image,
+            formats: vec![ClipFormat {
+                name: "CF_DIB".into(),
+                win_format_id: Some(8),
+                priority: 0,
+                data,
+            }],
+            ..Default::default()
+        };
+        let id = store.insert_batch(std::slice::from_ref(&item))?[0];
+        store.recompress(&false.into(), |_| {})?;
+        assert!(store.reader()?.stats()?.stored_bytes <= dense.len() as i64);
+        assert!(store.formats(id)? == item.formats);
         Ok(())
     }
 
