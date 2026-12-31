@@ -1,4 +1,4 @@
-//! Opt-in metadata lookup. Release bodies, URLs and install commands never come from the response.
+//! Release notes are untrusted display text. URLs and install commands never come from the body.
 #[cfg(windows)]
 pub mod installer;
 
@@ -19,7 +19,7 @@ const LIMIT: usize = 1_048_576;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Check {
-    New(String),
+    New(Release),
     Current,
     Failed,
     NotDue,
@@ -60,19 +60,94 @@ pub(super) fn version(text: &str) -> Option<[u32; 3]> {
 
 fn classify(body: &[u8], installed: &str) -> Option<Check> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
-    classify_release(&json, installed)
-}
-
-fn classify_release(json: &serde_json::Value, installed: &str) -> Option<Check> {
-    if json["draft"] != false || json["prerelease"] != false {
-        return None;
-    }
-    let number = json["tag_name"].as_str()?.strip_prefix('v')?;
+    let number = stable_number(&json)?;
     Some(if version(number)? > version(installed)? {
-        Check::New(number.into())
+        Check::New(Release::new(
+            number,
+            json["body"].as_str().unwrap_or_default(),
+        ))
     } else {
         Check::Current
     })
+}
+
+fn stable_number(json: &serde_json::Value) -> Option<&str> {
+    if json["draft"] != false || json["prerelease"] != false {
+        return None;
+    }
+    json["tag_name"].as_str()?.strip_prefix('v')
+}
+
+pub const NOTES_LIMIT: usize = 8192;
+pub const INSTALLED_NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/release-notes.md"));
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub body: String,
+}
+
+impl Release {
+    pub fn new(version: &str, body: &str) -> Self {
+        let end = body.floor_char_boundary(NOTES_LIMIT);
+        let mut body_text = body[..end].to_owned();
+        body_text.retain(|c| {
+            c == '\n'
+                || !(c.is_control()
+                    || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        });
+        if end < body.len() {
+            body_text.truncate(body_text.floor_char_boundary(NOTES_LIMIT - '…'.len_utf8()));
+            body_text.push('…');
+        }
+        Self {
+            version: version.to_owned(),
+            body: body_text,
+        }
+    }
+}
+
+// Resolve at display time so a language change does not trigger a second request.
+pub fn notes(body: &str, language: clip_core::i18n::Language) -> String {
+    let heading = if language == clip_core::i18n::Language::ZhCn {
+        "### 简体中文"
+    } else {
+        "### English"
+    };
+    let section = |name: &str| {
+        body.lines()
+            .skip_while(|s| s.trim() != name)
+            .skip(1)
+            .take_while(|s| !s.starts_with("### "))
+            .collect::<Vec<_>>()
+    };
+    let mut lines = section(heading);
+    if lines.is_empty() {
+        lines = section(if heading == "### English" {
+            "### 简体中文"
+        } else {
+            "### English"
+        });
+    }
+    if lines.is_empty() {
+        // Earlier releases mixed setup links and platform details with the change list.
+        lines = body.lines().filter(|s| s.starts_with("- ")).collect();
+        if lines.is_empty() {
+            lines = body.lines().collect();
+        }
+    }
+    lines
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.strip_prefix("- ")
+                .map_or_else(|| s.to_owned(), |item| format!("• {item}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("**", "")
+        .replace('`', "")
 }
 
 fn curl() -> Option<Command> {
@@ -209,9 +284,13 @@ impl Checks {
         let manual = std::mem::take(&mut self.manual);
         if manual || (enabled && matches!(result, Check::New(_))) {
             let _ = ui.try_send(match result {
-                Check::New(version) => {
-                    let _ = ui.try_send(Message::Notice(format!("{} {version}", t::available())));
-                    Message::Available(version)
+                Check::New(release) => {
+                    let _ = ui.try_send(Message::Notice(format!(
+                        "{} {}",
+                        t::available(),
+                        release.version
+                    )));
+                    Message::Available(release)
                 }
                 Check::Current => Message::UpdateStatus(Status::Current),
                 Check::Failed => Message::UpdateStatus(Status::Failed),
@@ -294,6 +373,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_notes_follow_the_ui_language_without_fetching_links() {
+        use clip_core::i18n::Language::*;
+        let json = serde_json::json!({
+            "draft": false, "prerelease":false, "tag_name":"v2.0.0",
+            "body":"### English\r\n- **Search**\r\n### 简体中文\r\n- 搜索\r\n### Verification\n[Link](https://example.org)"
+        });
+        let Some(Check::New(offer)) = classify(json.to_string().as_bytes(), "1.0.0") else {
+            panic!("missing release")
+        };
+        assert_eq!(notes(&offer.body, ZhCn), "• 搜索");
+        assert_eq!(notes(&offer.body, En), "• Search");
+        assert_eq!(notes("### English\n- One", ZhCn), "• One");
+        assert_eq!(
+            notes("Older release\n- Two\n[More](https://example.org)", En),
+            "• Two"
+        );
+        assert!(notes("", ZhCn).is_empty());
+        assert!(!INSTALLED_NOTES.contains("\n## v"));
+        let english = notes(INSTALLED_NOTES, En);
+        let chinese = notes(INSTALLED_NOTES, ZhCn);
+        assert!(!english.is_empty() && !chinese.is_empty());
+        assert_ne!(english, chinese);
+        assert!(!english.contains("### Verification") && !chinese.contains("### Verification"));
+    }
+
+    #[test]
+    fn notes_are_utf8_bounded_and_strip_control_characters() {
+        let text = format!("\u{202e}abc\u{0}{}", "图".repeat(NOTES_LIMIT));
+        let offer = Release::new("9.8.7", &text);
+        assert!(offer.body.starts_with("abc图") && offer.body.ends_with('…'));
+        assert!(offer.body.len() <= NOTES_LIMIT);
+    }
+
+    #[test]
     fn release_versions_are_numeric_and_untrusted_tag_paths_are_rejected() {
         let check = |tag: &str| {
             classify(
@@ -303,7 +416,10 @@ mod tests {
                 "0.9.0",
             )
         };
-        assert_eq!(check("v0.10.0"), Some(Check::New("0.10.0".into())));
+        assert_eq!(
+            check("v0.10.0"),
+            Some(Check::New(Release::new("0.10.0", "")))
+        );
         assert_eq!(check("v0.9.0"), Some(Check::Current));
         assert_eq!(check("v0.8.99"), Some(Check::Current));
         for invalid in [
@@ -334,7 +450,13 @@ mod tests {
         checks.request(false, false, dir.path(), &ui, None);
         assert!(!checks.checking && rx.is_empty());
         checks.checking = true;
-        checks.complete(Check::New("9.1.2".into()), false, dir.path(), &ui, None);
+        checks.complete(
+            Check::New(Release::new("9.1.2", "- Hello")),
+            false,
+            dir.path(),
+            &ui,
+            None,
+        );
         assert!(rx.is_empty());
         checks.checking = true;
         checks.request(true, false, dir.path(), &ui, None);
@@ -343,9 +465,17 @@ mod tests {
             rx.try_recv(),
             Ok(Message::UpdateStatus(Status::Checking))
         ));
-        checks.complete(Check::New("9.1.2".into()), false, dir.path(), &ui, None);
+        checks.complete(
+            Check::New(Release::new("9.1.2", "- Hello")),
+            false,
+            dir.path(),
+            &ui,
+            None,
+        );
         assert!(matches!(rx.try_recv(), Ok(Message::Notice(_))));
-        assert!(matches!(rx.try_recv(), Ok(Message::Available(v)) if v == "9.1.2"));
+        assert!(
+            matches!(rx.try_recv(), Ok(Message::Available(v)) if v.version == "9.1.2" && v.body == "- Hello")
+        );
         assert!(!checks.manual_pending() && !checks.checking && rx.is_empty());
         assert!(!dir.path().join(".last-update-check").exists());
         Ok(())

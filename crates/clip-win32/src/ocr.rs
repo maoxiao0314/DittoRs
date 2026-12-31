@@ -51,6 +51,7 @@ pub struct Engine {
     recognizer: OcrEngine,
     alternate: Option<OcrEngine>,
     primary_chinese: bool,
+    partial: bool,
     limit: u32,
 }
 
@@ -101,19 +102,67 @@ impl clip_platform::OcrEngine for Engine {
             recognizer: recognizer(selected)?,
             alternate,
             primary_chinese: selected.starts_with("zh-"),
+            partial: false,
             limit: OcrEngine::MaxImageDimension().map_err(crate::native)?,
         })
     }
 
     fn max_dimension(&self) -> u32 {
-        self.limit
+        // The reader caps decoded images at 16K / 128 MiB. The native
+        // dimension limit applies to a single request, not an entire scroll capture.
+        16_384
     }
 
     /// Pass an owned frame to release its RGBA storage before creating WinRT copies.
     fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
-        let gray = grayscale(pixels.borrow(), self.limit)?;
+        self.partial = false;
+        if self.limit == 0 {
+            return Err(Error::Invalid(i18n::ocr_size()));
+        }
+        let gray = grayscale(pixels.borrow(), self.max_dimension())?;
         drop(pixels);
+        Ok(join_lines(&self.read_region(gray, 0)?))
+    }
+
+    fn is_partial(&self) -> bool {
+        self.partial
+    }
+}
+
+impl Engine {
+    fn read_region(&mut self, gray: GrayImage, top: u32) -> Result<Vec<Line>> {
+        let Some((gray, offset)) = trim_margins(gray) else {
+            return Ok(Vec::new());
+        };
+        let top = top + offset;
+        let (w, h) = gray.dimensions();
+        // Stay within the WinRT request limit and keep both language passes
+        // available. Split scrolling pages between lines, panoramas between columns.
+        let strip = h > 3 * w && h > 2048;
+        if w.max(h) > self.limit || gray.len() > 4_194_304 || strip {
+            let vertical = w > self.limit;
+            let cut = seam(&gray, vertical);
+            let (left, right) = if vertical {
+                ((0, 0, cut, h), (cut, 0, w - cut, h))
+            } else {
+                ((0, 0, w, cut), (0, cut, w, h - cut))
+            };
+            let mut read = |(x, y, width, height)| {
+                self.read_region(
+                    imageops::crop_imm(&gray, x, y, width, height).to_image(),
+                    top + y,
+                )
+            };
+            let mut first = read(left)?;
+            let second = read(right)?;
+            if vertical {
+                return Ok(merge_lines(first, second, true));
+            }
+            first.extend(second);
+            return Ok(first);
+        }
         let gray = prepare(gray, self.limit);
+        let scale = h as f32 / gray.height() as f32;
         let (w, h) = gray.dimensions();
         let buffer =
             CryptographicBuffer::CreateFromByteArray(gray.as_raw()).map_err(crate::native)?;
@@ -127,67 +176,204 @@ impl clip_platform::OcrEngine for Engine {
         .map_err(crate::native)?;
         drop(buffer);
         let primary = read_lines(&self.recognizer, &bitmap)?;
-        // The Chinese model reads mixed lines, but often confuses Latin-only text.
-        if let Some(alternate) = &self.alternate
-            && u64::from(w) * u64::from(h) <= 4_194_304
-            && (!self.primary_chinese
-                || primary.is_empty()
-                || primary.iter().any(|line| !line.text.contains(han)))
-            && let Ok(other) = read_lines(alternate, &bitmap)
+        let mut rows = if let Some(engine) = &self.alternate
+            && !self.partial
         {
-            return Ok(bilingual_text(&primary, &other, self.primary_chinese));
+            match read_lines(engine, &bitmap) {
+                Ok(other) if self.primary_chinese => merge_lines(primary, other, false),
+                Ok(other) => merge_lines(other, primary, false),
+                Err(_) => {
+                    self.partial = true;
+                    primary
+                }
+            }
+        } else {
+            primary
+        };
+        for row in &mut rows {
+            row.center = row.center * scale + top as f32;
+            row.height *= scale;
         }
-        Ok(bilingual_text(&primary, &[], self.primary_chinese))
+        Ok(rows)
     }
 }
 
+// Trim only uniform margins. A narrow label on a long canvas should get
+// the same sampling resolution as a tight crop of that label.
+fn trim_margins(image: GrayImage) -> Option<(GrayImage, u32)> {
+    let (w, h) = image.dimensions();
+    let background = *image.as_raw().first()?;
+    let mut left = w as usize;
+    let mut right = 0;
+    let mut top = h;
+    let mut bottom = 0;
+    for (y, row) in image.chunks_exact(w as usize).enumerate() {
+        if let Some(first) = row.iter().position(|&p| p != background) {
+            left = left.min(first);
+            right = right.max(row.iter().rposition(|&p| p != background).unwrap_or(first) + 1);
+            top = top.min(y as u32);
+            bottom = y as u32 + 1;
+        }
+    }
+    if bottom == 0 {
+        return None;
+    }
+    let (x, y) = ((left as u32).saturating_sub(24), top.saturating_sub(24));
+    let (width, height) = ((right as u32 + 24).min(w) - x, (bottom + 24).min(h) - y);
+    if width * height < w * h / 2 {
+        Some((
+            imageops::crop_imm(&image, x, y, width, height).to_image(),
+            y,
+        ))
+    } else {
+        Some((image, 0))
+    }
+}
+
+fn seam(image: &GrayImage, vertical: bool) -> u32 {
+    let (w, h) = image.dimensions();
+    let (mid, span) = if vertical { (w / 2, h) } else { (h / 2, w) };
+    let pixel = |at, i| {
+        if vertical {
+            image.get_pixel(at, i)[0]
+        } else {
+            image.get_pixel(i, at)[0]
+        }
+    };
+    // A table border or a scrollbar can span every row. Minimize changes along
+    // the cut so those fixed edges do not hide the gaps between glyphs.
+    let mut best = (u32::MAX, mid);
+    'scan: for d in 0..(mid / 2).clamp(1, 96) {
+        for at in [mid - d, mid + d] {
+            let mut cost = 0;
+            let mut prev = pixel(at, 0);
+            for i in 1..span {
+                let p = pixel(at, i);
+                cost += u32::from(p.abs_diff(prev));
+                if cost >= best.0 {
+                    break;
+                }
+                prev = p;
+            }
+            if cost < best.0 {
+                best = (cost, at);
+                if cost == 0 {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    // Leave a little room on both sides of the split.
+    let at = best.1;
+    let same = |line: &u32| (0..span).all(|i| pixel(*line, i) == pixel(at, i));
+    let before = (1..at).rev().take(16).take_while(same).count() as u32;
+    let after = (at + 1..mid * 2).take(16).take_while(same).count() as u32;
+    (2 * at - before + after) / 2
+}
+
+#[cfg_attr(test, derive(Clone))]
 struct Line {
     text: Zeroizing<String>,
     left: f32,
+    right: f32,
     center: f32,
     height: f32,
 }
 
-fn bilingual_text(primary: &[Line], other: &[Line], primary_chinese: bool) -> String {
-    // One recognizer can omit entire lines. Match the first word of each row
-    // rather than aligning by index, which could replace an unrelated row.
-    let (base, alternate, base_zh) =
-        if primary.len() > other.len() || (primary.len() == other.len() && primary_chinese) {
-            (primary, other, primary_chinese)
-        } else {
-            (other, primary, !primary_chinese)
-        };
-    let mut rows = alternate.iter().peekable();
-    let mut result = Vec::with_capacity(base.len());
-    for line in base {
-        let mut text = line.text.as_str();
-        while let Some(next) = rows.peek() {
-            let delta = next.center - line.center;
-            let height = line.height.max(next.height);
-            if delta < -height / 2.0 {
-                rows.next();
-                continue;
-            }
-            if line.height > 0.
-                && next.height > 0.
-                && delta.abs() <= height / 2.0
-                && (line.left - next.left).abs() <= height
-            {
-                let has_han = if base_zh {
-                    line.text.contains(han)
-                } else {
-                    next.text.contains(han)
-                };
-                if has_han != base_zh && !next.text.is_empty() {
-                    text = next.text.as_str();
-                }
-                rows.next();
-            }
-            break;
+fn join_lines(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Merge left/right tiles or Chinese/English results by baseline. Never
+// discard a row seen by only one recognizer or repeat overlapping text.
+fn merge_lines(first: Vec<Line>, second: Vec<Line>, tiles: bool) -> Vec<Line> {
+    let mut result = Vec::with_capacity(first.len().max(second.len()));
+    let (mut first, mut second) = (first.into_iter().peekable(), second.into_iter().peekable());
+    while let (Some(a), Some(b)) = (first.peek(), second.peek()) {
+        let height = a.height.max(b.height);
+        if a.center + height / 2.0 < b.center {
+            result.extend(first.next());
+        } else if b.center + height / 2.0 < a.center {
+            result.extend(second.next());
+        } else if let (Some(a), Some(b)) = (first.next(), second.next()) {
+            result.push(merge_row(a, b, tiles));
         }
-        result.push(text);
     }
-    result.join("\n")
+    result.extend(first.chain(second));
+    result
+}
+
+fn merge_row(mut a: Line, mut b: Line, tiles: bool) -> Line {
+    if !tiles {
+        if a.right > b.left && b.right > a.left {
+            if !a.text.contains(han) && !b.text.is_empty() {
+                return b;
+            }
+            align_numbers(&mut a.text, &b.text);
+            return a;
+        }
+        if b.left < a.left {
+            std::mem::swap(&mut a, &mut b);
+        }
+        // WinRT can offset the English suffix of a mixed line. Numeric cells
+        // in a separate column are independent even if a value repeats.
+        if b.text.chars().any(|c| c.is_ascii_alphabetic())
+            && a.text
+                .strip_suffix(b.text.as_str())
+                .is_some_and(|s| s.ends_with(' '))
+        {
+            return a;
+        }
+    }
+    a.text.push(' ');
+    a.text.push_str(&b.text);
+    a
+}
+
+// The Chinese recognizer often inserts spaces and full-width punctuation in
+// dates and prices. Prefer the English spacing only if both read the same value.
+fn align_numbers(text: &mut String, english: &str) {
+    let span = |line: &str| {
+        let digit = |c: char| c.is_ascii_digit();
+        Some(line.find(digit)?..line.rfind(digit)? + 1)
+    };
+    let (Some(range), Some(other)) = (span(text), span(english)) else {
+        return;
+    };
+    let value = &english[other];
+    if !value.contains(['.', ',', ':', '/'])
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b".,:/ -".contains(&b))
+    {
+        return;
+    }
+    fn normalized(s: &str) -> impl Iterator<Item = char> + '_ {
+        let mut digits = false;
+        let mut chars = s.chars().peekable();
+        std::iter::from_fn(move || {
+            loop {
+                let c = chars.next()?;
+                if c == ' ' && !(digits && chars.peek().is_some_and(char::is_ascii_digit)) {
+                    continue;
+                }
+                digits = c.is_ascii_digit();
+                return Some(match c {
+                    '．' | '·' => '.',
+                    '，' => ',',
+                    '：' => ':',
+                    _ => c,
+                });
+            }
+        })
+    }
+    if normalized(&text[range.clone()]).eq(normalized(value)) {
+        text.replace_range(range, value);
+    }
 }
 
 fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> {
@@ -200,17 +386,30 @@ fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> 
     let mut text = Vec::new();
     for i in 0..lines.Size().map_err(crate::native)? {
         let line = lines.GetAt(i).map_err(crate::native)?;
-        let bounds = line
-            .Words()
-            .and_then(|words| words.GetAt(0))
-            .and_then(|word| word.BoundingRect())
-            .unwrap_or_default();
+        let words = line.Words().map_err(crate::native)?;
+        let count = words.Size().map_err(crate::native)?;
+        if count == 0 {
+            continue;
+        }
+        let bounds = |i| {
+            words
+                .GetAt(i)
+                .and_then(|w| w.BoundingRect())
+                .map_err(crate::native)
+        };
+        let first = bounds(0)?;
+        let last = if count == 1 {
+            first
+        } else {
+            bounds(count - 1)?
+        };
         let raw = Zeroizing::new(line.Text().map_err(crate::native)?.to_string_lossy());
         text.push(Line {
             text: Zeroizing::new(join_han(&raw)),
-            left: bounds.X,
-            center: bounds.Y + bounds.Height / 2.0,
-            height: bounds.Height,
+            left: first.X.min(last.X),
+            right: (first.X + first.Width).max(last.X + last.Width),
+            center: first.Y + first.Height / 2.0,
+            height: first.Height,
         });
     }
     Ok(text)
@@ -218,14 +417,30 @@ fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> 
 
 fn prepare(mut image: GrayImage, limit: u32) -> GrayImage {
     let (w, h) = image.dimensions();
+    let mut low = 255u8;
+    let mut high = 0;
+    for &value in image.iter() {
+        low = low.min(value);
+        high = high.max(value);
+    }
+    if (16..232).contains(&high.saturating_sub(low)) {
+        for p in image.iter_mut() {
+            *p = (u16::from(*p - low) * 255 / u16::from(high - low)) as u8;
+        }
+    }
     // Bound the resampler's floating-point intermediate to 32 MiB.
     if w.max(h) <= limit / 2 && image.len() <= 1_048_576 {
         image = imageops::resize(&image, w * 2, h * 2, imageops::FilterType::CatmullRom);
         // Thicken antialiased fine strokes on bright backgrounds only.
         let sample = image.iter().step_by((image.len() / 4096).max(1));
         if sample.clone().filter(|&&p| p >= 240).count() > sample.len() / 2 {
+            let (gain, threshold) = if high < 240 && low > 0 {
+                (3, 205)
+            } else {
+                (2, 178)
+            };
             for p in image.iter_mut() {
-                *p = (128 + 2 * (i32::from(*p) - 178)).clamp(0, 255) as u8;
+                *p = (128 + gain * (i32::from(*p) - threshold)).clamp(0, 255) as u8;
             }
         }
     }
@@ -332,9 +547,18 @@ mod tests {
 
     #[test]
     fn auto_selects_chinese_for_mixed_lines_and_english_for_latin_lines() {
+        let bilingual_text = |primary: &[Line], other: &[Line], zh| {
+            let (a, b) = if zh {
+                (primary, other)
+            } else {
+                (other, primary)
+            };
+            join_lines(&merge_lines(a.to_vec(), b.to_vec(), false))
+        };
         let row = |y: f32, text: &str| Line {
             text: Zeroizing::new(text.into()),
             left: 5.,
+            right: 99.,
             center: y,
             height: 12.,
         };
@@ -344,9 +568,32 @@ mod tests {
         assert_eq!(bilingual_text(&zh, &en, true), expected);
         assert_eq!(bilingual_text(&en, &zh, false), expected);
         assert_eq!(bilingual_text(&en[1..], &zh, false), expected);
+        let left = [row(10., "标题"), row(54., "结尾")];
+        let right = [row(28., "Only English"), row(54., "wrong")];
+        for (a, b, primary_zh) in [(&left, &right, true), (&right, &left, false)] {
+            assert_eq!(bilingual_text(a, b, primary_zh), "标题\nOnly English\n结尾");
+        }
+        let suffix = [Line {
+            left: 52.,
+            ..row(10., "1234")
+        }];
+        assert_eq!(
+            bilingual_text(&[row(10., "金额 123.4")], &suffix, true),
+            "金额 123.4"
+        );
+        let columns = [Line {
+            left: 250.,
+            right: 310.,
+            ..row(10., "Project 314")
+        }];
+        assert_eq!(
+            bilingual_text(&left, &columns, true),
+            "标题 Project 314\n结尾"
+        );
         let shifted = [
             Line {
                 left: 150.,
+                right: 220.,
                 ..row(10., "DittoRs")
             },
             row(28., "Clipboard"),
@@ -354,6 +601,49 @@ mod tests {
         assert_eq!(bilingual_text(&shifted, &zh, false), expected);
         assert_eq!(bilingual_text(&en, &[], false), "DittoRs\nClipboard");
         assert_eq!(bilingual_text(&zh, &[], true), "截图 DittoRs\nCIipboard");
+    }
+
+    #[test]
+    fn bilingual_numbers_only_change_spacing_and_confirmed_punctuation() {
+        for (source, other, expected) in [
+            ("总额 14 ， 523 · 65 元", "14,523.65", "总额 14,523.65 元"),
+            (
+                "今天 2026 / 12 / 31 12 ： 42",
+                "2026/12/31 12:42",
+                "今天 2026/12/31 12:42",
+            ),
+            ("价格 123 ． 50", "128.50", "价格 123 ． 50"),
+            ("金额 1 23.45", "123.45", "金额 1 23.45"),
+            ("项目 12 数量 30", "12:30", "项目 12 数量 30"),
+            ("时间 12 ： 31", "12.31", "时间 12 ： 31"),
+            ("编号 42", "42", "编号 42"),
+        ] {
+            let mut text = source.to_owned();
+            align_numbers(&mut text, other);
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
+    fn distinct_columns_keep_close_and_repeated_numbers() {
+        let cell = |left, text: &str| Line {
+            text: Zeroizing::new(text.into()),
+            left,
+            right: left + 50.,
+            center: 10.,
+            height: 20.,
+        };
+        let merge = |x, text| {
+            join_lines(&merge_lines(
+                vec![cell(0., "订单 12345")],
+                vec![cell(x, text)],
+                false,
+            ))
+        };
+        assert_eq!(merge(60., "42"), "订单 12345 42");
+        assert_eq!(merge(90., "123"), "订单 12345 123");
+        assert_eq!(merge(90., "12345"), "订单 12345 12345");
+        assert_eq!(merge(0., "12345"), "订单 12345");
     }
 
     #[test]
@@ -496,4 +786,78 @@ mod tests {
         assert_eq!(text.trim().to_ascii_uppercase(), "HELLO\nWORLD");
         Ok(())
     }
+    #[test]
+    fn margins_seams_and_faint_ink_preserve_the_source() {
+        let page = GrayImage::from_fn(100, 500, |x, y| {
+            image::Luma([if x < 20 && (248..=252).contains(&y) {
+                182
+            } else {
+                238
+            }])
+        });
+        assert!(seam(&page, false) < 248);
+        let (cropped, top) = trim_margins(page).unwrap();
+        assert_eq!(top, 224);
+        assert_eq!(cropped.dimensions(), (44, 53));
+        let adjusted = prepare(cropped, 64);
+        assert_eq!(adjusted.get_pixel(5, 26)[0], 0);
+        assert_eq!(adjusted.get_pixel(43, 26)[0], 255);
+        assert!(trim_margins(GrayImage::new(8000, 12)).is_none());
+        let wide = GrayImage::from_fn(300, 10, |x, y| image::Luma([u8::from(x == 150 && y == 2)]));
+        assert!(seam(&wide, true) < 150);
+    }
+
+    #[test]
+    fn long_tables_split_between_glyphs_even_with_a_solid_border() {
+        let pixel = |x, y| {
+            let ink = x == 0 || ((2038..=2058).contains(&y) && (50..100).contains(&x));
+            image::Luma([if ink { 0 } else { 255 }])
+        };
+        for split in [
+            seam(&GrayImage::from_fn(800, 4096, pixel), false),
+            seam(&GrayImage::from_fn(4096, 800, |x, y| pixel(y, x)), true),
+        ] {
+            assert!(!(2038..=2058).contains(&split));
+        }
+    }
+
+    #[test]
+    fn long_capture_keeps_first_middle_and_last_lines_when_installed() -> Result<()> {
+        let Some(en) = installed_languages()?
+            .into_iter()
+            .find(|lang| rank(lang) == 2)
+        else {
+            return Ok(());
+        };
+        let mut engine = Engine::for_language(&en)?;
+        let parts = [
+            sample("HELLO", 34)?,
+            sample("SCREEN", 34)?,
+            sample("WORLD", 34)?,
+        ];
+        let page = RgbaImage::from_fn(400, 11200, |x, y| {
+            for (i, top) in [0, 5566, 11080].into_iter().enumerate() {
+                if (top..top + 120).contains(&y) {
+                    return *parts[i].get_pixel(x, y - top);
+                }
+            }
+            image::Rgba([255; 4])
+        });
+        let result = engine.recognize(page)?;
+        assert_eq!(
+            result.split_whitespace().collect::<Vec<_>>(),
+            ["HELLO", "SCREEN", "WORLD"]
+        );
+        let left = sample("HELLO\nWORLD", 32)?;
+        let right = sample("FIRST\nLAST", 32)?;
+        let wide = RgbaImage::from_fn(11520, 120, |x, y| match x {
+            0..560 => *left.get_pixel(x, y),
+            10960.. => *right.get_pixel(x - 10960, y),
+            _ => image::Rgba([255; 4]),
+        });
+        assert_eq!(engine.recognize(wide)?, "HELLO FIRST\nWORLD LAST");
+        Ok(())
+    }
+
+    mod quality;
 }

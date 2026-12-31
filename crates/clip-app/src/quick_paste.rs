@@ -143,7 +143,7 @@ pub struct QuickPasteWindow {
     hovered: Option<i64>,
     pub migration: crate::onboarding::Migration,
     pub welcome: bool,
-    pub update_available: Option<String>,
+    pub update_available: Option<crate::updates::Release>,
     pub update_status: Option<crate::updates::Status>,
     portable: bool,
     pub can_update: bool,

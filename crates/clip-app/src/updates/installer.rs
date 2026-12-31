@@ -12,7 +12,9 @@ pub fn available() -> bool {
 
 fn package(body: &[u8], requested: &str, channel: Installer) -> Option<(String, u64, String)> {
     let release: serde_json::Value = serde_json::from_slice(body).ok()?;
-    if super::classify_release(&release, super::CURRENT)? != super::Check::New(requested.into()) {
+    if super::stable_number(&release)? != requested
+        || super::version(requested)? <= super::version(super::CURRENT)?
+    {
         return None;
     }
     let arch = if cfg!(target_arch = "aarch64") {
@@ -207,7 +209,7 @@ mod tests {
         let name = format!("DittoRs-9.8.7-windows-{arch}{suffix}");
         let url = format!("https://github.com/maoxiao0314/DittoRs/releases/download/v9.8.7/{name}");
         let asset = serde_json::json!({"name":name, "state":"uploaded", "size":7, "browser_download_url":url, "digest":format!("sha256:{}", "a".repeat(64))});
-        let release = serde_json::json!({"tag_name":"v9.8.7", "draft":false, "prerelease":false, "assets":[asset]});
+        let release = serde_json::json!({"tag_name":"v9.8.7", "body":"untrusted https://example.org/bad.msi", "draft":false, "prerelease":false, "assets":[asset]});
         let check =
             |value: &serde_json::Value| package(value.to_string().as_bytes(), "9.8.7", channel);
         assert_eq!(check(&release), Some((url, 7, "a".repeat(64))));

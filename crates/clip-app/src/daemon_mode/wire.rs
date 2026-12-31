@@ -101,6 +101,25 @@ pub fn frame_bytes(op: u8, b: &[u8]) -> Frame {
     bytes(&mut f, b);
     f
 }
+pub fn release_frame(release: &crate::updates::Release) -> Frame {
+    let mut f = frame_bytes(AVAILABLE, release.version.as_bytes());
+    bytes(&mut f, release.body.as_bytes());
+    f
+}
+
+pub fn read_release(mut data: &[u8]) -> io::Result<crate::updates::Release> {
+    let version = std::str::from_utf8(block(&mut data)?).map_err(|_| invalid())?;
+    let notes = block(&mut data)?;
+    end(data)?;
+    if crate::updates::version(version).is_none() || notes.len() > crate::updates::NOTES_LIMIT {
+        return Err(invalid());
+    }
+    Ok(crate::updates::Release::new(
+        version,
+        std::str::from_utf8(notes).map_err(|_| invalid())?,
+    ))
+}
+
 pub fn send(tx: &Tx, f: Frame) -> Result<()> {
     tx.try_send(f).map_err(|e| match e {
         mpsc::TrySendError::Full(_) => Error::Busy,
@@ -342,6 +361,21 @@ pub fn reply(tx: &Tx, id: u64, result: Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_offer_preserves_notes_and_rejects_malformed_frames() {
+        use crate::updates::{NOTES_LIMIT, Release};
+        let offer = Release::new("9.8.7", "### 简体中文\n- 更新");
+        let mut data = release_frame(&offer);
+        assert_eq!(read_release(&data[1..]).unwrap(), offer);
+        assert!(read_release(&data[1..data.len() - 1]).is_err());
+        data.push(0);
+        assert!(read_release(&data[1..]).is_err());
+        assert!(read_release(&release_frame(&Release::new("../", ""))[1..]).is_err());
+        let mut huge = frame_bytes(AVAILABLE, b"1.0.0");
+        bytes(&mut huge, &vec![b'x'; NOTES_LIMIT + 1]);
+        assert!(read_release(&huge[1..]).is_err());
+    }
 
     #[test]
     fn retirement_transfers_only_numeric_anchors_and_rejects_invalid_frames() {

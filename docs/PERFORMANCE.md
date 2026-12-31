@@ -16,11 +16,33 @@ dittors-cli --data-dir "$trial" search 'ocr:编译' --count-only --limit 10000
 
 A page defaults to 20 matches. `--count-only` honors the limit and offset. For a total, set the limit to at least the number of rows in the fixture. Check the returned count before using the timer. Record query time and end-to-end process time separately. Short CJK queries can use a field-specific posting list even when CLI output says `plan=LIKE`.
 
+## Lossless recompression
+
+Use a fixed CLI to generate the source JSONL. Pass the same `--seed-cli` to each build. The [compression check](../scripts/bench-compression.py) uses temporary profiles, compares every exported format to its source bytes, runs `doctor`, then restores the backup with the seed CLI.
+
+```bash
+python3 scripts/bench-compression.py "$candidate" --seed-cli "$baseline"
+python3 scripts/bench-compression.py "$candidate" --seed-cli "$baseline" --rich
+python3 scripts/bench-compression.py "$candidate" --seed-cli "$baseline" --fragmented
+```
+
+Repeat with `"$baseline"` in place of the first argument. Check `manifest_sha256` before comparing results. The default workload includes text, matched PNG and DIB images, and incompressible data. The rich workload uses HTML and RTF tables. The fragmented workload deletes two of eight random binary clips and runs regular GC before measuring the six survivors. Compare `stored_bytes` for live payloads, `pack_bytes` for pack compaction and `profile_bytes` for the whole test directory. File lengths do not measure filesystem allocation.
+
+## Offline OCR quality on Windows
+
+Use the same Windows image, fonts and installed Chinese and English recognizers for both runs. This opt-in test renders synthetic text in memory. It does not access the desktop or clipboard.
+
+```powershell
+cargo test --locked -p clip-win32 synthetic_screenshot_quality -- --ignored --nocapture
+```
+
+The test reports exact matches including spacing and case-sensitive character edit distance excluding whitespace. The 36 samples include small type, dim text, code, numbers and sparse canvases with wide margins. Separate regression tests place words across a long page and on both sides of a wide image. Results vary by language pack and font rasterization. Inspect real documents separately before drawing conclusions about their accuracy.
+
 ## Compare two builds
 
 In separate checkouts build both binaries with identical release settings. Run from the newer checkout. On Windows, use PowerShell and Python 3.11 or later.
 
-For Windows x64 size comparisons, match the [CI build](../.github/workflows/ci.yml). It compiles bundled C code with `clang-cl /clang:-Oz`, remaps the checkout and profile paths, and keeps the MSVC target and static CRT. A default local build with `cl.exe` can produce different sizes.
+For Windows x64 size comparisons, match the [CI build](../.github/workflows/ci.yml). It compiles bundled C code with `clang-cl /clang:-Oz`, shortens the checkout, profile and registry source paths, and keeps the MSVC target and static CRT. A default local build with `cl.exe` can produce different sizes.
 
 ```powershell
 python scripts/compare-storage.py .\before\dittors-cli.exe .\after\dittors-cli.exe --count 100000

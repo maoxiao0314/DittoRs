@@ -482,10 +482,10 @@ impl Controller {
                     Some(cx),
                 );
             }
-            Available(version) => {
+            Available(release) => {
                 view.update(cx, |v, cx| {
                     if !v.updating {
-                        v.offer_update(version, cx);
+                        v.offer_update(release, cx);
                     }
                 });
             }
@@ -497,7 +497,7 @@ impl Controller {
                     if v.updating || !v.can_update {
                         return None;
                     }
-                    let version = v.update_available.clone()?;
+                    let version = v.update_available.as_ref()?.version.clone();
                     v.updating = true;
                     v.update_changed(cx);
                     Some(version)
@@ -595,7 +595,7 @@ impl Controller {
                         } else {
                             t::settings::finished()
                         },
-                        onboarding::bytes(p.saved_bytes),
+                        onboarding::bytes(p.reclaimed_bytes),
                     ))),
                     Err(e) => self.error(e),
                 }

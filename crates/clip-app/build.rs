@@ -1,6 +1,35 @@
 use std::{env, fs, io, path::Path};
 
 fn main() -> io::Result<()> {
+    println!("cargo::rerun-if-changed=../../CHANGELOG.md");
+    let dir = env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?;
+    let version = env!("CARGO_PKG_VERSION");
+    let tag = format!("v{version}");
+    let mut notes = String::new();
+    let mut found = false;
+    let mut fence = None;
+    for line in include_str!("../../CHANGELOG.md").lines() {
+        if let Some(marker) = fence {
+            if line.trim() == marker {
+                fence = None;
+            }
+        } else if let Some(header) = line.strip_prefix("## ") {
+            if found {
+                break;
+            }
+            found = header.split_whitespace().next() == Some(tag.as_str());
+            continue;
+        } else {
+            fence = ["```", "~~~"]
+                .into_iter()
+                .find(|m| line.trim_start().starts_with(m));
+        }
+        if found {
+            notes.push_str(line);
+            notes.push('\n');
+        }
+    }
+    fs::write(Path::new(&dir).join("release-notes.md"), notes)?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());
     }
@@ -11,9 +40,7 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-env-changed=RC_PATH");
 
     // GPUI supplies the only RT_MANIFEST. Both resource compilers use the same icon and version.
-    let dir = env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?;
     let input = Path::new(&dir).join("dittors.rc");
-    let version = env!("CARGO_PKG_VERSION");
     let resource = include_str!("dittors.rc")
         .replace("@VERSION@", version)
         .replace("@NUMERIC@", &format!("{},0", version.replace('.', ",")));

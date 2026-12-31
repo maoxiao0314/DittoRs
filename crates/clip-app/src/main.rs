@@ -82,7 +82,7 @@ enum Message {
     AutomaticCheck,
     Checked(updates::Check),
     UpdateStatus(updates::Status),
-    Available(String),
+    Available(updates::Release),
     #[cfg(windows)]
     InstallUpdate,
     #[cfg(windows)]

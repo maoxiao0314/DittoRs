@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.11.10 · Screenshot OCR, lossless recompression and in-app release notes
+
+### English
+
+- Windows OCR reads long screenshots in sections, improves faint text and keeps separate columns in tables. An empty retry preserves earlier corrections. Select an image and press Ctrl+R to try it again.
+- Settings → Data → Recompress history now reclaims gaps left by deleted clips, compares lossless encodings and reports the net space saved in history files. You can keep copying and pasting while it runs.
+- Read what changed in Settings → About. A new version’s notes appear with the update check. The installed version’s notes are available offline.
+
+### 简体中文
+
+- Windows OCR 改进了长截图、浅色文字和表格分栏识别。选中图片按 Ctrl+R 可重新识别，结果为空时保留原有校正。
+- 在「设置 → 数据」中重压缩历史，可回收删除记录留下的空隙，比较无损编码并查看实际节省的文件空间。期间仍可复制粘贴。
+- 在「设置 → 关于」中可以离线查看当前版本的更新日志。检查到新版后，可先阅读改动，再决定是否更新。
+
+### Verification
+
+[English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.10/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.10/README_zh.md) · [Verify SHA-256 and GitHub build provenance](https://github.com/maoxiao0314/DittoRs/blob/v0.11.10/docs/SIGNING.md)
+
 ## v0.11.9 · Windows wake, screenshot drops and Quick setup updates
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README_zh.md)

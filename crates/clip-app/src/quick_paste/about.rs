@@ -31,12 +31,13 @@ impl QuickPasteWindow {
         cx.notify();
     }
 
-    pub fn offer_update(&mut self, version: String, cx: &mut Cx) {
+    pub fn offer_update(&mut self, release: updates::Release, cx: &mut Cx) {
         #[cfg(windows)]
         {
             self.can_update = !self.portable && updates::installer::available();
         }
-        self.update_available = Some(version);
+        self.update_available = Some(release);
+        self.settings.installed_notes = false;
         self.update_status = None;
         self.update_changed(cx);
     }
@@ -96,7 +97,7 @@ impl QuickPasteWindow {
         }
         self.update_available
             .as_ref()
-            .map(|version| bar().child(self.update_actions(version, true, cx)))
+            .map(|release| bar().child(self.update_actions(&release.version, true, cx)))
     }
 
     fn update_actions(&self, version: &str, banner: bool, cx: &Cx) -> Div {
@@ -106,7 +107,14 @@ impl QuickPasteWindow {
         } else {
             format!("{} · {version}", a::available())
         };
-        let actions = choices().child(label);
+        let actions = choices().when(banner, |d| {
+            d.child(label)
+                .child(button(a::notes(), cx).px(px(6.)).on_click(cx.listener(
+                    |v, _, window, cx| {
+                        v.jump(Tab::About, window, cx);
+                    },
+                )))
+        });
         #[cfg(windows)]
         let actions = if self.updating {
             return actions.child(hint(a::downloading(), cx));
@@ -114,6 +122,7 @@ impl QuickPasteWindow {
             actions.when(self.can_update, |d| {
                 d.child(
                     button(a::install(), cx)
+                        .when(banner && self.layout.small, |d| d.px(px(6.)))
                         .text_color(cx.theme().primary)
                         .on_click(cx.listener(|v, _, _, _| {
                             let _ = v.ui.try_send(Message::InstallUpdate);
@@ -127,10 +136,12 @@ impl QuickPasteWindow {
             })
             .when(banner, |d| {
                 d.child(
-                    button(a::dismiss(), cx).on_click(cx.listener(|v, _, _, cx| {
-                        v.update_available = None;
-                        v.update_changed(cx);
-                    })),
+                    super::super::close_button("dismiss-update", a::dismiss(), cx).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.update_available = None;
+                            v.update_changed(cx);
+                        }),
+                    ),
                 )
             })
     }
@@ -168,6 +179,21 @@ impl QuickPasteWindow {
             .collect()
     }
 
+    fn change_list(&self, body: &str, cx: &Cx) -> Div {
+        let notes = updates::notes(body, clip_core::i18n::language());
+        div()
+            .w_full()
+            .min_w_0()
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(cx.theme().foreground)
+            .child(if notes.is_empty() {
+                a::no_notes().to_owned()
+            } else {
+                notes
+            })
+    }
+
     pub(super) fn about(&self, cx: &Cx) -> Div {
         let build = format!("{} · {}", updates::CURRENT, std::env::consts::ARCH);
         let platform = format!("{} · {}", std::env::consts::OS, updates::backend());
@@ -178,9 +204,37 @@ impl QuickPasteWindow {
         };
         let copy = crate::capabilities().clipboard_monitoring;
         sections()
+            .when_some(self.update_available.as_ref(), |d, release| {
+                d.child(
+                    group(IconName::Settings, a::notes(), cx)
+                        .child(
+                            div()
+                                .text_color(cx.theme().primary)
+                                .child(format!("v{}", release.version)),
+                        )
+                        .child(self.change_list(&release.body, cx))
+                        .child(self.update_actions(&release.version, false, cx)),
+                )
+            })
             .child(
                 group(IconName::SquareTerminal, a::title(), cx)
                     .child(info(a::build(), build))
+                    .when(!updates::INSTALLED_NOTES.is_empty(), |d| {
+                        let label = if self.settings.installed_notes {
+                            a::hide_notes()
+                        } else {
+                            a::notes()
+                        };
+                        d.child(choices().child(button(label, cx).on_click(cx.listener(
+                            |v, _, _, cx| {
+                                v.settings.installed_notes = !v.settings.installed_notes;
+                                v.update_changed(cx);
+                            },
+                        ))))
+                        .when(self.settings.installed_notes, |d| {
+                            d.child(self.change_list(updates::INSTALLED_NOTES, cx))
+                        })
+                    })
                     .child(info(a::backend(), platform))
                     .child(info(a::license(), env!("CARGO_PKG_LICENSE").into()))
                     .when(copy, |d| {
@@ -196,9 +250,6 @@ impl QuickPasteWindow {
             )
             .child(
                 group(IconName::Settings, a::updates(), cx)
-                    .when_some(self.update_available.as_deref(), |d, version| {
-                        d.child(self.update_actions(version, false, cx))
-                    })
                     .child(toggle(
                         cx,
                         a::automatic(),

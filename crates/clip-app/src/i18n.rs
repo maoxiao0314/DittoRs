@@ -10,6 +10,9 @@ pub(crate) mod about {
         backend => "Platform", "平台与后端";
         license => "License", "许可证";
         updates => "Updates", "版本更新";
+        notes => "What’s new", "更新日志";
+        hide_notes => "Hide changes", "收起日志";
+        no_notes => "No release notes provided.", "该版本未提供更新日志。";
         check => "Check for updates", "检查更新";
         portable => "Portable update: quit DittoRs, keep data/ and replace the program files from the new archive.", "便携升级：退出 DittoRs，保留 data/ 目录，用新版压缩包替换程序文件。";
         retry_check => "Retry check", "重试检查";
@@ -202,6 +205,7 @@ clip_core::messages! {
     no_text => "OCR found no text.", "OCR 未识别到文字";
     indexed => "OCR complete. Search index updated.", "OCR 已完成，搜索索引已更新";
     ocr_failed(error: impl Display) => "OCR failed. {error}", "OCR 未完成，{error}";
+    ocr_incomplete => "A language engine failed. Kept the previous text.", "部分语言识别失败，已保留原有文字";
     media_stopped => "Image previews stopped. Restart DittoRs.", "图片和预览服务已停止，请重启 DittoRs";
     ocr_stopped => "OCR stopped. Restart DittoRs.", "OCR 服务已停止，请重启 DittoRs";
     preview_failed(error: impl Display) => "Could not load preview. {error}", "无法加载预览，{error}";

@@ -101,6 +101,11 @@ class DistributionTest(unittest.TestCase):
         self.commit()
         self.assertFalse(reusable(metadata))
 
+    def test_installed_release_notes_are_a_binary_input(self):
+        self.write("CHANGELOG.md", "## v1.2.3 · Embedded notes")
+        self.commit()
+        self.assertNotEqual(self.script("ci-metadata.sh", self.base, self.base).returncode, 0)
+
     def prepare_origin(self):
         self.git("init", "-q", "--bare", str(self.root / "origin"))
         self.git("remote", "add", "origin", str(self.root / "origin"))
