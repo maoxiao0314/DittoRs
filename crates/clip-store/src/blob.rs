@@ -201,9 +201,16 @@ impl StagedFormat {
         }
     }
 
+    fn bitmap(name: &str, win_id: Option<u32>) -> bool {
+        matches!(
+            win_id.or_else(|| clip_core::formats::standard_id(name)),
+            Some(8 | 17)
+        )
+    }
+
     fn buffered(name: &str, win_id: Option<u32>, size: usize) -> bool {
         size <= CHUNK
-            || (matches!(win_id, Some(8 | 17)) && size <= dib::MAX_DIB_BYTES)
+            || (size <= dib::MAX_DIB_BYTES && Self::bitmap(name, win_id))
             || (size <= IN_MEMORY && precompressed_image(name))
     }
 
@@ -218,7 +225,7 @@ impl StagedFormat {
         let hash = blake3::hash(&raw);
         let image_raw = precompressed_image(&name);
         let text_prefix = is_plain(&name).then(|| raw[..raw_size.min(TEXT_PREFIX_BYTES)].to_vec());
-        let bitmap = matches!(win_format_id, Some(8 | 17));
+        let bitmap = Self::bitmap(&name, win_format_id);
         let (codec, mut encoded) =
             if image_raw && raw_size > CHUNK && incompressible(&raw[..CHUNK])? {
                 ("raw", raw)
@@ -690,6 +697,31 @@ mod tests {
             let (input, stored) = staged.payload.open()?;
             assert!(stored <= bytes.len() as u64);
             verify_reader(input, codec, bytes.len(), &blake3::hash(bytes), stored)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn named_bitmaps_without_windows_ids_use_the_same_lossless_candidates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut dib = vec![0u8; 40 + 768 * 512 * 3];
+        for (chunk, word) in
+            dib.as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip([40u32, 768, 512, 0x0018_0001])
+        {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        for (i, pixel) in dib[40..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % 768) as u8, (i / 768) as u8);
+            pixel.copy_from_slice(&[x, y, x.wrapping_add(y)]);
+        }
+        for (name, id) in [("CF_DIB", Some(8)), ("cf_dib", None), ("cf_dibv5", None)] {
+            let staged = StagedFormat::stage(dir.path(), name.into(), id, 0, dib.len(), &dib[..])?;
+            assert_eq!(staged.codec, "webp");
+            let (input, stored) = staged.payload.open()?;
+            verify_reader(input, staged.codec, dib.len(), &blake3::hash(&dib), stored)?;
         }
         Ok(())
     }

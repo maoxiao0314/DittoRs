@@ -242,6 +242,7 @@ pub(super) fn exercise(
             total: 750,
             improved: 6,
             saved_bytes: 2400,
+            reclaimed_bytes: 4000,
             ..Default::default()
         };
         view.update(cx, |v, cx| v.compression(Some(p), true, cx));

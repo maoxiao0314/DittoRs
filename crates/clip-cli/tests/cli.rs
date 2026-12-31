@@ -69,7 +69,7 @@ fn bench_persists_searchable_history_across_commands() {
     assert_eq!(success(dir, &["gc"]).trim(), "removed=0");
     assert_eq!(
         success(dir, &["recompress"]).trim(),
-        "scanned=0 improved=0 saved_bytes=0 deferred=0"
+        "scanned=0 improved=0 saved_bytes=0 deferred=0 reclaimed_bytes=0"
     );
     assert_eq!(success(dir, &["stats"]), stats);
 }

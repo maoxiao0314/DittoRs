@@ -355,21 +355,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 if last.elapsed() >= Duration::from_secs(2) {
                     let _ = writeln!(
                         io::stderr(),
-                        "scanned={}/{} saved_bytes={}",
+                        "scanned={}/{} saved_bytes={} reclaimed_bytes={}",
                         p.scanned,
                         p.total,
-                        p.saved_bytes
+                        p.saved_bytes,
+                        p.reclaimed_bytes
                     );
                     last = Instant::now();
                 }
             })?;
             writeln!(
                 io::stdout(),
-                "scanned={} improved={} saved_bytes={} deferred={}",
+                "scanned={} improved={} saved_bytes={} deferred={} reclaimed_bytes={}",
                 result.scanned,
                 result.improved,
                 result.saved_bytes,
-                result.deferred
+                result.deferred,
+                result.reclaimed_bytes
             )?;
         }
         Command::Gc => writeln!(io::stdout(), "removed={}", Store::open(&dir)?.gc()?)?,

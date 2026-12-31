@@ -595,7 +595,7 @@ impl Controller {
                         } else {
                             t::settings::finished()
                         },
-                        onboarding::bytes(p.saved_bytes),
+                        onboarding::bytes(p.reclaimed_bytes),
                     ))),
                     Err(e) => self.error(e),
                 }

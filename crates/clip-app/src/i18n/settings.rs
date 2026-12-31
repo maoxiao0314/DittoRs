@@ -110,7 +110,7 @@ clip_core::messages! {
     history_size_help => "Includes the database, journals, search index and stored clips. Excludes backups and the vault.", "包含数据库及其日志、搜索索引和历史内容，不含备份和保险库。";
     measuring => "Measuring…", "统计中…";
     size_unavailable => "Size unavailable", "暂时无法统计";
-    compression_help => "Keep copying and pasting while stored data is compressed in batches. Temporary space is required. Stopping keeps finished batches.", "后台分批压缩历史载荷，期间可继续复制和粘贴。需要临时磁盘空间，停止后保留已完成的批次。";
+    compression_help => "Compress stored clips and reclaim space left by deletions. Copy and paste as usual. Keep some disk space free. Stopping keeps completed batches.", "压缩历史内容，回收删除记录留下的空隙。期间可继续复制粘贴，请预留临时空间。停止后保留已完成的批次。";
     start_compression => "Recompress history", "开始重压缩";
     stop_compression => "Stop", "停止重压缩";
     compressing => "Recompressing", "重压缩中";
@@ -118,9 +118,9 @@ clip_core::messages! {
     stopped => "Stopped", "已停止";
     finished => "Finished", "已完成";
     compression_progress(state: &str, scanned: u64, total: u64, improved: u64, deferred: u64, saved: String) =>
-        "{state} · {scanned}/{total} checked · {improved} smaller · {saved} saved · {deferred} deferred",
-        "{state} · 已检查 {scanned}/{total} · 缩小 {improved} 项 · 节省 {saved} · 暂缓 {deferred} 项";
-    compression_complete(state: &str, saved: String) => "Recompression · {state} · {saved} saved", "重压缩{state} · 节省 {saved}";
+        "{state} · {scanned}/{total} checked · {improved} smaller · {saved} reclaimed · {deferred} deferred",
+        "{state} · 已检查 {scanned}/{total} · 缩小 {improved} 项 · 回收 {saved} · 暂缓 {deferred} 项";
+    compression_complete(state: &str, saved: String) => "Recompression · {state} · {saved} reclaimed", "重压缩{state} · 回收 {saved}";
     backup_help => "Includes settings, history, original data and the encrypted vault. Store backups securely because regular history is unencrypted.", "包含配置、历史、原始载荷和加密保险库。普通历史未加密，请妥善保管。";
     exporting => "Exporting and verifying…", "正在导出并校验…";
     restoring => "Verifying backup and preparing to restart…", "正在校验备份并准备重启…";

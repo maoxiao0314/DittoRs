@@ -555,7 +555,7 @@ impl QuickPasteWindow {
                     progress.total,
                     progress.improved,
                     progress.deferred,
-                    crate::onboarding::bytes(progress.saved_bytes),
+                    crate::onboarding::bytes(progress.reclaimed_bytes),
                 ),
                 cx,
             ));
