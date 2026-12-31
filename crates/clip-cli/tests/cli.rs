@@ -34,6 +34,29 @@ fn success(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn doctor_never_discloses_model_paths_or_falls_back_to_a_default() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path();
+    let model = dir
+        .join("private-location")
+        .join("personal-model.traineddata");
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("ocr_model='{}'", model.display()),
+    )
+    .unwrap();
+    let report = run(dir, &["doctor"]);
+    let output = String::from_utf8(report.stdout).unwrap();
+    assert!(output.contains("ocr_available=false ocr_engine=tesseract ocr_model=custom"));
+    for value in ["private-location", "personal-model"] {
+        assert!(!output.contains(value));
+        assert!(!String::from_utf8_lossy(&report.stderr).contains(value));
+    }
+    assert!(!dir.join("history.db").exists());
+}
+
+#[test]
 fn version_reports_the_distributed_binary_and_workspace_version() {
     assert!(Path::new(cli().get_program()).is_absolute());
     let dir = tempfile::tempdir().unwrap();

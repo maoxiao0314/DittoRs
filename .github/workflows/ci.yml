@@ -147,7 +147,10 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked -p clip-app -p clip-cli
       - name: X11 clipboard, OCR indexing, shortcuts, paste and pin drag in Xvfb
-        run: DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh
+        run: |
+          model=$(dpkg -L tesseract-ocr-eng | grep '/eng.traineddata$')
+          test -s "$model"
+          DITTORS_TEST_OCR=1 DITTORS_TEST_OCR_MODEL="$model" bash scripts/Test-Linux.sh
       - name: Wayland clipboard in headless Sway
         run: bash scripts/Test-Linux.sh --wayland
       - name: Check Linux x64 release sizes and short searches

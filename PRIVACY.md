@@ -1,6 +1,8 @@
 # DittoRs privacy policy
 
-DittoRs works offline by default on Windows, Linux and macOS. It collects no telemetry. Clipboard capture and search run locally. Windows and macOS use the system's offline OCR engine. On Linux, when Tesseract and a supported model are installed, DittoRs can send grayscale image tiles to the local Tesseract executable over a pipe and read text from its standard output. DittoRs does not download models or write OCR input files. Disable automatic OCR in Settings → Privacy to recognize images only on request.
+DittoRs works offline by default on Windows, Linux and macOS. It collects no telemetry. Clipboard capture and search run locally. Windows and macOS use the system's offline OCR engine by default. Linux uses an optional local Tesseract installation. Disable automatic OCR in Settings → Privacy to recognize images only on request.
+
+Selecting a custom model on any desktop sends grayscale image tiles through a pipe to the installed Tesseract executable. Use a trusted engine and model. DittoRs does not download models or write OCR input files. The absolute model path is part of your configuration and any backup containing it. Keep the model file separately. Diagnostics report the load status without printing the path.
 
 ## What stays on disk
 

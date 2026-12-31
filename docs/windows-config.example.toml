@@ -34,6 +34,9 @@ ocr_enabled = true
 # auto follows Windows, or choose an installed OCR language such as en-US or zh-Hans-CN.
 # auto 优先使用 Windows 的语言偏好，也可指定已安装的 OCR 语言包，例如 en-US、zh-Hans-CN。
 ocr_language = "auto"
+# Optional absolute path to one local Tesseract .traineddata file. Empty restores the language above.
+# 可填本机 Tesseract 模型文件的绝对路径，留空使用上方语言设置。
+ocr_model = ""
 # Use skip, ephemeral or vault. Set a master password before enabling vault storage.
 # 敏感内容可选 skip、ephemeral、vault。使用 vault 前先在保险库设置主口令。
 sensitive_policy = "skip"

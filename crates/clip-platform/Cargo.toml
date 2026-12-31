@@ -35,5 +35,5 @@ async-signal.workspace = true
 futures-lite.workspace = true
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+[dev-dependencies]
 tempfile.workspace = true

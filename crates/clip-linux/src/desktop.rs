@@ -151,9 +151,9 @@ impl Desktop for Linux {
     type Popup = x11::Popup;
     type Permit = daemon::Permit;
     type SecretPermit = daemon::Permit;
-    type Ocr = crate::ocr::Tesseract;
+    type Ocr = clip_platform::tesseract::Tesseract;
     fn installed_languages() -> Result<Vec<String>> {
-        crate::ocr::installed_languages()
+        clip_platform::tesseract::installed_languages()
     }
     fn resolve_language(locale: Locale) -> Language {
         let tag = ["LC_ALL", "LC_MESSAGES", "LANG"]

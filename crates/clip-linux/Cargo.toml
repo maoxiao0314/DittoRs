@@ -17,7 +17,6 @@ ashpd.workspace = true
 clip-core.workspace = true
 clip-platform.workspace = true
 futures-lite.workspace = true
-image.workspace = true
 raw-window-handle.workspace = true
 rustix = { workspace = true, features = ["mm", "net"] }
 url.workspace = true
@@ -30,6 +29,7 @@ zbus.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+image.workspace = true
 tempfile.workspace = true
 # Exercise GPUI's legacy D-Bus decoder alongside the tray's 6.x implementation.
 zbus5 = { package = "zbus", version = "5.19.2" }

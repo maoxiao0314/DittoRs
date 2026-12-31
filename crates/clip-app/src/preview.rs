@@ -474,11 +474,16 @@ impl Preview {
             .when(
                 self.kind == FormatKind::Image && crate::capabilities().offline_ocr,
                 |d| {
-                    d.child(div().flex_none().text_color(theme.muted_foreground).child(
-                        ocr_language.map_or_else(str::to_owned, |tag| {
-                            format!("{} · {tag}", t::settings::ocr_language())
-                        }),
-                    ))
+                    d.child(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(ocr_language.map_or_else(str::to_owned, |tag| {
+                                format!("{} · {tag}", t::settings::ocr())
+                            })),
+                    )
                 },
             )
         };

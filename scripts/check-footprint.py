@@ -20,7 +20,7 @@ from pathlib import Path
 from statistics import median
 
 # These are per-executable ceilings. Measured sizes are in docs/benchmarks/v0.11.0.md.
-LIMITS_MIB = {"linux": (19.5, 5.35), "windows": (10.6, 4.5)}
+LIMITS_MIB = {"linux": (19.5, 5.4), "windows": (10.7, 4.5)}
 LIMIT_MS = 1.5
 
 

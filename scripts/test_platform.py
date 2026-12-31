@@ -20,7 +20,7 @@ TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 class PlatformBoundary(unittest.TestCase):
     def test_backend_is_selected_only_at_the_executable_entry_points(self):
         native = re.compile(
-            r"\b(?:clip_win32|windows(?:_sys)?|clip_linux|clip_macos|objc2(?:_app_kit|_foundation)?|x11rb|wayland_client|zbus|ashpd)\s*::"
+            r"\b(?:clip_win32|(?<!std::os::)windows|windows_sys|clip_linux|clip_macos|objc2(?:_app_kit|_foundation)?|x11rb|wayland_client|zbus|ashpd)\s*::"
         )
         for name in CLIENTS:
             src = CRATES / name / "src"

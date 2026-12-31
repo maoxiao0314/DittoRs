@@ -247,6 +247,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ocr_model_switch_preserves_default_language_and_comments() -> Result<()> {
+        let original = "ocr_language = 'en-US' # keep\n";
+        let path = r"C:\My Models\文字\eng.traineddata";
+        let updated = Change::Text("ocr_model", path.into()).edit(original)?;
+        assert_eq!(Config::parse(&updated)?.ocr_model, path);
+        let cleared = Change::Text("ocr_model", String::new()).edit(&updated)?;
+        let config = Config::parse(&cleared)?;
+        assert!(config.ocr_model.is_empty() && cleared.contains("# keep"));
+        assert_eq!(config.ocr_language, "en-US");
+        Ok(())
+    }
+
+    #[test]
     fn privacy_rules_save_remove_and_invalid_regex_rollback() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("config.toml");

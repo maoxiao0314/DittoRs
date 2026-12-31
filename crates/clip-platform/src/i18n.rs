@@ -26,6 +26,7 @@ clip_core::messages! {
     color_format => "Use #RRGGBB for colors", "颜色必须为 #RRGGBB";
     color_value => "Invalid RGB color", "无效的 RGB 色值";
     ocr_language => "Choose auto or a language tag such as en-US for OCR.", "OCR 语言请填写 auto 或 en-US 等语言标签。";
+    ocr_model => "Choose a .traineddata file or clear ocr_model.", "请选择 .traineddata 文件，或清空 ocr_model。";
     separator => "Separator cannot contain NUL", "分隔符不能包含 NUL";
     timeout => "Temporary storage and vault timeouts must be positive", "暂存和保险库超时必须大于零";
     bound(key: crate::Hotkey, name: &str) => "{key} is already assigned to {name}. No changes made.", "{key} 已绑定到{name}，原绑定保持不变";

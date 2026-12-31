@@ -127,7 +127,20 @@ pub fn doctor(dir: &Path, config: Config) -> Result<(), Box<dyn Error>> {
             "permissions elevated={elevated} integrity_rid={integrity}"
         )?;
     }
-    if Host::capabilities().offline_ocr {
+    if !config.ocr_model.is_empty() {
+        let model = clip_platform::tesseract::Tesseract::from_file(Path::new(&config.ocr_model));
+        let reason = match &model {
+            Ok(_) => "",
+            Err(clip_platform::Error::Unsupported) => " reason=engine_not_installed",
+            Err(_) => " reason=model_load_failed",
+        };
+        writeln!(
+            io::stdout(),
+            "ocr_enabled={} ocr_available={} ocr_engine=tesseract ocr_model=custom{reason}",
+            config.ocr_enabled,
+            model.is_ok()
+        )?;
+    } else if Host::capabilities().offline_ocr {
         // The Linux probe already runs the recognizer in a bounded child process.
         #[cfg(target_os = "linux")]
         let languages = Host::installed_languages();

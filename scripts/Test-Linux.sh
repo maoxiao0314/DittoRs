@@ -56,11 +56,16 @@ grep -qx 'clipboard_protocol=XFixes' "$sandbox/doctor.log"
 grep -Ex 'global_hotkeys=true auto_paste=false offline_ocr=(true|false)' "$sandbox/doctor.log"
 xvfb-run -a -s -noreset dbus-run-session -- bash -seuo pipefail -- "$bin" <<'X11'
 export DITTORS_TEST_X11=1 DITTORS_TEST_DBUS=1
-cargo test --locked -p clip-linux --lib -- --ignored --skip isolated_wayland --skip local_tesseract_reads_synthetic_text --test-threads=1
+cargo test --locked -p clip-linux --lib -- --ignored --skip isolated_wayland --test-threads=1
 if [[ ${DITTORS_TEST_OCR:-0} == 1 ]]; then
-    DITTORS_TEST_OCR_FIXTURE="$XDG_RUNTIME_DIR/ocr.png" cargo test --locked -p clip-linux --lib -- \
-        --ignored --exact ocr::tests::local_tesseract_reads_synthetic_text
+    DITTORS_TEST_OCR_FIXTURE="$XDG_RUNTIME_DIR/ocr.png" cargo test --locked -p clip-platform --lib -- \
+        --ignored --exact tesseract::tests::local_tesseract_reads_synthetic_text
     test -s "$XDG_RUNTIME_DIR/ocr.png"
+    if [[ -n ${DITTORS_TEST_OCR_MODEL:-} ]]; then
+        cargo test --locked -p clip-platform --lib -- \
+            --ignored --exact tesseract::tests::custom_model_reads_synthetic_text
+        cp -- "$DITTORS_TEST_OCR_MODEL" "$XDG_RUNTIME_DIR/personal.traineddata"
+    fi
 fi
 unset DBUS_SESSION_BUS_ADDRESS
 export HOME="$XDG_RUNTIME_DIR" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
@@ -70,6 +75,9 @@ cd "$HOME" || exit
 profile="$HOME/TestProfile"
 mkdir -p "$profile"
 printf 'language = "en"\npreview = false\nfloating_capsule = true\n' > "$profile/config.toml"
+if [[ -s personal.traineddata ]]; then
+    printf 'ocr_model = "%s/personal.traineddata"\n' "$HOME" >> "$profile/config.toml"
+fi
 "$bin/dittors" --data-dir "$profile" --show >app.log 2>&1 &
 app=$!
 cleanup() {
@@ -216,7 +224,11 @@ at "$((x+110))" "$((y+75))"
 kill -0 "$wm"
 echo "X11 pin after drag and release: $(position)"
 if [[ ${DITTORS_TEST_OCR:-0} == 1 ]]; then
-    grep -q 'ocr_available=true .*en-US' doctor.log
+    if [[ -s personal.traineddata ]]; then
+        grep -q 'ocr_available=true ocr_engine=tesseract ocr_model=custom' doctor.log
+    else
+        grep -q 'ocr_available=true .*en-US' doctor.log
+    fi
     xclip -selection clipboard -t image/png -in -silent ocr.png >ocr.log 2>&1 &
     owner=$!
     indexed() { "$bin/dittors-cli" --data-dir "$profile" search ocr:HELLO --count-only | grep 'returned=1 '; }

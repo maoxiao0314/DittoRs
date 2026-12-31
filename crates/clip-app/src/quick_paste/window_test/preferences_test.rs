@@ -123,6 +123,28 @@ pub(super) fn exercise(
                 for tab in 0..6 {
                     press("right", cx)?;
                     check_grip(true, cx)?;
+                    if tab == 2 {
+                        handle.update(cx, |_, w, cx| {
+                            view.update(cx, |v, cx| {
+                                v.config.ocr_language = "zh-Hans".into();
+                                v.config.ocr_model = r"C:\models\custom.traineddata".into();
+                                v.ocr_probe = super::super::OcrProbe::Missing;
+                                assert!(v.active_ocr_language().is_err());
+                                v.use_validated_model(v.config.ocr_model.clone(), cx);
+                                assert_eq!(v.active_ocr_language(), Ok("custom.traineddata"));
+                                assert!(!v.should_hide_on_blur(false));
+                                v.regions.secondary(cx);
+                            });
+                            w.draw(cx).clear(cx);
+                            view.update(cx, |v, cx| {
+                                v.config.ocr_model.clear();
+                                v.refresh_ocr(cx);
+                                assert_eq!(v.config.ocr_language, "zh-Hans");
+                                assert_eq!(v.active_ocr_language(), Err(crate::i18n::loading()));
+                                v.config.ocr_language = "auto".into();
+                            });
+                        })?;
+                    }
                     if tab == 3 {
                         assert!(matches!(events.try_recv()?, Message::MeasureHistory));
                         view.update(cx, |v, cx| {
