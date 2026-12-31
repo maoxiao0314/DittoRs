@@ -1,4 +1,5 @@
 //! Control definitions live beside their labels and the TOML fields they edit.
+use super::super::OcrProbe;
 use super::*;
 use crate::{
     design,
@@ -461,10 +462,101 @@ impl QuickPasteWindow {
             .child(self.ocr_preferences(cx))
     }
 
+    fn choose_ocr_model(&mut self, cx: &mut Cx) {
+        let pick = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t::ocr_model_pick().into()),
+        });
+        self.settings.ocr_picker = Some(cx.spawn(async move |view, cx| {
+            let selection = match pick.await {
+                Ok(Ok(paths)) => match paths.and_then(|mut paths| paths.pop()) {
+                    Some(path) => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                OcrProbe::check_model(&path).map_err(|reason| reason())?;
+                                path.into_os_string()
+                                    .into_string()
+                                    .map(Some)
+                                    .map_err(|_| t::ocr_model_invalid())
+                            })
+                            .await
+                    }
+                    None => Ok(None),
+                },
+                _ => Err(t::ocr_model_invalid()),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.settings.ocr_picker = None;
+                match selection {
+                    Ok(Some(path)) => view.use_validated_model(path, cx),
+                    Ok(None) => {}
+                    Err(reason) => view.warn(reason.into(), cx),
+                }
+                view.regions.secondary(cx);
+                cx.notify();
+            });
+        }));
+        self.regions.secondary(cx);
+        cx.notify();
+    }
+
+    pub(in crate::quick_paste) fn use_validated_model(&mut self, path: String, cx: &mut Cx) {
+        // Replacing a damaged file in place does not trigger a config change.
+        if self.config.ocr_model == path {
+            self.ocr_probe_task = None;
+            self.ocr_probe = OcrProbe::Ready(vec![OcrProbe::model_name(&path).to_owned()]);
+            self.regions.preview(cx);
+        } else {
+            self.change_preference(Change::Text(fields::ocr_model(), path));
+        }
+    }
+
     fn ocr_preferences(&self, cx: &Cx) -> Div {
         let c = &self.config;
         let card =
             group(IconName::Frame, t::ocr(), cx).child(setting!(cx, c, ocr_auto, ocr_enabled));
+        let custom = !c.ocr_model.is_empty();
+        let card = if self.settings.ocr_picker.is_some() {
+            card.child(hint(t::ocr_model_check(), cx))
+        } else {
+            card.child(
+                choices()
+                    .child(
+                        button(t::ocr_model_pick(), cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_ocr_model(cx))),
+                    )
+                    .when(custom, |d| {
+                        d.child(self.change_button(
+                            t::ocr_model_reset(),
+                            Change::Text(fields::ocr_model(), String::new()),
+                            cx,
+                        ))
+                    }),
+            )
+        }
+        .child(hint(t::ocr_model_help(), cx));
+        if custom {
+            let status = self
+                .active_ocr_language()
+                .map_or_else(|err| err, |_| t::ocr_model_ready());
+            return card
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .child(hint(status, cx))
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .font(design::mono())
+                                .child(OcrProbe::model_name(&c.ocr_model).to_owned()),
+                        ),
+                )
+                .child(hint(t::ocr_help(), cx));
+        }
         let installed = match self.ocr_probe.languages() {
             Ok(tags) => tags,
             Err(reason) => return card.child(hint(reason, cx)),

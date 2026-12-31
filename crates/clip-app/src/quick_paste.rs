@@ -135,7 +135,7 @@ enum Choice {
 
 enum OcrProbe {
     Loading,
-    Failed,
+    Failed(fn() -> &'static str),
     Missing,
     Ready(Vec<String>),
 }
@@ -145,14 +145,27 @@ impl OcrProbe {
         match result {
             Ok(tags) if !tags.is_empty() => Self::Ready(tags),
             Ok(_) | Err(clip_platform::Error::Unsupported) => Self::Missing,
-            Err(_) => Self::Failed,
+            Err(_) => Self::Failed(t::settings::ocr_probe_failed),
         }
+    }
+
+    fn check_model(path: &std::path::Path) -> std::result::Result<(), fn() -> &'static str> {
+        match clip_platform::tesseract::Tesseract::from_file(path) {
+            Ok(_) => Ok(()),
+            Err(clip_platform::Error::Unsupported) => Err(t::settings::ocr_engine_missing),
+            Err(_) => Err(t::settings::ocr_model_invalid),
+        }
+    }
+
+    fn model_name(path: &str) -> &str {
+        // Settings can be restored on a different OS. Never show parent directories.
+        path.rsplit(['/', '\\']).next().unwrap_or_default()
     }
 
     fn languages(&self) -> std::result::Result<&[String], &'static str> {
         match self {
             Self::Loading => Err(t::loading()),
-            Self::Failed => Err(t::settings::ocr_probe_failed()),
+            Self::Failed(reason) => Err(reason()),
             #[cfg(target_os = "linux")]
             Self::Missing => Err(t::settings::install_ocr()),
             #[cfg(not(target_os = "linux"))]
@@ -165,6 +178,7 @@ impl OcrProbe {
 pub struct QuickPasteWindow {
     pub config: clip_platform::Config,
     ocr_probe: OcrProbe,
+    ocr_probe_task: Option<Task<()>>,
     regions: regions::Regions,
     layout: regions::Layout,
     debounce: search::Debounce,
@@ -243,9 +257,56 @@ pub struct QuickPasteWindow {
 }
 
 impl QuickPasteWindow {
+    pub(crate) fn refresh_ocr(&mut self, cx: &mut Cx) {
+        // Dropping the old tasks prevents a slow probe or picker from overriding a newer setting.
+        self.settings.ocr_picker = None;
+        self.ocr_probe_task = None;
+        let model = self.config.ocr_model.clone();
+        self.ocr_probe = if model.is_empty() && !crate::capabilities().offline_ocr {
+            OcrProbe::Missing
+        } else {
+            self.ocr_probe_task = Some(cx.spawn(async move |view, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if model.is_empty() {
+                            OcrProbe::completed(
+                                <crate::Host as clip_platform::Desktop>::installed_languages(),
+                            )
+                        } else {
+                            match OcrProbe::check_model(model.as_ref()) {
+                                Ok(()) => {
+                                    OcrProbe::Ready(vec![OcrProbe::model_name(&model).to_owned()])
+                                }
+                                Err(reason) => OcrProbe::Failed(reason),
+                            }
+                        }
+                    })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.ocr_probe = result;
+                    view.regions.preview(cx);
+                    view.regions.secondary(cx);
+                    cx.notify();
+                });
+            }));
+            OcrProbe::Loading
+        };
+        self.regions.preview(cx);
+        self.regions.secondary(cx);
+        cx.notify();
+    }
+
     pub(crate) fn active_ocr_language(&self) -> std::result::Result<&str, &'static str> {
+        let installed = self.ocr_probe.languages()?;
+        if !self.config.ocr_model.is_empty() {
+            return installed
+                .first()
+                .map(String::as_str)
+                .ok_or_else(t::settings::ocr_model_invalid);
+        }
         self.config
-            .active_ocr_language(self.ocr_probe.languages()?)
+            .active_ocr_language(installed)
             .ok_or_else(t::settings::ocr_unavailable)
             .map(|tag| {
                 if !cfg!(windows) && self.config.ocr_language == "auto" {
@@ -269,25 +330,9 @@ impl QuickPasteWindow {
         let editor = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = Self::observe(&input, &ui, window, cx);
         cx.on_release(|this, cx| this.floating.dismiss(cx)).detach();
-        let ocr_probe = if crate::capabilities().offline_ocr {
-            cx.spawn(async move |view, cx| {
-                let languages = cx
-                    .background_executor()
-                    .spawn(async { <crate::Host as clip_platform::Desktop>::installed_languages() })
-                    .await;
-                let _ = view.update(cx, |view, cx| {
-                    view.ocr_probe = OcrProbe::completed(languages);
-                    view.regions.preview(cx);
-                    cx.notify();
-                });
-            })
-            .detach();
-            OcrProbe::Loading
-        } else {
-            OcrProbe::Missing
-        };
         let mut this = Self {
-            ocr_probe,
+            ocr_probe: OcrProbe::Loading,
+            ocr_probe_task: None,
             preview_open: config.preview,
             floating: floating::Floating::default(),
             regions: regions::Regions::new(cx),
@@ -365,6 +410,7 @@ impl QuickPasteWindow {
             footer_widths: RefCell::default(),
             _subscriptions: subscriptions,
         };
+        this.refresh_ocr(cx);
         this.reload(cx);
         this
     }
@@ -1143,6 +1189,19 @@ impl Render for QuickPasteWindow {
 #[cfg(test)]
 mod tests {
     use super::{OcrProbe, t};
+
+    #[test]
+    fn model_messages_hide_parent_directories_and_reject_non_models() {
+        for path in [
+            r"C:\private\notes.traineddata",
+            "/private/notes.traineddata",
+        ] {
+            assert_eq!(OcrProbe::model_name(path), "notes.traineddata");
+        }
+        let reason = OcrProbe::check_model("private/notes.exe".as_ref()).unwrap_err();
+        assert_eq!(reason(), t::settings::ocr_model_invalid());
+        assert!(!reason().contains("private"));
+    }
 
     #[test]
     fn ocr_probe_distinguishes_missing_data_from_a_probe_failure() {

@@ -1,15 +1,46 @@
 use super::*;
 use crate::Host;
-use clip_platform::{Desktop, OcrEngine as _};
-type Engine = <Host as Desktop>::Ocr;
+use clip_platform::{Desktop, OcrEngine as _, tesseract::Tesseract};
 use clip_store::media::OcrSource;
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 32;
+
+#[derive(Clone, PartialEq, Eq)]
+enum Request {
+    Default(String),
+    Model(PathBuf),
+}
+
+impl Request {
+    fn current(config: &clip_platform::Config) -> Self {
+        if config.ocr_model.is_empty() {
+            Self::Default(config.ocr_language.clone())
+        } else {
+            Self::Model(PathBuf::from(&config.ocr_model))
+        }
+    }
+
+    fn pause_automatic(&self, error: Option<&clip_platform::Error>, initializing: bool) -> bool {
+        match error {
+            Some(clip_platform::Error::Unsupported) => true,
+            Some(clip_platform::Error::Invalid(_)) => {
+                initializing && matches!(self, Self::Model(_))
+            }
+            _ => false,
+        }
+    }
+}
+
+enum Engine {
+    Default(<Host as Desktop>::Ocr),
+    Model(Tesseract),
+}
 
 #[derive(Default)]
 struct Epoch {
@@ -49,14 +80,23 @@ struct Job {
     selected: Option<ReplayKey>,
     how: Recognition,
     policy: SensitivePolicy,
-    language: String,
+    request: Request,
     permit: Permit,
 }
 
 impl Job {
-    fn should_run(&self, unavailable: Option<u64>) -> bool {
+    fn model_version(&self) -> (u64, Option<SystemTime>) {
+        let modified = match &self.request {
+            Request::Default(_) => None,
+            Request::Model(path) => Tesseract::modified(path),
+        };
+        (self.permit.policy, modified)
+    }
+
+    fn should_run(&self, unavailable: Option<(u64, Option<SystemTime>)>) -> bool {
         self.permit.active()
-            && (self.how != Recognition::Automatic || unavailable != Some(self.permit.policy))
+            && (self.how != Recognition::Automatic
+                || unavailable.is_none_or(|blocked| blocked != self.model_version()))
     }
 }
 
@@ -108,11 +148,12 @@ impl Queue {
     ) -> std::result::Result<(), &'static str> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|j| j.permit.active());
+        let request = Request::current(config);
         if how == Recognition::Automatic
             && pending.iter().any(|j| {
                 j.id == id
                     && j.policy == config.sensitive_policy
-                    && j.language == config.ocr_language
+                    && j.request == request
                     && j.how == Recognition::Automatic
             })
         {
@@ -153,7 +194,7 @@ impl Queue {
             selected,
             how,
             policy: config.sensitive_policy,
-            language: config.ocr_language.clone(),
+            request,
             permit,
         };
         if how == Recognition::Automatic {
@@ -183,7 +224,7 @@ impl Queue {
             .name("offline-ocr".into())
             .spawn(move || {
                 let mut engine = None;
-                // Missing languages stay unavailable until a config change or an explicit retry.
+                // Retry after a config change, a repaired model or an explicit request.
                 let mut unavailable = None;
                 while recv_idle(&work, Duration::from_secs(30), || {
                     engine = None;
@@ -227,20 +268,19 @@ impl Queue {
                             Ok(_) => {}
                             Err(error) => {
                                 log.warn(error.as_ref());
-                                engine = None;
-                                let unsupported = matches!(
-                                    error.downcast_ref::<clip_platform::Error>(),
-                                    Some(clip_platform::Error::Unsupported)
-                                );
-                                if unsupported {
-                                    unavailable = Some(job.permit.policy);
+                                let cause = error.downcast_ref::<clip_platform::Error>();
+                                if job.request.pause_automatic(cause, engine.is_none()) {
+                                    unavailable = Some(job.model_version());
                                 }
+                                engine = None;
                                 if job.how != Recognition::Automatic && job.permit.active() {
-                                    let reason = if unsupported {
-                                        t::settings::ocr_unavailable().to_owned()
-                                    } else {
-                                        t::ocr_failed(error)
-                                    };
+                                    let reason =
+                                        if matches!(cause, Some(clip_platform::Error::Unsupported))
+                                        {
+                                            t::settings::ocr_unavailable().to_owned()
+                                        } else {
+                                            t::ocr_failed(error)
+                                        };
                                     let _ = updates.try_send(Message::Error(reason));
                                 }
                             }
@@ -253,15 +293,21 @@ impl Queue {
 }
 
 fn engine_for_frame<'a>(
-    engine: &'a mut Option<(String, Engine)>,
-    language: &str,
+    engine: &'a mut Option<(Request, Engine)>,
+    request: &Request,
 ) -> Result<&'a mut Engine> {
-    engine.take_if(|(tag, _)| tag != language);
+    engine.take_if(|(key, _)| key != request);
     match engine {
         Some((_, current)) => Ok(current),
-        None => Ok(&mut engine
-            .insert((language.to_owned(), Engine::for_language(language)?))
-            .1),
+        None => {
+            let recognizer = match request {
+                Request::Default(language) => {
+                    Engine::Default(<Host as Desktop>::Ocr::for_language(language)?)
+                }
+                Request::Model(path) => Engine::Model(Tesseract::from_file(path)?),
+            };
+            Ok(&mut engine.insert((request.clone(), recognizer)).1)
+        }
     }
 }
 
@@ -278,17 +324,14 @@ impl From<clip_store::StoreError> for CopyProbe {
 
 fn recognize(
     db: &Reader,
-    engine: &mut Option<(String, Engine)>,
+    engine: &mut Option<(Request, Engine)>,
     job: &Job,
     decoder: &Mutex<()>,
     log: &mut MediaLog,
 ) -> Result<(OcrSource, Zeroizing<String>, bool)> {
     // Initialize the OCR engine before locking the shared image decoder so
     // preview/thumbnail decodes are never stalled behind engine startup.
-    if job.how != Recognition::Manual
-        && engine
-            .as_ref()
-            .is_none_or(|(language, _)| *language != job.language)
+    if job.how != Recognition::Manual && engine.as_ref().is_none_or(|(key, _)| *key != job.request)
     {
         let probe = {
             let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
@@ -310,7 +353,11 @@ fn recognize(
             Err(CopyProbe::Store(error)) => return Err(error.into()),
         }
     }
-    let max_edge = engine_for_frame(engine, &job.language)?.max_dimension();
+    let recognizer = engine_for_frame(engine, &job.request)?;
+    let max_edge = match recognizer {
+        Engine::Default(e) => e.max_dimension(),
+        Engine::Model(e) => e.max_dimension(),
+    };
     let (source, picture) = {
         let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
         db.ocr_frame_for(job.id, job.selected, |cached| -> Result<_> {
@@ -324,9 +371,14 @@ fn recognize(
         let text = Zeroizing::new(source.cached().to_owned());
         return Ok((source, text, true));
     }
-    let recognizer = engine_for_frame(engine, &job.language)?;
-    let text = Zeroizing::new(recognizer.recognize(picture.pixels)?);
-    check_partial(recognizer.is_partial(), source.cached(), log)?;
+    let text = match recognizer {
+        Engine::Default(e) => {
+            let text = Zeroizing::new(e.recognize(picture.pixels)?);
+            check_partial(e.is_partial(), source.cached(), log)?;
+            text
+        }
+        Engine::Model(e) => Zeroizing::new(e.recognize(picture.pixels)?),
+    };
     Ok((source, text, false))
 }
 
@@ -423,14 +475,45 @@ mod tests {
         let zh = clip_platform::Config::parse("ocr_language='zh-Hans-CN'").unwrap();
         queue.enqueue(1, None, Recognition::Automatic, &en).unwrap();
         let first = queue.pending.lock().unwrap().pop_front().unwrap();
-        assert_eq!(first.language, "en-US");
+        assert!(first.request == Request::Default("en-US".into()));
         queue.invalidate();
         queue.enqueue(1, None, Recognition::Manual, &zh).unwrap();
         assert!(!first.permit.active());
-        assert_eq!(
-            queue.pending.lock().unwrap().front().unwrap().language,
-            "zh-Hans-CN"
+        assert!(
+            queue.pending.lock().unwrap().front().unwrap().request
+                == Request::Default("zh-Hans-CN".into())
         );
+    }
+
+    #[test]
+    fn switching_models_keeps_requests_distinct_and_invalidates_old_results() {
+        let (queue, _rx) = Queue::channel();
+        let mut config = clip_platform::Config::default();
+        for path in ["", "/models/one.traineddata", "/models/two.traineddata"] {
+            config.ocr_model = path.to_owned();
+            queue
+                .enqueue(1, None, Recognition::Automatic, &config)
+                .unwrap();
+        }
+        let mut pending = std::mem::take(&mut *queue.pending.lock().unwrap());
+        assert_eq!(pending.len(), 3);
+        assert!(pending.pop_front().unwrap().request == Request::Default("auto".into()));
+        let earlier = pending.pop_front().unwrap();
+        assert!(earlier.request == Request::Model("/models/one.traineddata".into()));
+        queue.invalidate();
+        assert!(!earlier.permit.active());
+        config.ocr_model.clear();
+        assert!(Request::current(&config) == Request::Default("auto".into()));
+    }
+
+    #[test]
+    fn broken_custom_model_pauses_automatic_probes_but_bad_frames_do_not() {
+        let model = Request::Model("broken.traineddata".into());
+        let invalid = clip_platform::Error::Invalid("invalid model");
+        assert!(model.pause_automatic(Some(&invalid), true));
+        assert!(!model.pause_automatic(Some(&invalid), false));
+        assert!(!model.pause_automatic(None, true));
+        assert!(!Request::Default("auto".into()).pause_automatic(Some(&invalid), true));
     }
 
     #[test]
@@ -442,12 +525,29 @@ mod tests {
                 .unwrap();
             queue.pending.lock().unwrap().pop_front().unwrap()
         };
-        let missing = Some(next(Recognition::Automatic).permit.policy);
+        let missing = Some(next(Recognition::Automatic).model_version());
         assert!(!next(Recognition::Automatic).should_run(missing));
         assert!(next(Recognition::Manual).should_run(missing));
         assert!(next(Recognition::Copy).should_run(missing));
         queue.invalidate();
         assert!(next(Recognition::Automatic).should_run(missing));
+    }
+
+    #[test]
+    fn replacing_a_missing_model_in_place_resumes_automatic_ocr() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("personal.traineddata");
+        let mut config = clip_platform::Config::default();
+        config.ocr_model = file.display().to_string();
+        let (queue, _rx) = Queue::channel();
+        queue
+            .enqueue(1, None, Recognition::Automatic, &config)
+            .unwrap();
+        let job = queue.pending.lock().unwrap().pop_front().unwrap();
+        let blocked = Some(job.model_version());
+        assert!(!job.should_run(blocked));
+        std::fs::write(file, b"replacement").unwrap();
+        assert!(job.should_run(blocked));
     }
 
     #[test]

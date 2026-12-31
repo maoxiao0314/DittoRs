@@ -91,7 +91,14 @@ clip_core::messages! {
     skip_help => "Skip matching text and keep it out of history.", "跳过匹配的文本，不写入历史。";
     privacy_help => "Rules check new text, edits and OCR results. They may miss secrets. Existing history, imports and screenshots stay unencrypted.", "规则检查新复制的文本、编辑内容和 OCR 结果，仍可能漏检。已有历史、导入内容和截图不会自动加密。";
     ocr => "Text recognition", "图片识别";
-    ocr_auto => "Recognize text in new images automatically", "自动识别新图片中的文字";
+    ocr_auto => "Auto-recognize text in new images", "自动识别新图片中的文字";
+    ocr_model_pick => "Choose model…", "选择模型…";
+    ocr_model_reset => "Use default", "恢复默认";
+    ocr_model_check => "Checking model…", "正在验证模型…";
+    ocr_model_ready => "Active model", "当前模型";
+    ocr_model_help => "Custom models require Tesseract and a local .traineddata file.", "自选 .traineddata 文件需在本机安装 Tesseract。";
+    ocr_model_invalid => "Cannot load this model. Check the .traineddata file and its name.", "无法加载模型，请检查 .traineddata 文件及文件名。";
+    ocr_engine_missing => "Install Tesseract, then restart DittoRs.", "请安装 Tesseract 后重启 DittoRs。";
     ocr_language => "OCR language", "OCR 识别语言";
     ocr_probe_failed => "Could not check OCR languages. Restart DittoRs to retry.", "无法检测 OCR 语言，重启 DittoRs 后重试。";
     ocr_unavailable => "No matching OCR language installed", "未安装匹配的 OCR 语言包";

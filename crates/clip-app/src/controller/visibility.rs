@@ -32,7 +32,9 @@ impl Controller {
         let old = &self.config;
         let privacy_changed = old.policy.privacy != next.policy.privacy;
         let pins_changed = old.hide_pinned != next.hide_pinned;
+        let model_changed = old.ocr_model != next.ocr_model;
         let policy_changed = old.policy != next.policy
+            || model_changed
             || old.sensitive_policy != next.sensitive_policy
             || old.plain_text != next.plain_text
             || old.separator != next.separator
@@ -81,6 +83,9 @@ impl Controller {
                 v.forget_position();
             }
             v.config = self.config.clone();
+            if model_changed {
+                v.refresh_ocr(cx);
+            }
             if pins_changed {
                 v.reload(cx);
             }

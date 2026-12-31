@@ -138,6 +138,7 @@ pub(super) struct Preferences {
     tab: Tab,
     edit: Option<Draft>,
     privacy: Option<privacy_rules::Editor>,
+    pub(super) ocr_picker: Option<Task<()>>,
     limit_changes: Vec<Subscription>,
     limits_modified: bool,
     pub(super) recording: Option<Shortcut>,
@@ -170,6 +171,7 @@ impl Preferences {
     pub(super) fn close(&mut self) {
         self.focus = None;
         self.privacy = None;
+        self.ocr_picker = None;
         self.confirming = false;
         self.edit = None;
         self.limit_changes.clear();
