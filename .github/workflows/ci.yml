@@ -136,7 +136,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev \
             libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-x11-dev \
             desktop-file-utils shellcheck dbus-daemon fonts-dejavu-core mesa-vulkan-drivers libvulkan1 \
-            xvfb xauth xdotool x11-utils xclip openbox sway wl-clipboard tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim
+            xvfb xauth xdotool x11-utils xclip openbox sway wl-clipboard
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all -- --check
       - run: python3 -m unittest discover -s scripts
@@ -145,18 +145,22 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
       - run: cargo test --locked --workspace
-      - run: cargo build --locked -p clip-app -p clip-cli
-      - name: X11 clipboard, OCR indexing, shortcuts, paste and pin drag in Xvfb
-        run: |
-          model=$(dpkg -L tesseract-ocr-eng | grep '/eng.traineddata$')
-          test -s "$model"
-          DITTORS_TEST_OCR=1 DITTORS_TEST_OCR_MODEL="$model" bash scripts/Test-Linux.sh
-      - name: Wayland clipboard in headless Sway
-        run: bash scripts/Test-Linux.sh --wayland
       - name: Check Linux x64 release sizes and short searches
         run: |
           bash scripts/build-linux-release.sh --offline
           python3 scripts/check-footprint.py linux target/release
+      - name: X11 clipboard, built-in OCR indexing, shortcuts, paste and pin drag in Xvfb
+        run: DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh target/release
+      - name: Wayland clipboard in headless Sway
+        run: bash scripts/Test-Linux.sh --wayland target/release
+      - name: Check optional Tesseract language packs and custom model selection
+        run: |
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim
+          model=$(dpkg -L tesseract-ocr-eng | grep '/eng.traineddata$')
+          test -s "$model"
+          DITTORS_TEST_OCR_MODEL="$model" cargo test --locked -p clip-platform --lib -- --ignored --exact \
+            ocr::local::tests::local_tesseract_reads_synthetic_text \
+            ocr::local::tests::custom_model_reads_synthetic_text
 
   macos:
     needs: dependencies
@@ -245,6 +249,9 @@ jobs:
       - name: Check Windows x64 release sizes and short searches
         if: matrix.arch == 'x64'
         run: python scripts/check-footprint.py windows "target/$env:TARGET/release"
+      - name: Recognize a screenshot with the built-in model
+        if: matrix.arch == 'x64'
+        run: python scripts/check-ocr.py "target/$env:TARGET/release/dittors-cli.exe"
       - name: Build the fast installer and test its lifecycle on x64
         if: github.ref_type != 'tag'
         run: |
