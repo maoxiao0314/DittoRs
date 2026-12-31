@@ -5,6 +5,85 @@ use std::sync::mpsc;
 
 #[test]
 #[ignore = "requires an isolated X11 display"]
+fn xvfb_selection_source_uses_only_the_owner_or_its_own_client_leader()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::x11::owner_app;
+    assert_eq!(std::env::var("DITTORS_TEST_X11").as_deref(), Ok("1"));
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let helper = make_window(&conn, root)?;
+    let leader = make_window(&conn, root)?;
+    let client = conn.intern_atom(false, b"WM_CLIENT_LEADER")?.reply()?.atom;
+    let pid = conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    let link = |window, target| -> XResult<()> {
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            client,
+            AtomEnum::WINDOW,
+            &[target],
+        )?
+        .check()?;
+        Ok(())
+    };
+    let class = |window, value: &[u8]| -> XResult<()> {
+        conn.change_property8(
+            PropMode::REPLACE,
+            window,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            value,
+        )?
+        .check()?;
+        Ok(())
+    };
+    link(helper, helper)?;
+    assert!(owner_app(helper).is_empty());
+    link(helper, leader)?;
+    link(leader, helper)?;
+    assert!(owner_app(helper).is_empty());
+    class(leader, b"capture\0ScreenTool\0")?;
+    assert_eq!(owner_app(helper), "ScreenTool");
+    class(helper, b"DirectName\0   \0")?;
+    assert_eq!(owner_app(helper), "DirectName");
+    class(helper, b"\0 \0")?;
+    assert_eq!(owner_app(helper), "ScreenTool");
+    conn.change_property32(
+        PropMode::REPLACE,
+        leader,
+        pid,
+        AtomEnum::CARDINAL,
+        &[std::process::id()],
+    )?
+    .check()?;
+    assert_eq!(
+        owner_app(helper),
+        std::fs::read_to_string("/proc/self/comm")?.trim_end()
+    );
+    conn.change_property32(
+        PropMode::REPLACE,
+        helper,
+        pid,
+        AtomEnum::CARDINAL,
+        &[u32::MAX],
+    )?
+    .check()?;
+    assert!(owner_app(helper).is_empty());
+    conn.delete_property(helper, pid)?.check()?;
+    conn.destroy_window(leader)?.check()?;
+    assert!(owner_app(helper).is_empty());
+    let (other, _) = x11rb::connect(None)?;
+    let foreign = make_window(&other, root)?;
+    class(foreign, b"unrelated\0OtherClient\0")?;
+    link(helper, foreign)?;
+    assert!(owner_app(helper).is_empty());
+    conn.destroy_window(helper)?.check()?;
+    assert!(owner_app(helper).is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display"]
 fn xvfb_xfixes_multiformat_secret_and_incr_roundtrip()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_eq!(std::env::var("DITTORS_TEST_X11").as_deref(), Ok("1"));

@@ -33,6 +33,7 @@ fn paths(data: &[u8]) -> Option<Vec<String>> {
 
 pub fn decode(mut offer: Offer, app: String, policy: &CapturePolicy) -> Option<Box<ClipItem>> {
     let mut item = Box::new(ClipItem::captured(app));
+    item.anonymous_selection = item.source_app.is_none();
     let mut formats = Vec::new();
     let mut payloads = Vec::new();
     let mut plain = false;

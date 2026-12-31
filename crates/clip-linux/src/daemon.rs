@@ -26,6 +26,7 @@ use clip_platform::{
     Captured, Clipboard, ClipboardCopy, Config, Desktop, Error, Foreground, Hotkey, PasteGuard,
     PasteMode, PasteOutcome, Permit as _, Platform, Result, Status,
 };
+use zeroize::Zeroize;
 
 type Capture = clip_platform::CaptureSink<Linux>;
 type Task = Box<dyn FnOnce(&Worker) -> Result<()> + Send>;
@@ -80,20 +81,25 @@ impl Sink {
         sequence
     }
     pub(super) fn begin(&mut self, sequence: u32, app: String) -> bool {
-        let Ok(source) = Source::new(&self.gate.capture, app) else {
+        let Ok(mut source) = Source::new(&self.gate.capture, app) else {
             if self.gate.capture.generation().is_some() {
                 self.ignored("capture_backpressure");
             }
             return false;
         };
-        if source
-            .config
-            .policy
-            .capture_delay(&source.app, &[])
-            .is_none()
-        {
+        let policy = &source.config.policy;
+        // Check the original identity before redacting untrusted X11 metadata.
+        if policy.capture_delay(&source.app, &[]).is_none() {
             self.ignored("source_policy");
             return false;
+        }
+        if source.app.chars().any(char::is_control) || policy.privacy.detect(&source.app).is_some()
+        {
+            source.app.zeroize();
+            if policy.ignore_unknown_source {
+                self.ignored("source_policy");
+                return false;
+            }
         }
         let generation = source.permit.generation;
         let effects = self.engine.handle(
@@ -803,6 +809,28 @@ mod tests {
         drop(full);
         assert!(capture(b"password=synthetic;")?);
         assert!(matches!(received.try_recv(), Ok(Captured::Sensitive(..))));
+        Ok(())
+    }
+
+    #[test]
+    fn x11_source_policy_blocks_before_redaction_and_rechecks_unknown() -> Result<()> {
+        let (mut sink, _) = test_sink();
+        let mut config = Config::parse("[privacy]\nkeywords=['internal']")?;
+        config.policy.blocked_apps.push("internal-blocked".into());
+        sink.gate.capture.configure(&config);
+        assert!(!sink.begin(1, "Internal-Blocked".into()));
+        let names = ["screen\nTool", "password=synthetic", "internal-tool"];
+        for (seq, name) in (2..).zip(names) {
+            assert!(sink.begin(seq, name.into()));
+            assert!(sink.incoming.take().unwrap().app.is_empty());
+        }
+        config.policy.ignore_unknown_source = true;
+        sink.gate.capture.configure(&config);
+        for (seq, name) in (5..).zip(names) {
+            assert!(!sink.begin(seq, name.into()));
+        }
+        assert!(sink.begin(8, "ScreenTool".into()));
+        assert_eq!(sink.incoming.take().unwrap().app, "ScreenTool");
         Ok(())
     }
 
