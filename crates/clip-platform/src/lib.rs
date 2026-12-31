@@ -7,6 +7,7 @@ pub mod geometry;
 mod host;
 pub mod i18n;
 mod keymap;
+pub mod ocr;
 #[cfg(unix)]
 mod time;
 #[cfg(unix)]

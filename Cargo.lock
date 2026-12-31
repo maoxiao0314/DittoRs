@@ -1196,6 +1196,7 @@ dependencies = [
  "blake3",
  "clip-core",
  "futures-lite",
+ "image",
  "jiff 1.1.1",
  "raw-window-handle",
  "rustix",
