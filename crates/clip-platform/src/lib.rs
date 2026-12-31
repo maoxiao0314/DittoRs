@@ -8,6 +8,8 @@ mod host;
 pub mod i18n;
 mod keymap;
 pub mod ocr;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod tesseract;
 #[cfg(unix)]
 mod time;
 #[cfg(unix)]

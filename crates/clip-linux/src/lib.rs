@@ -4,9 +4,8 @@
 pub mod broker;
 mod daemon;
 mod desktop;
-use clip_platform::unix as instance;
+use clip_platform::{tesseract, unix as instance};
 mod mime;
-mod ocr;
 mod selection;
 mod tray;
 mod wayland;
@@ -138,7 +137,7 @@ fn capabilities(wayland: bool, clipboard: bool, tray: bool, xtest: bool) -> Plat
         global_hotkeys: !wayland,
         auto_paste: !wayland && clipboard && xtest,
         foreground_app_detection: !wayland,
-        offline_ocr: ocr::available(),
+        offline_ocr: tesseract::available(),
         per_app_paste_rules: !wayland,
         desktop_pin_overlay: !wayland,
         login_startup: true,
@@ -223,7 +222,7 @@ mod tests {
         let caps = capabilities(true, true, false, true);
         assert!(caps.clipboard_monitoring && caps.login_startup);
         assert!(!caps.global_hotkeys && !caps.auto_paste && !caps.system_tray);
-        assert_eq!(caps.offline_ocr, ocr::available());
+        assert_eq!(caps.offline_ocr, tesseract::available());
         assert!(!capabilities(true, false, false, false).clipboard_monitoring);
         assert!(capabilities(false, true, true, true).auto_paste);
         let no_xtest = capabilities(false, true, true, false);

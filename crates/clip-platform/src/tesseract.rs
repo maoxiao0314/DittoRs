@@ -1,24 +1,22 @@
 //! Optional, local Tesseract. Only the OCR worker passes images to this process.
 use std::{
     borrow::Borrow,
-    io::{self, Read, Write},
-    os::unix::fs::MetadataExt,
-    path::Path,
-    process::{Child, Command, Stdio},
+    path::{Path, PathBuf},
+    process::Command,
     sync::LazyLock,
-    thread,
     time::{Duration, Instant},
 };
 
-use clip_platform::{Error, OcrEngine, Result, ocr};
+use crate::{Error, OcrEngine, Result, ocr};
 use image::{GrayImage, RgbaImage};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fs::{Access, OFlags, access, fcntl_setfl},
-};
-use zeroize::Zeroizing;
+
+#[cfg_attr(unix, path = "tesseract/unix.rs")]
+#[cfg_attr(windows, path = "tesseract/windows.rs")]
+mod pipe;
+use pipe::run;
 
 clip_core::messages! {
+    invalid_model => "Choose a valid local .traineddata file with a simple model name.", "请选择有效的本机 .traineddata 文件，文件名请以文字或数字开头。";
     unavailable => "Could not run Tesseract. Check the installed language data.", "无法运行 Tesseract，请检查已安装的语言包。";
     timeout => "Tesseract timed out.", "Tesseract 识别超时。";
 }
@@ -31,18 +29,29 @@ const LANGUAGES: [(&str, &str); 3] = [
 ];
 
 // Don't search PATH: the executable receives raw clipboard pixels.
-static PROGRAM: LazyLock<Option<&Path>> = LazyLock::new(|| {
-    [
+static PROGRAM: LazyLock<Option<PathBuf>> = LazyLock::new(find_program);
+
+#[cfg(unix)]
+fn find_program() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let paths = [
+        "/opt/homebrew/bin/tesseract",
+        "/usr/local/bin/tesseract",
+        "/opt/local/bin/tesseract",
+    ];
+    #[cfg(target_os = "linux")]
+    let paths = [
         "/usr/bin/tesseract",
         "/usr/local/bin/tesseract",
         "/home/linuxbrew/.linuxbrew/bin/tesseract",
-    ]
-    .into_iter()
-    .map(Path::new)
-    .find(|p| usable(p))
-});
+    ];
+    paths.into_iter().map(PathBuf::from).find(|p| usable(p))
+}
 
+#[cfg(unix)]
 fn usable(path: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    use std::os::unix::fs::MetadataExt;
     path.metadata().is_ok_and(|m| {
         m.is_file()
             && (m.uid() == 0 || m.uid() == rustix::process::geteuid().as_raw())
@@ -51,7 +60,36 @@ fn usable(path: &Path) -> bool {
     })
 }
 
-pub(super) fn available() -> bool {
+#[cfg(windows)]
+fn find_program() -> Option<PathBuf> {
+    let install = |name| std::env::var_os(name).map(PathBuf::from);
+    let local = install("LOCALAPPDATA");
+    [
+        Some(PathBuf::from(r"C:\Program Files")),
+        install("ProgramFiles"),
+        install("ProgramFiles(x86)"),
+        local.as_ref().map(|dir| dir.join("Programs")),
+        local,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|dir| local_path(dir))
+    .map(|dir| dir.join(r"Tesseract-OCR\tesseract.exe"))
+    .find(|path| path.is_file())
+}
+
+fn local_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            && path.is_absolute()
+    }
+    #[cfg(unix)]
+    path.is_absolute()
+}
+
+pub fn available() -> bool {
     PROGRAM.is_some()
 }
 
@@ -63,8 +101,8 @@ fn supported(list: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn installed_languages() -> Result<Vec<String>> {
-    let path = PROGRAM.ok_or(Error::Unsupported)?;
+pub fn installed_languages() -> Result<Vec<String>> {
+    let path = PROGRAM.as_deref().ok_or(Error::Unsupported)?;
     let list = run(
         Command::new(path).arg("--list-langs"),
         None,
@@ -74,7 +112,7 @@ pub(super) fn installed_languages() -> Result<Vec<String>> {
 }
 
 fn model(tags: &[String], requested: &str) -> Result<String> {
-    let first = clip_platform::select_ocr_language(tags, requested).ok_or(Error::Unsupported)?;
+    let first = crate::select_ocr_language(tags, requested).ok_or(Error::Unsupported)?;
     let (_, code) = LANGUAGES
         .iter()
         .find(|(tag, _)| *tag == first)
@@ -87,6 +125,56 @@ fn model(tags: &[String], requested: &str) -> Result<String> {
 
 pub struct Tesseract {
     model: String,
+    directory: Option<PathBuf>,
+}
+
+impl Tesseract {
+    /// Lets the worker retry a repaired download without repeatedly starting a failing engine.
+    pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
+        if !local_path(path) {
+            return None;
+        }
+        path.metadata().ok()?.modified().ok()
+    }
+
+    /// Probe the selected model with a synthetic tile before accepting it.
+    /// A file listing alone cannot distinguish a trained model from a damaged download.
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let invalid = || Error::Invalid(invalid_model());
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_suffix(".traineddata"))
+            .ok_or_else(invalid)?;
+        // Tesseract interprets + and ~ as language selectors and / as a subdirectory.
+        if !local_path(path)
+            || !name.starts_with(char::is_alphanumeric)
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ._-".contains(c))
+            || !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(invalid());
+        }
+        let engine = Self {
+            model: name.to_owned(),
+            directory: Some(path.parent().ok_or_else(invalid)?.to_owned()),
+        };
+        engine.read(
+            GrayImage::from_pixel(64, 32, image::Luma([255])),
+            Instant::now() + Duration::from_secs(10),
+        )?;
+        Ok(engine)
+    }
+
+    fn read(&self, tile: GrayImage, deadline: Instant) -> Result<String> {
+        let mut cmd = Command::new(PROGRAM.as_deref().ok_or(Error::Unsupported)?);
+        cmd.env("OMP_THREAD_LIMIT", "1").args(["stdin", "stdout"]);
+        if let Some(directory) = &self.directory {
+            cmd.arg("--tessdata-dir").arg(directory);
+        }
+        run(cmd.args(["-l", &self.model]), Some(tile), deadline)
+    }
 }
 
 impl OcrEngine for Tesseract {
@@ -99,6 +187,7 @@ impl OcrEngine for Tesseract {
     fn for_language(tag: &str) -> Result<Self> {
         Ok(Self {
             model: model(&installed_languages()?, tag)?,
+            directory: None,
         })
     }
 
@@ -107,51 +196,16 @@ impl OcrEngine for Tesseract {
     }
 
     fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
-        let program = PROGRAM.ok_or(Error::Unsupported)?;
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut remaining = OUTPUT_LIMIT;
         ocr::recognize_text(pixels, 4096, |tile| {
-            let text = run(
-                Command::new(program).env("OMP_THREAD_LIMIT", "1").args([
-                    "stdin",
-                    "stdout",
-                    "-l",
-                    &self.model,
-                ]),
-                Some(tile),
-                deadline,
-            )?;
+            let text = self.read(tile, deadline)?;
             remaining = remaining
                 .checked_sub(text.len())
                 .ok_or(Error::Invalid(unavailable()))?;
             Ok(text)
         })
     }
-}
-
-fn run(command: &mut Command, tile: Option<GrayImage>, deadline: Instant) -> Result<String> {
-    let mut child = command
-        .stdin(if tile.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| Error::Invalid(unavailable()))?;
-    let result = transfer(&mut child, tile.as_ref(), deadline);
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    result.map_err(|e| {
-        Error::Invalid(if e.kind() == io::ErrorKind::TimedOut {
-            timeout()
-        } else {
-            unavailable()
-        })
-    })
 }
 
 // Tesseract can exit successfully after loading only part of a language pair.
@@ -162,102 +216,12 @@ fn model_failed(diagnostics: &[u8]) -> bool {
     })
 }
 
-fn read_chunk(pipe: &mut impl Read, bytes: &mut Vec<u8>, max: usize) -> io::Result<bool> {
-    let mut buf = [0; 16384];
-    match pipe.read(&mut buf) {
-        Ok(0) => return Ok(false),
-        Ok(n) if bytes.len() + n <= max => bytes.extend_from_slice(&buf[..n]),
-        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-        Err(e) => return Err(e),
-    }
-    Ok(true)
-}
-
-// Pump all pipes without blocking. The deadline also covers a recognizer
-// which never reads stdin, closes stdout early or writes more than a pipe buffer.
-fn transfer(child: &mut Child, tile: Option<&GrayImage>, deadline: Instant) -> io::Result<String> {
-    let mut input = child.stdin.take();
-    let mut output = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let mut errors = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    fcntl_setfl(&output, OFlags::NONBLOCK)?;
-    fcntl_setfl(&errors, OFlags::NONBLOCK)?;
-    let mut pixels = &[][..];
-    if let (Some(stdin), Some(tile)) = (&mut input, tile) {
-        fcntl_setfl(&*stdin, OFlags::NONBLOCK)?;
-        write!(stdin, "P5\n{} {}\n255\n", tile.width(), tile.height())?;
-        pixels = tile.as_raw();
-    }
-    let mut text = Zeroizing::new(Vec::new());
-    let mut diagnostics = Zeroizing::new(Vec::new());
-    let (mut reading, mut stderr_open) = (true, true);
-    while reading || stderr_open {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or(io::ErrorKind::TimedOut)?;
-        let limit = Timespec::try_from(left).map_err(|_| io::ErrorKind::InvalidInput)?;
-        let mut fds = Vec::with_capacity(3);
-        if reading {
-            fds.push(PollFd::new(&output, PollFlags::IN));
-        }
-        if stderr_open {
-            fds.push(PollFd::new(&errors, PollFlags::IN));
-        }
-        if let Some(stdin) = &input {
-            fds.push(PollFd::new(stdin, PollFlags::OUT));
-        }
-        match poll(&mut fds, Some(&limit)) {
-            Err(rustix::io::Errno::INTR) => continue,
-            Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
-            result => result?,
-        };
-        let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
-        let stdout = reading && ready.next() == Some(true);
-        let stderr = stderr_open && ready.next() == Some(true);
-        let writable = ready.next() == Some(true);
-        if stdout {
-            reading = read_chunk(&mut output, &mut text, OUTPUT_LIMIT)?;
-        }
-        if stderr {
-            stderr_open = read_chunk(&mut errors, &mut diagnostics, 32 * 1024)?;
-        }
-        if writable && let Some(stdin) = &mut input {
-            let n = match stdin.write(pixels) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                result => result?,
-            };
-            pixels = &pixels[n..];
-            if pixels.is_empty() {
-                input = None;
-            }
-        }
-    }
-    if model_failed(&diagnostics) {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    if !pixels.is_empty() {
-        return Err(io::ErrorKind::BrokenPipe.into());
-    }
-    while Instant::now() < deadline {
-        if let Some(status) = child.try_wait()? {
-            if !status.success() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            return std::str::from_utf8(&text)
-                .map(|v| v.trim().to_owned())
-                .map_err(|_| io::ErrorKind::InvalidData.into());
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    Err(io::ErrorKind::TimedOut.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Luma, Rgba};
+    use image::Rgba;
 
+    #[cfg(unix)]
     #[test]
     fn missing_or_writable_program_is_not_an_ocr_backend() -> Result<()> {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -270,7 +234,7 @@ mod tests {
             fs::set_permissions(&file, fs::Permissions::from_mode(mode))?;
             assert!(!usable(&file));
         }
-        assert!(usable(Path::new("/usr/bin/cat")));
+        assert!(usable(Path::new("/bin/cat")));
         Ok(())
     }
 
@@ -303,33 +267,24 @@ mod tests {
         assert!(model_failed(b"Error opening data file name.traineddata\n"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn binary_pipes_handle_backpressure_and_bound_output() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        let frame = |width| GrayImage::from_pixel(width, 1024, Luma(*b"A"));
-        let text = run(
-            &mut Command::new("/usr/bin/cat"),
-            Some(frame(256)),
-            deadline,
-        )?;
+        let frame = |width| GrayImage::from_pixel(width, 1024, image::Luma(*b"A"));
+        let text = run(&mut Command::new("/bin/cat"), Some(frame(256)), deadline)?;
         let raster = text.strip_prefix("P5\n256 1024\n255\n").unwrap();
         assert_eq!(raster.len(), 256 * 1024);
         assert!(raster.bytes().all(|v| v == b'A'));
-        assert!(
-            run(
-                &mut Command::new("/usr/bin/cat"),
-                Some(frame(1024)),
-                deadline
-            )
-            .is_err()
-        );
+        assert!(run(&mut Command::new("/bin/cat"), Some(frame(1024)), deadline).is_err());
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn stalled_engine_is_reaped_even_when_stdin_is_full() {
         let error = run(
-            Command::new("/usr/bin/sleep").arg("30"),
+            Command::new("/bin/sleep").arg("30"),
             Some(GrayImage::new(1024, 1024)),
             Instant::now() + Duration::from_millis(100),
         )
@@ -338,8 +293,33 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local Tesseract with an English model"]
-    fn local_tesseract_reads_synthetic_text() -> Result<()> {
+    fn rejects_nonlocal_or_ambiguous_model_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for path in [
+            "eng",
+            "eng.bin",
+            "chi_sim+eng.traineddata",
+            "~eng.traineddata",
+            "-l.traineddata",
+            "q\na.traineddata",
+            ".traineddata",
+        ] {
+            let path = dir.path().join(path);
+            assert!(
+                matches!(Tesseract::from_file(&path), Err(Error::Invalid(reason)) if reason == invalid_model())
+            );
+        }
+        let path = dir.path().join("empty.traineddata");
+        std::fs::write(&path, [])?;
+        for bad in [path.as_path(), Path::new("eng.traineddata")] {
+            assert!(
+                matches!(Tesseract::from_file(bad), Err(Error::Invalid(reason)) if reason == invalid_model())
+            );
+        }
+        Ok(())
+    }
+
+    fn hello() -> RgbaImage {
         const WORD: [[u8; 7]; 5] = [
             [17, 17, 17, 31, 17, 17, 17],
             [31, 16, 16, 30, 16, 16, 31],
@@ -359,6 +339,29 @@ mod tests {
                 *pixel = Rgba([0, 0, 0, 255]);
             }
         }
+        page
+    }
+
+    #[test]
+    #[ignore = "set DITTORS_TEST_OCR_MODEL to a known English .traineddata file"]
+    fn custom_model_reads_synthetic_text() -> Result<()> {
+        let model = std::env::var_os("DITTORS_TEST_OCR_MODEL").unwrap();
+        let dir = tempfile::Builder::new().prefix("OCR model ").tempdir()?;
+        let path = dir.path().join("测试 sample-v2.1_test.traineddata");
+        std::fs::copy(model, &path)?;
+        let mut engine = Tesseract::from_file(&path)?;
+        assert_eq!(engine.recognize(hello())?, "HELLO");
+        std::fs::remove_file(&path)?;
+        assert!(engine.recognize(hello()).is_err());
+        std::fs::write(&path, b"broken downloaded model")?;
+        assert!(Tesseract::from_file(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires local Tesseract with an English model"]
+    fn local_tesseract_reads_synthetic_text() -> Result<()> {
+        let page = hello();
         if let Some(path) = std::env::var_os("DITTORS_TEST_OCR_FIXTURE") {
             let file = std::fs::File::create_new(path)?;
             page.write_to(&mut std::io::BufWriter::new(file), image::ImageFormat::Png)
@@ -369,6 +372,7 @@ mod tests {
         assert_eq!(result, "HELLO");
         let mut missing = Tesseract {
             model: "dittors_missing_model+eng".into(),
+            directory: None,
         };
         assert!(
             matches!(missing.recognize(page), Err(Error::Invalid(msg)) if msg == unavailable())

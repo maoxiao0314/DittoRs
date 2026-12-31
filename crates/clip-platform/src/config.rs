@@ -171,6 +171,7 @@ schema! {
         sensitive_policy: SensitivePolicy = SensitivePolicy::Skip,
         ocr_enabled: bool = true,
         ocr_language: String = "auto".into(),
+        ocr_model: String = String::new(),
         preview: bool = false,
         plain_text: bool = false,
         single_click: bool = false,
@@ -354,6 +355,13 @@ impl Config {
             })
         {
             return Err(Error::Config(i18n::ocr_language().into()));
+        }
+        // A backup may be restored on another OS. Check file access only on the OCR worker.
+        if !config.ocr_model.is_empty()
+            && (config.ocr_model.chars().any(char::is_control)
+                || !config.ocr_model.ends_with(".traineddata"))
+        {
+            return Err(Error::Config(i18n::ocr_model().into()));
         }
         if config.separator.contains('\0') {
             return Err(Error::Config(i18n::separator().into()));
@@ -713,6 +721,21 @@ mod tests {
         ] {
             assert!(super::Config::parse(&format!("[colors]\n{invalid}")).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ocr_model_defaults_to_system_and_loads_without_touching_the_filesystem() -> super::Result<()>
+    {
+        assert!(
+            super::Config::parse("ocr_language='en-US'")?
+                .ocr_model
+                .is_empty()
+        );
+        let chosen = super::Config::parse("ocr_model='/models/中文/receipt.traineddata'")?;
+        assert_eq!(chosen.ocr_model, "/models/中文/receipt.traineddata");
+        let err = super::Config::parse("ocr_model='/private/model.exe'").unwrap_err();
+        assert!(!err.to_string().contains("/private/"));
         Ok(())
     }
 
