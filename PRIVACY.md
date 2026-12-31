@@ -18,6 +18,8 @@ In **Settings → Privacy**, choose how to handle new copies. By default, DittoR
 
 You can exclude recognized source apps. On Wayland the source app is unknown, so setting `ignore_unknown_source = true` can stop normal capture. Text exceptions never override an ignored source or an enabled system marker.
 
+App names are hints. Windows checks the clipboard owner for the current change. On X11, a selection owner may identify its client. On macOS, an app may declare a source bundle identifier. These declarations are not authenticated. Neither a declared source nor a screenshot's contents can override a blocked foreground app on macOS. DittoRs does not reconstruct missing names from OCR or from the window visible in a screenshot.
+
 The built-in text rules recognize private keys and certificates, known API key prefixes, password assignments and connection strings, Bearer tokens and JWTs, and high-entropy strings. Password fields include compound labels such as `Wi-Fi密码` and `login_password`, followed by `=`, `＝`, `:` or `：`. The rules inspect multiple representations, including supported Windows UTF-16 URL and filename formats. A short Bearer token in an authorization header can trigger protection.
 
 | When a text rule matches | What happens |

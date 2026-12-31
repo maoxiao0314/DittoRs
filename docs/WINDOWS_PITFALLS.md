@@ -2,6 +2,7 @@
 
 - During logon or desktop activation, a missing foreground window must still allow the history shortcut to open the popup. Keep the target detached and suppress automatic paste until a valid target is available.
 - A `clipboard_sequence_bursts` increment means a jump of at least 32 sequence numbers. It is a diagnostic signal only. For bulk data, use [file import](MIGRATION.md).
+- **Screenshot owners.** Close the publisher's temporary window before the worker reads its image. Only reuse the process handle for the same sequence and listener generation. Repeat with a different app between notifications, pause/resume and a blocked publisher. Check a delayed DIB-to-PNG write without carrying forward unrelated titles or HTML.
 
 Use a disposable profile and synthetic data as described in [Testing](TESTING.md). Keep these checks when changing the message pump, clipboard worker or popup.
 
