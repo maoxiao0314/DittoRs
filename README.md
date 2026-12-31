@@ -213,9 +213,9 @@ Hiding the window keeps your text draft in memory until you exit DittoRs. Press 
 
 Windows supports 38 configurable in-window actions and four global actions. Global shortcuts use `RegisterHotKey` without a low-level keyboard hook.
 
-On Windows, choose the system preference or an installed OCR language under **Settings → Privacy**. In image preview, rerun OCR or edit the indexed text without changing the image.
+On Windows, choose the system preference or an installed OCR language under **Settings → Privacy**. Automatic mode combines Chinese and English lines when both recognizers are available. DittoRs enlarges small screenshots and reads long captures in sections.
 
-Auto mode can combine installed Chinese and English recognizers by line. Small screenshots are enlarged before recognition. Scroll over the OCR text to read it without moving the surrounding preview.
+Press **Ctrl+R** on an image to rerun OCR. In the preview, you can scroll through the text independently and correct mistakes without changing the image. A blank retry keeps existing corrections. Check small type, punctuation and numbers against the original.
 
 ### Unload the popup while idle
 
@@ -252,7 +252,7 @@ CopyQ, EcoPaste, ClipboardX and JSONL imports use the destination privacy rules.
 
 Open **Settings → Data → Lossless recompression** to see **History on disk**. It refreshes after import or recompression. `dittors-cli stats --disk` reports the byte count. It includes the database, journals, search index and stored clips, excluding the vault and backups.
 
-Use **Settings → Data → Recompress history** or `dittors-cli recompress` to try a stronger lossless encoding on existing stored objects. Keep using history during the scan. The UI can stop after any finished batch. See [space requirements and results](docs/MIGRATION.md#recompressing-history).
+Use **Settings → Data → Recompress history** or `dittors-cli recompress` to compare lossless encodings and recover gaps left by deleted clips. Already compressed images may shrink very little. You can still copy and paste, and stopping preserves completed batches. See [space requirements and results](docs/MIGRATION.md#recompressing-history).
 
 [Privacy policy](PRIVACY.md)
 

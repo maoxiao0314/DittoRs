@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Windows OCR trims blank margins, adjusts faint text, splits long images and keeps lines recognized in only one language. Empty retries preserve existing OCR edits.
+- Manual recompression reclaims gaps from deleted clips and tests a denser encoding on compressible data. Settings shows the net file savings. The CLI reports both payload and file savings.
+
 ## v0.11.9 · Windows wake, screenshot drops and Quick setup updates
 
 **Windows 10 22H2 / 11 (x64 and ARM64) · Linux (x86_64, X11 and Wayland) · macOS 13+ (Apple Silicon and Intel)** · [English](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README.md) · [简体中文](https://github.com/maoxiao0314/DittoRs/blob/v0.11.9/README_zh.md)
