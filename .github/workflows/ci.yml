@@ -227,7 +227,15 @@ jobs:
             & $env:CC_x86_64_pc_windows_msvc --version
           }
           # Append to the repository's stack and static CRT flags.
-          $maps = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.") | ConvertTo-Json -Compress
+          cargo fetch --locked --target "$env:TARGET"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $paths = @("--remap-path-prefix=$env:GITHUB_WORKSPACE=.", "--remap-path-prefix=$env:USERPROFILE=.")
+          # Avoid repeating machine-specific registry paths in Rust source locations.
+          $cargoHome = $env:CARGO_HOME ?? "$HOME\.cargo"
+          foreach ($source in Get-ChildItem -Directory "$cargoHome\registry\src") {
+            $paths += "--remap-path-prefix=$($source.FullName)=deps"
+          }
+          $maps = $paths | ConvertTo-Json -Compress
           cargo --config "target.$env:TARGET.rustflags=$maps" build --locked --release --workspace --target "$env:TARGET"
       - name: Check machine type, runtime imports and binary sizes
         run: ./scripts/Test-ReleaseBinaries.ps1 -BinDir "target/$env:TARGET/release" -Architecture ${{ matrix.arch }}
