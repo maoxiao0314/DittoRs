@@ -59,6 +59,7 @@ fn metadata(db: &Connection, id: i64) -> Result<ClipItem> {
                 note: row.get(5)?,
                 quick_paste_key: row.get(6)?,
                 source_app: row.get(7)?,
+                anonymous_selection: false,
                 source_title: row.get(8)?,
                 image_width: row.get(9)?,
                 image_height: row.get(10)?,

@@ -39,6 +39,7 @@ pub fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
 
 struct Metadata {
     app: Option<SharedString>,
+    imported: bool,
     title: Option<SharedString>,
     created: Option<SharedString>,
     last_used: Option<SharedString>,
@@ -73,7 +74,11 @@ impl Metadata {
             })
             .collect();
         Self {
-            app: details.source_app.map(SharedString::from),
+            app: details
+                .source_app
+                .filter(|app| !app.trim().is_empty())
+                .map(SharedString::from),
+            imported: details.imported,
             title: details.source_title.map(SharedString::from),
             created: time(details.created_at_ms),
             last_used: time(details.last_used_at_ms),
@@ -95,7 +100,16 @@ impl Metadata {
                 .unwrap_or_else(|| SharedString::new_static(t::unknown()))
         };
         [
-            (t::source(), value(&self.app)),
+            (
+                t::source(),
+                self.app.clone().unwrap_or_else(|| {
+                    SharedString::new_static(if self.imported {
+                        t::source_imported()
+                    } else {
+                        t::source_missing()
+                    })
+                }),
+            ),
             (t::created(), value(&self.created)),
             (t::last_used(), value(&self.last_used)),
         ]
@@ -666,6 +680,39 @@ mod tests {
         let pixel = RgbaImage::from_pixel(1, 1, Rgba([211, 73, 37, 190]));
         let image = render_image(pixel);
         assert_eq!(image.as_bytes(0), Some([37, 73, 211, 190].as_slice()));
+    }
+
+    #[test]
+    fn missing_app_explains_imports_without_creating_an_app_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let batch = db.import_batch("synthetic")?;
+        for id in 1..=2 {
+            let mut item = ClipItem::text(&format!("synthetic {id}"));
+            item.source_app = (id == 2).then(|| "Example.exe".to_owned());
+            batch.item(
+                clip_store::import::SourceRow {
+                    id,
+                    parent: None,
+                    metadata: "{}".into(),
+                    large_fields: Vec::new(),
+                },
+                item,
+            )?;
+        }
+        batch.commit()?;
+        let local = db.insert_batch(&[ClipItem::text("local")])?[0];
+        let reader = db.reader()?;
+        for (id, label) in [
+            (1, super::t::source_imported()),
+            (2, "Example.exe"),
+            (local, super::t::source_missing()),
+        ] {
+            let meta = super::Metadata::new(reader.details(id)?);
+            assert_eq!(meta.rows().next().unwrap().1.as_ref(), label);
+            assert_eq!(meta.app.is_some(), id == 2);
+        }
+        Ok(())
     }
 
     #[test]

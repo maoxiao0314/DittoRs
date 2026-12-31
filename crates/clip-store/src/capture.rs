@@ -15,11 +15,18 @@ pub(super) const ADOPT_EXACT: &str =
      AND NOT EXISTS(SELECT 1 FROM capture_keys WHERE clip_id=c.id)
      ORDER BY created_at_ms DESC,id DESC LIMIT 1";
 
-fn base_fingerprint(item: &ClipItem) -> Option<Hash> {
+struct Fingerprint {
+    hash: Hash,
+    decoded_format: Option<u8>,
+}
+
+fn base_fingerprint(item: &ClipItem) -> Option<Fingerprint> {
     let mut h = Hasher::new();
+    let mut decoded_format = None;
     match item.primary_kind {
         FormatKind::Image => {
-            let picture = media::capture_pixels(item)?;
+            let (picture, order) = media::capture_pixels(item)?;
+            decoded_format = Some(order);
             h.update(b"rgba");
             h.update(&picture.width.to_le_bytes());
             h.update(&picture.height.to_le_bytes());
@@ -40,7 +47,10 @@ fn base_fingerprint(item: &ClipItem) -> Option<Hash> {
         kind if kind.is_text() => hash_text(&mut h, &item.formats)?,
         _ => return None,
     }
-    Some(h.finalize())
+    Some(Fingerprint {
+        hash: h.finalize(),
+        decoded_format,
+    })
 }
 
 fn image_key(pixels: Hash, formats: &[ClipFormat]) -> Hash {
@@ -89,10 +99,23 @@ fn hash_units<const N: usize>(
     Some(())
 }
 
-fn same_burst(db: &Connection, id: i64, last: i64, item: &ClipItem) -> Result<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Independent,
+    Merge,
+    KeepAppOnly,
+}
+
+fn repeat_kind(
+    db: &Connection,
+    id: i64,
+    last: i64,
+    item: &ClipItem,
+    decoded_format: Option<u8>,
+) -> Result<Repeat> {
     let elapsed = item.created_at_ms.saturating_sub(last);
-    if !(0..=2000).contains(&elapsed) {
-        return Ok(false);
+    if item.anonymous_selection || !(0..=2000).contains(&elapsed) {
+        return Ok(Repeat::Independent);
     }
     let source = db.query_row(
         "SELECT source_app FROM capture_head h JOIN clips c ON c.id=h.clip_id WHERE h.clip_id=?",
@@ -100,13 +123,34 @@ fn same_burst(db: &Connection, id: i64, last: i64, item: &ClipItem) -> Result<bo
         |r| r.get::<_, Option<String>>(0),
     ).optional()?;
     let Some(source) = source else {
-        return Ok(false);
+        return Ok(Repeat::Independent);
     };
-    Ok(match (source.as_deref(), item.source_app.as_deref()) {
-        (Some(a), Some(b)) => process_matches(a, b),
+    match (source.as_deref(), item.source_app.as_deref()) {
+        (Some(a), Some(b)) if process_matches(a, b) => return Ok(Repeat::Merge),
+        (Some(_), Some(_)) => return Ok(Repeat::Independent),
         // Browsers can publish an interim clipboard without an owner.
-        _ => elapsed <= 500,
-    })
+        _ if elapsed <= 500 => return Ok(Repeat::Merge),
+        (Some(app), None) if !app.trim().is_empty() => {}
+        _ => return Ok(Repeat::Independent),
+    }
+    // A delayed screenshot conversion may lose its owner. Require the same
+    // pixels and caption plus a newly decoded PNG, DIBV5 or DIB representation.
+    let Some(incoming @ 0..=2) = decoded_format else {
+        return Ok(Repeat::Independent);
+    };
+    let mut formats = db.prepare_cached("SELECT format_name FROM clip_formats WHERE clip_id=?")?;
+    let mut rows = formats.query([id])?;
+    let mut repeat = Repeat::Independent;
+    while let Some(row) = rows.next()? {
+        let order = formats::image_order(&row.get::<_, String>(0)?);
+        if order == incoming {
+            return Ok(Repeat::Independent);
+        }
+        if order <= 2 {
+            repeat = Repeat::KeepAppOnly;
+        }
+    }
+    Ok(repeat)
 }
 
 /// Only classified regular captures can enter this stage. Dropping a prepared
@@ -139,7 +183,7 @@ impl PreparedCapture {
 struct Preparation {
     remaining: usize,
     root: std::path::PathBuf,
-    base: Option<Hash>,
+    base: Option<Fingerprint>,
     key: Hash,
     exact: Hash,
     inline_bytes: Option<usize>,
@@ -169,9 +213,10 @@ impl Preparation {
                 let exact = blob::content_hash(&pending);
                 (None, pending, exact)
             };
-        let key = match (item.primary_kind, base) {
-            (FormatKind::Image, Some(pixels)) => image_key(pixels, &item.formats),
-            _ => base.unwrap_or(exact),
+        let key = match &base {
+            Some(fp) if fp.decoded_format.is_some() => image_key(fp.hash, &item.formats),
+            Some(fp) => fp.hash,
+            None => exact,
         };
         Ok(Self {
             remaining,
@@ -258,7 +303,8 @@ impl Store {
         if !current() {
             return Err(StoreError::HistoryChanged);
         }
-        if let (FormatKind::Image, Some(pixels)) = (item.primary_kind, base)
+        if let (FormatKind::Image, Some(pixels)) =
+            (item.primary_kind, base.as_ref().map(|fp| fp.hash))
             && let Some((id, captioned)) = Self::legacy_caption(&tx, &root, pixels)?
         {
             // Another row may already hold the upgraded captioned fingerprint.
@@ -293,7 +339,8 @@ impl Store {
         };
         let mut packs = crate::pack::Writer::default();
         let (id, burst_start) = if let Some((id, last)) = existing {
-            let staged = same_burst(&tx, id, last, item)?;
+            let repeat = repeat_kind(&tx, id, last, item, base.and_then(|fp| fp.decoded_format))?;
+            let staged = repeat == Repeat::Merge;
             let has_cas_supplements = staged
                 && tx
                     .prepare_cached("SELECT 1 FROM clip_formats WHERE clip_id=? LIMIT 1")?
@@ -317,9 +364,16 @@ impl Store {
                     tx.execute("DELETE FROM clip_formats WHERE clip_id=?", [id])?;
                 }
                 publish_formats(&tx, &root, id, pending, &mut packs)?;
-                refresh(&tx, id, item, staged, &self.privacy)?;
+                refresh(&tx, id, item, repeat, &self.privacy)?;
             }
-            (id, if staged { last } else { item.created_at_ms })
+            (
+                id,
+                if repeat == Repeat::Independent {
+                    item.created_at_ms
+                } else {
+                    last
+                },
+            )
         } else if let Some(bytes) = inline_bytes {
             (
                 crate::insert_row(
@@ -446,7 +500,7 @@ fn refresh(
     db: &Connection,
     id: i64,
     item: &ClipItem,
-    staged: bool,
+    repeat: Repeat,
     privacy: &clip_core::policy::PrivacyRules,
 ) -> Result<()> {
     // Rebuild the exact hash from committed format metadata without rereading any CAS files.
@@ -479,7 +533,7 @@ fn refresh(
     };
     db.execute(
         "UPDATE clips SET content_hash=?,total_bytes=?,primary_kind=?,preview_text=?,file_paths=?,
-        source_app=coalesce(?,case when ?11 then source_app end),
+        source_app=coalesce(?,case when ?16 then source_app end),
         source_title=coalesce(?7,case when ?11 then source_title end),
         image_width=coalesce(?13,case when ?11 then image_width end),
         image_height=coalesce(?14,case when ?11 then image_height end),
@@ -497,11 +551,12 @@ fn refresh(
             item.created_at_ms,
             item.last_used_at_ms,
             id,
-            staged,
+            repeat == Repeat::Merge,
             index.text,
             item.image_width,
             item.image_height,
-            flags
+            flags,
+            repeat != Repeat::Independent
         ],
     )?;
     Ok(())
@@ -607,6 +662,105 @@ mod tests {
         Ok(())
     }
 
+    fn screenshot(name: &str, ms: i64, caption: &str) -> Result<ClipItem> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let pixels = image::RgbImage::from_pixel(2, 2, image::Rgb([20, 30, 40]));
+        let data = if name == "CF_DIB" {
+            pixels.write_to(&mut bytes, image::ImageFormat::Bmp)?;
+            bytes.into_inner().split_off(14)
+        } else {
+            pixels.write_to(&mut bytes, image::ImageFormat::Png)?;
+            bytes.into_inner()
+        };
+        let mut item = ClipItem::text(caption);
+        item.created_at_ms = ms;
+        item.last_used_at_ms = ms;
+        item.primary_kind = FormatKind::Image;
+        item.formats.push(format(name, data));
+        Ok(item)
+    }
+
+    #[test]
+    fn late_screenshot_companion_keeps_only_app_and_original_burst_deadline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let mut first = screenshot("CF_DIB", 100, "A\r\nB")?;
+        first.source_app = Some("CaptureTool.exe".into());
+        first.source_title = Some("Previous page".into());
+        first
+            .formats
+            .push(format("HTML Format", b"<a>old</a>".to_vec()));
+        let id = db.capture(&first)?;
+        let next = screenshot("PNG", 2100, "A\nB")?;
+        assert_eq!(db.capture(&next)?, id);
+        let clip = db.load(id)?;
+        assert_eq!(clip.source_app.as_deref(), Some("CaptureTool.exe"));
+        assert!(clip.source_title.is_none());
+        assert_eq!(clip.formats.len(), next.formats.len());
+        assert!(clip.formats.iter().all(|f| next.formats.contains(f)));
+        let query = clip_core::query::Query::parse("app:CaptureTool.exe").unwrap();
+        assert_eq!(db.reader()?.search(&query, 10)?.hits[0].id, id);
+        assert_eq!(db.capture(&screenshot("CF_DIB", 2101, "A\nB")?)?, id);
+        assert!(db.load(id)?.source_app.is_none());
+        assert!(db.reader()?.search(&query, 10)?.hits.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn anonymous_selection_cannot_inherit_app_or_extra_formats() -> Result<()> {
+        for delay in [100, 1500] {
+            let dir = tempfile::tempdir()?;
+            let mut db = Store::open(dir.path())?;
+            let mut first = screenshot("CF_DIB", 100, "A")?;
+            first.source_app = Some("Original".into());
+            first.source_title = Some("Private window".into());
+            let id = db.capture(&first)?;
+            let mut next = screenshot("PNG", 100 + delay, "A")?;
+            next.anonymous_selection = true;
+            assert_eq!(db.capture(&next)?, id);
+            let saved = db.load(id)?;
+            assert!(saved.source_app.is_none() && saved.source_title.is_none());
+            assert_eq!(saved.formats.len(), next.formats.len());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_app_needs_a_new_decoded_format_on_the_same_latest_screenshot() -> Result<()> {
+        for case in [
+            "alias",
+            "damaged",
+            "interrupted",
+            "caption",
+            "other app",
+            "clock",
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut db = Store::open(dir.path())?;
+            let mut first = screenshot("PNG", 100, "A")?;
+            first.source_app = Some("CaptureTool.exe".into());
+            let id = db.capture(&first)?;
+            let mut next = screenshot("CF_DIB", 601, "A")?;
+            match case {
+                "alias" => next = screenshot("image/png", 601, "A")?,
+                "damaged" => {
+                    next = screenshot("PNG", 601, "A")?;
+                    next.formats.push(format("CF_DIB", vec![0; 8]));
+                }
+                "interrupted" => {
+                    db.capture(&ClipItem::text("another copy"))?;
+                }
+                "caption" => next = screenshot("CF_DIB", 601, "B")?,
+                "other app" => next.source_app = Some("Other.exe".into()),
+                _ => next.created_at_ms = 99,
+            }
+            let updated = db.capture(&next)?;
+            assert_eq!(updated == id, case != "caption", "{case}");
+            assert_eq!(db.load(updated)?.source_app, next.source_app, "{case}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn legacy_pixel_key_does_not_overwrite_a_caption_on_upgrade() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -617,7 +771,7 @@ mod tests {
         old.primary_kind = FormatKind::Image;
         old.formats.push(format("PNG", png.into_inner()));
         let id = db.capture(&old)?;
-        let pixels = base_fingerprint(&old).ok_or(StoreError::InvalidClip)?;
+        let pixels = base_fingerprint(&old).ok_or(StoreError::InvalidClip)?.hash;
         db.db.execute(
             "UPDATE capture_keys SET fingerprint=? WHERE clip_id=?",
             params![pixels.as_bytes(), id],

@@ -42,6 +42,7 @@ pub struct Details {
     pub ocr_text: String,
     pub source_app: Option<String>,
     pub source_title: Option<String>,
+    pub imported: bool,
     pub created_at_ms: i64,
     pub last_used_at_ms: i64,
     pub formats: Vec<FormatInfo>,
@@ -212,7 +213,8 @@ impl Reader {
                 .prepare_cached(
                     "SELECT primary_kind,preview_text,ocr_text,source_app,source_title,
                         created_at_ms,last_used_at_ms,file_paths,
-                        CASE typeof(content_hash) WHEN 'blob' THEN lower(hex(content_hash)) ELSE content_hash END
+                        CASE typeof(content_hash) WHEN 'blob' THEN lower(hex(content_hash)) ELSE content_hash END,
+                        EXISTS(SELECT 1 FROM import_map WHERE clip_id=clips.id)
                         FROM clips WHERE id=?",
                 )?
                 .query_row([id], |row| {
@@ -225,6 +227,7 @@ impl Reader {
                         ocr_text: row.get(2)?,
                         source_app: row.get(3)?,
                         source_title: row.get(4)?,
+                        imported: row.get(9)?,
                         created_at_ms: row.get(5)?,
                         last_used_at_ms: row.get(6)?,
                         formats,
@@ -355,12 +358,13 @@ impl Reader {
     }
 }
 
-pub(crate) fn capture_pixels(item: &clip_core::model::ClipItem) -> Option<Picture> {
+pub(crate) fn capture_pixels(item: &clip_core::model::ClipItem) -> Option<(Picture, u8)> {
     let mut formats: Vec<_> = item.formats.iter().collect();
     formats.sort_by_key(|f| image_order(&f.name));
     formats.into_iter().find_map(|f| {
         let dib = is_dib(&f.name)?;
-        decode_payload(&f.data, dib, None).ok()
+        let picture = decode_payload(&f.data, dib, None).ok()?;
+        Some((picture, image_order(&f.name)))
     })
 }
 
@@ -784,7 +788,7 @@ mod tests {
         bitmap.truncate(136);
         bitmap[8..12].copy_from_slice(&3i32.to_le_bytes());
         let inline = image(vec![format("CF_DIBV5", bitmap)]);
-        assert_eq!(capture_pixels(&inline).map(|p| p.height), Some(3));
+        assert_eq!(capture_pixels(&inline).map(|(p, _)| p.height), Some(3));
         Ok(())
     }
 
