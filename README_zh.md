@@ -119,7 +119,9 @@ tar -xzf dittors-v0.11.10-x86_64-unknown-linux-gnu.tar.gz
 - [Hyprland](https://wiki.hypr.land/configuring/core/binds/) 的 Lua 配置中添加 `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`。
 - KDE Plasma 在系统设置的快捷键中为 `dittors --toggle` 添加自定义快捷键。
 
-Linux 暂不提供离线 OCR。Wayland 下也不提供桌面贴图和按前景进程定制粘贴。用 `dittors-cli doctor` 查看会话、剪贴板协议和托盘状态。欢迎通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈 GNOME 或 KDE 的显示问题，请注明桌面版本、会话类型和缩放比例，截图仅使用合成内容。
+**Linux 离线识别（v0.11.10 之后的源码版）**。Debian 或 Ubuntu 用户可运行 `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim` 安装英文和简体中文识别包，繁体中文另装 `tesseract-ocr-chi-tra`。重启 DittoRs 后，用 `dittors-cli doctor` 查看 `ocr_available` 和 `ocr_languages`。不安装 Tesseract 也可正常使用 X11 和 Wayland 的剪贴板功能。
+
+Wayland 下不提供桌面贴图和按前景进程定制粘贴。用 `dittors-cli doctor` 查看会话、剪贴板协议和托盘状态。欢迎通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈 GNOME 或 KDE 的显示问题，请注明桌面版本、会话类型和缩放比例，截图仅使用合成内容。
 
 ### macOS
 
@@ -173,7 +175,7 @@ Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
 用 `note:"会议 纪要"` 在备注中查找完整短语，`alias:签名` 按别名片段查找，`keep:true` 筛选已设为禁止自动删除的条目。多个条件用空格分隔。要查找字面文本，可把整个表达式加上引号，如 `"keep:true"`。
 
-下表列出 Windows 和 Linux 默认快捷键。Windows、X11 和 macOS 支持全局热键和桌面贴图。离线文字识别使用 Windows OCR 或 Apple Vision。
+下表列出 Windows 和 Linux 默认快捷键。Windows、X11 和 macOS 支持全局热键和桌面贴图。离线识别使用 Windows OCR、Apple Vision 或 Linux 上可选的本机 Tesseract。
 
 [macOS](docs/macos-config.example.toml) 下按 **⌘Return** 仅复制，**⌘1–9** 按编号粘贴，**⌘E** 编辑文本，**⌘,** 打开设置。Alt 对应 Option。呼出历史和粘贴队列下一条的全局快捷键仍使用 Control。
 
@@ -213,7 +215,7 @@ Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
 Windows 可自定义 38 个窗口内动作和 4 个全局动作。全局热键使用系统 `RegisterHotKey`，不安装底层键盘钩子。
 
-Windows 可在**设置 → 隐私**选择系统偏好或已安装的 OCR 语言。同时安装中英文识别包后，自动模式会按行合并两种语言的识别结果。小截图会先放大，长截图会分段识别。
+在**设置 → 隐私**选择自动识别或已安装的语言。三端共用对比度调整、透明背景处理和长图分段。自动模式下，Windows 按行合并中英文结果，macOS 由 Vision 检测语言，Linux 优先使用已安装的简体或繁体中文模型，并在有英文模型时同时识别英文。手动指定的语言不可用时，不会静默换用其他模型。
 
 选中图片按 **Ctrl+R** 可重新识别。预览中的识别文字可以单独滚动和更正，不会改变原图。没识别出文字时会保留原有校正。细小汉字、标点和数字仍建议对照原图核实。
 
