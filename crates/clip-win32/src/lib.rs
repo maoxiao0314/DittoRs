@@ -221,7 +221,7 @@ impl Daemon {
             commands.clone(),
             events_tx.clone(),
         )?;
-        let owner = pump.owner;
+        let owner = pump.owner.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopping);
         let worker_gate = gate.clone();

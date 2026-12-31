@@ -38,7 +38,9 @@ use windows::{
 use crate::{
     CaptureGate, Config, Error, Event, Hotkey, Instance, Result, Status, clipboard,
     hotkeys::{Binding, Bindings, native_chord},
-    i18n, snapshot, taskbar_foreground,
+    i18n, snapshot,
+    target::CaptureWindow,
+    taskbar_foreground,
     worker::Work,
 };
 
@@ -171,7 +173,7 @@ impl clip_platform::Controls for Controls {
 pub(crate) struct Thread {
     pub controls: Controls,
     id: u32,
-    pub owner: isize,
+    pub owner: Arc<CaptureWindow>,
     join: Option<JoinHandle<()>>,
     console: bool,
 }
@@ -205,19 +207,23 @@ impl Thread {
                     owner: windows.shell.0 as isize,
                     requests: Arc::downgrade(&windows.requests),
                 };
-                if ready.send(Ok((id, controls, status))).is_err() {
+                let owner = Arc::new(CaptureWindow::new(controls.owner));
+                if ready
+                    .send(Ok((id, controls, owner.clone(), status)))
+                    .is_err()
+                {
                     return;
                 }
-                if let Err(error) = windows.run(mode, commands, &events) {
+                if let Err(error) = windows.run(mode, commands, &events, &owner) {
                     let _ = events.send(Event::Warning(error));
                 }
                 let _ = events.send(Event::Stopped);
             })?;
-        let (id, controls, status) = started.recv().map_err(|_| Error::Stopped)??;
+        let (id, controls, owner, status) = started.recv().map_err(|_| Error::Stopped)??;
         Ok((
             Self {
                 id,
-                owner: controls.owner,
+                owner,
                 controls,
                 join: Some(join),
                 console: false,
@@ -669,6 +675,7 @@ impl Windows {
         click: u32,
         gate: &CaptureGate,
         commands: &Sender<Work>,
+        owner: &CaptureWindow,
     ) -> Option<Event> {
         let shell_now = || taskbar_foreground().then(Instant::now);
         if let TrayClick::Toggle(shell_press) = tray_click(click, &mut self.shell_press, shell_now)?
@@ -685,10 +692,7 @@ impl Windows {
         if let Some(generation) = gate.generation() {
             let sequence = clipboard::sequence();
             if sequence != before {
-                let _ = commands.send(Work::Changed {
-                    sequence,
-                    generation,
-                });
+                let _ = commands.send(Work::changed(owner, sequence, generation));
             }
         }
         let event = match choice {
@@ -745,7 +749,13 @@ impl Windows {
         Ok(())
     }
 
-    fn run(&mut self, mode: Mode, commands: Sender<Work>, events: &Sender<Event>) -> Result<()> {
+    fn run(
+        &mut self,
+        mode: Mode,
+        commands: Sender<Work>,
+        events: &Sender<Event>,
+        owner: &CaptureWindow,
+    ) -> Result<()> {
         let mut msg = MSG::default();
         loop {
             if mode.wait_for_wake(INFINITE)? {
@@ -786,15 +796,18 @@ impl Windows {
                 match message {
                     WM_CLIPBOARDUPDATE if msg.hwnd == self.listener => {
                         if let Some(generation) = mode.generation() {
-                            let _ = commands.send(Work::Changed {
-                                sequence: clipboard::sequence(),
+                            let _ = commands.send(Work::changed(
+                                owner,
+                                clipboard::sequence(),
                                 generation,
-                            });
+                            ));
                         }
                     }
                     TRAY | TRAY_POSTED if msg.hwnd == self.shell && msg.wParam.0 == 1 => {
                         let Mode::App(gate, ..) = &mode else { continue };
-                        if let Some(event) = self.tray_event(msg.lParam.0 as u32, gate, &commands) {
+                        if let Some(event) =
+                            self.tray_event(msg.lParam.0 as u32, gate, &commands, owner)
+                        {
                             let _ = events.send(event);
                         }
                     }

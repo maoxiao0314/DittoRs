@@ -173,7 +173,7 @@ fn send_notice(pump: &Thread, msg: u32, reason: u32) {
     // SAFETY: Send scalar notifications exclusively to our own still-live hidden window.
     let result = unsafe {
         SendMessageTimeoutW(
-            HWND(pump.owner as _),
+            HWND(pump.owner.hwnd as _),
             msg,
             WPARAM(reason as usize),
             LPARAM(0),
@@ -256,6 +256,22 @@ fn hotkey_sent_to_shell_cannot_starve_instance_wake() -> Result<()> {
 }
 
 #[test]
+fn screenshot_source_survives_destruction_of_the_publishers_window() -> Result<()> {
+    let (commands, _) = mpsc::channel();
+    let (tx, _rx) = mpsc::channel();
+    let (publisher, _) = Thread::start(None, Mode::Probe, commands, tx)?;
+    let hwnd = HWND(publisher.owner.hwnd as _);
+    let (_, pid) = crate::target::identity(hwnd).unwrap();
+    assert_eq!(pid, std::process::id());
+    let listener = CaptureWindow::default();
+    listener.record(1, 17, Some(pid), || 17);
+    drop(publisher);
+    let name = listener.resolve_owner(1, 17, None).unwrap();
+    assert_eq!(std::env::current_exe()?.file_name().unwrap(), name.as_str());
+    Ok(())
+}
+
+#[test]
 fn hidden_window_handles_sent_broadcasts_without_opening_clipboard() -> Result<()> {
     use std::time::Duration;
     let (commands, _) = mpsc::channel();
@@ -289,7 +305,7 @@ fn only_confirmed_session_end_requests_graceful_exit() -> Result<()> {
         // result slot remains valid until the bounded synchronous call returns.
         let result = unsafe {
             SendMessageTimeoutW(
-                HWND(pump.owner as _),
+                HWND(pump.owner.hwnd as _),
                 msg,
                 WPARAM(flag),
                 LPARAM(0),

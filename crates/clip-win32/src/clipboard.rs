@@ -171,16 +171,17 @@ impl Drop for Clipboard {
 }
 
 pub(crate) fn capture(
-    owner: HWND,
+    owner: &crate::target::CaptureWindow,
     policy: &CapturePolicy,
     engine: &Engine,
     clock: Instant,
     notified: u32,
+    generation: u32,
 ) -> Result<(u32, Capture)> {
     retry(
         true,
         || {
-            let clipboard = Clipboard::open(owner)?;
+            let clipboard = Clipboard::open(HWND(owner.hwnd as _))?;
             // A browser can publish several formats between notification and OpenClipboard.
             // Attribute the snapshot using the owner and sequence under the same lock.
             let current = sequence();
@@ -189,7 +190,7 @@ pub(crate) fn capture(
             {
                 return Ok((current, Capture::Own));
             }
-            let app = crate::target::owner_app().unwrap_or_default();
+            let app = owner.owner_app(generation, current).unwrap_or_default();
             let formats = clipboard.formats()?;
             let result = collect(policy, &app, &formats, |id, limit, exceeded| {
                 clipboard.read(id, limit, exceeded)

@@ -24,6 +24,7 @@ use crate::{
     ClipboardCopy, Config, Event, PasteGuard, PasteMode, Result, Target, Windows,
     clipboard::{self, Capture},
     drop_files, i18n, pump,
+    target::CaptureWindow,
 };
 
 pub(crate) struct FileDrop {
@@ -82,6 +83,16 @@ pub(crate) enum Work {
         hide: Box<dyn FnOnce() -> Result<()> + Send>,
     },
     Stop,
+}
+
+impl Work {
+    pub(crate) fn changed(owner: &CaptureWindow, sequence: u32, generation: u32) -> Self {
+        owner.remember(generation, sequence);
+        Self::Changed {
+            sequence,
+            generation,
+        }
+    }
 }
 
 enum Delivery {
@@ -174,7 +185,7 @@ impl SequenceWatch {
 }
 
 pub(crate) fn run(
-    owner: isize,
+    window: Arc<CaptureWindow>,
     config: Config,
     rx: Receiver<Work>,
     events: Sender<Event>,
@@ -189,27 +200,32 @@ pub(crate) fn run(
     };
     let worker = Worker {
         announce_paste: sink.is_none(),
-        owner,
+        owner: window.hwnd,
         events,
         stopping,
         gate,
     };
-    worker.run(config, rx, sink, |policy, engine, clock, sequence| {
-        let (current, capture) =
-            clipboard::capture(HWND(owner as _), policy, engine, clock, sequence)?;
-        // Successful writes update reads.last without scheduling another read.
-        if let Some(last) = engine.reads.last
-            && last.wrapping_sub(watch.last) <= i32::MAX as u32
-        {
-            watch.last = last;
-        }
-        if matches!(capture, Capture::Own) {
-            watch.last = current;
-        } else if let Some(count) = watch.observe(engine.gate.generation(), sequence, current) {
-            let _ = worker.events.send(Event::ClipboardBursts(count));
-        }
-        Ok((current, capture))
-    });
+    worker.run(
+        config,
+        rx,
+        sink,
+        |policy, engine, clock, sequence, generation| {
+            let (current, capture) =
+                clipboard::capture(&window, policy, engine, clock, sequence, generation)?;
+            // Successful writes update reads.last without scheduling another read.
+            if let Some(last) = engine.reads.last
+                && last.wrapping_sub(watch.last) <= i32::MAX as u32
+            {
+                watch.last = last;
+            }
+            if matches!(capture, Capture::Own) {
+                watch.last = current;
+            } else if let Some(count) = watch.observe(engine.gate.generation(), sequence, current) {
+                let _ = worker.events.send(Event::ClipboardBursts(count));
+            }
+            Ok((current, capture))
+        },
+    );
 }
 
 impl Worker<'_> {
@@ -248,7 +264,7 @@ impl Worker<'_> {
         config: Config,
         rx: Receiver<Work>,
         sink: Option<CaptureSink>,
-        read: impl FnMut(&CapturePolicy, &Engine, Instant, u32) -> Result<(u32, Capture)>,
+        read: impl FnMut(&CapturePolicy, &Engine, Instant, u32, u32) -> Result<(u32, Capture)>,
     ) {
         // Read the next available sequence while expensive scans or writes are in progress.
         // Bound the backlog of unclassified clipboard data and keep classification ordered.
@@ -292,7 +308,7 @@ impl Worker<'_> {
         mut config: Config,
         rx: Receiver<Work>,
         snapshots: Sender<Delivery>,
-        mut read: impl FnMut(&CapturePolicy, &Engine, Instant, u32) -> Result<(u32, Capture)>,
+        mut read: impl FnMut(&CapturePolicy, &Engine, Instant, u32, u32) -> Result<(u32, Capture)>,
     ) {
         let owner = self.owner;
         let stopping = self.stopping;
@@ -409,7 +425,7 @@ impl Worker<'_> {
                     };
                     backpressure = Backpressure::default();
                     engine.reads.failed = false;
-                    let result = match read(&config.policy, &engine, clock, sequence) {
+                    let result = match read(&config.policy, &engine, clock, sequence, generation) {
                         // Opening and enumerating share the same ten-attempt budget.
                         Err(crate::Error::Busy) if !recheck => {
                             Ok((sequence, Capture::Empty(config.policy.debounce)))
