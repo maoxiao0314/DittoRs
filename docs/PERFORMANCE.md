@@ -28,7 +28,13 @@ python3 scripts/bench-compression.py "$candidate" --seed-cli "$baseline" --fragm
 
 Repeat with `"$baseline"` in place of the first argument. Check `manifest_sha256` before comparing results. The default workload includes text, matched PNG and DIB images, and incompressible data. The rich workload uses HTML and RTF tables. The fragmented workload deletes two of eight random binary clips and runs regular GC before measuring the six survivors. Compare `stored_bytes` for live payloads, `pack_bytes` for pack compaction and `profile_bytes` for the whole test directory. File lengths do not measure filesystem allocation.
 
+## Offline recognition
+
+For current source builds, compare the same saved screenshots with `dittors-cli ocr --model builtin image.png` and `dittors-cli ocr --model /path/to/model.onnx image.png`. Keep reference text case-sensitive. Report character edits after removing whitespace and exact matches with internal whitespace preserved. Include process startup and model loading when reporting CLI latency. Measure automatic indexing separately. See [integration tests](TESTING.md) and the [model contract](ARCHITECTURE.md#local-ocr-models).
+
 ## Offline OCR quality on Windows
+
+The following test measures the historical WinRT baseline. Current builds use the shared recognizer by default.
 
 Use the same Windows image, fonts and installed Chinese and English recognizers for both runs. This opt-in test renders synthetic text in memory. It does not access the desktop or clipboard.
 
@@ -55,7 +61,7 @@ python scripts/check-footprint.py windows .\after
 - [Import and restore](../scripts/compare-storage.py) checks the source digest and the restored IDs, formats and payload bytes. Include the database, WAL, short-term index, loose blobs and packs when reporting file lengths. Allocated blocks vary by filesystem.
 - [Search](../scripts/compare-search.py) uses separate copies of one closed synthetic database. It compares ordered output and counts before reporting medians. Include hits, misses and regressions. See [million-row and cancellation tests](benchmarks/v0.11.0.md#reproduce).
 - [Footprint](../scripts/check-footprint.py) checks uncompressed x64 executables and first and repeated short searches after import. Its size limits are regression thresholds. Archive size and installed size need separate measurements.
-- The Windows GUI and Linux CLI budgets include the optional local OCR adapter and model probe (10.7 and 5.4 MiB respectively). The packages include neither Tesseract nor its model data. Count those separately when comparing complete OCR installations.
+- The CLI contains the Rust inference runtime and a single 4.28 MiB copy of PP-OCRv6 Tiny. The x64 CLI budgets are 11.8 MiB for Windows and 13.2 MiB for Linux. GUI limits remain 10.7 and 19.5 MiB. Count the optional 20.3 MiB Small download or a separate Tesseract installation only if used.
 
 ## Desktop checks
 

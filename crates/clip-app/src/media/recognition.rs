@@ -1,26 +1,26 @@
 use super::*;
 use crate::Host;
-use clip_platform::{Desktop, OcrEngine as _, tesseract::Tesseract};
+use clip_platform::ocr::ModelRevision;
+use clip_platform::{Desktop as _, OcrEngine as _, ocr::LocalModel};
 use clip_store::media::OcrSource;
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 32;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Request {
-    Default(String),
+    Builtin,
     Model(PathBuf),
 }
 
 impl Request {
     fn current(config: &clip_platform::Config) -> Self {
         if config.ocr_model.is_empty() {
-            Self::Default(config.ocr_language.clone())
+            Self::Builtin
         } else {
             Self::Model(PathBuf::from(&config.ocr_model))
         }
@@ -35,11 +35,6 @@ impl Request {
             _ => false,
         }
     }
-}
-
-enum Engine {
-    Default(<Host as Desktop>::Ocr),
-    Model(Tesseract),
 }
 
 #[derive(Default)]
@@ -85,15 +80,15 @@ struct Job {
 }
 
 impl Job {
-    fn model_version(&self) -> (u64, Option<SystemTime>) {
+    fn model_version(&self) -> (u64, Option<ModelRevision>) {
         let modified = match &self.request {
-            Request::Default(_) => None,
-            Request::Model(path) => Tesseract::modified(path),
+            Request::Builtin => None,
+            Request::Model(path) => LocalModel::modified(path),
         };
         (self.permit.policy, modified)
     }
 
-    fn should_run(&self, unavailable: Option<(u64, Option<SystemTime>)>) -> bool {
+    fn should_run(&self, unavailable: Option<(u64, Option<ModelRevision>)>) -> bool {
         self.permit.active()
             && (self.how != Recognition::Automatic
                 || unavailable.is_none_or(|blocked| blocked != self.model_version()))
@@ -293,18 +288,16 @@ impl Queue {
 }
 
 fn engine_for_frame<'a>(
-    engine: &'a mut Option<(Request, Engine)>,
+    engine: &'a mut Option<(Request, LocalModel)>,
     request: &Request,
-) -> Result<&'a mut Engine> {
+) -> Result<&'a mut LocalModel> {
     engine.take_if(|(key, _)| key != request);
     match engine {
         Some((_, current)) => Ok(current),
         None => {
             let recognizer = match request {
-                Request::Default(language) => {
-                    Engine::Default(<Host as Desktop>::Ocr::for_language(language)?)
-                }
-                Request::Model(path) => Engine::Model(Tesseract::from_file(path)?),
+                Request::Builtin => LocalModel::builtin()?,
+                Request::Model(path) => LocalModel::from_file(path)?,
             };
             Ok(&mut engine.insert((request.clone(), recognizer)).1)
         }
@@ -324,7 +317,7 @@ impl From<clip_store::StoreError> for CopyProbe {
 
 fn recognize(
     db: &Reader,
-    engine: &mut Option<(Request, Engine)>,
+    engine: &mut Option<(Request, LocalModel)>,
     job: &Job,
     decoder: &Mutex<()>,
     log: &mut MediaLog,
@@ -354,10 +347,7 @@ fn recognize(
         }
     }
     let recognizer = engine_for_frame(engine, &job.request)?;
-    let max_edge = match recognizer {
-        Engine::Default(e) => e.max_dimension(),
-        Engine::Model(e) => e.max_dimension(),
-    };
+    let max_edge = recognizer.max_dimension();
     let (source, picture) = {
         let _decode = decoder.lock().unwrap_or_else(|e| e.into_inner());
         db.ocr_frame_for(job.id, job.selected, |cached| -> Result<_> {
@@ -371,14 +361,8 @@ fn recognize(
         let text = Zeroizing::new(source.cached().to_owned());
         return Ok((source, text, true));
     }
-    let text = match recognizer {
-        Engine::Default(e) => {
-            let text = Zeroizing::new(e.recognize(picture.pixels)?);
-            check_partial(e.is_partial(), source.cached(), log)?;
-            text
-        }
-        Engine::Model(e) => Zeroizing::new(e.recognize(picture.pixels)?),
-    };
+    let text = Zeroizing::new(recognizer.recognize(picture.pixels)?);
+    check_partial(recognizer.is_partial(), source.cached(), log)?;
     Ok((source, text, false))
 }
 
@@ -469,20 +453,17 @@ impl OcrCopy {
 mod tests {
     use super::*;
     #[test]
-    fn ocr_jobs_snapshot_language_and_discard_work_on_config_change() {
+    fn legacy_language_preferences_use_builtin_and_discard_stale_work() {
         let (queue, _rx) = Queue::channel();
         let en = clip_platform::Config::parse("ocr_language='en-US'").unwrap();
         let zh = clip_platform::Config::parse("ocr_language='zh-Hans-CN'").unwrap();
         queue.enqueue(1, None, Recognition::Automatic, &en).unwrap();
         let first = queue.pending.lock().unwrap().pop_front().unwrap();
-        assert!(first.request == Request::Default("en-US".into()));
+        assert!(first.request == Request::Builtin);
         queue.invalidate();
         queue.enqueue(1, None, Recognition::Manual, &zh).unwrap();
         assert!(!first.permit.active());
-        assert!(
-            queue.pending.lock().unwrap().front().unwrap().request
-                == Request::Default("zh-Hans-CN".into())
-        );
+        assert!(queue.pending.lock().unwrap().front().unwrap().request == Request::Builtin);
     }
 
     #[test]
@@ -497,13 +478,13 @@ mod tests {
         }
         let mut pending = std::mem::take(&mut *queue.pending.lock().unwrap());
         assert_eq!(pending.len(), 3);
-        assert!(pending.pop_front().unwrap().request == Request::Default("auto".into()));
+        assert!(pending.pop_front().unwrap().request == Request::Builtin);
         let earlier = pending.pop_front().unwrap();
         assert!(earlier.request == Request::Model("/models/one.traineddata".into()));
         queue.invalidate();
         assert!(!earlier.permit.active());
         config.ocr_model.clear();
-        assert!(Request::current(&config) == Request::Default("auto".into()));
+        assert!(Request::current(&config) == Request::Builtin);
     }
 
     #[test]
@@ -513,7 +494,7 @@ mod tests {
         assert!(model.pause_automatic(Some(&invalid), true));
         assert!(!model.pause_automatic(Some(&invalid), false));
         assert!(!model.pause_automatic(None, true));
-        assert!(!Request::Default("auto".into()).pause_automatic(Some(&invalid), true));
+        assert!(!Request::Builtin.pause_automatic(Some(&invalid), true));
     }
 
     #[test]
@@ -548,6 +529,26 @@ mod tests {
         assert!(!job.should_run(blocked));
         std::fs::write(file, b"replacement").unwrap();
         assert!(job.should_run(blocked));
+    }
+
+    #[test]
+    fn repairing_either_dictionary_resumes_automatic_ocr() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.rten");
+        std::fs::write(&file, b"model").unwrap();
+        let mut config = clip_platform::Config::default();
+        config.ocr_model = file.display().to_string();
+        let (queue, _rx) = Queue::channel();
+        queue
+            .enqueue(1, None, Recognition::Automatic, &config)
+            .unwrap();
+        let job = queue.pending.lock().unwrap().pop_front().unwrap();
+        for dictionary in ["keys.txt", "local.txt"] {
+            let blocked = Some(job.model_version());
+            assert!(!job.should_run(blocked));
+            std::fs::write(dir.path().join(dictionary), b"character").unwrap();
+            assert!(job.should_run(blocked));
+        }
     }
 
     #[test]

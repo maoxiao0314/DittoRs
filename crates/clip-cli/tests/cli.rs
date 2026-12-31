@@ -34,6 +34,31 @@ fn success(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn doctor_probes_the_companion_instead_of_assuming_it_works() {
+    let root = tempfile::tempdir().unwrap();
+    let renamed = root.path().join("renamed-cli");
+    std::fs::copy(cli().get_program(), &renamed).unwrap();
+    for reason in ["helper_missing", "model_load_failed"] {
+        if reason == "model_load_failed" {
+            std::fs::copy("/usr/bin/false", root.path().join("dittors-cli")).unwrap();
+        }
+        let output = Command::new(&renamed)
+            .env_clear()
+            .arg("--data-dir")
+            .arg(root.path())
+            .arg("doctor")
+            .output()
+            .unwrap();
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            report.contains("ocr_available=false ocr_engine=rten") && report.contains(reason),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn doctor_never_discloses_model_paths_or_falls_back_to_a_default() {
     let profile = tempfile::tempdir().unwrap();
@@ -488,17 +513,12 @@ fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
             "host=linux session={backend} listener=false tray=false"
         )));
         assert!(report.contains("clipboard_protocol=unavailable reason="));
-        assert!(report.contains("global_hotkeys=false auto_paste=false offline_ocr="));
-        assert!(report.contains("ocr_available=false"), "{report}");
-        if report.contains("offline_ocr=false") {
-            assert!(report.contains("reason=engine_not_installed"), "{report}");
-        } else {
-            assert!(
-                report.contains("ocr_requested=zz-ZZ")
-                    || report.contains("reason=language_probe_failed"),
-                "{report}"
-            );
-        }
+        assert!(report.contains("global_hotkeys=false auto_paste=false offline_ocr=true"));
+        // An obsolete system-language preference never disables bundled recognition.
+        assert!(
+            report.contains("ocr_available=true ocr_engine=rten ocr_model=builtin"),
+            "{report}"
+        );
         assert_eq!(report.contains("dittors --toggle"), backend == "wayland");
         assert!(!report.contains("registered=true"));
     }

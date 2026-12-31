@@ -93,16 +93,24 @@ clip_core::messages! {
     ocr => "Text recognition", "图片识别";
     ocr_auto => "Auto-recognize text in new images", "自动识别新图片中的文字";
     ocr_model_pick => "Choose model…", "选择模型…";
-    ocr_model_reset => "Use default", "恢复默认";
+    ocr_model_reset => "Use built-in", "恢复内置";
+    ocr_builtin(name: &str) => "{name} · Built in · 4.3 MiB", "{name} · 内置 · 4.3 MiB";
+    ocr_selected(name: &str) => "Selected · {name}", "已选择 · {name}";
+    ocr_builtin_failed => "Cannot load the built-in model. Reinstall the complete package.", "无法加载内置模型，请重新安装完整程序包。";
     ocr_model_check => "Checking model…", "正在验证模型…";
     ocr_model_ready => "Active model", "当前模型";
-    ocr_model_help => "Custom models require Tesseract and a local .traineddata file.", "自选 .traineddata 文件需在本机安装 Tesseract。";
-    ocr_model_invalid => "Cannot load this model. Check the .traineddata file and its name.", "无法加载模型，请检查 .traineddata 文件及文件名。";
+    ocr_recommended(size: &str) => "Higher accuracy · Slower · {size} MiB", "推荐精度优先 · 较慢 · {size} MiB";
+    ocr_install => "Download & use", "下载并启用";
+    ocr_installing => "Downloading and checking…", "正在下载并验证…";
+    ocr_download_error => "Could not download the model. Check your connection and retry.", "模型下载失败，请检查网络后重试。";
+    ocr_integrity_error => "The download failed verification. Your model has not changed.", "下载文件未通过完整性校验，仍保留原模型。";
+    ocr_storage_error => "Cannot save the model. Check disk space and folder permissions.", "模型保存失败，请检查磁盘空间和目录权限。";
+    ocr_model_help => "Use trusted CTC (.onnx, .rten) or Tesseract (.traineddata) models. Pair external dictionaries with a matching .txt or keys.txt.", "仅选择可信的 CTC（.onnx、.rten）或 Tesseract（.traineddata）模型。外置字典用同名 .txt 或 keys.txt。";
+    ocr_local_only => "From ModelScope. Images stay on this device.", "从 ModelScope 下载，图片仅在本机识别。";
+    ocr_model_invalid => "Cannot load this model. Check the format and dictionary.", "无法加载模型，请检查文件格式及字典。";
+    ocr_helper_missing => "Keep dittors-cli next to DittoRs to load this model.", "请将 dittors-cli 放在 DittoRs 程序旁，以便加载此模型。";
     ocr_engine_missing => "Install Tesseract, then restart DittoRs.", "请安装 Tesseract 后重启 DittoRs。";
-    ocr_language => "OCR language", "OCR 识别语言";
-    ocr_probe_failed => "Could not check OCR languages. Restart DittoRs to retry.", "无法检测 OCR 语言，重启 DittoRs 后重试。";
-    ocr_unavailable => "No matching OCR language installed", "未安装匹配的 OCR 语言包";
-    ocr_help => "Uses on-device text recognition. You can still run OCR on an individual image when this is off.", "在本机离线识别。关闭后仍可手动识别单张图片。";
+    ocr_unavailable => "The OCR model is unavailable.", "识别模型不可用。";
     migration => "Migrate history", "迁移历史";
     ditto_file => "Ditto.db…", "Ditto.db…";
     jsonl_file => "JSONL…", "JSONL…";
@@ -187,7 +195,6 @@ clip_core::messages! {
 
 #[cfg(target_os = "linux")]
 clip_core::messages! {
-    install_ocr => "For offline OCR, install Tesseract and English or Chinese language data, then restart DittoRs.", "如需离线识别，请安装 Tesseract 和英文或中文语言包，然后重启 DittoRs。";
     type_help => "If the desktop intercepts a shortcut, type it here, for example Ctrl+Alt+F8. Saving checks for conflicts.", "若桌面截获组合键，可在这里输入，例如 Ctrl+Alt+F8。保存时会检查冲突。";
     process_help => "Use the process name, such as kitty. Case is ignored.", "填写进程名，如 kitty，忽略大小写。";
 }

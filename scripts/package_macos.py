@@ -11,7 +11,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from package import ROOT, stage_markdown, write_checksum
+from package import ROOT, stage_license, stage_markdown, write_checksum
 
 BINARIES = ("dittors", "dittors-cli")
 DOCS = ("LICENSE", "README.md", "README_zh.md")
@@ -57,11 +57,10 @@ def stage_app(root: Path, bin_dir: Path, icon: Path, version: str, repo: str) ->
         shutil.copyfile(bin_dir / name, executables / name)
         (executables / name).chmod(0o755)
     shutil.copyfile(icon, resources / info["CFBundleIconFile"])
+    stage_license(resources)
     for name in DOCS:
         if name.endswith(".md"):
             stage_markdown(name, resources, DOCS, repo, f"v{version}")
-        else:
-            shutil.copyfile(ROOT / name, resources / name)
     return app
 
 

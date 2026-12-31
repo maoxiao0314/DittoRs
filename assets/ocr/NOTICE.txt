@@ -1,0 +1,15 @@
+PP-OCRv6 Tiny text recognition model (Apache-2.0)
+
+Upstream model weights copyright Baidu and/or the applicable PaddleOCR
+rights holders. ONNX conversion and packaging by RapidOCR. RapidOCR-authored
+metadata copyright the RapidOCR Authors. The Apache License, Version 2.0
+applies to this model.
+
+DittoRs embeds RapidOCR's PP-OCRv6_rec_tiny.onnx as ppocrv6-tiny.onnx.
+The file, including its character dictionary, is byte-for-byte unchanged.
+
+Upstream model: https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec
+Download: https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_tiny.onnx
+SHA-256: e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b
+Registry: https://github.com/RapidAI/RapidOCR/blob/7273a2a8f96ec140036b21888f7256e4d035078f/python/rapidocr/default_models.yaml#L446-L448
+Attribution: https://github.com/RapidAI/RapidOCR/blob/7273a2a8f96ec140036b21888f7256e4d035078f/python/MODEL_LICENSES.md

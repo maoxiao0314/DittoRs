@@ -32,14 +32,14 @@ as the pointer crosses the original bounds, reverses and moves after button rele
 A separate server without XTest verifies the copy-only fallback. Pass `target/release` to check a
 release build. Do not run these clipboard tests on a personal display.
 
-With local Tesseract and the English model installed, run
-`DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh target/release`. This adds a real
-recognition test and copies a generated PNG to the private X11 clipboard.
-The test requires one match for `ocr:HELLO` from the running app's profile.
-Set `DITTORS_TEST_OCR_MODEL` to the absolute path of a trusted English `eng.traineddata` file to exercise a renamed custom model in that profile. On any desktop with Tesseract installed, the same environment variable enables the standalone test below. It copies the file to a temporary directory, recognizes a synthetic word and checks missing and corrupted copies.
+Run `python3 scripts/check-ocr.py target/release/dittors-cli` with the matching release binary. On Windows use the path to `dittors-cli.exe`. It must read a generated HELLO image without language packs or a history profile. `DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh target/release` additionally requires one `ocr:HELLO` match from a synthetic PNG on the isolated X11 clipboard.
+
+With a disposable profile, open **Privacy → Text recognition**, try **Download & use** and cancel. Check that the previous model remains active. Repeat to completion, disconnect the network and check a new capture and a manual retry. **Use built-in** should work offline. Use `dittors-cli ocr --model /absolute/path/to/model.onnx sample.png` to try a [compatible local recognizer](ARCHITECTURE.md#local-ocr-models) without saving a preference. Check a missing or mismatched dictionary and a truncated model.
+
+For the optional Tesseract path, install Tesseract and set `DITTORS_TEST_OCR_MODEL` to an absolute trusted `eng.traineddata` path. The standalone test copies it to a temporary directory, recognizes a synthetic word and checks missing and corrupted copies.
 
 ```sh
-cargo test --locked -p clip-platform --lib -- --ignored --exact tesseract::tests::custom_model_reads_synthetic_text
+cargo test --locked -p clip-platform --lib -- --ignored --exact ocr::local::tests::custom_model_reads_synthetic_text
 ```
 
 For an independent Wayland check, install Sway with data-control support and wl-clipboard, then

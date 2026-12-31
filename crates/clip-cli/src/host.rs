@@ -128,46 +128,35 @@ pub fn doctor(dir: &Path, config: Config) -> Result<(), Box<dyn Error>> {
         )?;
     }
     if !config.ocr_model.is_empty() {
-        let model = clip_platform::tesseract::Tesseract::from_file(Path::new(&config.ocr_model));
+        let path = Path::new(&config.ocr_model);
+        let neural = clip_platform::ocr::LocalModel::is_neural(path);
+        let engine = if neural { "rten" } else { "tesseract" };
+        let model = clip_platform::ocr::LocalModel::from_file(path);
         let reason = match &model {
             Ok(_) => "",
+            Err(clip_platform::Error::Unsupported) if neural => " reason=helper_missing",
             Err(clip_platform::Error::Unsupported) => " reason=engine_not_installed",
             Err(_) => " reason=model_load_failed",
         };
         writeln!(
             io::stdout(),
-            "ocr_enabled={} ocr_available={} ocr_engine=tesseract ocr_model=custom{reason}",
+            "ocr_enabled={} ocr_available={} ocr_engine={engine} ocr_model=custom{reason}",
             config.ocr_enabled,
             model.is_ok()
         )?;
-    } else if Host::capabilities().offline_ocr {
-        // The Linux probe already runs the recognizer in a bounded child process.
-        #[cfg(target_os = "linux")]
-        let languages = Host::installed_languages();
-        #[cfg(not(target_os = "linux"))]
-        let languages = std::thread::Builder::new()
-            .name("ocr-probe".into())
-            .spawn(Host::installed_languages)?
-            .join()
-            .map_err(|_| "OCR probe failed")?;
-        match languages {
-            Ok(tags) => writeln!(
-                io::stdout(),
-                "ocr_enabled={} ocr_available={} ocr_languages={} ocr_requested={}",
-                config.ocr_enabled,
-                config.active_ocr_language(&tags).is_some(),
-                tags.join(","),
-                config.ocr_language
-            )?,
-            Err(_) => writeln!(
-                io::stdout(),
-                "ocr_available=false reason=language_probe_failed"
-            )?,
-        }
     } else {
+        let probe = clip_platform::ocr::LocalModel::builtin().and_then(|model| model.probe());
+        let reason = match &probe {
+            Ok(()) => "",
+            Err(clip_platform::Error::Unsupported) => " reason=helper_missing",
+            Err(_) => " reason=model_load_failed",
+        };
         writeln!(
             io::stdout(),
-            "ocr_available=false reason=engine_not_installed"
+            "ocr_enabled={} ocr_available={} ocr_engine=rten ocr_model=builtin model_name={}{reason}",
+            config.ocr_enabled,
+            probe.is_ok(),
+            clip_platform::ocr::BUILTIN_NAME
         )?;
     }
     let Diagnostics { status, conflicts } = Host::probe((!running).then_some(&config))?;

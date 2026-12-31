@@ -66,13 +66,14 @@ jobs:
           model="$(brew --prefix tesseract)/share/tessdata/eng.traineddata"
           test -s "$model"
           DITTORS_TEST_OCR_MODEL="$model" cargo test --locked -p clip-platform --lib -- \
-            --ignored --exact tesseract::tests::custom_model_reads_synthetic_text
+            --ignored --exact ocr::local::tests::custom_model_reads_synthetic_text
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic
       - name: Build and diagnose the native Mac binaries
         run: |
           cargo build --locked --release --workspace
           target/release/dittors-cli --data-dir "$RUNNER_TEMP/diagnostics" doctor
+          python3 scripts/check-ocr.py target/release/dittors-cli
       - name: Cross-compile and check both architectures
         run: |
           cargo build --locked --release --workspace --target "$CROSS_TARGET"

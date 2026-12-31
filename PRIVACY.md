@@ -1,8 +1,10 @@
 # DittoRs privacy policy
 
-DittoRs works offline by default on Windows, Linux and macOS. It collects no telemetry. Clipboard capture and search run locally. Windows and macOS use the system's offline OCR engine by default. Linux uses an optional local Tesseract installation. Disable automatic OCR in Settings → Privacy to recognize images only on request.
+DittoRs works offline by default on Windows, Linux and macOS. It collects no telemetry. Capture, search and image recognition run locally. Disable automatic OCR in Settings → Privacy to recognize images only on request.
 
-Selecting a custom model on any desktop sends grayscale image tiles through a pipe to the installed Tesseract executable. Use a trusted engine and model. DittoRs does not download models or write OCR input files. The absolute model path is part of your configuration and any backup containing it. Keep the model file separately. Diagnostics report the load status without printing the path.
+Source builds after v0.11.10 include PP-OCRv6 Tiny in the companion `dittors-cli` executable. DittoRs pipes grayscale image tiles to that local process for Tiny, Small and compatible ONNX or RTen models. Only a selected `.traineddata` file uses an installed Tesseract executable. DittoRs writes no temporary OCR input images. Use trusted models and executables. The subprocess timeout does not limit peak memory or sandbox untrusted models.
+
+The configuration and its backups include the absolute path of an external model. Keep a separate copy of the model and any dictionary. Diagnostics report the load status without printing the path.
 
 ## What stays on disk
 
@@ -53,6 +55,10 @@ The Windows vault disconnects the input method context while a passphrase field 
 The default popup stays in memory when hidden. With `--daemon` or a positive `idle_unload_ui_secs`, a background process owns the profile and can continue monitoring after the UI worker exits. The two processes exchange requests over local pipes. Hiding the popup does not pause capture. Choose **Pause Monitoring** from the tray or menu bar where available.
 
 A separate local Vault broker derives the decryption key and handles one unlocked session. The vault locks after 300 seconds of inactivity by default. Locking revokes pending private copies and ends the session. It cannot recall text already on the system clipboard or in another application.
+
+## Optional OCR model download
+
+**Settings → Privacy → Text recognition → Download & use** requests PP-OCRv6 Small from ModelScope over HTTPS using system curl. ModelScope and its download service can see the requested model and ordinary connection metadata such as your IP address. DittoRs sends no screenshots, recognized text or profile data. It checks the byte count and SHA-256 and runs a local test before enabling the model. A valid cached copy in the profile’s `models/` folder avoids a new download. **Use built-in** restores Tiny and leaves the cached file on disk.
 
 ## Optional update checks
 

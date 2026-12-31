@@ -127,20 +127,48 @@ pub(super) fn exercise(
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {
                                 v.config.ocr_language = "zh-Hans".into();
-                                v.config.ocr_model = r"C:\models\custom.traineddata".into();
-                                v.ocr_probe = super::super::OcrProbe::Missing;
-                                assert!(v.active_ocr_language().is_err());
+                                let name = match dpi {
+                                    96 => "custom.traineddata",
+                                    120 => "custom.rten",
+                                    _ => "中英模型.onnx",
+                                };
+                                v.config.ocr_model = format!(r"C:\models\{name}");
+                                v.ocr_probe = super::super::OcrProbe::Failed(
+                                    crate::i18n::settings::ocr_model_invalid,
+                                );
+                                assert!(v.active_ocr_model().is_err());
                                 v.use_validated_model(v.config.ocr_model.clone(), cx);
-                                assert_eq!(v.active_ocr_language(), Ok("custom.traineddata"));
+                                assert_eq!(v.active_ocr_model(), Ok(name));
                                 assert!(!v.should_hide_on_blur(false));
                                 v.regions.secondary(cx);
                             });
                             w.draw(cx).clear(cx);
                             view.update(cx, |v, cx| {
+                                // A completed probe submits the normal preference transaction.
+                                // A failed save must leave the active choice intact.
+                                let previous = v.config.ocr_model.clone();
+                                let choice = r"C:\models\alternate.onnx";
+                                v.use_validated_model(choice.into(), cx);
+                                let Message::Change(
+                                    id,
+                                    crate::preferences::Change::Text(key, path),
+                                ) = events.try_recv().unwrap()
+                                else {
+                                    panic!("expected an OCR model preference")
+                                };
+                                assert_eq!(key, "ocr_model");
+                                assert_eq!(path, choice);
+                                v.preference_failed(id, cx);
+                                assert_eq!(v.config.ocr_model, previous);
                                 v.config.ocr_model.clear();
                                 v.refresh_ocr(cx);
                                 assert_eq!(v.config.ocr_language, "zh-Hans");
-                                assert_eq!(v.active_ocr_language(), Err(crate::i18n::loading()));
+                                assert_eq!(v.active_ocr_model(), Err(crate::i18n::loading()));
+                                v.use_validated_model(String::new(), cx);
+                                assert_eq!(
+                                    v.active_ocr_model(),
+                                    Ok(clip_platform::ocr::BUILTIN_NAME)
+                                );
                                 v.config.ocr_language = "auto".into();
                             });
                         })?;

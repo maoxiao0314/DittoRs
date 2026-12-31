@@ -119,7 +119,7 @@ tar -xzf dittors-v0.11.10-x86_64-unknown-linux-gnu.tar.gz
 - [Hyprland](https://wiki.hypr.land/configuring/core/binds/) 的 Lua 配置中添加 `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`。
 - KDE Plasma 在系统设置的快捷键中为 `dittors --toggle` 添加自定义快捷键。
 
-**Linux 离线识别（v0.11.10 之后的源码版）**。Debian 或 Ubuntu 用户可运行 `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim` 安装英文和简体中文识别包，繁体中文另装 `tesseract-ocr-chi-tra`。重启 DittoRs 后，用 `dittors-cli doctor` 查看 `ocr_available` 和 `ocr_languages`。不安装 Tesseract 也可正常使用 X11 和 Wayland 的剪贴板功能。
+**v0.11.10 之后的源码版**在 X11 和 Wayland 上均内置[离线识别](#离线识别)，无需另装语言包。
 
 Wayland 下不提供桌面贴图和按前景进程定制粘贴。用 `dittors-cli doctor` 查看会话、剪贴板协议和托盘状态。欢迎通过 [Issues](https://github.com/maoxiao0314/DittoRs/issues) 反馈 GNOME 或 KDE 的显示问题，请注明桌面版本、会话类型和缩放比例，截图仅使用合成内容。
 
@@ -177,7 +177,7 @@ Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
 用 `note:"会议 纪要"` 在备注中查找完整短语，`alias:签名` 按别名片段查找，`keep:true` 筛选已设为禁止自动删除的条目。多个条件用空格分隔。要查找字面文本，可把整个表达式加上引号，如 `"keep:true"`。
 
-下表列出 Windows 和 Linux 默认快捷键。Windows、X11 和 macOS 支持全局热键和桌面贴图。离线识别使用 Windows OCR、Apple Vision 或 Linux 上可选的本机 Tesseract。
+下表列出 Windows 和 Linux 默认快捷键。Windows、X11 和 macOS 支持全局热键和桌面贴图。
 
 [macOS](docs/macos-config.example.toml) 下按 **⌘Return** 仅复制，**⌘1–9** 按编号粘贴，**⌘E** 编辑文本，**⌘,** 打开设置。Alt 对应 Option。呼出历史和粘贴队列下一条的全局快捷键仍使用 Control。
 
@@ -217,11 +217,17 @@ Windows、X11 和 macOS 在**设置 → 常规**中提供两个独立开关。
 
 Windows 可自定义 38 个窗口内动作和 4 个全局动作。全局热键使用系统 `RegisterHotKey`，不安装底层键盘钩子。
 
-在**设置 → 隐私**选择自动识别或已安装的语言。三端共用对比度调整、透明背景处理和长图分段。自动模式下，Windows 按行合并中英文结果，macOS 由 Vision 检测语言，Linux 优先使用已安装的简体或繁体中文模型，并在有英文模型时同时识别英文。手动指定的语言不可用时，不会静默换用其他模型。
+### 离线识别
 
-**使用自己的 OCR 模型（v0.11.10 之后的源码版）**。Windows 请将 [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) 安装到默认位置，Apple Silicon 可运行 `brew install tesseract`，Intel Mac 可使用安装在 `/usr/local/bin` 或 `/opt/local/bin` 下的 Tesseract，Debian 或 Ubuntu 可安装 `tesseract-ocr`。重启 DittoRs，进入**设置 → 隐私 → 图片识别 → 选择模型…**，选择一份来源可信的 [`.traineddata` 文件](https://github.com/tesseract-ocr/tessdata_fast)，例如简体中文的 `chi_sim.traineddata`。验证通过后才会保存。点**恢复默认**可切回原来的识别引擎和语言。
+**v0.11.10 之后的源码版**在 Windows、Linux 和 macOS 上均将 PP-OCRv6 Tiny（4.3 MiB）内置于 `dittors-cli`。请将它与主程序放在同一目录。Tiny 可离线识别横排截图中的中英文混排文字。复杂版面和竖排文字的阅读顺序可能有误。
 
-也可在 `config.toml` 顶层填写绝对路径，例如 `ocr_model = 'C:\OCR\eng.traineddata'`，清空为 `""` 即恢复默认。DittoRs 只保存路径，不下载或复制模型，请保留原文件。运行 `dittors-cli doctor` 可检查 `ocr_available=true` 和 `ocr_model=custom`。切换模型不会批量改写旧图的识别文字。
+在 **设置 → 隐私 → 图片识别** 中可开关自动识别，也可切换模型。
+
+- **下载并启用**会从 ModelScope 获取 PP-OCRv6 Small（20.3 MiB）。常读繁体中文且更看重准确率时可选它，识别会慢一些。程序会核对文件大小和 SHA-256，在本机试运行通过后才切换。图片始终留在本机。
+- **选择模型…** 支持来自可信来源的[兼容 CTC 识别模型](docs/ARCHITECTURE.md)（`.onnx` 或 `.rten`）。若模型没有内置字典，请将配套的同名 `.txt` 或 `keys.txt` 放在模型旁。使用 `.traineddata` 前需将 [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) 安装到默认位置，然后重启 DittoRs。
+- **恢复内置**可切回 Tiny。`config.toml` 顶层的 `ocr_model` 保存模型绝对路径，留空 `""` 即使用 Tiny。请保留外部模型和字典。旧版 `ocr_language` 配置仍可读取，不再控制识别语言。
+
+可运行 `dittors-cli doctor` 检查当前模型。切换模型不会改写已有识别结果。若只想试一张图，可用 `dittors-cli ocr sample.png` 测试 Tiny，或用 `dittors-cli ocr --model custom.onnx sample.png` 测试本地模型。两条命令均不打开历史库。
 
 选中图片按 **Ctrl+R** 可重新识别。预览中的识别文字可以单独滚动和更正，不会改变原图。没识别出文字时会保留原有校正。细小汉字、标点和数字仍建议对照原图核实。
 
@@ -328,6 +334,7 @@ cargo build --locked --release --workspace
 通过 [rustup](https://rustup.rs/) 安装 Rust。安装 Visual Studio Build Tools 时勾选“使用 C++ 的桌面开发”、MSVC x64 和 Windows 11 SDK。在仓库根目录打开 PowerShell。
 
 ```powershell
+cargo build --locked -p clip-cli
 cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
 cargo test --locked --workspace
 cargo build --locked --release

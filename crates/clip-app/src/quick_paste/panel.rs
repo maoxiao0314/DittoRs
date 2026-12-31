@@ -229,7 +229,7 @@ impl QuickPasteWindow {
                     if row.kind == super::FormatKind::Image {
                         add(tr::pin_desktop, S::PinImage);
                         add(tr::zoom, S::Zoom);
-                        let can_recognize = self.active_ocr_language().is_ok();
+                        let can_recognize = self.active_ocr_model().is_ok();
                         if can_recognize {
                             add(tr::rerun_ocr, S::Ocr);
                         }

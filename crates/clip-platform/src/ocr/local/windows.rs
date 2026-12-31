@@ -154,7 +154,7 @@ mod tests {
         command
             .args([
                 "--exact",
-                "tesseract::pipe::tests::pipe_child",
+                "ocr::local::pipe::tests::pipe_child",
                 "--nocapture",
             ])
             .env(MODE, mode);

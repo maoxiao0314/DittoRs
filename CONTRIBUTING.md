@@ -16,6 +16,7 @@ Follow our [code of conduct](CODE_OF_CONDUCT.md). For performance changes, inclu
 git clone https://github.com/maoxiao0314/DittoRs.git
 Set-Location DittoRs
 rustc -Vv
+cargo build --locked -p clip-cli
 cargo run --locked -p clip-app -- --data-dir .\target\dev-profile
 ```
 
@@ -29,7 +30,7 @@ Follow the [Linux build instructions](README.md#build-on-linux). Use a separate 
 
 ## Run from source on macOS
 
-On macOS 13 or later, install Xcode with Metal support. Follow the [macOS build instructions](README.md#build-on-macos). Run `cargo run --locked -p clip-app -- --data-dir target/mac-profile --show` from a test account. Native tests use isolated pasteboards and a temporary LaunchAgent. Verify copy-only behavior before granting Accessibility for automatic paste.
+On macOS 13 or later, install Xcode with Metal support. Follow the [macOS build instructions](README.md#build-on-macos). Build the OCR helper with `cargo build --locked -p clip-cli`, then run `cargo run --locked -p clip-app -- --data-dir target/mac-profile --show` from a test account. Native tests use isolated pasteboards and a temporary LaunchAgent. Verify copy-only behavior before granting Accessibility for automatic paste.
 
 ## Pick a starting point
 
@@ -39,11 +40,14 @@ On macOS 13 or later, install Xcode with Metal support. Follow the [macOS build 
 | Ranking, CJK indexes, packed payloads, backups or the vault | [clip-store](crates/clip-store/src) | `cargo test -p clip-store` |
 | [History import and exchange](docs/MIGRATION.md) | [clip-migrate](crates/clip-migrate) | `cargo test -p clip-migrate` |
 | Configuration, shortcut mappings, geometry or desktop contracts | [clip-platform](crates/clip-platform/src) | `cargo test -p clip-platform` |
-| Windows clipboard, hotkey registration, focus or OCR | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
+| Screenshot OCR, model loading or dictionaries | [Shared preprocessing](crates/clip-platform/src/ocr.rs) and [CTC recognition](crates/clip-cli/src/neural.rs) | `cargo test -p clip-platform -p clip-cli` |
+| Windows clipboard, hotkey registration or focus | [clip-win32](crates/clip-win32/src) | `cargo test -p clip-win32` |
 | X11, Wayland, the Linux tray or startup | [clip-linux](crates/clip-linux/src) | `cargo test -p clip-linux` |
-| Pasteboard, Carbon shortcuts, the menu bar or Vision | [clip-macos](crates/clip-macos/src) | `cargo test -p clip-macos` |
+| Pasteboard, Carbon shortcuts or the menu bar | [clip-macos](crates/clip-macos/src) | `cargo test -p clip-macos` |
 | Popup, local input controls, renderer lifecycle or Vault broker | [clip-app](crates/clip-app/src) | `cargo test -p clip-app` |
 | Commands or diagnostic output | [clip-cli](crates/clip-cli) | `cargo test -p clip-cli` |
+
+Keep `dittors-cli` beside the desktop executable. After building both in release mode, run `python3 scripts/check-ocr.py target/release/dittors-cli` (add `.exe` on Windows) to check Tiny on a generated image without using your clipboard or profile.
 
 See the [architecture](docs/ARCHITECTURE.md) for the boundaries between these crates. For a larger feature, please open an issue first so others can discuss the behavior and avoid duplicate work.
 

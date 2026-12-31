@@ -450,7 +450,7 @@ impl Preview {
         &self,
         window: &mut Window,
         cx: &Context<QuickPasteWindow>,
-        ocr_language: std::result::Result<&str, &str>,
+        ocr_model: std::result::Result<&str, &str>,
         small: bool,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -467,7 +467,7 @@ impl Preview {
                     self.kind,
                     self.image.as_ref().map(|_| self.original),
                     self.has_ocr(),
-                    ocr_language.is_ok(),
+                    ocr_model.is_ok(),
                     cx,
                 ))
             })
@@ -480,7 +480,7 @@ impl Preview {
                             .w_full()
                             .truncate()
                             .text_color(theme.muted_foreground)
-                            .child(ocr_language.map_or_else(str::to_owned, |tag| {
+                            .child(ocr_model.map_or_else(str::to_owned, |tag| {
                                 format!("{} · {tag}", t::settings::ocr())
                             })),
                     )

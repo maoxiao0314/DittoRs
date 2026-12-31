@@ -364,7 +364,7 @@ impl Render for PinOverlayWindow {
                 let available = cached
                     || owner
                         .upgrade()
-                        .is_some_and(|v| v.read(cx).active_ocr_language().is_ok());
+                        .is_some_and(|v| v.read(cx).active_ocr_model().is_ok());
                 Tooltip::text(pin_hint(viewport, available).unwrap_or_default())(window, cx)
             });
         }

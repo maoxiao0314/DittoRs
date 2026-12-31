@@ -9,7 +9,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from package import ROOT, stage_markdown, write_checksum
+from package import ROOT, stage_license, stage_markdown, write_checksum
 
 BINARIES = ("dittors", "dittors-cli")
 DOCS = ("README.md", "README_zh.md", "LICENSE")
@@ -95,11 +95,10 @@ def main() -> None:
         (portable / "portable.flag").touch()
         for name in ("dittors.desktop", "dittors.svg"):
             shutil.copyfile(ROOT / "assets" / name, portable / name)
+        stage_license(portable)
         for name in DOCS:
             if name.endswith(".md"):
                 stage_markdown(name, portable, DOCS, repo, args.tag)
-            else:
-                shutil.copyfile(ROOT / name, portable / name)
         for path in portable.iterdir():
             if path.name not in BINARIES:
                 path.chmod(0o644)
