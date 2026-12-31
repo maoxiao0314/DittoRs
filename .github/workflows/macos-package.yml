@@ -57,8 +57,10 @@ jobs:
           DITTORS_TEST_CARBON: '1'
         run: cargo test --locked -p clip-macos -- --nocapture
       - run: cargo test --locked --workspace
-      - name: Read a user-selected OCR model on macOS
-        if: github.ref_type != 'tag'
+      # Homebrew no longer ships Intel bottles. Keep the native Vision suite on both hosts.
+      - name: Read a user-selected OCR model on Apple Silicon
+        if: github.ref_type != 'tag' && runner.arch == 'ARM64'
+        timeout-minutes: 5
         run: |
           if ! command -v tesseract >/dev/null; then brew install tesseract; fi
           model="$(brew --prefix tesseract)/share/tessdata/eng.traineddata"

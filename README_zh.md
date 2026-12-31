@@ -219,7 +219,7 @@ Windows 可自定义 38 个窗口内动作和 4 个全局动作。全局热键�
 
 在**设置 → 隐私**选择自动识别或已安装的语言。三端共用对比度调整、透明背景处理和长图分段。自动模式下，Windows 按行合并中英文结果，macOS 由 Vision 检测语言，Linux 优先使用已安装的简体或繁体中文模型，并在有英文模型时同时识别英文。手动指定的语言不可用时，不会静默换用其他模型。
 
-**使用自己的 OCR 模型（v0.11.10 之后的源码版）**。Windows 请将 [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) 安装到默认位置，macOS 可运行 `brew install tesseract`，Debian 或 Ubuntu 可安装 `tesseract-ocr`。重启 DittoRs，进入**设置 → 隐私 → 图片识别 → 选择模型…**，选择一份来源可信的 [`.traineddata` 文件](https://github.com/tesseract-ocr/tessdata_fast)，例如简体中文的 `chi_sim.traineddata`。验证通过后才会保存。点**恢复默认**可切回原来的识别引擎和语言。
+**使用自己的 OCR 模型（v0.11.10 之后的源码版）**。Windows 请将 [Tesseract 5](https://github.com/tesseract-ocr/tesseract/releases) 安装到默认位置，Apple Silicon 可运行 `brew install tesseract`，Intel Mac 可使用安装在 `/usr/local/bin` 或 `/opt/local/bin` 下的 Tesseract，Debian 或 Ubuntu 可安装 `tesseract-ocr`。重启 DittoRs，进入**设置 → 隐私 → 图片识别 → 选择模型…**，选择一份来源可信的 [`.traineddata` 文件](https://github.com/tesseract-ocr/tessdata_fast)，例如简体中文的 `chi_sim.traineddata`。验证通过后才会保存。点**恢复默认**可切回原来的识别引擎和语言。
 
 也可在 `config.toml` 顶层填写绝对路径，例如 `ocr_model = 'C:\OCR\eng.traineddata'`，清空为 `""` 即恢复默认。DittoRs 只保存路径，不下载或复制模型，请保留原文件。运行 `dittors-cli doctor` 可检查 `ocr_available=true` 和 `ocr_model=custom`。切换模型不会批量改写旧图的识别文字。
 
