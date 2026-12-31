@@ -106,14 +106,56 @@ impl clip_platform::OcrEngine for Engine {
     }
 
     fn max_dimension(&self) -> u32 {
-        self.limit
+        // The reader caps decoded images at 16K / 128 MiB. The native
+        // dimension limit applies to a single request, not an entire scroll capture.
+        16_384
     }
 
     /// Pass an owned frame to release its RGBA storage before creating WinRT copies.
     fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
-        let gray = grayscale(pixels.borrow(), self.limit)?;
+        if self.limit == 0 {
+            return Err(Error::Invalid(i18n::ocr_size()));
+        }
+        let gray = grayscale(pixels.borrow(), self.max_dimension())?;
         drop(pixels);
+        Ok(join_lines(&self.read_region(gray, 0)?))
+    }
+}
+
+impl Engine {
+    fn read_region(&self, gray: GrayImage, top: u32) -> Result<Vec<Line>> {
+        let Some((gray, offset)) = trim_margins(gray) else {
+            return Ok(Vec::new());
+        };
+        let top = top + offset;
+        let (w, h) = gray.dimensions();
+        // Stay within the WinRT request limit and keep both language passes
+        // available. Split scrolling pages between lines, panoramas between columns.
+        let strip = h > 3 * w && h > 2048;
+        if w.max(h) > self.limit || gray.len() > 4_194_304 || strip {
+            let vertical = w > self.limit;
+            let cut = seam(&gray, vertical);
+            let (left, right) = if vertical {
+                ((0, 0, cut, h), (cut, 0, w - cut, h))
+            } else {
+                ((0, 0, w, cut), (0, cut, w, h - cut))
+            };
+            let read = |(x, y, width, height)| {
+                self.read_region(
+                    imageops::crop_imm(&gray, x, y, width, height).to_image(),
+                    top + y,
+                )
+            };
+            let mut first = read(left)?;
+            let second = read(right)?;
+            if vertical {
+                return Ok(merge_lines(first, second, true));
+            }
+            first.extend(second);
+            return Ok(first);
+        }
         let gray = prepare(gray, self.limit);
+        let scale = h as f32 / gray.height() as f32;
         let (w, h) = gray.dimensions();
         let buffer =
             CryptographicBuffer::CreateFromByteArray(gray.as_raw()).map_err(crate::native)?;
@@ -127,67 +169,152 @@ impl clip_platform::OcrEngine for Engine {
         .map_err(crate::native)?;
         drop(buffer);
         let primary = read_lines(&self.recognizer, &bitmap)?;
-        // The Chinese model reads mixed lines, but often confuses Latin-only text.
-        if let Some(alternate) = &self.alternate
-            && u64::from(w) * u64::from(h) <= 4_194_304
-            && (!self.primary_chinese
-                || primary.is_empty()
-                || primary.iter().any(|line| !line.text.contains(han)))
-            && let Ok(other) = read_lines(alternate, &bitmap)
-        {
-            return Ok(bilingual_text(&primary, &other, self.primary_chinese));
+        let mut rows = if let Some(engine) = &self.alternate {
+            let other = read_lines(engine, &bitmap)?;
+            if self.primary_chinese {
+                merge_lines(primary, other, false)
+            } else {
+                merge_lines(other, primary, false)
+            }
+        } else {
+            primary
+        };
+        for row in &mut rows {
+            row.center = row.center * scale + top as f32;
+            row.height *= scale;
         }
-        Ok(bilingual_text(&primary, &[], self.primary_chinese))
+        Ok(rows)
     }
 }
 
+// Trim only uniform margins. A narrow label on a long canvas should get
+// the same sampling resolution as a tight crop of that label.
+fn trim_margins(image: GrayImage) -> Option<(GrayImage, u32)> {
+    let (w, h) = image.dimensions();
+    let background = *image.as_raw().first()?;
+    let mut left = w as usize;
+    let mut right = 0;
+    let mut top = h;
+    let mut bottom = 0;
+    for (y, row) in image.chunks_exact(w as usize).enumerate() {
+        if let Some(first) = row.iter().position(|&p| p != background) {
+            left = left.min(first);
+            right = right.max(row.iter().rposition(|&p| p != background).unwrap_or(first) + 1);
+            top = top.min(y as u32);
+            bottom = y as u32 + 1;
+        }
+    }
+    if bottom == 0 {
+        return None;
+    }
+    let (x, y) = ((left as u32).saturating_sub(24), top.saturating_sub(24));
+    let (width, height) = ((right as u32 + 24).min(w) - x, (bottom + 24).min(h) - y);
+    if width * height < w * h / 2 {
+        Some((
+            imageops::crop_imm(&image, x, y, width, height).to_image(),
+            y,
+        ))
+    } else {
+        Some((image, 0))
+    }
+}
+
+fn seam(image: &GrayImage, vertical: bool) -> u32 {
+    let (w, h) = image.dimensions();
+    let (mid, span) = if vertical { (w / 2, h) } else { (h / 2, w) };
+    let pixel = |at, i| {
+        if vertical {
+            image.get_pixel(at, i)[0]
+        } else {
+            image.get_pixel(i, at)[0]
+        }
+    };
+    let mut best = (u8::MAX, mid);
+    for d in 0..(mid / 2).clamp(1, 96) {
+        for at in [mid - d, mid + d] {
+            let (mut lo, mut hi) = (255, 0);
+            for i in 0..span {
+                let p = pixel(at, i);
+                lo = lo.min(p);
+                hi = hi.max(p);
+                if hi - lo >= best.0 {
+                    break;
+                }
+            }
+            if hi == lo {
+                // Splitting against the last stroke can hide the next glyph from WinRT.
+                let blank = |line: &u32| (0..span).all(|i| pixel(*line, i) == lo);
+                let before = (1..at).rev().take(16).take_while(blank).count() as u32;
+                let after = (at + 1..mid * 2).take(16).take_while(blank).count() as u32;
+                return (2 * at - before + after) / 2;
+            }
+            if hi - lo < best.0 {
+                best = (hi - lo, at);
+            }
+        }
+    }
+    best.1
+}
+
+#[cfg_attr(test, derive(Clone))]
 struct Line {
     text: Zeroizing<String>,
     left: f32,
+    right: f32,
     center: f32,
     height: f32,
 }
 
-fn bilingual_text(primary: &[Line], other: &[Line], primary_chinese: bool) -> String {
-    // One recognizer can omit entire lines. Match the first word of each row
-    // rather than aligning by index, which could replace an unrelated row.
-    let (base, alternate, base_zh) =
-        if primary.len() > other.len() || (primary.len() == other.len() && primary_chinese) {
-            (primary, other, primary_chinese)
-        } else {
-            (other, primary, !primary_chinese)
-        };
-    let mut rows = alternate.iter().peekable();
-    let mut result = Vec::with_capacity(base.len());
-    for line in base {
-        let mut text = line.text.as_str();
-        while let Some(next) = rows.peek() {
-            let delta = next.center - line.center;
-            let height = line.height.max(next.height);
-            if delta < -height / 2.0 {
-                rows.next();
-                continue;
-            }
-            if line.height > 0.
-                && next.height > 0.
-                && delta.abs() <= height / 2.0
-                && (line.left - next.left).abs() <= height
-            {
-                let has_han = if base_zh {
-                    line.text.contains(han)
-                } else {
-                    next.text.contains(han)
-                };
-                if has_han != base_zh && !next.text.is_empty() {
-                    text = next.text.as_str();
-                }
-                rows.next();
-            }
-            break;
+fn join_lines(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// Merge left/right tiles or Chinese/English results by baseline. Never
+// discard a row seen by only one recognizer or repeat overlapping text.
+fn merge_lines(first: Vec<Line>, second: Vec<Line>, tiles: bool) -> Vec<Line> {
+    let mut result = Vec::with_capacity(first.len().max(second.len()));
+    let (mut first, mut second) = (first.into_iter().peekable(), second.into_iter().peekable());
+    while let (Some(a), Some(b)) = (first.peek(), second.peek()) {
+        let height = a.height.max(b.height);
+        if a.center + height / 2.0 < b.center {
+            result.extend(first.next());
+        } else if b.center + height / 2.0 < a.center {
+            result.extend(second.next());
+        } else if let (Some(a), Some(b)) = (first.next(), second.next()) {
+            result.push(merge_row(a, b, tiles));
         }
-        result.push(text);
     }
-    result.join("\n")
+    result.extend(first.chain(second));
+    result
+}
+
+fn merge_row(mut a: Line, mut b: Line, tiles: bool) -> Line {
+    if !tiles {
+        let gap = a.height.max(b.height);
+        if a.right + gap >= b.left && b.right + gap >= a.left {
+            return if a.text.contains(han) || b.text.is_empty() {
+                a
+            } else {
+                b
+            };
+        }
+        if b.left < a.left {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if a.text.contains(b.text.as_str()) {
+            return a;
+        }
+        if b.text.contains(a.text.as_str()) {
+            return b;
+        }
+    }
+    a.text.push(' ');
+    a.text.push_str(&b.text);
+    a
 }
 
 fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> {
@@ -200,17 +327,30 @@ fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> 
     let mut text = Vec::new();
     for i in 0..lines.Size().map_err(crate::native)? {
         let line = lines.GetAt(i).map_err(crate::native)?;
-        let bounds = line
-            .Words()
-            .and_then(|words| words.GetAt(0))
-            .and_then(|word| word.BoundingRect())
-            .unwrap_or_default();
+        let words = line.Words().map_err(crate::native)?;
+        let count = words.Size().map_err(crate::native)?;
+        if count == 0 {
+            continue;
+        }
+        let bounds = |i| {
+            words
+                .GetAt(i)
+                .and_then(|w| w.BoundingRect())
+                .map_err(crate::native)
+        };
+        let first = bounds(0)?;
+        let last = if count == 1 {
+            first
+        } else {
+            bounds(count - 1)?
+        };
         let raw = Zeroizing::new(line.Text().map_err(crate::native)?.to_string_lossy());
         text.push(Line {
             text: Zeroizing::new(join_han(&raw)),
-            left: bounds.X,
-            center: bounds.Y + bounds.Height / 2.0,
-            height: bounds.Height,
+            left: first.X.min(last.X),
+            right: (first.X + first.Width).max(last.X + last.Width),
+            center: first.Y + first.Height / 2.0,
+            height: first.Height,
         });
     }
     Ok(text)
@@ -218,14 +358,30 @@ fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> 
 
 fn prepare(mut image: GrayImage, limit: u32) -> GrayImage {
     let (w, h) = image.dimensions();
+    let mut low = 255u8;
+    let mut high = 0;
+    for &value in image.iter() {
+        low = low.min(value);
+        high = high.max(value);
+    }
+    if (16..232).contains(&high.saturating_sub(low)) {
+        for p in image.iter_mut() {
+            *p = (u16::from(*p - low) * 255 / u16::from(high - low)) as u8;
+        }
+    }
     // Bound the resampler's floating-point intermediate to 32 MiB.
     if w.max(h) <= limit / 2 && image.len() <= 1_048_576 {
         image = imageops::resize(&image, w * 2, h * 2, imageops::FilterType::CatmullRom);
         // Thicken antialiased fine strokes on bright backgrounds only.
         let sample = image.iter().step_by((image.len() / 4096).max(1));
         if sample.clone().filter(|&&p| p >= 240).count() > sample.len() / 2 {
+            let (gain, threshold) = if high < 240 && low > 0 {
+                (3, 205)
+            } else {
+                (2, 178)
+            };
             for p in image.iter_mut() {
-                *p = (128 + 2 * (i32::from(*p) - 178)).clamp(0, 255) as u8;
+                *p = (128 + gain * (i32::from(*p) - threshold)).clamp(0, 255) as u8;
             }
         }
     }
@@ -332,9 +488,18 @@ mod tests {
 
     #[test]
     fn auto_selects_chinese_for_mixed_lines_and_english_for_latin_lines() {
+        let bilingual_text = |primary: &[Line], other: &[Line], zh| {
+            let (a, b) = if zh {
+                (primary, other)
+            } else {
+                (other, primary)
+            };
+            join_lines(&merge_lines(a.to_vec(), b.to_vec(), false))
+        };
         let row = |y: f32, text: &str| Line {
             text: Zeroizing::new(text.into()),
             left: 5.,
+            right: 99.,
             center: y,
             height: 12.,
         };
@@ -344,9 +509,32 @@ mod tests {
         assert_eq!(bilingual_text(&zh, &en, true), expected);
         assert_eq!(bilingual_text(&en, &zh, false), expected);
         assert_eq!(bilingual_text(&en[1..], &zh, false), expected);
+        let left = [row(10., "标题"), row(54., "结尾")];
+        let right = [row(28., "Only English"), row(54., "wrong")];
+        for (a, b, primary_zh) in [(&left, &right, true), (&right, &left, false)] {
+            assert_eq!(bilingual_text(a, b, primary_zh), "标题\nOnly English\n结尾");
+        }
+        let suffix = [Line {
+            left: 52.,
+            ..row(10., "1234")
+        }];
+        assert_eq!(
+            bilingual_text(&[row(10., "金额 123.4")], &suffix, true),
+            "金额 123.4"
+        );
+        let columns = [Line {
+            left: 250.,
+            right: 310.,
+            ..row(10., "Project 314")
+        }];
+        assert_eq!(
+            bilingual_text(&left, &columns, true),
+            "标题 Project 314\n结尾"
+        );
         let shifted = [
             Line {
                 left: 150.,
+                right: 220.,
                 ..row(10., "DittoRs")
             },
             row(28., "Clipboard"),
@@ -496,4 +684,64 @@ mod tests {
         assert_eq!(text.trim().to_ascii_uppercase(), "HELLO\nWORLD");
         Ok(())
     }
+    #[test]
+    fn margins_seams_and_faint_ink_preserve_the_source() {
+        let page = GrayImage::from_fn(100, 500, |x, y| {
+            image::Luma([if x < 20 && (248..=252).contains(&y) {
+                182
+            } else {
+                238
+            }])
+        });
+        assert!(seam(&page, false) < 248);
+        let (cropped, top) = trim_margins(page).unwrap();
+        assert_eq!(top, 224);
+        assert_eq!(cropped.dimensions(), (44, 53));
+        let adjusted = prepare(cropped, 64);
+        assert_eq!(adjusted.get_pixel(5, 26)[0], 0);
+        assert_eq!(adjusted.get_pixel(43, 26)[0], 255);
+        assert!(trim_margins(GrayImage::new(8000, 12)).is_none());
+        let wide = GrayImage::from_fn(300, 10, |x, y| image::Luma([u8::from(x == 150 && y == 2)]));
+        assert!(seam(&wide, true) < 150);
+    }
+
+    #[test]
+    fn long_capture_keeps_first_middle_and_last_lines_when_installed() -> Result<()> {
+        let Some(en) = installed_languages()?
+            .into_iter()
+            .find(|lang| rank(lang) == 2)
+        else {
+            return Ok(());
+        };
+        let mut engine = Engine::for_language(&en)?;
+        let parts = [
+            sample("HELLO", 34)?,
+            sample("SCREEN", 34)?,
+            sample("WORLD", 34)?,
+        ];
+        let page = RgbaImage::from_fn(400, 11200, |x, y| {
+            for (i, top) in [0, 5566, 11080].into_iter().enumerate() {
+                if (top..top + 120).contains(&y) {
+                    return *parts[i].get_pixel(x, y - top);
+                }
+            }
+            image::Rgba([255; 4])
+        });
+        let result = engine.recognize(page)?;
+        assert_eq!(
+            result.split_whitespace().collect::<Vec<_>>(),
+            ["HELLO", "SCREEN", "WORLD"]
+        );
+        let left = sample("HELLO\nWORLD", 32)?;
+        let right = sample("FIRST\nLAST", 32)?;
+        let wide = RgbaImage::from_fn(11520, 120, |x, y| match x {
+            0..560 => *left.get_pixel(x, y),
+            10960.. => *right.get_pixel(x - 10960, y),
+            _ => image::Rgba([255; 4]),
+        });
+        assert_eq!(engine.recognize(wide)?, "HELLO FIRST\nWORLD LAST");
+        Ok(())
+    }
+
+    mod quality;
 }

@@ -327,7 +327,8 @@ impl OcrResult {
         } = job;
         let matched = db.privacy_rules().detect(&text);
         let private = matched.is_some();
-        let update = (!private && !cached).then_some(text.as_str());
+        let empty = text.trim().is_empty();
+        let update = (!private && !cached && !empty).then_some(text.as_str());
         if !permit.active()
             || !db.commit_ocr(&source, update, || permit.active())?
             || !permit.active()
@@ -349,7 +350,10 @@ impl OcrResult {
                 secrets::Command::GuardedCapture(secret, Box::new(move || permit.active())),
             )));
         }
-        let empty = text.is_empty();
+        // A blank retry must not clear a correction or tell a pinned image it lost its text.
+        if empty && how == Recognition::Manual && !source.cached().is_empty() {
+            return Ok(Some(Message::Notice(t::no_text().into())));
+        }
         if how == Recognition::Copy && !empty {
             let _ = ui.try_send(Message::CopyOcrResult(OcrCopy { text, permit }));
         }
@@ -546,6 +550,46 @@ mod tests {
         assert_eq!(saved.details(ids[0])?.ocr_text, "corrected");
         assert_eq!(saved.details(ids[1])?.ocr_text, "invoice");
         assert_eq!(saved.details(ids[2])?.ocr_text, "");
+        Ok(())
+    }
+
+    #[test]
+    fn blank_manual_retry_preserves_corrections_and_ignores_stale_results() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let id = db.insert_batch(&[super::super::thumbnails::tests::clip(1, 1, 20)?])?[0];
+        let reader = db.reader()?;
+        let (queue, _wake) = Queue::channel();
+        let (ui, rx) = async_channel::unbounded();
+        let retry = |text: &str| -> Result<OcrResult> {
+            queue
+                .enqueue(
+                    id,
+                    None,
+                    Recognition::Manual,
+                    &clip_platform::Config::default(),
+                )
+                .unwrap();
+            Ok(OcrResult {
+                job: queue.pending.lock().unwrap().pop_front().unwrap(),
+                source: reader.ocr_frame(id, None)?.0,
+                text: Zeroizing::new(text.to_owned()),
+                cached: false,
+            })
+        };
+        db.correct_ocr(reader.key(id)?, "", "INVOICE 123")?;
+        for blank in ["", " \r\n\t"] {
+            assert!(matches!(
+                retry(blank)?.commit(&mut db, &ui)?,
+                Some(Message::Notice(text)) if text == t::no_text()
+            ));
+            assert_eq!(reader.details(id)?.ocr_text, "INVOICE 123");
+        }
+        let stale = retry("")?;
+        db.correct_ocr(reader.key(id)?, "INVOICE 123", "INVOICE 124")?;
+        assert!(stale.commit(&mut db, &ui)?.is_none());
+        assert_eq!(reader.details(id)?.ocr_text, "INVOICE 124");
+        assert!(rx.is_empty());
         Ok(())
     }
 
