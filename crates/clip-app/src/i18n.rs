@@ -10,6 +10,9 @@ pub(crate) mod about {
         backend => "Platform", "平台与后端";
         license => "License", "许可证";
         updates => "Updates", "版本更新";
+        notes => "What’s new", "更新日志";
+        hide_notes => "Hide changes", "收起日志";
+        no_notes => "No release notes provided.", "该版本未提供更新日志。";
         check => "Check for updates", "检查更新";
         portable => "Portable update: quit DittoRs, keep data/ and replace the program files from the new archive.", "便携升级：退出 DittoRs，保留 data/ 目录，用新版压缩包替换程序文件。";
         retry_check => "Retry check", "重试检查";

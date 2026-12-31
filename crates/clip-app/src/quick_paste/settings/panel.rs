@@ -741,8 +741,14 @@ impl QuickPasteWindow {
             .with_animation("preferences-body", design::transition(), |d, progress| {
                 d.opacity(0.65 + 0.35 * progress)
             });
+        // A check may finish while the user is scrolled to the bottom of About.
+        let id = if p.tab == Tab::About && self.update_available.is_some() {
+            "release-details"
+        } else {
+            "settings-content"
+        };
         let content = div()
-            .id(("settings-content", p.tab as usize))
+            .id((id, p.tab as usize))
             .flex_1()
             .min_h_0()
             .bg(t.muted)

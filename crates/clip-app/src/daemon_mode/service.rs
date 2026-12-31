@@ -467,7 +467,7 @@ struct Session {
     prune: Option<Instant>,
     checks: updates::Checks,
     next_check: Option<Instant>,
-    available: Option<String>,
+    available: Option<updates::Release>,
     conflict: Option<String>,
 }
 impl Session {
@@ -522,8 +522,8 @@ impl Session {
             if let Some(reason) = self.conflict.take() {
                 worker.warning(HOTKEY_CONFLICT, &reason)?;
             }
-            if let Some(version) = self.available.take() {
-                worker.warning(AVAILABLE, &version)?;
+            if let Some(release) = self.available.take() {
+                worker.send(release_frame(&release))?;
             }
             self.worker = Some(worker);
         }
@@ -613,6 +613,7 @@ impl Session {
                 }
             }
             Message::UpdateStatus(status) => {
+                self.available = None;
                 use crate::updates::Status;
                 if let Some(w) = &self.worker {
                     w.send(frame(match status {
@@ -656,11 +657,11 @@ impl Session {
                     None,
                 );
             }
-            Message::Available(version) => {
+            Message::Available(release) => {
                 if let Some(w) = &self.worker {
-                    w.warning(AVAILABLE, &version)?;
+                    w.send(release_frame(&release))?;
                 } else {
-                    self.available = Some(version);
+                    self.available = Some(release);
                 }
             }
             Message::System(Event::Paused(paused)) => {

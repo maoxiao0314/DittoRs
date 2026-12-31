@@ -137,8 +137,19 @@ pub(super) fn exercise(
                     if tab == 4 {
                         handle.update(cx, |_, w, cx| {
                             view.update(cx, |v, cx| {
-                                v.offer_update("9.8.7".into(), cx);
-                                assert_eq!(v.update_available.as_deref(), Some("9.8.7"));
+                                let body =
+                                    "### English\n- Improved OCR\n### 简体中文\n- 改进文字识别";
+                                v.offer_update(crate::updates::Release::new("9.8.7", body), cx);
+                                let offer = v.update_available.as_ref().unwrap();
+                                assert_eq!(offer.version, "9.8.7");
+                                assert_eq!(
+                                    crate::updates::notes(&offer.body, language),
+                                    if language == Language::ZhCn {
+                                        "• 改进文字识别"
+                                    } else {
+                                        "• Improved OCR"
+                                    }
+                                );
                                 assert!(
                                     !v.can_update,
                                     "the test binary is not a registered installation"

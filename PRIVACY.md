@@ -54,7 +54,7 @@ A separate local Vault broker derives the decryption key and handles one unlocke
 
 Use **Settings → About → Check for updates** to request the [latest release metadata](https://api.github.com/repos/maoxiao0314/DittoRs/releases/latest) from GitHub. **Check once a day** is off by default. When enabled, the profile owner records the automatic attempt in `.last-update-check` and waits at least 24 hours before another automatic check. Manual checks remain available.
 
-The request uses system curl over HTTPS with the fixed user agent `DittoRs`. GitHub receives ordinary connection metadata such as your IP address. DittoRs sends no device identifiers, clipboard history, settings or diagnostic reports. Version comparison happens locally. Checking never installs an update.
+The request uses system curl over HTTPS with the fixed user agent `DittoRs`. GitHub receives ordinary connection metadata such as your IP address. DittoRs sends no device identifiers, clipboard history, settings or diagnostic reports. The same response supplies the release notes. DittoRs displays them as plain text without fetching embedded resources. The installed version’s notes are bundled with the app. Version comparison happens locally. Checking never installs an update.
 
 Choosing **Update and restart** on a registered Quick setup or MSI installation requests the release metadata again and downloads the matching installer from GitHub over HTTPS. DittoRs checks its size and SHA-256 against the release metadata before closing and handing off to the corresponding installer. This verifies the download against GitHub’s metadata. The app does not independently verify a publisher signature. GitHub and its download service can see the request and the requested architecture.
 

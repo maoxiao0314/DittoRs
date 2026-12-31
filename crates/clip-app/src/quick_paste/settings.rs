@@ -148,6 +148,7 @@ pub(super) struct Preferences {
     confirming: bool,
     busy: Option<Archive>,
     history_size: HistorySize,
+    installed_notes: bool,
     compression: Option<clip_store::RecompressProgress>,
     compressing: bool,
     stopping: bool,
@@ -307,6 +308,7 @@ impl QuickPasteWindow {
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Cx) {
         self.clear_toast();
         self.settings.tab = tab;
+        self.settings.installed_notes = false;
         self.settings.privacy =
             (tab == Tab::Privacy).then(|| privacy_rules::Editor::new(window, cx));
         self.settings.confirming = false;

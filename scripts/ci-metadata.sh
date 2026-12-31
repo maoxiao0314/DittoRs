@@ -11,6 +11,8 @@ package_workflow() {
 
 for base in "$@"; do
     git merge-base --is-ancestor "$base" HEAD 2>/dev/null
+    # The app embeds its offline release notes at build time.
+    git diff --quiet "$base" HEAD -- CHANGELOG.md
     git diff --quiet "$base" HEAD -- . \
         ':(exclude,top,glob)*.md' ':(exclude)docs/*.md' \
         ':(exclude)bucket/dittors.json' ':(exclude)Casks/dittors.rb' \

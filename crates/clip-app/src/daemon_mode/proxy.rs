@@ -400,14 +400,19 @@ impl Incoming {
                     .try_send(Message::UpdateStatus(status))
                     .map_err(|_| Error::Stopped);
             }
-            NOTICE | HOTKEY_CONFLICT | AVAILABLE => {
+            AVAILABLE => {
+                return self
+                    .ui
+                    .try_send(Message::Available(read_release(body)?))
+                    .map_err(|_| Error::Stopped);
+            }
+            NOTICE | HOTKEY_CONFLICT => {
                 let text = string(&mut body)?;
                 end(body)?;
-                let message = match op {
-                    NOTICE => Message::Notice(text),
-                    HOTKEY_CONFLICT => Message::HotkeyConflict(text),
-                    _ if crate::updates::version(&text).is_some() => Message::Available(text),
-                    _ => return Err(invalid().into()),
+                let message = if op == NOTICE {
+                    Message::Notice(text)
+                } else {
+                    Message::HotkeyConflict(text)
                 };
                 return self.ui.try_send(message).map_err(|_| Error::Stopped);
             }
