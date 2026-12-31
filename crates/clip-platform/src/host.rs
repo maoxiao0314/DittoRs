@@ -204,6 +204,10 @@ pub trait OcrEngine: Sized {
     }
     fn max_dimension(&self) -> u32;
     fn recognize(&mut self, pixels: impl Borrow<Self::Image>) -> Result<String>;
+    /// A degraded recognition may seed a new index, but must not replace previous text.
+    fn is_partial(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

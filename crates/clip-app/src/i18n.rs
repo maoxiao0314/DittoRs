@@ -202,6 +202,7 @@ clip_core::messages! {
     no_text => "OCR found no text.", "OCR 未识别到文字";
     indexed => "OCR complete. Search index updated.", "OCR 已完成，搜索索引已更新";
     ocr_failed(error: impl Display) => "OCR failed. {error}", "OCR 未完成，{error}";
+    ocr_incomplete => "A language engine failed. Kept the previous text.", "部分语言识别失败，已保留原有文字";
     media_stopped => "Image previews stopped. Restart DittoRs.", "图片和预览服务已停止，请重启 DittoRs";
     ocr_stopped => "OCR stopped. Restart DittoRs.", "OCR 服务已停止，请重启 DittoRs";
     preview_failed(error: impl Display) => "Could not load preview. {error}", "无法加载预览，{error}";

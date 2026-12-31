@@ -196,7 +196,7 @@ impl Queue {
                         match images
                             .get()
                             .map_err(Into::into)
-                            .and_then(|db| recognize(db, &mut engine, &job, &decoder))
+                            .and_then(|db| recognize(db, &mut engine, &job, &decoder, &mut log))
                         {
                             Ok((source, text, cached)) if job.permit.active() => {
                                 let result = OcrResult {
@@ -257,6 +257,7 @@ fn recognize(
     engine: &mut Option<(String, Engine)>,
     job: &Job,
     decoder: &Mutex<()>,
+    log: &mut MediaLog,
 ) -> Result<(OcrSource, Zeroizing<String>, bool)> {
     // Initialize the OCR engine before locking the shared image decoder so
     // preview/thumbnail decodes are never stalled behind WinRT/Vision startup.
@@ -299,8 +300,20 @@ fn recognize(
         let text = Zeroizing::new(source.cached().to_owned());
         return Ok((source, text, true));
     }
-    let text = Zeroizing::new(engine_for_frame(engine, &job.language)?.recognize(picture.pixels)?);
+    let recognizer = engine_for_frame(engine, &job.language)?;
+    let text = Zeroizing::new(recognizer.recognize(picture.pixels)?);
+    check_partial(recognizer.is_partial(), source.cached(), log)?;
     Ok((source, text, false))
+}
+
+fn check_partial(partial: bool, previous: &str, log: &mut MediaLog) -> Result<()> {
+    if partial {
+        if !previous.is_empty() {
+            return Err(clip_platform::Error::Invalid(t::ocr_incomplete()).into());
+        }
+        log.record("ocr", "secondary recognizer unavailable");
+    }
+    Ok(())
 }
 
 pub struct OcrResult {
@@ -554,6 +567,16 @@ mod tests {
     }
 
     #[test]
+    fn partial_recognition_can_seed_an_index_but_never_replace_a_correction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut log = MediaLog::new(dir.path().join("ocr.log"));
+        assert!(check_partial(true, "corrected", &mut log).is_err());
+        check_partial(false, "corrected", &mut log)?;
+        check_partial(true, "", &mut log)?;
+        Ok(())
+    }
+
+    #[test]
     fn blank_manual_retry_preserves_corrections_and_ignores_stale_results() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut db = Store::open(dir.path())?;
@@ -611,7 +634,13 @@ mod tests {
         db.correct_ocr(reader.key(id)?, "", "INVOICE 123")?;
         let job = queue.pending.lock().unwrap().pop_front().unwrap();
         let mut engine = None;
-        let (_, text, cached) = recognize(&reader, &mut engine, &job, &Mutex::new(()))?;
+        let (_, text, cached) = recognize(
+            &reader,
+            &mut engine,
+            &job,
+            &Mutex::new(()),
+            &mut MediaLog::new(dir.path().join("ocr.log")),
+        )?;
         assert!(engine.is_none() && cached);
         assert_eq!(text.as_str(), "INVOICE 123");
         Ok(())
@@ -638,7 +667,13 @@ mod tests {
                 .unwrap();
             let job = queue.pending.lock().unwrap().pop_front().unwrap();
             let mut engine = None;
-            let (source, text, cached) = recognize(&reader, &mut engine, &job, &Mutex::new(()))?;
+            let (source, text, cached) = recognize(
+                &reader,
+                &mut engine,
+                &job,
+                &Mutex::new(()),
+                &mut MediaLog::new(dir.path().join("ocr.log")),
+            )?;
             assert!(engine.is_none() && cached);
             Ok(OcrResult {
                 job,
