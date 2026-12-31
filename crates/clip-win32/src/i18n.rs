@@ -16,7 +16,6 @@ clip_core::messages! {
     files_invalid => "Invalid characters in file path", "文件路径包含无效字符";
     drag_empty => "No formats available for dragging", "没有可拖出的格式";
     no_ocr => "No offline Windows OCR language pack available", "Windows 没有可用的离线 OCR 语言包";
-    ocr_size => "Invalid OCR image dimensions", "OCR 图片尺寸无效";
     same_hotkey => "Assign a different key to each global shortcut.", "全局快捷键不能重复";
     shortcut_limit => "Global shortcut limit reached", "全局热键数量已达上限";
     popup => "the popup", "主窗口";

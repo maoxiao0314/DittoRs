@@ -133,9 +133,38 @@ enum Choice {
     Enqueue,
 }
 
+enum OcrProbe {
+    Loading,
+    Failed,
+    Missing,
+    Ready(Vec<String>),
+}
+
+impl OcrProbe {
+    fn completed(result: clip_platform::Result<Vec<String>>) -> Self {
+        match result {
+            Ok(tags) if !tags.is_empty() => Self::Ready(tags),
+            Ok(_) | Err(clip_platform::Error::Unsupported) => Self::Missing,
+            Err(_) => Self::Failed,
+        }
+    }
+
+    fn languages(&self) -> std::result::Result<&[String], &'static str> {
+        match self {
+            Self::Loading => Err(t::loading()),
+            Self::Failed => Err(t::settings::ocr_probe_failed()),
+            #[cfg(target_os = "linux")]
+            Self::Missing => Err(t::settings::install_ocr()),
+            #[cfg(not(target_os = "linux"))]
+            Self::Missing => Err(t::settings::ocr_unavailable()),
+            Self::Ready(tags) => Ok(tags),
+        }
+    }
+}
+
 pub struct QuickPasteWindow {
     pub config: clip_platform::Config,
-    ocr_languages: Vec<String>,
+    ocr_probe: OcrProbe,
     regions: regions::Regions,
     layout: regions::Layout,
     debounce: search::Debounce,
@@ -214,8 +243,17 @@ pub struct QuickPasteWindow {
 }
 
 impl QuickPasteWindow {
-    pub(crate) fn active_ocr_language(&self) -> Option<&str> {
-        self.config.active_ocr_language(&self.ocr_languages)
+    pub(crate) fn active_ocr_language(&self) -> std::result::Result<&str, &'static str> {
+        self.config
+            .active_ocr_language(self.ocr_probe.languages()?)
+            .ok_or_else(t::settings::ocr_unavailable)
+            .map(|tag| {
+                if !cfg!(windows) && self.config.ocr_language == "auto" {
+                    t::settings::auto()
+                } else {
+                    tag
+                }
+            })
     }
 
     pub fn new(
@@ -231,25 +269,25 @@ impl QuickPasteWindow {
         let editor = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = Self::observe(&input, &ui, window, cx);
         cx.on_release(|this, cx| this.floating.dismiss(cx)).detach();
-        if crate::capabilities().offline_ocr {
+        let ocr_probe = if crate::capabilities().offline_ocr {
             cx.spawn(async move |view, cx| {
                 let languages = cx
                     .background_executor()
-                    .spawn(async {
-                        <crate::Host as clip_platform::Desktop>::installed_languages()
-                            .unwrap_or_default()
-                    })
+                    .spawn(async { <crate::Host as clip_platform::Desktop>::installed_languages() })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    view.ocr_languages = languages;
+                    view.ocr_probe = OcrProbe::completed(languages);
                     view.regions.preview(cx);
                     cx.notify();
                 });
             })
             .detach();
-        }
+            OcrProbe::Loading
+        } else {
+            OcrProbe::Missing
+        };
         let mut this = Self {
-            ocr_languages: Vec::new(),
+            ocr_probe,
             preview_open: config.preview,
             floating: floating::Floating::default(),
             regions: regions::Regions::new(cx),
@@ -1099,5 +1137,28 @@ impl Render for QuickPasteWindow {
                     }),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OcrProbe, t};
+
+    #[test]
+    fn ocr_probe_distinguishes_missing_data_from_a_probe_failure() {
+        let missing = OcrProbe::completed(Ok(Vec::new()));
+        let failed = OcrProbe::completed(Err(clip_platform::Error::Native("private path".into())));
+        assert_eq!(OcrProbe::Loading.languages(), Err(t::loading()));
+        assert_eq!(failed.languages(), Err(t::settings::ocr_probe_failed()));
+        assert_ne!(missing.languages(), failed.languages());
+        assert_eq!(
+            missing.languages(),
+            OcrProbe::completed(Err(clip_platform::Error::Unsupported)).languages()
+        );
+        let tags = vec!["en-US".to_string()];
+        assert_eq!(
+            OcrProbe::completed(Ok(tags.clone())).languages(),
+            Ok(tags.as_slice())
+        );
     }
 }

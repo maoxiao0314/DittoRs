@@ -362,8 +362,7 @@ impl MediaLog {
         // Decoder and IO diagnostics can include arbitrary clipboard bytes and local paths.
         let reason = match error.downcast_ref::<clip_platform::Error>() {
             Some(clip_platform::Error::Invalid(reason)) => *reason,
-            Some(_) if cfg!(target_os = "macos") => "Apple Vision unavailable",
-            Some(_) => "Windows OCR unavailable",
+            Some(_) => "offline OCR unavailable",
             None if error.is::<clip_store::StoreError>() => "cannot read source image",
             None => "recognition failed",
         };

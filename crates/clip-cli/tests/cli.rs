@@ -349,12 +349,13 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
     let ok = success(dir, &["doctor"]);
     assert!(ok.starts_with(concat!("DittoRs ", env!("CARGO_PKG_VERSION"), " data_dir=")));
     assert!(ok.contains("sqlite=ok wal=true foreign_keys=ok clips=4 cas=ok blobs=0 orphans=0"));
+    assert!(ok.contains("ocr_available="), "{ok}");
     #[cfg(target_os = "linux")]
     if std::env::var("DITTORS_TEST_X11").as_deref() == Ok("1") {
         assert!(ok.contains("host=linux session=x11 listener=true"), "{ok}");
         assert!(ok.contains("clipboard_protocol=XFixes"));
         assert!(
-            ok.contains("global_hotkeys=true auto_paste=true offline_ocr=false"),
+            ok.contains("global_hotkeys=true auto_paste=true offline_ocr="),
             "{ok}"
         );
     }
@@ -364,7 +365,6 @@ fn doctor_does_not_create_history_or_ignore_corruption() {
             ok.contains("host=macos clipboard_protocol=NSPasteboard accessibility_trusted="),
             "{ok}"
         );
-        assert!(ok.contains("ocr_available="), "{ok}");
         assert!(ok.contains("instance_running=false"), "{ok}");
     }
     std::fs::write(dir.join("history.db"), b"bad").unwrap();
@@ -440,6 +440,7 @@ fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
     let dir = tmp.path();
     let lock = std::fs::File::create(dir.join(".dittors.lock")).unwrap();
     lock.try_lock().unwrap();
+    std::fs::write(dir.join("config.toml"), "ocr_language='zz-ZZ'").unwrap();
     for backend in ["x11", "wayland"] {
         let out = cli()
             .env_clear()
@@ -464,7 +465,17 @@ fn linux_doctor_reports_headless_sessions_and_profile_lock_without_waking() {
             "host=linux session={backend} listener=false tray=false"
         )));
         assert!(report.contains("clipboard_protocol=unavailable reason="));
-        assert!(report.contains("global_hotkeys=false auto_paste=false offline_ocr=false"));
+        assert!(report.contains("global_hotkeys=false auto_paste=false offline_ocr="));
+        assert!(report.contains("ocr_available=false"), "{report}");
+        if report.contains("offline_ocr=false") {
+            assert!(report.contains("reason=engine_not_installed"), "{report}");
+        } else {
+            assert!(
+                report.contains("ocr_requested=zz-ZZ")
+                    || report.contains("reason=language_probe_failed"),
+                "{report}"
+            );
+        }
         assert_eq!(report.contains("dittors --toggle"), backend == "wayland");
         assert!(!report.contains("registered=true"));
     }

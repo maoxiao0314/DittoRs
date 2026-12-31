@@ -297,12 +297,7 @@ struct AppRule {
 
 impl Config {
     pub fn active_ocr_language<'a>(&self, installed: &'a [String]) -> Option<&'a str> {
-        let requested = if cfg!(windows) {
-            self.ocr_language.as_str()
-        } else {
-            "auto"
-        };
-        crate::select_ocr_language(installed, requested)
+        crate::select_ocr_language(installed, &self.ocr_language)
     }
 
     pub const DEFAULT_SIZE: (u32, u32) = (660, 540);
@@ -722,14 +717,27 @@ mod tests {
     }
 
     #[test]
-    fn ocr_language_accepts_windows_tags_and_keeps_legacy_profiles_automatic() {
+    fn explicit_ocr_language_never_falls_back_to_another_installed_pack() -> super::Result<()> {
+        let languages = ["en-US".to_owned(), "zh-Hans".to_owned()];
+        let config = super::Config::parse("ocr_language='zh-hans'")?;
+        assert_eq!(config.active_ocr_language(&languages), Some("zh-Hans"));
+        assert_eq!(config.active_ocr_language(&languages[..1]), None);
+        assert_eq!(
+            super::Config::default().active_ocr_language(&languages),
+            Some("en-US")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ocr_language_accepts_platform_tags_and_keeps_legacy_profiles_automatic() {
         assert_eq!(
             super::Config::parse("ocr_enabled=false")
                 .unwrap()
                 .ocr_language,
             "auto"
         );
-        for tag in ["zh-Hans-CN", "en-US", "ja"] {
+        for tag in ["zh-Hans-CN", "zh-Hans", "zh-Hant-TW", "en-US", "ja"] {
             assert_eq!(
                 super::Config::parse(&format!("ocr_language='{tag}'"))
                     .unwrap()

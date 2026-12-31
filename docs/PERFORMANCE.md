@@ -40,6 +40,8 @@ The test reports exact matches including spacing and case-sensitive character ed
 
 ## Compare two builds
 
+For Linux, use the same C compiler for both builds. With no user-supplied C flags, `scripts/build-linux-release.sh` probes the compiler and linker for `-Oz` and single-partition LTO. Supported GCC versions can then optimize the bundled C libraries across source files. Older toolchains keep their default C build settings. The x64 size checks apply to the resulting executable files.
+
 In separate checkouts build both binaries with identical release settings. Run from the newer checkout. On Windows, use PowerShell and Python 3.11 or later.
 
 For Windows x64 size comparisons, match the [CI build](../.github/workflows/ci.yml). It compiles bundled C code with `clang-cl /clang:-Oz`, shortens the checkout, profile and registry source paths, and keeps the MSVC target and static CRT. A default local build with `cl.exe` can produce different sizes.

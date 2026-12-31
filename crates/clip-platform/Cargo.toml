@@ -17,6 +17,7 @@ test-support = []
 
 [dependencies]
 clip-core.workspace = true
+image.workspace = true
 jiff.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true

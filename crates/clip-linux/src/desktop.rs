@@ -1,5 +1,4 @@
 use std::{
-    borrow::Borrow,
     env, fs,
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -16,7 +15,7 @@ use ashpd::desktop::{
     file_chooser::{FileFilter, SelectedFiles},
 };
 use clip_core::i18n::{Language, Locale};
-use clip_platform::{Desktop, Error, OcrEngine, Result};
+use clip_platform::{Desktop, Error, Result};
 
 clip_core::messages! {
     save_title => "Save image", "保存图片";
@@ -107,20 +106,6 @@ fn process_exited(stat: &[u8]) -> bool {
         .is_some_and(|tail| matches!(tail, [b' ', b'Z' | b'X' | b'x', b' ', ..]))
 }
 
-pub struct NoOcr;
-impl OcrEngine for NoOcr {
-    type Image = image::RgbaImage;
-    fn new() -> Result<Self> {
-        Err(Error::Unsupported)
-    }
-    fn max_dimension(&self) -> u32 {
-        0
-    }
-    fn recognize(&mut self, _pixels: impl Borrow<Self::Image>) -> Result<String> {
-        Err(Error::Unsupported)
-    }
-}
-
 impl Linux {
     pub fn startup_installed() -> Result<bool> {
         match fs::read_to_string(config_path()?) {
@@ -166,7 +151,10 @@ impl Desktop for Linux {
     type Popup = x11::Popup;
     type Permit = daemon::Permit;
     type SecretPermit = daemon::Permit;
-    type Ocr = NoOcr;
+    type Ocr = crate::ocr::Tesseract;
+    fn installed_languages() -> Result<Vec<String>> {
+        crate::ocr::installed_languages()
+    }
     fn resolve_language(locale: Locale) -> Language {
         let tag = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()

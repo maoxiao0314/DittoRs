@@ -67,7 +67,8 @@ The macOS CI job uses unique, disposable pasteboards, a temporary profile and La
 | Paste | Restore the target and send keys with XTest. Without XTest, copy for manual paste. | Copy for manual paste when data control is available. |
 | App rules | Use the active window and PID or WM_CLASS for paste. Common terminals default to Ctrl+Shift+V. | No foreground app detection or per-app paste rules. |
 | Window | RandR and `_NET_WORKAREA` constrain placement. Desktop image pins are available. | The compositor places the window. Reopening recreates the surface and retains the view. Desktop pins are unavailable. |
-| Offline OCR and drag out | Unavailable | Unavailable |
+| Offline OCR | Optional local Tesseract | Optional local Tesseract |
+| Drag out | Unavailable | Unavailable |
 
 The [Linux configuration](linux-config.example.toml) shows the default shortcut and process rules. Both backends exchange UTF-8 text, HTML, PNG and file URIs. By default they check `x-kde-passwordManagerHint` before requesting content, skip selections marked `secret` and attach the same hint to private writes. Other applications can ignore this hint. The D-Bus tray requires a StatusNotifierWatcher. Without one, use `dittors --show` to access history. File pickers use the desktop portal, and `xdg-open` opens the logs directory. The autostart entry lives in `$XDG_CONFIG_HOME/autostart/dittors.desktop` (default base `~/.config`).
 
@@ -102,7 +103,9 @@ The [shared engine](../crates/clip-platform/src/engine/mod.rs) takes native even
 
 The queue counts successful pastes only. A transient failure releases the reservation for retry. A stale replay key removes only entries with that exact revision and reports the change. The next entry requires a new keypress.
 
-The [Windows OCR worker](../crates/clip-win32/src/ocr.rs) trims uniform margins, normalizes faint text and divides tall captures near gaps between lines. Each recognition request is bounded by the native dimension limit and four megapixels. Auto mode combines available English and Chinese rows using their positions. Manual language selection uses one engine. The [commit path](../crates/clip-app/src/media/recognition.rs) rechecks the source image, prior text and privacy policy before indexing. An empty recognition result leaves the old text intact. An explicit edit can still clear it.
+[Shared OCR preparation](../crates/clip-platform/src/ocr.rs) composites transparent text, normalizes contrast, trims uniform margins and splits large screenshots near gaps in the text. Each request stays within its engine's dimension limit and four megapixels. [WinRT](../crates/clip-win32/src/ocr.rs) maps line positions back to the original image to align English and Chinese text. [Apple Vision](../crates/clip-macos/src/ocr.rs) and [Tesseract](../crates/clip-linux/src/ocr.rs) consume the same grayscale tiles in reading order. An error in any tile fails that recognition attempt.
+
+Linux checks fixed executable locations and probes supported local models separately. It uses pipes with a time and output limit, without invoking a shell. Manual language selection requires the requested language. The [commit path](../crates/clip-app/src/media/recognition.rs) rechecks the source image, prior text and privacy policy before indexing. An empty recognition result leaves the old text intact. An explicit edit can still clear it.
 
 ### From typing to a stable selection
 

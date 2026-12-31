@@ -58,6 +58,7 @@ Maintainer: DittoRs contributors <maoxiao0314@users.noreply.github.com>
 Homepage: {repo}
 Depends: {depends[1]}, libvulkan1 | libegl1
 Recommends: libwayland-client0, libwayland-egl1, xdg-utils
+Suggests: tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-chi-sim, tesseract-ocr-chi-tra
 Description: Clipboard history manager for X11 and Wayland
  Search and organize local clipboard history, import Ditto databases
  and manage backups from the desktop app or the command line.

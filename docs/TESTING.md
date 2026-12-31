@@ -32,6 +32,11 @@ as the pointer crosses the original bounds, reverses and moves after button rele
 A separate server without XTest verifies the copy-only fallback. Pass `target/release` to check a
 release build. Do not run these clipboard tests on a personal display.
 
+With local Tesseract and the English model installed, run
+`DITTORS_TEST_OCR=1 bash scripts/Test-Linux.sh target/release`. This adds a real
+recognition test and copies a generated PNG to the private X11 clipboard.
+The test requires one match for `ocr:HELLO` from the running app's profile.
+
 For an independent Wayland check, install Sway with data-control support and wl-clipboard, then
 run `bash scripts/Test-Linux.sh --wayland` as a non-root user. The script creates
 a disposable headless compositor with Xwayland disabled and checks multiformat

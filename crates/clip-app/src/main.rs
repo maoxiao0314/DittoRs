@@ -443,7 +443,13 @@ fn run_ui(backend: impl FnOnce() -> Result<Backend> + Send + 'static) -> Result<
     startup::mark("assets");
     // Start watching only after acquiring the profile lock. GPU setup and the
     // store can proceed independently, and the daemon queues early hotkeys.
-    let backend = app.background_executor().spawn(async move { backend() });
+    let backend = app.background_executor().spawn(async move {
+        let backend = backend()?;
+        // Resolve optional executables before the first Linux render queries capabilities.
+        #[cfg(target_os = "linux")]
+        let _ = Host::capabilities();
+        Ok(backend)
+    });
     app.run(move |cx| {
         startup::mark("graphics");
         cx.set_global(private_text);

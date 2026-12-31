@@ -119,7 +119,9 @@ The installed build uses `$XDG_DATA_HOME/dittors` or `~/.local/share/dittors` by
 - In [Hyprland’s Lua configuration](https://wiki.hypr.land/configuring/core/binds/), use `hl.bind("SUPER + V", hl.dsp.exec_cmd("dittors --toggle"))`.
 - In KDE Plasma, add a custom shortcut for `dittors --toggle` in System Settings.
 
-Linux has no offline OCR. Wayland also lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
+**Offline OCR on Linux (source builds after v0.11.10).** On Debian or Ubuntu, install the languages you use and restart DittoRs. For English and Simplified Chinese, run `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim`. Traditional Chinese uses `tesseract-ocr-chi-tra`. Check `ocr_available` and `ocr_languages` in `dittors-cli doctor`. Both X11 and Wayland work without Tesseract for normal clipboard use.
+
+Wayland lacks desktop image pins and per-app paste rules. Run `dittors-cli doctor` to check the session, clipboard protocol and tray. For GNOME or KDE display problems, [open an issue](https://github.com/maoxiao0314/DittoRs/issues) with the desktop version, session type and scaling. Use synthetic clips in screenshots.
 
 ### macOS
 
@@ -175,7 +177,7 @@ For screenshots, **Source** identifies the app that put the image on the clipboa
 
 Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
 
-The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS. Offline OCR uses Windows OCR or Apple Vision.
+The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS. Offline recognition uses Windows OCR, Apple Vision or optional local Tesseract on Linux.
 
 On [macOS](docs/macos-config.example.toml), use **⌘Return** to copy only, **⌘1–9** for numbered paste, **⌘E** to edit and **⌘,** for settings. Use Option for Alt. The global history and queue shortcuts still use Control.
 
@@ -215,7 +217,7 @@ Hiding the window keeps your text draft in memory until you exit DittoRs. Press 
 
 Windows supports 38 configurable in-window actions and four global actions. Global shortcuts use `RegisterHotKey` without a low-level keyboard hook.
 
-On Windows, choose the system preference or an installed OCR language under **Settings → Privacy**. Automatic mode combines Chinese and English lines when both recognizers are available. DittoRs enlarges small screenshots and reads long captures in sections.
+In **Settings → Privacy**, select automatic recognition or an installed language. Screenshots share the same contrast, transparency and long-image handling across platforms. Windows can combine English and Chinese by line. macOS uses Vision’s language detection. On Linux, automatic mode selects Simplified or Traditional Chinese when available and adds English if installed. An unavailable explicit language never silently falls back to another model.
 
 Press **Ctrl+R** on an image to rerun OCR. In the preview, you can scroll through the text independently and correct mistakes without changing the image. A blank retry keeps existing corrections. Check small type, punctuation and numbers against the original.
 

@@ -2,7 +2,8 @@
 
 use std::{borrow::Borrow, sync::LazyLock};
 
-use image::{GrayImage, RgbaImage, imageops};
+use clip_platform::ocr;
+use image::{GrayImage, RgbaImage};
 use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
@@ -108,20 +109,18 @@ impl clip_platform::OcrEngine for Engine {
     }
 
     fn max_dimension(&self) -> u32 {
-        // The reader caps decoded images at 16K / 128 MiB. The native
-        // dimension limit applies to a single request, not an entire scroll capture.
-        16_384
+        ocr::MAX_EDGE
     }
 
-    /// Pass an owned frame to release its RGBA storage before creating WinRT copies.
     fn recognize(&mut self, pixels: impl Borrow<RgbaImage>) -> Result<String> {
         self.partial = false;
-        if self.limit == 0 {
-            return Err(Error::Invalid(i18n::ocr_size()));
-        }
-        let gray = grayscale(pixels.borrow(), self.max_dimension())?;
-        drop(pixels);
-        Ok(join_lines(&self.read_region(gray, 0)?))
+        let lines = ocr::recognize_rows(
+            pixels,
+            self.limit,
+            |gray, top, scale| self.read_tile(gray, top, scale),
+            |a, b| merge_lines(a, b, true),
+        )?;
+        Ok(join_lines(&lines))
     }
 
     fn is_partial(&self) -> bool {
@@ -130,39 +129,7 @@ impl clip_platform::OcrEngine for Engine {
 }
 
 impl Engine {
-    fn read_region(&mut self, gray: GrayImage, top: u32) -> Result<Vec<Line>> {
-        let Some((gray, offset)) = trim_margins(gray) else {
-            return Ok(Vec::new());
-        };
-        let top = top + offset;
-        let (w, h) = gray.dimensions();
-        // Stay within the WinRT request limit and keep both language passes
-        // available. Split scrolling pages between lines, panoramas between columns.
-        let strip = h > 3 * w && h > 2048;
-        if w.max(h) > self.limit || gray.len() > 4_194_304 || strip {
-            let vertical = w > self.limit;
-            let cut = seam(&gray, vertical);
-            let (left, right) = if vertical {
-                ((0, 0, cut, h), (cut, 0, w - cut, h))
-            } else {
-                ((0, 0, w, cut), (0, cut, w, h - cut))
-            };
-            let mut read = |(x, y, width, height)| {
-                self.read_region(
-                    imageops::crop_imm(&gray, x, y, width, height).to_image(),
-                    top + y,
-                )
-            };
-            let mut first = read(left)?;
-            let second = read(right)?;
-            if vertical {
-                return Ok(merge_lines(first, second, true));
-            }
-            first.extend(second);
-            return Ok(first);
-        }
-        let gray = prepare(gray, self.limit);
-        let scale = h as f32 / gray.height() as f32;
+    fn read_tile(&mut self, gray: GrayImage, top: u32, scale: f32) -> Result<Vec<Line>> {
         let (w, h) = gray.dimensions();
         let buffer =
             CryptographicBuffer::CreateFromByteArray(gray.as_raw()).map_err(crate::native)?;
@@ -196,79 +163,6 @@ impl Engine {
         }
         Ok(rows)
     }
-}
-
-// Trim only uniform margins. A narrow label on a long canvas should get
-// the same sampling resolution as a tight crop of that label.
-fn trim_margins(image: GrayImage) -> Option<(GrayImage, u32)> {
-    let (w, h) = image.dimensions();
-    let background = *image.as_raw().first()?;
-    let mut left = w as usize;
-    let mut right = 0;
-    let mut top = h;
-    let mut bottom = 0;
-    for (y, row) in image.chunks_exact(w as usize).enumerate() {
-        if let Some(first) = row.iter().position(|&p| p != background) {
-            left = left.min(first);
-            right = right.max(row.iter().rposition(|&p| p != background).unwrap_or(first) + 1);
-            top = top.min(y as u32);
-            bottom = y as u32 + 1;
-        }
-    }
-    if bottom == 0 {
-        return None;
-    }
-    let (x, y) = ((left as u32).saturating_sub(24), top.saturating_sub(24));
-    let (width, height) = ((right as u32 + 24).min(w) - x, (bottom + 24).min(h) - y);
-    if width * height < w * h / 2 {
-        Some((
-            imageops::crop_imm(&image, x, y, width, height).to_image(),
-            y,
-        ))
-    } else {
-        Some((image, 0))
-    }
-}
-
-fn seam(image: &GrayImage, vertical: bool) -> u32 {
-    let (w, h) = image.dimensions();
-    let (mid, span) = if vertical { (w / 2, h) } else { (h / 2, w) };
-    let pixel = |at, i| {
-        if vertical {
-            image.get_pixel(at, i)[0]
-        } else {
-            image.get_pixel(i, at)[0]
-        }
-    };
-    // A table border or a scrollbar can span every row. Minimize changes along
-    // the cut so those fixed edges do not hide the gaps between glyphs.
-    let mut best = (u32::MAX, mid);
-    'scan: for d in 0..(mid / 2).clamp(1, 96) {
-        for at in [mid - d, mid + d] {
-            let mut cost = 0;
-            let mut prev = pixel(at, 0);
-            for i in 1..span {
-                let p = pixel(at, i);
-                cost += u32::from(p.abs_diff(prev));
-                if cost >= best.0 {
-                    break;
-                }
-                prev = p;
-            }
-            if cost < best.0 {
-                best = (cost, at);
-                if cost == 0 {
-                    break 'scan;
-                }
-            }
-        }
-    }
-    // Leave a little room on both sides of the split.
-    let at = best.1;
-    let same = |line: &u32| (0..span).all(|i| pixel(*line, i) == pixel(at, i));
-    let before = (1..at).rev().take(16).take_while(same).count() as u32;
-    let after = (at + 1..mid * 2).take(16).take_while(same).count() as u32;
-    (2 * at - before + after) / 2
 }
 
 #[cfg_attr(test, derive(Clone))]
@@ -415,72 +309,6 @@ fn read_lines(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<Vec<Line>> 
     Ok(text)
 }
 
-fn prepare(mut image: GrayImage, limit: u32) -> GrayImage {
-    let (w, h) = image.dimensions();
-    let mut low = 255u8;
-    let mut high = 0;
-    for &value in image.iter() {
-        low = low.min(value);
-        high = high.max(value);
-    }
-    if (16..232).contains(&high.saturating_sub(low)) {
-        for p in image.iter_mut() {
-            *p = (u16::from(*p - low) * 255 / u16::from(high - low)) as u8;
-        }
-    }
-    // Bound the resampler's floating-point intermediate to 32 MiB.
-    if w.max(h) <= limit / 2 && image.len() <= 1_048_576 {
-        image = imageops::resize(&image, w * 2, h * 2, imageops::FilterType::CatmullRom);
-        // Thicken antialiased fine strokes on bright backgrounds only.
-        let sample = image.iter().step_by((image.len() / 4096).max(1));
-        if sample.clone().filter(|&&p| p >= 240).count() > sample.len() / 2 {
-            let (gain, threshold) = if high < 240 && low > 0 {
-                (3, 205)
-            } else {
-                (2, 178)
-            };
-            for p in image.iter_mut() {
-                *p = (128 + gain * (i32::from(*p) - threshold)).clamp(0, 255) as u8;
-            }
-        }
-    }
-    image
-}
-
-fn grayscale(pixels: &RgbaImage, limit: u32) -> Result<GrayImage> {
-    let (w, h) = pixels.dimensions();
-    if w == 0 || h == 0 || limit == 0 {
-        return Err(Error::Invalid(i18n::ocr_size()));
-    }
-    let resized;
-    let image = if w.max(h) > limit {
-        let scale = |n: u32| (n as u64 * limit as u64 / w.max(h) as u64).max(1) as u32;
-        resized = image::imageops::thumbnail(pixels, scale(w), scale(h));
-        &resized
-    } else {
-        pixels
-    };
-    // Composite light glyphs onto black, then invert to dark ink on white.
-    let (mut brightness, mut opacity, mut count) = (0u64, 0u64, 0u64);
-    for pixel in image.pixels().step_by((image.len() / 16384).max(1)) {
-        let [r, g, b, a] = pixel.0.map(u64::from);
-        brightness += ((77 * r + 150 * g + 29 * b) >> 8) * a;
-        opacity += a;
-        count += 1;
-    }
-    let invert = if opacity < count * 128 {
-        brightness > opacity * 128
-    } else {
-        opacity >= count * 224 && brightness < opacity * 100
-    };
-    Ok(GrayImage::from_fn(image.width(), image.height(), |x, y| {
-        let [r, g, b, a] = image.get_pixel(x, y).0.map(u32::from);
-        let luma = (77 * r + 150 * g + 29 * b) >> 8;
-        let ink = if invert { luma } else { 255 - luma };
-        image::Luma([(255 - ink * a / 255) as u8])
-    }))
-}
-
 fn han(c: char) -> bool {
     matches!(c, '㐀'..='鿿' | '豈'..='﫿')
 }
@@ -504,6 +332,7 @@ fn join_han(text: &str) -> String {
 mod tests {
     use super::*;
     use clip_platform::OcrEngine as _;
+    use image::imageops;
     use windows::{
         Win32::Graphics::Gdi::*,
         core::{Owned, w},
@@ -518,31 +347,6 @@ mod tests {
             join_han("中 文 截 图 GPUI Kit 1.0"),
             "中文截图 GPUI Kit 1.0"
         );
-    }
-
-    #[test]
-    fn grayscale_preserves_alpha_and_clamps_both_axes() -> Result<()> {
-        let rgba = RgbaImage::from_fn(5, 1, |x, _| {
-            image::Rgba(
-                [
-                    [255, 0, 0, 255],
-                    [0, 255, 0, 255],
-                    [0, 0, 255, 255],
-                    [0, 0, 0, 128],
-                    [0, 0, 0, 0],
-                ][x as usize],
-            )
-        });
-        assert_eq!(grayscale(&rgba, 5)?.as_raw(), &[76, 149, 28, 127, 255]);
-        for (w, h, expected) in [(10, 1, (3, 1)), (1, 10, (1, 3)), (10, 7, (3, 2))] {
-            let gray = grayscale(&RgbaImage::new(w, h), 3)?;
-            assert_eq!(gray.dimensions(), expected);
-            assert!(gray.iter().all(|&p| p == 255));
-        }
-        assert!(grayscale(&rgba, 0).is_err());
-        assert!(grayscale(&RgbaImage::new(0, 1), 5).is_err());
-        assert!(grayscale(&RgbaImage::new(1, 0), 5).is_err());
-        Ok(())
     }
 
     #[test]
@@ -644,38 +448,6 @@ mod tests {
         assert_eq!(merge(90., "123"), "订单 12345 123");
         assert_eq!(merge(90., "12345"), "订单 12345 12345");
         assert_eq!(merge(0., "12345"), "订单 12345");
-    }
-
-    #[test]
-    fn white_ink_on_transparent_and_dark_background_matches_black_on_white() -> Result<()> {
-        for transparent in [false, true] {
-            let rgba = RgbaImage::from_fn(10, 1, |x, _| {
-                let c = if x == 1 { 255 } else { 0 };
-                image::Rgba(if transparent {
-                    [255, 255, 255, c]
-                } else {
-                    [c, c, c, 255]
-                })
-            });
-            assert_eq!(
-                grayscale(&rgba, 10)?.as_raw(),
-                &[255, 0, 255, 255, 255, 255, 255, 255, 255, 255]
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn small_text_scaling_respects_engine_and_memory_limits() {
-        assert_eq!(
-            prepare(GrayImage::new(90, 55), 180).dimensions(),
-            (180, 110)
-        );
-        assert_eq!(prepare(GrayImage::new(90, 55), 179).dimensions(), (90, 55));
-        assert_eq!(
-            prepare(GrayImage::new(1300, 900), 10000).dimensions(),
-            (1300, 900)
-        );
     }
 
     fn sample(text: &str, height: i32) -> Result<RgbaImage> {
@@ -786,41 +558,6 @@ mod tests {
         assert_eq!(text.trim().to_ascii_uppercase(), "HELLO\nWORLD");
         Ok(())
     }
-    #[test]
-    fn margins_seams_and_faint_ink_preserve_the_source() {
-        let page = GrayImage::from_fn(100, 500, |x, y| {
-            image::Luma([if x < 20 && (248..=252).contains(&y) {
-                182
-            } else {
-                238
-            }])
-        });
-        assert!(seam(&page, false) < 248);
-        let (cropped, top) = trim_margins(page).unwrap();
-        assert_eq!(top, 224);
-        assert_eq!(cropped.dimensions(), (44, 53));
-        let adjusted = prepare(cropped, 64);
-        assert_eq!(adjusted.get_pixel(5, 26)[0], 0);
-        assert_eq!(adjusted.get_pixel(43, 26)[0], 255);
-        assert!(trim_margins(GrayImage::new(8000, 12)).is_none());
-        let wide = GrayImage::from_fn(300, 10, |x, y| image::Luma([u8::from(x == 150 && y == 2)]));
-        assert!(seam(&wide, true) < 150);
-    }
-
-    #[test]
-    fn long_tables_split_between_glyphs_even_with_a_solid_border() {
-        let pixel = |x, y| {
-            let ink = x == 0 || ((2038..=2058).contains(&y) && (50..100).contains(&x));
-            image::Luma([if ink { 0 } else { 255 }])
-        };
-        for split in [
-            seam(&GrayImage::from_fn(800, 4096, pixel), false),
-            seam(&GrayImage::from_fn(4096, 800, |x, y| pixel(y, x)), true),
-        ] {
-            assert!(!(2038..=2058).contains(&split));
-        }
-    }
-
     #[test]
     fn long_capture_keeps_first_middle_and_last_lines_when_installed() -> Result<()> {
         let Some(en) = installed_languages()?

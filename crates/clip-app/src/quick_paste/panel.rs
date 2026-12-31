@@ -229,9 +229,12 @@ impl QuickPasteWindow {
                     if row.kind == super::FormatKind::Image {
                         add(tr::pin_desktop, S::PinImage);
                         add(tr::zoom, S::Zoom);
-                        add(tr::rerun_ocr, S::Ocr);
+                        let can_recognize = self.active_ocr_language().is_ok();
+                        if can_recognize {
+                            add(tr::rerun_ocr, S::Ocr);
+                        }
                         if caps.clipboard_monitoring
-                            && (caps.offline_ocr
+                            && (can_recognize
                                 || self
                                     .preview
                                     .as_ref()

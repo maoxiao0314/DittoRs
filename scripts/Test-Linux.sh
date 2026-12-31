@@ -25,7 +25,7 @@ if [[ ${1:-} == --wayland ]]; then
                 export DITTORS_DATA_DIR="$sandbox/profile"
                 "$bin/dittors-cli" doctor | tee "$sandbox/doctor.log"
                 grep -Eq '^clipboard_protocol=(ext|zwlr)-data-control-v1$' "$sandbox/doctor.log"
-                grep -qx 'global_hotkeys=false auto_paste=false offline_ocr=false' "$sandbox/doctor.log"
+                grep -Eqx 'global_hotkeys=false auto_paste=false offline_ocr=(true|false)' "$sandbox/doctor.log"
                 "$bin/dittors-cli" watch-stdout --seconds 3 > "$sandbox/watch.log" &
                 listener=$!
                 for _ in {1..100}; do
@@ -53,10 +53,15 @@ done
 bin=$(realpath "${1:-target/debug}")
 xvfb-run -a -s '-noreset -extension XTEST' "$bin/dittors-cli" --data-dir "$sandbox/no-xtest" doctor > "$sandbox/doctor.log"
 grep -qx 'clipboard_protocol=XFixes' "$sandbox/doctor.log"
-grep -x 'global_hotkeys=true auto_paste=false offline_ocr=false' "$sandbox/doctor.log"
+grep -Ex 'global_hotkeys=true auto_paste=false offline_ocr=(true|false)' "$sandbox/doctor.log"
 xvfb-run -a -s -noreset dbus-run-session -- bash -seuo pipefail -- "$bin" <<'X11'
 export DITTORS_TEST_X11=1 DITTORS_TEST_DBUS=1
-cargo test --locked -p clip-linux --lib -- --ignored --skip isolated_wayland --test-threads=1
+cargo test --locked -p clip-linux --lib -- --ignored --skip isolated_wayland --skip local_tesseract_reads_synthetic_text --test-threads=1
+if [[ ${DITTORS_TEST_OCR:-0} == 1 ]]; then
+    DITTORS_TEST_OCR_FIXTURE="$XDG_RUNTIME_DIR/ocr.png" cargo test --locked -p clip-linux --lib -- \
+        --ignored --exact ocr::tests::local_tesseract_reads_synthetic_text
+    test -s "$XDG_RUNTIME_DIR/ocr.png"
+fi
 unset DBUS_SESSION_BUS_ADDRESS
 export HOME="$XDG_RUNTIME_DIR" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
 export DITTORS_INTERACTION_TRACE="$HOME/interaction"
@@ -210,4 +215,12 @@ sleep .15
 at "$((x+110))" "$((y+75))"
 kill -0 "$wm"
 echo "X11 pin after drag and release: $(position)"
+if [[ ${DITTORS_TEST_OCR:-0} == 1 ]]; then
+    grep -q 'ocr_available=true .*en-US' doctor.log
+    xclip -selection clipboard -t image/png -in -silent ocr.png >ocr.log 2>&1 &
+    owner=$!
+    indexed() { "$bin/dittors-cli" --data-dir "$profile" search ocr:HELLO --count-only | grep 'returned=1 '; }
+    wait_for indexed
+    echo "X11 screenshot recognized and searchable"
+fi
 X11
