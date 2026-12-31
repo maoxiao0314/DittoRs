@@ -86,7 +86,7 @@ fn shutdown_drains_accepted_drops_in_order_but_never_reads_the_clipboard() {
             assert_eq!(permit.bytes(), item.formats[0].data.len());
             submit.send(item.file_paths[0].clone()).is_ok()
         })),
-        |_, _, _, _| panic!("read during shutdown"),
+        |_, _, _, _, _| panic!("read during shutdown"),
     );
     assert_eq!(
         order.into_iter().collect::<Vec<_>>(),
@@ -218,7 +218,7 @@ fn blocked_classifier_preserves_order_and_does_not_block_control() {
                 };
                 submit.send(item.preview_text.parse().unwrap()).is_ok()
             })),
-            |_, _, _, seq| {
+            |_, _, _, seq, _| {
                 calls += 1;
                 Ok((
                     seq,
@@ -255,7 +255,7 @@ fn queued_plain_copy_cannot_cross_a_lock_unlock_cycle() {
         stopping: &AtomicBool::new(false),
         gate,
     }
-    .run(Config::default(), rx, None, |_, _, _, _| unreachable!());
+    .run(Config::default(), rx, None, |_, _, _, _, _| unreachable!());
     assert!(matches!(
         output.try_recv(),
         Ok(Event::Warning(crate::Error::Stopped))
@@ -352,7 +352,7 @@ fn capture_limit_follows_the_snapshot_across_config_reload() {
             };
             submit.send(limit).is_ok()
         })),
-        |_, _, _, seq| Ok((seq, Capture::Item(Box::new(ClipItem::text("ordinary"))))),
+        |_, _, _, seq, _| Ok((seq, Capture::Item(Box::new(ClipItem::text("ordinary"))))),
     );
     assert_eq!(limits.into_iter().collect::<Vec<_>>(), [1024, 2048]);
 }
@@ -382,7 +382,7 @@ fn rapid_browser_multiformat_notifications_reach_the_app_sink_once_per_write() {
         Config::default(),
         rx,
         Some(Box::new(move |clip| capture.send(clip).is_ok())),
-        |policy, _, _, seq| {
+        |policy, _, _, seq, _| {
             assert_eq!(seq % 2, 1);
             let text = format!("echo synthetic-browser-copy-{}", seq.div_ceil(2));
             let mut item = ClipItem::captured("msedge.exe".to_owned());
@@ -435,7 +435,7 @@ fn ten_rapid_browser_copies_deliver_ten_snapshots_in_order() {
         stopping: &AtomicBool::new(false),
         gate: CaptureGate::default(),
     }
-    .run(Config::default(), rx, None, |_, _, _, seq| {
+    .run(Config::default(), rx, None, |_, _, _, seq, _| {
         Ok((
             seq,
             Capture::Item(Box::new(ClipItem::text(&format!("sample-{seq}")))),
@@ -502,7 +502,7 @@ fn latest_paste_rejects_unread_clipboard_then_waits_for_recovered_capture() {
             Config::default(),
             rx,
             Some(Box::new(move |_| captured.send("captured").is_ok())),
-            |_, _, _, seq| {
+            |_, _, _, seq, _| {
                 if let Some(result) = first.take() {
                     return result;
                 }
@@ -518,7 +518,9 @@ fn latest_paste_rejects_unread_clipboard_then_waits_for_recovered_capture() {
 
 #[test]
 fn empty_or_busy_reads_retry_and_accept_a_new_locked_sequence() {
-    for busy in [false, true] {
+    for (busy, retry_sequence) in [(false, 1), (true, 1), (false, 2)] {
+        let window = CaptureWindow::default();
+        window.record(0, 1, Some(std::process::id()), || 1);
         let (tx, rx) = std::sync::mpsc::channel();
         let (events, output) = std::sync::mpsc::channel();
         tx.send(Work::Changed {
@@ -534,22 +536,32 @@ fn empty_or_busy_reads_retry_and_accept_a_new_locked_sequence() {
             stopping: &AtomicBool::new(false),
             gate: CaptureGate::default(),
         }
-        .run(Config::default(), rx, None, |_, _, _, _| {
-            calls += 1;
-            if calls == 1 {
-                if busy {
-                    return Err(crate::Error::Busy);
+        .run(
+            Config::default(),
+            rx,
+            None,
+            |_, _, _, sequence, generation| {
+                assert_eq!(
+                    window.resolve_owner(generation, sequence, None).is_some(),
+                    sequence == 1
+                );
+                calls += 1;
+                if calls == 1 {
+                    if busy {
+                        return Err(crate::Error::Busy);
+                    }
+                    return Ok((retry_sequence, Capture::Empty(std::time::Duration::ZERO)));
                 }
-                return Ok((1, Capture::Empty(std::time::Duration::ZERO)));
-            }
-            tx.send(Work::Changed {
-                sequence: 2,
-                generation: 0,
-            })
-            .unwrap();
-            tx.send(Work::Stop).unwrap();
-            Ok((2, Capture::Item(Box::new(ClipItem::text("sample")))))
-        });
+                assert_eq!(sequence, retry_sequence);
+                tx.send(Work::Changed {
+                    sequence: 2,
+                    generation: 0,
+                })
+                .unwrap();
+                tx.send(Work::Stop).unwrap();
+                Ok((2, Capture::Item(Box::new(ClipItem::text("sample")))))
+            },
+        );
         assert_eq!(calls, 2);
         assert!(matches!(
             output.try_recv(),
@@ -557,6 +569,97 @@ fn empty_or_busy_reads_retry_and_accept_a_new_locked_sequence() {
         ));
         assert!(output.try_recv().is_err());
     }
+}
+
+#[test]
+fn capture_owner_queued_a_reads_blocked_b_before_b_is_dispatched() {
+    let window = CaptureWindow::default();
+    let (tx, rx) = channel();
+    let (events, output) = channel();
+    for sequence in [41, 42] {
+        let pid = (sequence == 42).then(std::process::id);
+        window.record(0, sequence, pid, || sequence);
+        tx.send(Work::Changed {
+            sequence,
+            generation: 0,
+        })
+        .unwrap();
+    }
+    tx.send(Work::Stop).unwrap();
+    let mut config = Config::default();
+    config.policy.blocked_apps = vec![
+        std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    Worker {
+        announce_paste: false,
+        owner: 0,
+        events,
+        stopping: &AtomicBool::new(false),
+        gate: CaptureGate::default(),
+    }
+    .run(config, rx, None, |policy, _, _, notified, generation| {
+        assert_eq!(notified, 41);
+        let locked = 42;
+        let source = window.resolve_owner(generation, locked, None).unwrap();
+        assert!(policy.capture_delay(&source, &[]).is_none());
+        Ok((locked, Capture::Ignored("blocked_app")))
+    });
+    assert!(matches!(
+        output.try_recv(),
+        Ok(Event::Ignored("blocked_app"))
+    ));
+    assert!(output.try_recv().is_err());
+}
+
+#[test]
+fn capture_owner_cannot_cross_a_pause_even_for_the_same_sequence() {
+    let window = CaptureWindow::default();
+    window.record(0, 7, Some(std::process::id()), || 7);
+    let (tx, rx) = channel();
+    let (events, _output) = channel();
+    let gate = CaptureGate::default();
+    tx.send(Work::Changed {
+        sequence: 7,
+        generation: 0,
+    })
+    .unwrap();
+    let mut calls = 0;
+    Worker {
+        announce_paste: false,
+        owner: 0,
+        events,
+        stopping: &AtomicBool::new(false),
+        gate: gate.clone(),
+    }
+    .run(
+        Config::default(),
+        rx,
+        None,
+        |_, _, _, sequence, generation| {
+            let hint = window.resolve_owner(generation, sequence, None);
+            calls += 1;
+            if calls == 1 {
+                assert!(hint.is_some());
+                gate.toggle();
+                gate.toggle();
+                tx.send(Work::Changed {
+                    sequence,
+                    generation: 2,
+                })
+                .unwrap();
+                tx.send(Work::Stop).unwrap();
+                return Err(crate::Error::Busy);
+            }
+            assert!(hint.is_none());
+            Ok((sequence, Capture::Ignored("unknown_source")))
+        },
+    );
+    assert_eq!(calls, 2);
 }
 
 #[test]
@@ -588,7 +691,7 @@ fn skipped_credentials_emit_only_a_static_reason() {
             config,
             rx,
             Some(Box::new(|_| panic!("secret reached sink"))),
-            |_, _, _, seq| Ok((seq, Capture::Item(Box::new(ClipItem::text(text))))),
+            |_, _, _, seq, _| Ok((seq, Capture::Item(Box::new(ClipItem::text(text))))),
         );
         assert!(matches!(output.try_recv(), Ok(Event::Ignored(actual)) if actual == reason));
         assert!(output.try_recv().is_err());

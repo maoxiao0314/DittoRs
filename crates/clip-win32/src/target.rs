@@ -1,4 +1,6 @@
 use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -74,20 +76,25 @@ pub(crate) fn identity(hwnd: HWND) -> Option<(u32, u32)> {
     (tid != 0 && pid != 0).then_some((tid, pid))
 }
 
-fn process(pid: u32) -> windows::core::Result<Owned<HANDLE>> {
-    // SAFETY: On success we own a real process handle and transfer it once to Owned.
-    Ok(unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?) })
+fn process(pid: u32) -> windows::core::Result<OwnedHandle> {
+    // SAFETY: On success we own a real process handle and transfer it once to OwnedHandle.
+    Ok(unsafe {
+        OwnedHandle::from_raw_handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?.0)
+    })
 }
 
 fn app_name(pid: u32) -> Result<String> {
-    let process = process(pid).map_err(crate::native)?;
+    process_name(&process(pid).map_err(crate::native)?)
+}
+
+fn process_name(process: &OwnedHandle) -> Result<String> {
     let query = |buf: &mut [u16]| {
         let mut len = buf.len() as u32;
         // SAFETY: The handle stays open and len is the writable UTF-16 capacity
         // for both the stack buffer and the optional long-path heap allocation.
         unsafe {
             QueryFullProcessImageNameW(
-                *process,
+                HANDLE(process.as_raw_handle()),
                 PROCESS_NAME_WIN32,
                 PWSTR(buf.as_mut_ptr()),
                 &mut len,
@@ -116,10 +123,106 @@ fn app_name(pid: u32) -> Result<String> {
     Ok(String::from_utf16_lossy(name))
 }
 
-pub(crate) fn owner_app() -> Option<String> {
+fn owner_pid() -> Option<u32> {
     // SAFETY: The window is borrowed only for a checked identity lookup.
     let hwnd = unsafe { GetClipboardOwner() }.ok()?;
-    app_name(identity(hwnd)?.1).ok()
+    Some(identity(hwnd)?.1)
+}
+
+struct ClipboardOwner {
+    generation: u32,
+    sequence: u32,
+    pid: u32,
+    process: OwnedHandle,
+}
+
+// Commands can lag behind the actual clipboard. Keep only the latest evidence
+// per listener and look it up by the sequence observed under OpenClipboard.
+#[derive(Default)]
+pub(crate) struct CaptureWindow {
+    pub hwnd: isize,
+    latest: Mutex<Option<Arc<ClipboardOwner>>>,
+}
+
+impl CaptureWindow {
+    pub(crate) fn new(hwnd: isize) -> Self {
+        Self {
+            hwnd,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn remember(&self, generation: u32, sequence: u32) {
+        if sequence != 0 {
+            self.record(
+                generation,
+                sequence,
+                owner_pid(),
+                crate::clipboard::sequence,
+            );
+        }
+    }
+
+    pub(crate) fn record(
+        &self,
+        generation: u32,
+        sequence: u32,
+        pid: Option<u32>,
+        current: impl FnOnce() -> u32,
+    ) {
+        // Pin the process before a transient screenshot HWND disappears. Do not
+        // hold the mutex during native calls, including closing a replaced handle.
+        let next = pid.and_then(|pid| {
+            Some(Arc::new(ClipboardOwner {
+                generation,
+                sequence,
+                pid,
+                process: process(pid).ok()?,
+            }))
+        });
+        if current() != sequence {
+            return;
+        }
+        let previous = {
+            let mut latest = self.latest.lock().unwrap_or_else(|p| p.into_inner());
+            if next.is_none()
+                && latest.as_ref().is_some_and(|o| {
+                    (o.generation, o.sequence) == (generation, sequence)
+                        && pid.is_none_or(|pid| pid == o.pid)
+                })
+            {
+                return;
+            }
+            std::mem::replace(&mut *latest, next)
+        };
+        drop(previous);
+    }
+
+    pub(crate) fn owner_app(&self, generation: u32, current: u32) -> Option<String> {
+        self.resolve_owner(generation, current, owner_pid())
+    }
+
+    pub(crate) fn resolve_owner(
+        &self,
+        generation: u32,
+        current: u32,
+        live: Option<u32>,
+    ) -> Option<String> {
+        let hint = self
+            .latest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(hint) = hint
+            && current != 0
+            && current == hint.sequence
+            && generation == hint.generation
+            && live.is_none_or(|pid| pid == hint.pid)
+        {
+            return process_name(&hint.process).ok();
+        }
+        app_name(live?).ok()
+    }
 }
 
 fn gui_info(tid: u32) -> Option<GUITHREADINFO> {
@@ -342,7 +445,7 @@ impl Target {
         };
         // From a Medium-IL process targeting a High-IL (Administrator) process,
         // OpenProcessToken(TOKEN_QUERY) fails with ERROR_ACCESS_DENIED.
-        match integrity_checked(*target_proc) {
+        match integrity_checked(HANDLE(target_proc.as_raw_handle())) {
             Ok(other) if other > own => return Ok(PasteOutcome::Elevated),
             Ok(_) => {}
             Err(IntegrityError::AccessDenied) => return Ok(PasteOutcome::Elevated),
@@ -561,11 +664,46 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_owner_requires_same_nonzero_sequence_and_no_conflicting_owner() {
+        let pid = std::process::id();
+        let window = CaptureWindow::default();
+        let expected = app_name(pid).unwrap();
+        window.record(1, 41, Some(pid), || 42);
+        assert!(window.resolve_owner(1, 41, None).is_none());
+        window.record(1, 41, Some(pid), || 41);
+        window.record(1, 41, None, || 41);
+        for live in [None, Some(pid)] {
+            assert_eq!(window.resolve_owner(1, 41, live).as_ref(), Some(&expected));
+        }
+        assert!(window.resolve_owner(1, 42, None).is_none());
+        assert!(window.resolve_owner(1, 0, None).is_none());
+        assert!(window.resolve_owner(2, 41, None).is_none());
+        assert!(window.resolve_owner(1, 41, Some(u32::MAX)).is_none());
+        assert_eq!(window.resolve_owner(1, 42, Some(pid)), Some(expected));
+    }
+
+    #[test]
+    fn screenshot_owner_burst_retains_only_one_process_handle() {
+        let window = CaptureWindow::default();
+        let mut previous = std::sync::Weak::new();
+        for sequence in 1..=128 {
+            window.record(0, sequence, Some(std::process::id()), || sequence);
+            assert!(previous.upgrade().is_none());
+            previous = Arc::downgrade(window.latest.lock().unwrap().as_ref().unwrap());
+        }
+        window.record(0, 129, None, || 129);
+        assert!(previous.upgrade().is_none());
+    }
+
+    #[test]
     fn token_integrity_can_be_queried_for_our_own_process() -> Result<()> {
         // SAFETY: The current process pseudo-handle is borrowed only for the token query.
         let current = unsafe { GetCurrentProcess() };
         let reopened = process(std::process::id()).map_err(crate::native)?;
-        assert_eq!(integrity(current)?, integrity(*reopened)?);
+        assert_eq!(
+            integrity(current)?,
+            integrity(HANDLE(reopened.as_raw_handle()))?
+        );
         assert_eq!(process_permissions()?.1, integrity(current)?);
         Ok(())
     }

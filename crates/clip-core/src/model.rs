@@ -97,6 +97,9 @@ pub struct ClipItem {
     pub note: String,
     pub quick_paste_key: Option<String>,
     pub source_app: Option<String>,
+    /// A redacted or anonymous selection must not inherit metadata from an earlier copy.
+    #[serde(skip)]
+    pub anonymous_selection: bool,
     pub source_title: Option<String>,
     pub image_width: Option<u32>,
     pub image_height: Option<u32>,

@@ -56,6 +56,7 @@ x11rb::atom_manager! {
         _NET_CURRENT_DESKTOP,
         _NET_WORKAREA,
         _NET_WM_WINDOW_OPACITY,
+        WM_CLIENT_LEADER,
     }
 }
 
@@ -97,10 +98,31 @@ pub(super) fn protocol() -> Result<&'static str> {
 }
 
 pub(super) fn owner_app(window: Window) -> String {
-    display()
-        .ok()
-        .and_then(|d| d.pid(window).ok().map(|pid| d.app(window, pid)))
-        .unwrap_or_default()
+    let Ok(d) = display() else {
+        return String::new();
+    };
+    let pid = d.pid(window).unwrap_or_default();
+    let direct = d.app(window, pid);
+    if !direct.is_empty() {
+        return direct;
+    }
+    // Hidden selection windows often have no name of their own. Follow only
+    // one explicit link within the same X client's resource-ID range.
+    let Ok(Some(leader)) = d.property(window, d.atoms.WM_CLIENT_LEADER, AtomEnum::WINDOW) else {
+        return direct;
+    };
+    if leader == NONE
+        || leader == window
+        || leader == d.root
+        || (leader ^ window) & !d.conn.setup().resource_id_mask != 0
+    {
+        return direct;
+    }
+    let leader_pid = d.pid(leader).unwrap_or_default();
+    if pid != 0 && leader_pid != 0 && pid != leader_pid {
+        return direct;
+    }
+    d.app(leader, leader_pid)
 }
 
 pub(super) fn xtest_available() -> bool {
@@ -142,6 +164,7 @@ impl Display {
     fn app(&self, window: Window, pid: u32) -> String {
         if pid != 0
             && let Ok(name) = fs::read_to_string(format!("/proc/{pid}/comm"))
+            && !name.trim_end().is_empty()
         {
             return name.trim_end().to_owned();
         }
@@ -151,11 +174,13 @@ impl Display {
             .ok()
             .and_then(|cookie| cookie.reply().ok());
         class
+            .filter(|p| p.format == 8 && p.bytes_after == 0)
             .and_then(|p| {
                 p.value
                     .rsplit(|&byte| byte == 0)
-                    .find(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .map(String::from_utf8_lossy)
+                    .find(|name| !name.trim().is_empty())
+                    .map(|name| name.trim().to_owned())
             })
             .unwrap_or_default()
     }

@@ -171,6 +171,8 @@ Click the pin next to the search field and choose **Hide pinned**. The button ch
 
 Try `app:code pin:true` for pinned clips from a matching application, `type:img ocr:invoice` for screenshots, or `file:.rs` for copied file paths. Click a filter chip to remove just that condition. File clips refer to the original files. Moving or deleting those files can break a later paste.
 
+For screenshots, **Source** identifies the app that put the image on the clipboard. The capture tool can differ from the app in the picture. Wayland and some screenshot tools provide no source. The preview distinguishes missing capture information from imports that supplied no app name. Neither label is stored as an app or matched by `app:`.
+
 Use `note:"release notes"` for a phrase in notes, `alias:sig` for part of an alias or `keep:true` for clips protected from automatic deletion. Combine filters with spaces. Quote the whole expression, such as `"keep:true"`, to search for the literal text.
 
 The table shows Windows and Linux defaults. Global shortcuts and desktop image pins work on Windows, X11 and macOS. Offline OCR uses Windows OCR or Apple Vision.

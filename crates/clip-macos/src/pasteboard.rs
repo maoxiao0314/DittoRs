@@ -10,7 +10,7 @@ use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use url::Url;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::native;
 
@@ -19,6 +19,7 @@ const HTML: &str = "public.html";
 const PNG: &str = "public.png";
 const TIFF: &str = "public.tiff";
 const FILE: &str = "public.file-url";
+const SOURCE: &str = "org.nspasteboard.source";
 const PRIVATE: [&str; 4] = [
     "org.nspasteboard.ConcealedType",
     "org.nspasteboard.TransientType",
@@ -30,53 +31,106 @@ pub(crate) fn sequence() -> u32 {
     autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount() as u32)
 }
 
+pub(crate) enum Capture {
+    Item(Box<ClipItem>),
+    Ignored(&'static str),
+}
+
 pub(crate) fn capture(
     config: &Config,
     source: &str,
     expected: u32,
     permit: &CapturePermit,
-) -> Result<(Option<ClipItem>, bool)> {
+) -> Result<Capture> {
     // Foreground discovery can span a lock or a policy reload.
     if !permit.is_current() {
-        return Ok((None, false));
+        return Ok(Capture::Ignored("capture_cancelled"));
     }
     autoreleasepool(|_| read(&NSPasteboard::generalPasteboard(), config, source, expected))
 }
 
-fn read(
-    board: &NSPasteboard,
-    config: &Config,
-    source: &str,
-    expected: u32,
-) -> Result<(Option<ClipItem>, bool)> {
+fn read(board: &NSPasteboard, config: &Config, source: &str, expected: u32) -> Result<Capture> {
+    let policy = &config.policy;
+    // A clipboard manager can declare the original publisher. This is a
+    // display hint, never permission to bypass the foreground source policy.
+    if policy.capture_delay(source, &[]).is_none() {
+        return Ok(Capture::Ignored("source_policy"));
+    }
     if board.changeCount() as u32 != expected {
         return Err(Error::ClipboardChanged);
     }
     let Some(items) = board.pasteboardItems() else {
-        return Ok((None, false));
+        return Ok(Capture::Ignored("unsupported_format"));
     };
     let private_markers = PRIVATE.map(NSString::from_str);
     if items.len() > 65_536 {
-        return Ok((None, false));
+        return Ok(Capture::Ignored("size_limit"));
     }
-    if config.policy.privacy.options().system_markers
-        && items.iter().any(|item| {
-            let types = item.types();
-            private_markers
-                .iter()
-                .any(|marker| types.containsObject(marker))
-        })
-    {
-        return Ok((None, true));
-    }
-    let mut clip = ClipItem::captured(source.to_owned());
-    let policy = &config.policy;
     let allowed = |uti: &str| {
         !policy
             .blocked_formats
             .iter()
             .any(|f| f.eq_ignore_ascii_case(uti))
     };
+    let source_type = NSString::from_str(SOURCE);
+    let mut tagged = Vec::new();
+    for item in items.iter() {
+        let types = item.types();
+        if policy.privacy.options().system_markers
+            && private_markers
+                .iter()
+                .any(|marker| types.containsObject(marker))
+        {
+            return Ok(Capture::Ignored("privacy_marker"));
+        }
+        if types.containsObject(&source_type) {
+            tagged.push(item);
+        }
+    }
+    // Check all privacy markers before requesting even a declared bundle ID.
+    let id_limit = policy.max_format_bytes.min(policy.max_total_bytes).min(255);
+    let mut declared: Option<String> = None;
+    for item in tagged {
+        let name = if allowed(SOURCE) {
+            item.dataForType(&source_type)
+                .filter(|data| data.len() <= id_limit)
+                .and_then(|data| String::from_utf8(data.to_vec()).ok())
+                .filter(|name| {
+                    name.contains('.')
+                        && name.split('.').all(|part| {
+                            !part.is_empty()
+                                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        })
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if policy.capture_delay(&name, &[]).is_none() {
+            return Ok(Capture::Ignored("source_policy"));
+        }
+        match &mut declared {
+            None => declared = Some(name),
+            Some(id) if !id.eq_ignore_ascii_case(&name) => id.clear(),
+            _ => {}
+        }
+    }
+    // A declared identifier is untrusted text that would otherwise enter the search index.
+    if let Some(id) = &mut declared
+        && policy.privacy.detect(id).is_some()
+    {
+        id.zeroize();
+    }
+    // Empty, protected or conflicting declarations mean unknown.
+    let source = declared.unwrap_or_else(|| source.to_owned());
+    if source.is_empty() && policy.ignore_unknown_source {
+        return Ok(Capture::Ignored("source_policy"));
+    }
+    if board.changeCount() as u32 != expected {
+        return Err(Error::ClipboardChanged);
+    }
+    let mut clip = ClipItem::captured(source);
+    clip.anonymous_selection = clip.source_app.is_none();
     let mut paths = Vec::new();
     policy.capture_formats(
         &mut clip,
@@ -148,7 +202,11 @@ fn read(
         return Err(Error::ClipboardChanged);
     }
     clip.fill_html_preview();
-    Ok(((!clip.formats.is_empty()).then_some(clip), false))
+    Ok(if clip.formats.is_empty() {
+        Capture::Ignored("unsupported_format")
+    } else {
+        Capture::Item(Box::new(clip))
+    })
 }
 
 pub(crate) fn dropped(paths: Vec<PathBuf>, config: &Config) -> Result<ClipItem> {
@@ -328,6 +386,126 @@ mod tests {
         data.into_inner()
     }
 
+    impl Capture {
+        fn item(self) -> Box<ClipItem> {
+            match self {
+                Self::Item(item) => item,
+                Self::Ignored(reason) => panic!("unexpected skip: {reason}"),
+            }
+        }
+    }
+
+    #[test]
+    fn nspasteboard_protected_source_is_removed_before_indexing() -> Result<()> {
+        autoreleasepool(|_| {
+            let owned = TestBoard(NSPasteboard::pasteboardWithUniqueName());
+            let board = &owned.0;
+            let item = NSPasteboardItem::new();
+            set(&item, SOURCE, b"com.example.Restricted")?;
+            set(&item, PNG, &bitmap(ImageFormat::Png))?;
+            let items =
+                NSArray::from_slice(&[ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*item)]);
+            board.clearContents();
+            assert!(board.writeObjects(&items));
+            let seq = board.changeCount() as u32;
+            let mut config = Config::parse("[privacy]\nkeywords=['Restricted']")?;
+            let capture = read(board, &config, "com.example.Editor", seq)?.item();
+            assert!(capture.source_app.is_none());
+            assert!(capture.anonymous_selection);
+            assert_eq!(capture.formats.len(), 1);
+            assert_eq!(capture.formats[0].name, "PNG");
+            config.policy.ignore_unknown_source = true;
+            assert!(matches!(
+                read(board, &config, "com.example.Editor", seq)?,
+                Capture::Ignored("source_policy")
+            ));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn nspasteboard_declared_source_cannot_override_capture_policy() -> Result<()> {
+        autoreleasepool(|_| {
+            let owned = TestBoard(NSPasteboard::pasteboardWithUniqueName());
+            let board = &owned.0;
+            let image = bitmap(ImageFormat::Png);
+            let capture =
+                |config: &Config, foreground: &str, labels: &[&[u8]]| -> Result<Capture> {
+                    let mut items = Vec::new();
+                    for label in labels {
+                        let item = NSPasteboardItem::new();
+                        set(&item, SOURCE, label)?;
+                        set(&item, PNG, &image)?;
+                        items.push(ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+                            item,
+                        ));
+                    }
+                    board.clearContents();
+                    assert!(board.writeObjects(&NSArray::from_retained_slice(&items)));
+                    read(board, config, foreground, board.changeCount() as u32)
+                };
+            let mut config = Config::default();
+            let label = b"com.example.Screen-Capture";
+            let foreground = "com.example.Editor";
+            let item = capture(&config, foreground, &[label])?.item();
+            assert_eq!(
+                item.source_app.as_deref(),
+                Some("com.example.Screen-Capture")
+            );
+            assert_eq!(item.formats.len(), 1);
+            assert_eq!(item.formats[0].data, image);
+            for bad in [
+                &b""[..],
+                b"unknown",
+                b"com..example",
+                b"com.a\nb",
+                b"\xff",
+                &[b'x'; 256],
+            ] {
+                assert!(
+                    capture(&config, foreground, &[bad])?
+                        .item()
+                        .source_app
+                        .is_none()
+                );
+            }
+            let conflict: &[&[u8]] = &[label, b"com.example.Other"];
+            assert!(
+                capture(&config, foreground, conflict)?
+                    .item()
+                    .source_app
+                    .is_none()
+            );
+            config.policy.ignore_unknown_source = true;
+            for (front, labels) in [
+                ("", &[label.as_slice()][..]),
+                (foreground, &[b"".as_slice()][..]),
+                (foreground, conflict),
+            ] {
+                assert!(matches!(
+                    capture(&config, front, labels)?,
+                    Capture::Ignored("source_policy")
+                ));
+            }
+            config.policy.ignore_unknown_source = false;
+            config.policy.blocked_apps =
+                vec!["com.example.editor".into(), "com.example.private".into()];
+            assert!(matches!(
+                capture(&config, foreground, &[label])?,
+                Capture::Ignored("source_policy")
+            ));
+            assert!(matches!(
+                capture(
+                    &config,
+                    "com.example.Other",
+                    &[label, b"com.example.Private"]
+                )?,
+                Capture::Ignored("source_policy")
+            ));
+            Ok(())
+        })
+    }
+
     #[test]
     fn drop_files_respects_budget_without_changing_the_pasteboard() -> Result<()> {
         let mut config = Config::default();
@@ -358,7 +536,8 @@ mod tests {
             }
             let seq = publish(board, Content::Clip(&input, false), |_| Ok(()))?;
             assert_eq!(seq, board.changeCount() as u32);
-            let item = read(board, &Config::default(), "test", seq)?.0.unwrap();
+            let item = read(board, &Config::default(), "test", seq)?.item();
+            assert_eq!(item.source_app.as_deref(), Some("test"));
             assert_eq!(item.preview_text, "Hello 世界");
             assert_eq!(item.primary_kind, FormatKind::Image);
             for format in input.formats {
@@ -394,8 +573,7 @@ mod tests {
             assert_eq!(board.changeCount() as u32, seq);
             assert_eq!(
                 read(board, &Config::default(), "", seq)?
-                    .0
-                    .unwrap()
+                    .item()
                     .preview_text,
                 "sentinel"
             );
@@ -413,7 +591,7 @@ mod tests {
             let mut clip = dropped(paths.map(PathBuf::from).to_vec(), &config)?;
             clip.file_paths.clear();
             let seq = publish(board, Content::Clip(&clip, true), |_| Ok(()))?;
-            assert_eq!(read(board, &config, "", seq)?.0.unwrap().file_paths, paths);
+            assert_eq!(read(board, &config, "", seq)?.item().file_paths, paths);
             Ok(())
         })
     }
@@ -433,12 +611,19 @@ mod tests {
                         .containsObject(&NSString::from_str(ty))
                 );
             }
-            assert!(read(board, &Config::default(), "", seq)?.1);
+            assert!(matches!(
+                read(board, &Config::default(), "", seq)?,
+                Capture::Ignored("privacy_marker")
+            ));
             let no_markers = Config::parse("[privacy]\nsystem_markers=false")?;
-            assert!(read(board, &no_markers, "", seq)?.0.is_some());
+            assert!(matches!(
+                read(board, &no_markers, "", seq)?,
+                Capture::Item(_)
+            ));
             for ty in PRIVATE {
                 let regular = NSPasteboardItem::new();
                 set(&regular, TEXT, b"regular")?;
+                set(&regular, SOURCE, b"com.example.Private")?;
                 let secret = NSPasteboardItem::new();
                 set(&secret, ty, &[])?;
                 let items = NSArray::from_slice(&[
@@ -447,11 +632,15 @@ mod tests {
                 ]);
                 board.clearContents();
                 assert!(board.writeObjects(&items));
-                assert!(
-                    read(board, &Config::default(), "", board.changeCount() as u32)?
-                        .0
-                        .is_none()
-                );
+                let mut config = Config::default();
+                config
+                    .policy
+                    .blocked_apps
+                    .push("com.example.Private".into());
+                assert!(matches!(
+                    read(board, &config, "", board.changeCount() as u32)?,
+                    Capture::Ignored("privacy_marker")
+                ));
             }
             Ok(())
         })
@@ -468,7 +657,7 @@ mod tests {
                 ..Default::default()
             };
             let seq = publish(board, Content::Clip(&files, true), |_| Ok(()))?;
-            let item = read(board, &Config::default(), "", seq)?.0.unwrap();
+            let item = read(board, &Config::default(), "", seq)?.item();
             assert_eq!(item.file_paths, files.file_paths);
             let tiff = bitmap(ImageFormat::Tiff);
             let image = NSPasteboardItem::new();
@@ -476,9 +665,7 @@ mod tests {
             board.clearContents();
             let object = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*image);
             assert!(board.writeObjects(&NSArray::from_slice(&[object])));
-            let item = read(board, &Config::default(), "", board.changeCount() as u32)?
-                .0
-                .unwrap();
+            let item = read(board, &Config::default(), "", board.changeCount() as u32)?.item();
             assert_eq!(item.formats[0].name, "PNG");
             assert_eq!(
                 image::load_from_memory(&item.formats[0].data)

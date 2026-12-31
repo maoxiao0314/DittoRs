@@ -160,14 +160,9 @@ impl Worker {
         // Mark sequence accepted only after reserve succeeds so backpressure retries cleanly.
         self.gate.accept(sequence, generation);
         let source = Target::snapshot()?;
-        if config.policy.capture_delay(source.app(), &[]).is_none() {
-            self.send(Event::Ignored("source_policy"))
-        } else {
-            match pasteboard::capture(&config, source.app(), sequence, &permit)? {
-                (Some(item), _) => self.deliver(item, sequence, permit, &config),
-                (None, true) => self.send(Event::Ignored("privacy_marker")),
-                (None, false) => self.send(Event::Ignored("unsupported_format")),
-            }
+        match pasteboard::capture(&config, source.app(), sequence, &permit)? {
+            pasteboard::Capture::Item(item) => self.deliver(item, sequence, permit, &config),
+            pasteboard::Capture::Ignored(reason) => self.send(Event::Ignored(reason)),
         }
     }
 
@@ -177,7 +172,7 @@ impl Worker {
 
     fn deliver(
         &self,
-        item: ClipItem,
+        item: Box<ClipItem>,
         sequence: u32,
         mut permit: CapturePermit,
         config: &Config,
@@ -186,8 +181,7 @@ impl Worker {
         if permit.is_oversize() {
             self.send(Event::CaptureOversize)?;
         }
-        let snapshot =
-            clip_platform::CaptureSnapshot::new(permit, sequence, Box::new(item), config);
+        let snapshot = clip_platform::CaptureSnapshot::new(permit, sequence, item, config);
         if snapshot.deliver(&self.capture, &self.events, || false, "credential_policy") {
             Ok(())
         } else {
@@ -367,7 +361,7 @@ impl Clipboard<MacOS> for Daemon {
                 return Ok(());
             }
             w.deliver(
-                pasteboard::dropped(paths, &config)?,
+                Box::new(pasteboard::dropped(paths, &config)?),
                 pasteboard::sequence(),
                 permit,
                 &config,

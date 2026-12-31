@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Keep screenshot sources when a temporary Windows clipboard window disappears or a matching image arrives in another format. Resolve X11 client leaders and macOS pasteboard source declarations. Explain missing sources in the preview.
+- 修复 Windows 临时窗口消失和截图分阶段写入时的来源丢失，补充 X11 与 macOS 的来源识别。预览会区分采集和导入时缺少来源的情况。
+
 ## v0.11.10 · Screenshot OCR, lossless recompression and in-app release notes
 
 ### English

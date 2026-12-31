@@ -215,6 +215,8 @@ clip_core::messages! {
     collapse => "Hide preview", "收起预览";
     unknown => "Unknown", "未知";
     source => "Source", "来源";
+    source_missing => "App unavailable", "未获取到来源应用";
+    source_imported => "Imported without app info", "导入记录未提供来源应用";
     created => "Created", "创建";
     last_used => "Last used", "最近使用";
     window => "Window", "窗口";
